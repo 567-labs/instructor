@@ -10,9 +10,11 @@ from collections.abc import AsyncGenerator, Generator, Iterable
 MAX_JSON_EXTRACTION_CHARS = 1024 * 1024
 MAX_JSON_DEPTH = 128
 _JSON_START = re.compile(r"[\[{]")
-# Text between an opening code fence and its body. The pattern is unambiguous,
-# so a long whitespace run is rejected in linear time.
-_FENCE_INFO = re.compile(r"[ \t]*(?:json[ \t]*)?\r?\n\s*", re.IGNORECASE)
+# Text between an opening code fence and its body: an optional info string
+# (``json``, ``javascript``, ...; no backticks, as in CommonMark), a line break
+# and whitespace. The info string cannot contain a line break, so the pattern
+# is unambiguous and a long whitespace run is rejected in linear time.
+_FENCE_INFO = re.compile(r"[^`\n]*\n\s*")
 _FENCE_CLOSE = re.compile(r"\s*```")
 
 
@@ -25,7 +27,7 @@ def extract_json_from_codeblock(content: str) -> str:
     prompt and was referenced in the model's reasoning. Returning the first
     object allowed prompt-injection to hijack the parsed output.
 
-    One exception: citation-like spans (``[1]``, ``[12]``, ``[]``, ``{}``)
+    One exception: citation-like spans (``[1]``, ``[1, 2]``, ``[]``, ``{}``)
     after a closed code fence do not replace the JSON inside that fence, so
     ``Sources: [1]`` after a fenced answer keeps the answer.
     """
@@ -38,7 +40,8 @@ def _last_json_span(content: str) -> str | None:
         raise ValueError("JSON extraction input exceeds the 1 MiB character limit")
     decoder = json.JSONDecoder()
     last_span: tuple[int, int] | None = None
-    # Span of the last value that is not citation-like, as (start, end).
+    # Span of the last value that is not citation-like or is fenced, as
+    # (start, end).
     last_answer: tuple[int, int] | None = None
     position = 0
     # A failed decode may inspect the entire remaining suffix (including an
@@ -70,7 +73,7 @@ def _last_json_span(content: str) -> str | None:
                     pending.append((child, depth + 1))
         remaining_work -= end - index
         last_span = index, end
-        if not _is_citation_like(value):
+        if not _is_citation_like(value) or _is_fenced(content, index, end):
             last_answer = index, end
         position = end
     if last_span is None:
@@ -86,24 +89,23 @@ def _last_json_span(content: str) -> str | None:
 
 
 def _is_citation_like(value: object) -> bool:
-    """True for ``[1]``, ``[12]``, ``[]`` and ``{}``: citations or placeholders."""
-    if value == {} or value == []:
-        return True
-    return (
-        isinstance(value, list)
-        and len(value) == 1
-        and type(value[0]) is int
-        and value[0] >= 0
+    """True for ``{}`` and lists of non-negative ints (``[1]``, ``[1, 2]``, ``[]``)."""
+    if isinstance(value, dict):
+        return not value
+    return isinstance(value, list) and all(
+        type(item) is int and item >= 0 for item in value
     )
 
 
 def _is_fenced(content: str, start: int, end: int) -> bool:
     """True when ``content[start:end]`` is the whole body of a closed code fence."""
+    # Check the closing fence first: it only scans the whitespace after the
+    # span, so the backward search runs only for spans right before a fence.
+    if _FENCE_CLOSE.match(content, end) is None:
+        return False
     opening = content.rfind("```", 0, start)
     return (
-        opening >= 0
-        and _FENCE_INFO.fullmatch(content, opening + 3, start) is not None
-        and _FENCE_CLOSE.match(content, end) is not None
+        opening >= 0 and _FENCE_INFO.fullmatch(content, opening + 3, start) is not None
     )
 
 
