@@ -51,6 +51,7 @@ def test_parse_genai_structured_outputs_valid_json_control() -> None:
 
 
 def test_retry_reasks_after_empty_genai_structured_output() -> None:
+    pytest.importorskip("google.genai.types")
     call_count = 0
 
     def fake_completion(*_args: Any, **_kwargs: Any) -> SimpleNamespace:
