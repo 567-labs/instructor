@@ -297,6 +297,43 @@ def test_vertexai_tools_reask_handles_missing_function_call(
     assert "Validation Error(s) found" in kwargs["contents"][-1].parts[0].text
 
 
+def test_vertexai_function_response_parser_treats_unset_fields_as_missing_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class UnsetCandidates:
+        @property
+        def candidates(self):
+            raise ValueError("candidates is unset")
+
+    class UnsetParts:
+        @property
+        def parts(self):
+            raise ValueError("parts is unset")
+
+    handlers = _install_fake_vertexai(monkeypatch)
+    responses = [
+        UnsetCandidates(),
+        SimpleNamespace(candidates=[SimpleNamespace(content=UnsetParts())]),
+    ]
+
+    for response in responses:
+        with pytest.raises(ResponseParsingError, match="No named function call found"):
+            handlers.vertexai_function_response_parser(response, ValueError("bad"))
+
+
+def test_vertexai_function_response_parser_builds_response_for_named_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    handlers = _install_fake_vertexai(monkeypatch)
+    response = _completion_with_parts(
+        [SimpleNamespace(function_call=SimpleNamespace(name="Weather"))]
+    )
+
+    content = handlers.vertexai_function_response_parser(response, ValueError("bad"))
+
+    assert content.parts[0].function_response["name"] == "Weather"
+
+
 @pytest.mark.parametrize(
     "completion",
     [
