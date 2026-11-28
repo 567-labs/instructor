@@ -16,7 +16,11 @@ from pydantic import BaseModel
 
 from instructor.v2.core.mode import Mode
 from instructor.v2.core.providers import Provider
-from instructor.v2.core.errors import ConfigurationError, IncompleteOutputException
+from instructor.v2.core.errors import (
+    ConfigurationError,
+    IncompleteOutputException,
+    ResponseParsingError,
+)
 from instructor.v2.dsl.iterable import IterableBase
 from instructor.v2.dsl.parallel import ParallelBase, get_types_array
 from instructor.v2.dsl.partial import PartialBase
@@ -89,12 +93,36 @@ def vertexai_message_list_parser(
     ]
 
 
-def vertexai_function_response_parser(response: Any, exception: Exception) -> Any:
+def _vertexai_response_content(response: Any) -> Any | None:
+    try:
+        candidates = getattr(response, "candidates", None) or []
+    except ValueError:
+        return None
+    if not candidates:
+        return None
+    return getattr(candidates[0], "content", None)
+
+
+def _vertexai_function_call_name(response: Any) -> str | None:
+    content = _vertexai_response_content(response)
+    try:
+        parts = getattr(content, "parts", None) or []
+    except ValueError:
+        parts = []
+    for part in parts:
+        function_call = getattr(part, "function_call", None)
+        name = getattr(function_call, "name", None)
+        if name:
+            return name
+    return None
+
+
+def _vertexai_function_response_content(name: str, exception: Exception) -> Any:
     gm = _gm()
     return gm.Content(
         parts=[
             gm.Part.from_function_response(
-                name=response.candidates[0].content.parts[0].function_call.name,
+                name=name,
                 response={
                     "content": (
                         "Validation Error found:\n"
@@ -106,6 +134,17 @@ def vertexai_function_response_parser(response: Any, exception: Exception) -> An
     )
 
 
+def vertexai_function_response_parser(response: Any, exception: Exception) -> Any:
+    name = _vertexai_function_call_name(response)
+    if name is None:
+        raise ResponseParsingError(
+            "No named function call found in VertexAI response",
+            mode="TOOLS",
+            raw_response=response,
+        )
+    return _vertexai_function_response_content(name, exception)
+
+
 def reask_vertexai_tools(
     kwargs: dict[str, Any],
     response: Any,
@@ -113,11 +152,28 @@ def reask_vertexai_tools(
 ):
     """Build a VertexAI tool reask payload after validation failure."""
     kwargs = kwargs.copy()
-    reask_msgs = [
-        response.candidates[0].content,
-        vertexai_function_response_parser(response, exception),
-    ]
-    kwargs["contents"].extend(reask_msgs)
+    contents = kwargs.setdefault("contents", [])
+    content = _vertexai_response_content(response)
+    if content is not None:
+        contents.append(content)
+
+    name = _vertexai_function_call_name(response)
+    if name is None:
+        gm = _gm()
+        contents.append(
+            gm.Content(
+                role="user",
+                parts=[
+                    gm.Part.from_text(
+                        "Validation Error(s) found:\n"
+                        f"{exception}\nRecall the function arguments correctly and fix the errors"
+                    )
+                ],
+            )
+        )
+        return kwargs
+
+    contents.append(_vertexai_function_response_content(name, exception))
     return kwargs
 
 
@@ -150,8 +206,22 @@ def parse_vertexai_tools(
     validation_context: dict[str, Any] | None = None,
 ) -> BaseModel:
     """Parse VertexAI function-call responses."""
-    tool_call = completion.candidates[0].content.parts[0].function_call.args
-    model = {field: tool_call[field] for field in tool_call}
+    try:
+        function_call = completion.candidates[0].content.parts[0].function_call
+    except (AttributeError, IndexError, KeyError, TypeError) as exc:
+        raise ResponseParsingError(
+            "No tool call found in VertexAI response",
+            mode="TOOLS",
+            raw_response=completion,
+        ) from exc
+    args = getattr(function_call, "args", None)
+    if args is None:
+        raise ResponseParsingError(
+            "No tool call args found in VertexAI response",
+            mode="TOOLS",
+            raw_response=completion,
+        )
+    model = {field: args[field] for field in args}
     return response_model.model_validate(
         model,
         context=validation_context,
