@@ -13,10 +13,7 @@ from instructor import Mode, Provider
 from instructor.v2.core.errors import ConfigurationError, ResponseParsingError
 from instructor.v2.core.hooks import Hooks
 from instructor.v2.core.retry import retry_sync_v2
-from instructor.v2.providers.vertexai.handlers import (
-    VertexAIToolsHandler,
-    parse_vertexai_tools,
-)
+from instructor.v2.providers.vertexai.handlers import parse_vertexai_tools
 from instructor.v2.providers.vertexai.parallel import VertexAIParallelModel
 
 
@@ -276,6 +273,31 @@ def _completion_with_parts(parts: list[Any]) -> SimpleNamespace:
 
 
 @pytest.mark.parametrize(
+    ("response", "expected_count"),
+    [
+        pytest.param(SimpleNamespace(candidates=[]), 1, id="empty-candidates"),
+        pytest.param(
+            _completion_with_parts([SimpleNamespace(text="blocked")]),
+            2,
+            id="text-only-part",
+        ),
+    ],
+)
+def test_vertexai_tools_reask_handles_missing_function_call(
+    monkeypatch: pytest.MonkeyPatch,
+    response: SimpleNamespace,
+    expected_count: int,
+) -> None:
+    handlers = _install_fake_vertexai(monkeypatch)
+    handler = handlers.VertexAIToolsHandler()
+
+    kwargs = handler.handle_reask({"contents": []}, response, ValueError("bad"))
+
+    assert len(kwargs["contents"]) == expected_count
+    assert "Validation Error(s) found" in kwargs["contents"][-1].parts[0].text
+
+
+@pytest.mark.parametrize(
     "completion",
     [
         pytest.param(SimpleNamespace(candidates=[]), id="empty-candidates"),
@@ -339,7 +361,8 @@ def test_vertexai_tool_parsing_error_is_retried(
         calls.append(response)
         return response
 
-    handler = VertexAIToolsHandler()
+    handlers = _install_fake_vertexai(monkeypatch)
+    handler = handlers.VertexAIToolsHandler()
     monkeypatch.setattr(
         "instructor.v2.core.retry.RegistryValidationMixin.validate_mode_registration",
         lambda _provider, _mode: None,
@@ -348,7 +371,7 @@ def test_vertexai_tool_parsing_error_is_retried(
         "instructor.v2.core.retry.mode_registry.get_handlers",
         lambda _provider, _mode: SimpleNamespace(
             response_parser=handler.parse_response,
-            reask_handler=lambda **call_kwargs: call_kwargs["kwargs"],
+            reask_handler=handler.handle_reask,
         ),
     )
 
