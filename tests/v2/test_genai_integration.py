@@ -8,7 +8,8 @@ from pydantic import BaseModel
 
 from instructor.mode import Mode
 from instructor.utils.providers import Provider
-from instructor.v2.core.errors import InstructorRetryException
+from instructor.v2.core.errors import InstructorRetryException, ResponseParsingError
+from instructor.v2.providers.genai.handlers import parse_genai_tools
 
 try:
     from instructor.v2 import from_genai
@@ -284,3 +285,142 @@ def test_from_genai_json_legacy_mode_normalized(monkeypatch):
         response_model=None,
     )
     assert client.models.called
+
+
+class ParsedUser(BaseModel):
+    name: str
+
+
+def _make_genai_response(parts: list[Any] | None) -> Any:
+    return types.GenerateContentResponse(
+        candidates=[
+            types.Candidate(
+                content=types.Content(role="model", parts=parts)
+                if parts is not None
+                else None
+            )
+        ]
+    )
+
+
+@pytest.mark.parametrize(
+    ("bad_completion", "expected_match"),
+    [
+        ("not-a-response", "GenerateContentResponse"),
+        (
+            types.GenerateContentResponse(candidates=[]),
+            "Expected exactly 1 candidate",
+        ),
+        (
+            types.GenerateContentResponse(candidates=None),
+            "Expected exactly 1 candidate",
+        ),
+        (_make_genai_response(None), "No non-thought parts"),
+        (_make_genai_response([]), "No non-thought parts"),
+        (
+            _make_genai_response([types.Part(text="thinking", thought=True)]),
+            "No non-thought parts",
+        ),
+        (
+            _make_genai_response([types.Part.from_text(text="plain text reply")]),
+            "return your response as a function call",
+        ),
+        (
+            _make_genai_response(
+                [
+                    types.Part.from_function_call(
+                        name="ParsedUser", args={"name": "Alice"}
+                    ),
+                    types.Part.from_function_call(
+                        name="ParsedUser", args={"name": "Bob"}
+                    ),
+                ]
+            ),
+            "Instructor does not support multiple function calls",
+        ),
+        (
+            _make_genai_response(
+                [
+                    types.Part.from_function_call(
+                        name="OtherModel", args={"name": "Alice"}
+                    )
+                ]
+            ),
+            "Expected function call 'ParsedUser', got 'OtherModel'",
+        ),
+    ],
+)
+def test_parse_genai_tools_raises_response_parsing_error(
+    bad_completion: Any, expected_match: str
+) -> None:
+    with pytest.raises(ResponseParsingError, match=expected_match) as exc_info:
+        parse_genai_tools(ParsedUser, bad_completion)
+
+    assert exc_info.value.mode == "GENAI_TOOLS"
+    assert exc_info.value.raw_response is bad_completion
+
+
+def test_genai_tools_retries_on_blocked_empty_and_text_responses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    valid = _make_genai_response(
+        [types.Part.from_function_call(name="ParsedUser", args={"name": "Alice"})]
+    )
+    bad_responses = [
+        types.GenerateContentResponse(candidates=[]),
+        _make_genai_response([]),
+        _make_genai_response([types.Part.from_text(text="I cannot call tools.")]),
+        _make_genai_response(
+            [
+                types.Part.from_function_call(name="ParsedUser", args={"name": "A"}),
+                types.Part.from_function_call(name="ParsedUser", args={"name": "B"}),
+            ]
+        ),
+        _make_genai_response(
+            [types.Part.from_function_call(name="WrongTool", args={"name": "A"})]
+        ),
+    ]
+    monkeypatch.setattr("instructor.v2.providers.genai.client.Client", RetryClient)
+
+    for bad in bad_responses:
+        RetryClient.responses = [bad, valid]
+        client = RetryClient()
+        instructor_client = from_genai(client, mode=Mode.TOOLS, use_async=False)
+
+        result = instructor_client.chat.completions.create(
+            model="gemini-test",
+            messages=[{"role": "user", "content": "extract user"}],
+            response_model=ParsedUser,
+            max_retries=2,
+        )
+
+        assert result.name == "Alice"
+        assert result.model_dump() == {"name": "Alice"}
+        assert len(client.models.requests) == 2
+
+
+def test_genai_tools_exhausted_retries_record_response_parsing_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    blocked = types.GenerateContentResponse(candidates=[])
+    RetryClient.responses = [blocked, blocked]
+    monkeypatch.setattr("instructor.v2.providers.genai.client.Client", RetryClient)
+    client = RetryClient()
+    instructor_client = from_genai(client, mode=Mode.TOOLS, use_async=False)
+
+    with pytest.raises(InstructorRetryException) as exc_info:
+        instructor_client.chat.completions.create(
+            model="gemini-test",
+            messages=[{"role": "user", "content": "extract user"}],
+            response_model=ParsedUser,
+            max_retries=1,
+        )
+
+    assert exc_info.value.n_attempts == 2
+    assert len(client.models.requests) == 2
+    assert exc_info.value.failed_attempts is not None
+    assert len(exc_info.value.failed_attempts) == 2
+    assert all(
+        isinstance(attempt.exception, ResponseParsingError)
+        for attempt in exc_info.value.failed_attempts
+    )
