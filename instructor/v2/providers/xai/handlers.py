@@ -50,6 +50,7 @@ from instructor.v2.core.json import (
     extract_json_from_stream_async,
 )
 from instructor.v2.core.decorators import register_mode_handler
+from instructor.v2.core.errors import IncompleteOutputException
 from instructor.v2.core.handler import ModeHandler
 from instructor.v2.core.streaming import StreamingModelState
 from instructor.v2.core.messages import (
@@ -169,6 +170,19 @@ def handle_xai_tools(
     return response_model, new_kwargs
 
 
+def _raise_if_token_limited(response: Any) -> None:
+    """Reject xAI completions stopped by a length or context limit."""
+    completion = response[0] if isinstance(response, tuple) and response else response
+    candidates = [completion]
+    candidates.extend(getattr(completion, "choices", None) or ())
+    for candidate in candidates:
+        if getattr(candidate, "finish_reason", None) in (
+            "REASON_MAX_LEN",
+            "REASON_MAX_CONTEXT",
+        ):
+            raise IncompleteOutputException(last_completion=completion)
+
+
 class XAIHandlerBase(StreamingModelState, ModeHandler):
     """Base class for xAI handlers with shared utilities."""
 
@@ -183,6 +197,7 @@ class XAIHandlerBase(StreamingModelState, ModeHandler):
             last_tool_args: dict[str, str] = {}
             last_args_value = ""
             for chunk in completion:
+                _raise_if_token_limited(chunk)
                 choices = getattr(chunk, "choices", None)
                 for choice in choices or [chunk]:
                     delta = getattr(choice, "delta", None)
@@ -227,6 +242,7 @@ class XAIHandlerBase(StreamingModelState, ModeHandler):
             last_tool_args: dict[str, str] = {}
             last_args_value = ""
             async for chunk in completion:
+                _raise_if_token_limited(chunk)
                 choices = getattr(chunk, "choices", None)
                 for choice in choices or [chunk]:
                     delta = getattr(choice, "delta", None)
@@ -400,6 +416,7 @@ class XAIToolsHandler(XAIHandlerBase):
         is_async: bool = False,  # noqa: ARG002
     ) -> Any:
         """Parse tool call response from xAI."""
+        _raise_if_token_limited(response)
         # Check for streaming
         if self._should_parse_streaming(response_model, stream):
             return self._parse_streaming_response(
@@ -495,6 +512,7 @@ class XAIParallelToolsHandler(XAIHandlerBase):
         is_async: bool = False,  # noqa: ARG002
     ) -> Any:
         """Parse parallel tool calls from xAI."""
+        _raise_if_token_limited(response)
         type_registry: dict[str, type[BaseModel]] = ParallelModel(
             cast(Any, response_model)
         ).registry
@@ -575,6 +593,7 @@ class XAIJSONSchemaHandler(XAIHandlerBase):
         is_async: bool = False,  # noqa: ARG002
     ) -> Any:
         """Parse JSON schema response from xAI."""
+        _raise_if_token_limited(response)
         # Check for streaming
         if self._should_parse_streaming(response_model, stream):
             return self._parse_streaming_response(
@@ -685,6 +704,7 @@ class XAIMDJSONHandler(XAIHandlerBase):
         is_async: bool = False,  # noqa: ARG002
     ) -> Any:
         """Parse JSON from markdown code block in xAI response."""
+        _raise_if_token_limited(response)
         # Check for streaming
         if self._should_parse_streaming(response_model, stream):
             return self._parse_streaming_response(

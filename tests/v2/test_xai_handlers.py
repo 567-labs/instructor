@@ -6,6 +6,8 @@ These tests verify handler behavior without requiring API keys by using mock res
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -13,7 +15,9 @@ import pytest
 from pydantic import BaseModel
 
 from instructor import Mode, Provider
+from instructor.v2.core.errors import IncompleteOutputException
 from instructor.v2.core.registry import mode_registry
+from instructor.v2.providers.xai.handlers import XAIToolsHandler
 
 
 class Answer(BaseModel):
@@ -42,10 +46,12 @@ class MockResponse:
         text: str | None = None,
         content: Any = None,
         tool_calls: list[MockToolCall] | None = None,
+        finish_reason: str | None = None,
     ):
         self.text = text
         self.content = content
         self.tool_calls = tool_calls
+        self.finish_reason = finish_reason
 
 
 # ============================================================================
@@ -440,3 +446,36 @@ class TestXAIHandlerEdgeCases:
 
         assert result_kwargs["max_tokens"] == 500
         assert result_kwargs["temperature"] == 0.7
+
+    @pytest.mark.parametrize(
+        ("mode", "model", "text"),
+        [
+            (Mode.TOOLS, Answer, '{"answer": 1.0}'),
+            (Mode.PARALLEL_TOOLS, Iterable[Answer], '{"answer": 1.0}'),
+            (Mode.JSON_SCHEMA, Answer, '{"answer": 1.0}'),
+            (Mode.MD_JSON, Answer, '```json\n{"answer": 1.0}\n```'),
+        ],
+    )
+    def test_parse_response_rejects_xai_token_limit(self, mode, model, text):
+        handlers = mode_registry.get_handlers(Provider.XAI, mode)
+        response = MockResponse(
+            text=text,
+            tool_calls=[MockToolCall("Answer", {"answer": 1.0})],
+            finish_reason="REASON_MAX_LEN",
+        )
+
+        with pytest.raises(IncompleteOutputException):
+            handlers.response_parser(response, model)
+
+    def test_streaming_extract_rejects_xai_token_limit(self):
+        chunk = SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    delta=SimpleNamespace(tool_calls=[]),
+                    finish_reason="REASON_MAX_CONTEXT",
+                )
+            ]
+        )
+
+        with pytest.raises(IncompleteOutputException):
+            list(XAIToolsHandler().extract_streaming_json([chunk]))
