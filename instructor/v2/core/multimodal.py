@@ -90,11 +90,14 @@ def _normalize_audio_media_type(media_type: str | None) -> str | None:
     }.get(media_type, media_type)
 
 
-# Used when the platform mimetypes database has no entry for the suffix.
+# Used when the platform mimetypes database has no audio entry for the suffix.
 _AUDIO_SUFFIX_MEDIA_TYPES = {
     ".aac": "audio/aac",
     ".flac": "audio/flac",
     ".m4a": "audio/m4a",
+    ".opus": "audio/opus",
+    ".pcm": "audio/pcm",
+    ".webm": "audio/webm",
 }
 
 
@@ -399,10 +402,10 @@ class Audio(BaseModel):
         if path.stat().st_size == 0:
             raise ValueError("Audio file is empty")
 
-        mime_type = _normalize_audio_media_type(
-            mimetypes.guess_type(str(path))[0]
-            or _AUDIO_SUFFIX_MEDIA_TYPES.get(path.suffix.lower())
-        )
+        mime_type = _normalize_audio_media_type(mimetypes.guess_type(str(path))[0])
+        if mime_type not in VALID_AUDIO_MIME_TYPES:
+            # e.g. video/webm for .webm, audio/ogg for .opus, nothing for .pcm
+            mime_type = _AUDIO_SUFFIX_MEDIA_TYPES.get(path.suffix.lower(), mime_type)
 
         if mime_type not in VALID_AUDIO_MIME_TYPES:
             raise ValueError(

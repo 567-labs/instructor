@@ -125,6 +125,47 @@ def test_audio_from_path_accepts_platform_aliases(
 
 
 @pytest.mark.parametrize(
+    ("suffix", "platform_guess", "media_type"),
+    [
+        # macOS reads /etc/apache2/mime.types, which lists .opus as Ogg audio.
+        (".opus", "audio/ogg", "audio/opus"),
+        # The built-in table lists .webm as video and has no entry for .pcm.
+        (".webm", "video/webm", "audio/webm"),
+        (".pcm", None, "audio/pcm"),
+    ],
+)
+def test_audio_from_path_accepts_suffixes_the_platform_maps_elsewhere(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    suffix: str,
+    platform_guess: str | None,
+    media_type: str,
+) -> None:
+    monkeypatch.setattr("mimetypes.guess_type", lambda _path: (platform_guess, None))
+    path = tmp_path / f"clip{suffix}"
+    path.write_bytes(b"audio-bytes")
+
+    audio = Audio.from_path(path)
+
+    assert audio.media_type == media_type
+    assert audio.data == base64.b64encode(b"audio-bytes").decode()
+    assert autodetect_media(str(path)) == audio
+
+
+def test_audio_from_path_still_rejects_other_video_suffixes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "mimetypes.guess_type", lambda _path: ("video/x-matroska", None)
+    )
+    path = tmp_path / "clip.mkv"
+    path.write_bytes(b"video-bytes")
+
+    with pytest.raises(ValueError, match="Unsupported audio format: video/x-matroska"):
+        Audio.from_path(path)
+
+
+@pytest.mark.parametrize(
     ("alias", "media_type"),
     [
         ("audio/x-flac", "audio/flac"),
