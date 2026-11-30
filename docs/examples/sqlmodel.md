@@ -22,6 +22,12 @@ The combination of SQLModel and Instructor offers several key advantages:
 
 ## Quick Start Example
 
+With your project's virtual environment active, install the optional packages used in this guide:
+
+```bash
+uv pip install sqlmodel pydantic-settings
+```
+
 Here's a simple example to get you started:
 
 ```python
@@ -81,14 +87,18 @@ from pydantic.json_schema import SkipJsonSchema
 from sqlmodel import Field, SQLModel
 import instructor
 from uuid import UUID, uuid4
-from datetime import datetime
+from datetime import datetime, timezone
 
 
 class Product(SQLModel, instructor.OpenAISchema, table=True):
     # Auto-generated fields excluded from AI generation
     id: SkipJsonSchema[UUID] = Field(default_factory=uuid4, primary_key=True)
-    created_at: SkipJsonSchema[datetime] = Field(default_factory=datetime.utcnow)
-    updated_at: SkipJsonSchema[datetime] = Field(default_factory=datetime.utcnow)
+    created_at: SkipJsonSchema[datetime] = Field(
+        default_factory=lambda: datetime.now(timezone.utc)
+    )
+    updated_at: SkipJsonSchema[datetime] = Field(
+        default_factory=lambda: datetime.now(timezone.utc)
+    )
 
     # AI-generated fields
     name: str = Field(description="Product name")
@@ -102,27 +112,31 @@ class Product(SQLModel, instructor.OpenAISchema, table=True):
 SQLModel supports Pydantic's validation features, ensuring data quality:
 
 ```python
-from typing import Optional
+from typing import Annotated, Optional
+
+from pydantic import StringConstraints, field_validator
 from sqlmodel import Field, SQLModel
 import instructor
-from pydantic import validator
 
 
 class Customer(SQLModel, instructor.OpenAISchema, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     name: str = Field(min_length=2, max_length=100)
-    email: str = Field(regex=r'^[\w\.-]+@[\w\.-]+\.\w+$')
+    email: Annotated[str, StringConstraints(pattern=r'^[\w\.-]+@[\w\.-]+\.\w+$')]
     age: Optional[int] = Field(default=None, ge=18, le=120)
     credit_score: Optional[int] = Field(default=None, ge=300, le=850)
 
-    @validator('email')
-    def validate_email_domain(cls, v):
+    @field_validator('email')
+    @classmethod
+    def validate_email_domain(cls, v: str) -> str:
         allowed_domains = ['gmail.com', 'yahoo.com', 'outlook.com']
         domain = v.split('@')[1]
         if domain not in allowed_domains:
             raise ValueError(f'Email domain must be one of {allowed_domains}')
         return v
 ```
+
+Use `Customer.model_validate(data)` to validate input explicitly. SQLModel table-model constructors do not run Pydantic validation; `model_validate()` applies the email pattern and domain validator.
 
 ## Advanced Integration Patterns
 
@@ -427,7 +441,7 @@ def test_list_heroes():
 Set up proper configuration for different environments:
 
 ```python
-from pydantic import BaseSettings
+from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlmodel import create_engine
 
 
@@ -436,8 +450,7 @@ class Settings(BaseSettings):
     openai_api_key: str
     debug: bool = False
 
-    class Config:
-        env_file = ".env"
+    model_config = SettingsConfigDict(env_file=".env")
 
 
 settings = Settings()
@@ -577,14 +590,19 @@ class Hero(SQLModel, instructor.OpenAISchema, table=True):
 Handle conflicts between database and AI schema requirements:
 
 ```python
-from pydantic import Field
+from datetime import datetime, timezone
+
 from pydantic.json_schema import SkipJsonSchema
+from sqlmodel import Field, SQLModel
+import instructor
 
 
 class Hero(SQLModel, instructor.OpenAISchema, table=True):
     # Database-only fields
     id: SkipJsonSchema[int] = Field(default=None, primary_key=True)
-    created_at: SkipJsonSchema[datetime] = Field(default_factory=datetime.utcnow)
+    created_at: SkipJsonSchema[datetime] = Field(
+        default_factory=lambda: datetime.now(timezone.utc)
+    )
 
     # AI-generated fields with database constraints
     name: str = Field(description="Hero name for AI", max_length=100)  # DB constraint
