@@ -197,7 +197,7 @@ Instructor uses optional dependencies to support different LLM providers. Provid
    ```bash
    uv add "instructor[my-provider]"
    # or with poetry
-   uv add "instructor[my-provider]"
+   poetry add "instructor[my-provider]"
    ```
 
 8. **Write Integration Documentation**:
