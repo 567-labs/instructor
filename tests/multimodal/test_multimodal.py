@@ -257,6 +257,28 @@ def test_convert_contents_anthropic_mode():
     assert converted[1]["source"]["media_type"] == "image/png"
 
 
+@pytest.mark.parametrize(
+    "mode",
+    [
+        Mode.ANTHROPIC_TOOLS,
+        Mode.ANTHROPIC_JSON,
+        Mode.ANTHROPIC_REASONING_TOOLS,
+        Mode.ANTHROPIC_PARALLEL_TOOLS,
+    ],
+)
+def test_convert_contents_all_anthropic_modes(mode: Mode):
+    """All Anthropic modes must produce Anthropic-formatted multimodal content."""
+    contents: list[ContentItem] = [
+        "Hello",
+        Image(source="base64data", media_type="image/png", data="fakedata"),
+    ]
+    converted = convert_contents(contents, mode)
+    assert isinstance(converted, list)
+    assert converted[1]["type"] == "image"
+    assert converted[1]["source"]["type"] == "base64"
+    assert converted[1]["source"]["media_type"] == "image/png"
+
+
 def test_convert_contents_custom_dict():
     contents = {
         "type": "image_url",
