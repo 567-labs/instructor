@@ -7,12 +7,14 @@ Regression tests for issue #2273.
 
 from unittest.mock import AsyncMock, Mock
 
+import openai
 import pytest
 from pydantic import BaseModel
 
 import instructor
 from instructor.core.exceptions import IncompleteOutputException
 from instructor.mode import Mode
+from tests.openai_http import AsyncClient, Client, MockTransport, Response
 
 
 class User(BaseModel):
@@ -115,3 +117,87 @@ async def test_incomplete_output_exception_is_catchable_async():
             messages=[{"role": "user", "content": "test"}],
             max_retries=0,
         )
+
+
+def _truncated_tool_response() -> Response:
+    return Response(
+        200,
+        json={
+            "id": "x",
+            "object": "chat.completion",
+            "created": 0,
+            "model": "m",
+            "choices": [
+                {
+                    "index": 0,
+                    "finish_reason": "length",
+                    "message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [
+                            {
+                                "id": "c",
+                                "type": "function",
+                                "function": {"name": "User", "arguments": '{"na'},
+                            }
+                        ],
+                    },
+                }
+            ],
+        },
+    )
+
+
+def _record_error_hooks(client: instructor.Instructor | instructor.AsyncInstructor):
+    seen: list[tuple[str, type[Exception], dict[str, object]]] = []
+    for name in ("completion:error", "parse:error", "completion:last_attempt"):
+        client.on(
+            name,
+            lambda e, _n=name, **kw: seen.append((_n, type(e), kw)),
+        )
+    return seen
+
+
+def test_incomplete_output_emits_error_hooks_sync():
+    transport = MockTransport(lambda _req: _truncated_tool_response())
+    client = instructor.from_openai(
+        openai.OpenAI(api_key="k", http_client=Client(transport=transport))
+    )
+    seen = _record_error_hooks(client)
+
+    with pytest.raises(IncompleteOutputException):
+        client.create(
+            model="m",
+            response_model=User,
+            messages=[{"role": "user", "content": "x"}],
+            max_retries=2,
+        )
+
+    expected_meta = {"attempt_number": 1, "max_attempts": 3, "is_last_attempt": True}
+    assert seen == [
+        ("completion:error", IncompleteOutputException, expected_meta),
+        ("completion:last_attempt", IncompleteOutputException, expected_meta),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_incomplete_output_emits_error_hooks_async():
+    transport = MockTransport(lambda _req: _truncated_tool_response())
+    client = instructor.from_openai(
+        openai.AsyncOpenAI(api_key="k", http_client=AsyncClient(transport=transport))
+    )
+    seen = _record_error_hooks(client)
+
+    with pytest.raises(IncompleteOutputException):
+        await client.create(
+            model="m",
+            response_model=User,
+            messages=[{"role": "user", "content": "x"}],
+            max_retries=2,
+        )
+
+    expected_meta = {"attempt_number": 1, "max_attempts": 3, "is_last_attempt": True}
+    assert seen == [
+        ("completion:error", IncompleteOutputException, expected_meta),
+        ("completion:last_attempt", IncompleteOutputException, expected_meta),
+    ]
