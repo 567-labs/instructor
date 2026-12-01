@@ -151,7 +151,10 @@ class BatchJob:
                     for item in content:
                         if item.get("type") == "text":
                             text = item.get("text", "")
-                            return json.loads(text)
+                            try:
+                                return json.loads(text)
+                            except json.JSONDecodeError:
+                                continue
 
         except Exception:
             pass
