@@ -69,22 +69,22 @@ def fn(a: int, b: int) -> Multiply:
     return Multiply(a=a, b=b, result=resp)
 
 
-# Generate some data
+# Seed once to get the same sequence of examples each time.
+rng = random.Random(42)
 for _ in range(10):
-    random.seed(42)
-    a = random.randint(100, 999)
-    b = random.randint(100, 999)
+    a = rng.randint(100, 999)
+    b = rng.randint(100, 999)
     print(fn(a, b))
     #> a=754 b=214 result=161356
-    #> a=754 b=214 result=161356
-    #> a=754 b=214 result=161356
-    #> a=754 b=214 result=161356
-    #> a=754 b=214 result=161356
-    #> a=754 b=214 result=161356
-    #> a=754 b=214 result=161356
-    #> a=754 b=214 result=161356
-    #> a=754 b=214 result=161356
-    #> a=754 b=214 result=161356
+    #> a=125 b=859 result=107375
+    #> a=381 b=350 result=133350
+    #> a=328 b=242 result=79376
+    #> a=854 b=204 result=174216
+    #> a=792 b=858 result=679536
+    #> a=658 b=189 result=124362
+    #> a=704 b=532 result=374528
+    #> a=132 b=130 result=17160
+    #> a=195 b=323 result=62985
 ```
 
 ## The Intricacies of Fine-tuning Language Models
