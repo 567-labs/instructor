@@ -187,13 +187,31 @@ class GenAIHandlerBase(ModeHandler):
         return bool(kwargs.pop("autodetect_images", False))
 
     def _extract_system_instruction(self, kwargs: dict[str, Any]) -> str | None:
+        """Build the GenAI system instruction from `system=` and message history.
+
+        `system=` is combined with any `role: system` texts in `messages`, with
+        the keyword argument first. History texts are joined and validated by
+        `extract_genai_system_message`.
+        """
+        system_kwarg: str | None = None
         if "system" in kwargs and kwargs["system"] is not None:
-            return cast(str, kwargs.pop("system"))
+            system_kwarg = cast(str, kwargs.pop("system"))
+
+        history_system = ""
         if "messages" in kwargs:
-            return gemini_utils.extract_genai_system_message(
+            history_system = gemini_utils.extract_genai_system_message(
                 cast(list[dict[str, Any]], kwargs["messages"])
             )
-        return None
+
+        if system_kwarg is None:
+            if "messages" in kwargs:
+                return history_system
+            return None
+
+        if not history_system:
+            return system_kwarg
+
+        return f"{system_kwarg}\n\n{history_system}"
 
     def _extract_chunk_json(self, chunk: Any) -> str | None:
         # `candidates` can be empty (e.g. a safety-blocked chunk), which
