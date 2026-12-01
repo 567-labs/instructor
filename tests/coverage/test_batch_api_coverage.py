@@ -87,6 +87,27 @@ class RestrictedResponse(BaseModel):
         }
 
 
+def test_legacy_batch_job_skips_anthropic_prose_before_json() -> None:
+    response = {
+        "custom_id": "anthropic-text",
+        "result": {
+            "type": "succeeded",
+            "message": {
+                "stop_reason": "end_turn",
+                "content": [
+                    {"type": "text", "text": "Here is the result."},
+                    {"type": "text", "text": json.dumps({"name": "Lin", "age": 28})},
+                ],
+            },
+        },
+    }
+
+    results, errors = BatchJob.parse_from_string(json.dumps(response), Person)
+
+    assert results == [Person(name="Lin", age=28)]
+    assert errors == []
+
+
 def test_legacy_batch_job_parses_provider_results_and_preserves_errors(
     tmp_path: Path,
 ) -> None:
