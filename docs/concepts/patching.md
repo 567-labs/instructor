@@ -116,7 +116,11 @@ Instructor adds these features to patched clients:
 ### New Parameters
 
 - `response_model`: A Pydantic model or type that defines the expected output structure
-- `max_retries`: Number of retry attempts if validation fails (default: 0)
+- `max_retries`: Number of validation retries after the initial extraction
+  attempt. The default is `1` for `instructor.patch()` and `3` for the
+  higher-level Instructor client's `create()` method. Set it to `0` to disable
+  Instructor retries. See [retry logic](retrying.md) for the distinction from
+  SDK transport retries.
 - `context`: Additional context for validation hooks
 
 ### Enhanced Methods
