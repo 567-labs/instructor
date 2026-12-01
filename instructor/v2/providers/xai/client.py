@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from instructor.v2.core.client import AsyncInstructor, Instructor
 from instructor.v2.core.mode import Mode
 from instructor.v2.core.providers import Provider
+from instructor.v2.core.templating import handle_templating
 from instructor.v2.dsl.iterable import IterableBase
 from instructor.v2.dsl.parallel import get_types_array
 from instructor.v2.dsl.partial import PartialBase
@@ -260,6 +261,15 @@ def from_xai(
             if mode == Mode.MD_JSON:
                 messages = _add_md_json_instructions(messages, prepared_model)
 
+        if validation_context:
+            templated = handle_templating(
+                {"messages": list(messages)},
+                mode=mode,
+                provider=Provider.XAI,
+                context=validation_context,
+            )
+            messages = templated["messages"]
+
         x_messages = _convert_messages(messages)
         chat = cast(
             Any, client.chat.create(model=model, messages=x_messages, **call_kwargs)
@@ -427,6 +437,15 @@ def from_xai(
             prepared_model = prepare_response_model(response_model)
             if mode == Mode.MD_JSON:
                 messages = _add_md_json_instructions(messages, prepared_model)
+
+        if validation_context:
+            templated = handle_templating(
+                {"messages": list(messages)},
+                mode=mode,
+                provider=Provider.XAI,
+                context=validation_context,
+            )
+            messages = templated["messages"]
 
         x_messages = _convert_messages(messages)
         chat = cast(

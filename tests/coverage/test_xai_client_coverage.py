@@ -914,3 +914,49 @@ def test_deprecated_xai_modes_warn_and_normalize(
         wrapped, _ = sync_client(SyncChat(), mode=deprecated_mode)
 
     assert wrapped.mode is replacement
+
+
+# Regression tests for https://github.com/567-labs/instructor/issues/3139
+# from_xai must render Jinja2 templates in messages when context= is provided.
+
+
+JINJA_MESSAGES: list[ChatCompletionMessageParam] = [
+    {"role": "system", "content": "You are a helpful assistant."},
+    {"role": "user", "content": "What is {{ topic }}?"},
+]
+
+
+def test_sync_create_renders_jinja_templates_when_context_is_provided() -> None:
+    """context= must expand {{ var }} placeholders before xAI sees the messages."""
+    raw = SimpleNamespace(content="plain answer")
+    wrapped, factory = sync_client(SyncChat(sampled=raw), mode=Mode.TOOLS)
+
+    wrapped.create(
+        response_model=None,
+        messages=JINJA_MESSAGES,
+        model="grok-test",
+        context={"topic": "structured outputs"},
+    )
+
+    sent_messages = factory.calls[-1]["messages"]
+    # The user message must have the template rendered, not the raw {{ }} text.
+    user_msg = next(m for m in sent_messages if m == xchat.user(xchat.text("What is structured outputs?")))
+    assert user_msg is not None
+
+
+@pytest.mark.asyncio
+async def test_async_create_renders_jinja_templates_when_context_is_provided() -> None:
+    """context= must expand {{ var }} placeholders before xAI sees the messages (async)."""
+    raw = SimpleNamespace(content="plain answer")
+    wrapped, factory = async_client(AsyncChat(sampled=raw), mode=Mode.TOOLS)
+
+    await wrapped.create(
+        response_model=None,
+        messages=JINJA_MESSAGES,
+        model="grok-test",
+        context={"topic": "structured outputs"},
+    )
+
+    sent_messages = factory.calls[-1]["messages"]
+    user_msg = next(m for m in sent_messages if m == xchat.user(xchat.text("What is structured outputs?")))
+    assert user_msg is not None
