@@ -56,12 +56,18 @@ async def endpoint_function(data: UserData) -> UserDetail:
 
 `FastAPI` supports streaming responses, which is useful for returning large amounts of data. This feature is particularly useful when working with large language models (LLMs) that generate a large amount of data.
 
-```python hl_lines="6-7"
+```python hl_lines="8-11"
+from typing import Iterable
+
+import instructor
 from fastapi import FastAPI
 from fastapi.responses import StreamingResponse
-from typing import Iterable
 from pydantic import BaseModel
 
+client = instructor.from_provider(
+    "openai/gpt-6-luna",
+    async_client=True,
+)
 app = FastAPI()
 
 
@@ -88,8 +94,8 @@ async def extract(data: UserData):
     async def generate():
         async for user in users:
             resp_json = user.model_dump_json()
-            yield f"data: {resp_json}"
-        yield "data: [DONE]"
+            yield f"data: {resp_json}\n\n"
+        yield "data: [DONE]\n\n"
 
     return StreamingResponse(generate(), media_type="text/event-stream")
 ```
