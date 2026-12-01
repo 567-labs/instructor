@@ -26,8 +26,8 @@ By the end of this blog post, you will learn how to effectively utilize instruct
 Instructor's patch enhances a openai api it with the following features:
 
 - `response_model` in `create` calls that returns a pydantic model
-- `max_retries` in `create` calls that retries the call if it fails by using a backoff strategy
-- `timeout` parameter for controlling total retry duration (especially important for Ollama)
+- `max_retries` in `create` calls that controls retries after validation failures
+- `timeout` parameter forwarded to the SDK and used for elapsed-time stopping with integer Instructor retries
 
 !!! note "Learn More"
 
@@ -35,7 +35,7 @@ Instructor's patch enhances a openai api it with the following features:
 
 ## Timeout Handling with Ollama
 
-Ollama integration now properly supports timeout parameters to ensure reliable request handling:
+You can pass a numeric timeout when creating structured outputs with Ollama:
 
 ```python
 from pydantic import BaseModel
@@ -59,19 +59,22 @@ resp = client.create(
     ],
     response_model=Character,
     max_retries=2,
-    timeout=10.0,  # Total timeout across all retry attempts
+    timeout=10.0,  # SDK timeout and elapsed-time retry stop condition
 )
 ```
 
-The timeout parameter ensures that:
-
-- **Total timeout control**: Limits the total time spent across all retry attempts, not per individual attempt
-- **Ollama compatibility**: Prevents timeout issues where retries would multiply the total wait time
-- **Predictable behavior**: A 3-second timeout stays 3 seconds total, not 9+ seconds when retrying
+A numeric `timeout` is forwarded to the SDK. When `max_retries` is an integer,
+it also sets an elapsed-time stop condition for Instructor validation retries.
+The condition is checked after failed attempts and does not interrupt a request
+or SDK backoff already in progress. A successful response can arrive after the
+elapsed limit. This is not a hard whole-operation deadline.
+See [Timeouts and Whole-Operation Deadlines](../concepts/retrying.md#timeouts-and-whole-operation-deadlines) for details.
 
 !!! tip "Timeout Best Practices"
 
-    When using Ollama, especially with larger models, set appropriate timeout values based on your model's response time. The timeout applies to the total retry duration, making response times more predictable.
+    Choose a timeout appropriate for your model's response time. If the
+    application needs to limit the wait for the entire operation, use an
+    application-level deadline; see the retry guide above.
 
 ### See Also
 

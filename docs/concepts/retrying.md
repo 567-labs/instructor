@@ -315,7 +315,10 @@ print(f"Quote: {citation.quote}")
 
 ## Logging and Monitoring
 
-Add logging to track retry attempts:
+The example below logs retries of the outer function. Each call to
+`client.create()` starts a new Instructor validation retry budget. These
+callbacks do not log individual validation retries inside that call or SDK
+transport retries:
 
 ```python
 import logging
