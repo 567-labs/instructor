@@ -169,11 +169,11 @@ The next example accepts weather requests and search queries in the same respons
 
 Catch `IncompleteOutputException` around the loop. If an OpenAI tool stream hits the token limit after emitting three valid records, the loop yields those three before raising. The shared parser also raises this error if the stream ends halfway through a record.
 
-Once iteration has started, close the iterable if you stop before consuming all
-results. Put synchronous iteration in a `try`/`finally` block and call
-`resp.close()` in `finally`. For asynchronous iteration, use
-`await resp.aclose()` instead. A `break` statement alone does not close a Python
-generator.
+Close the iterable if you stop before consuming all results. For synchronous
+iteration with the shared parser, `resp.close()` also releases the response
+before the first `next(resp)`. Put it in a `finally` block if iteration may
+stop early. For asynchronous iteration, use `await resp.aclose()` once
+iteration has started. A `break` statement alone does not close a Python generator.
 
 The shared iterable parser releases a closable upstream source when parsing ends,
 including validation failures. OpenAI chat-completion and Responses modes use this
