@@ -12,7 +12,7 @@ import json
 import re
 import inspect
 
-from pydantic import BaseModel, Field, create_model
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError, create_model
 
 from instructor.v2.core.utils import UNION_ORIGINS
 
@@ -128,6 +128,7 @@ class _TaskObjects:
 
 class IterableBase:
     task_type: ClassVar[type[BaseModel] | None] = None
+    _task_union_adapter: ClassVar[tuple[Any, TypeAdapter[Any]] | None] = None
 
     @classmethod
     def from_streaming_response(
@@ -238,27 +239,25 @@ class IterableBase:
         cls,
         task_json: str,
         **kwargs: Any,
-    ):
+    ) -> Any:
         from instructor.v2.dsl.simple_type import unwrap_adapter
 
-        assert cls.task_type is not None
-        # PEP 604 unions use types.UnionType rather than typing.Union as their origin.
-        if get_origin(cls.task_type) in UNION_ORIGINS:
-            union_members = get_args(cls.task_type)
-            for member in union_members:
-                try:
-                    return unwrap_adapter(
-                        member.model_validate_json(task_json, **kwargs)
-                    )
-                except Exception:
-                    pass
-        else:
-            return unwrap_adapter(
-                cls.task_type.model_validate_json(task_json, **kwargs)
-            )
-        raise ValueError(
-            f"Failed to extract task type with {task_json} for {cls.task_type}"
-        )
+        task_type = cls.task_type
+        assert task_type is not None
+        if get_origin(task_type) not in UNION_ORIGINS:
+            return unwrap_adapter(task_type.model_validate_json(task_json, **kwargs))
+
+        # Use the same union selection as Pydantic does for a complete task list.
+        cached = cls._task_union_adapter
+        if cached is None or cached[0] is not task_type:
+            cached = task_type, TypeAdapter(task_type)
+            cls._task_union_adapter = cached
+        try:
+            return unwrap_adapter(cached[1].validate_json(task_json, **kwargs))
+        except ValidationError as exc:
+            raise ValueError(
+                f"Failed to extract task type with {task_json} for {task_type}"
+            ) from exc
 
     @staticmethod
     def extract_json(
