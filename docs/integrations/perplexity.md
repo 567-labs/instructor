@@ -30,6 +30,8 @@ Perplexity AI provides access to powerful language models through their API. Ins
 ### Sync Example
 
 ```python
+import os
+
 import instructor
 from pydantic import BaseModel
 
@@ -76,7 +78,7 @@ class User(BaseModel):
 
 
 async def extract_user():
-    user = await client.create(
+    user = await async_client.create(
         messages=[
             {"role": "user", "content": "Extract: Jason is 25 years old"},
         ],
