@@ -93,12 +93,11 @@ class UserDetail(BaseModel):
 
 
 app = FastAPI()
-openai_client = AsyncOpenAI()  # (2)!
+client = instructor.from_provider("openai/gpt-4o", async_client=True)  # (2)!
 logfire.configure()
 logfire.instrument_pydantic(record="all")
-logfire.instrument_openai(openai_client)
+logfire.instrument_openai(client.client)
 logfire.instrument_fastapi(app)
-client = instructor.from_provider("openai/gpt-4o")
 
 
 @app.post("/user", response_model=UserDetail)
@@ -196,12 +195,11 @@ Sometimes, we might need to run multiple jobs in parallel. Let's see how we can 
 
 
     app = FastAPI()
-    openai_client = AsyncOpenAI()
+    client = instructor.from_provider("openai/gpt-4o", async_client=True)
     logfire.configure()
     logfire.instrument_pydantic(record="all")
-    logfire.instrument_openai(openai_client)
+    logfire.instrument_openai(client.client)
     logfire.instrument_fastapi(app)
-    client = instructor.from_provider("openai/gpt-4o")
 
 
     @app.post("/user", response_model=UserDetail)
@@ -273,11 +271,10 @@ Let's add a new endpoint to our server to see how this might work
 
     @app.post("/extract", response_class=StreamingResponse)
     async def extract(data: UserData):
-        suppressed_client = AsyncOpenAI()
+        client = instructor.from_provider("openai/gpt-4o", async_client=True)
         logfire.instrument_openai(
-            suppressed_client, suppress_other_instrumentation=False
+            client.client, suppress_other_instrumentation=False
         )  # (1)!
-        client = instructor.from_provider("openai/gpt-4o")
         users = await client.create(
             model="gpt-5.4-mini",
             response_model=Iterable[UserDetail],
@@ -326,12 +323,11 @@ Let's add a new endpoint to our server to see how this might work
 
 
     app = FastAPI()
-    openai_client = AsyncOpenAI()
+    client = instructor.from_provider("openai/gpt-4o", async_client=True)
     logfire.configure()
     logfire.instrument_pydantic(record="all")
     logfire.instrument_fastapi(app)
-    logfire.instrument_openai(openai_client)
-    client = instructor.from_provider("openai/gpt-4o")
+    logfire.instrument_openai(client.client)
 
 
     @app.post("/user", response_model=UserDetail)
@@ -366,9 +362,8 @@ Let's add a new endpoint to our server to see how this might work
 
     @app.post("/extract", response_class=StreamingResponse)
     async def extract(data: UserData):
-        suppressed_client = AsyncOpenAI()
-        logfire.instrument_openai(suppressed_client, suppress_other_instrumentation=False)
-        client = instructor.from_provider("openai/gpt-4o")
+        client = instructor.from_provider("openai/gpt-4o", async_client=True)
+        logfire.instrument_openai(client.client, suppress_other_instrumentation=False)
         users = await client.create(
             model="gpt-5.4-mini",
             response_model=Iterable[UserDetail],
