@@ -53,13 +53,26 @@ def _apply_openai_model_defaults(
 
 
 def _store_cached_result(
-    cache: Any, key: str, result: Any, requested_model: Any, ttl: int | None
+    cache: Any,
+    key: str,
+    result: Any,
+    requested_model: Any,
+    response_model: Any,
+    ttl: int | None,
 ) -> None:
     if isinstance(result, BaseModel):
         from instructor.v2.core.cache_response import store_cached_response
+        from instructor.v2.dsl.simple_type import AdapterBase
+
+        to_store: BaseModel = result
+        if isinstance(response_model, type) and issubclass(response_model, AdapterBase):
+            to_store = response_model.model_construct(content=result)
+            raw_resp = getattr(result, "_raw_response", None)
+            if raw_resp is not None:
+                object.__setattr__(to_store, "_raw_response", raw_resp)
 
         try:
-            store_cached_response(cache, key, result, ttl=ttl)
+            store_cached_response(cache, key, to_store, ttl=ttl)
         except ModuleNotFoundError:
             pass
         return
@@ -354,7 +367,9 @@ def _create_sync_wrapper(
         )
 
         if key is not None:
-            _store_cached_result(cache, key, response, requested_model, cache_ttl)
+            _store_cached_result(
+                cache, key, response, requested_model, response_model, cache_ttl
+            )
 
         return response  # type: ignore[return-value]
 
@@ -484,7 +499,9 @@ def _create_async_wrapper(
         )
 
         if key is not None:
-            _store_cached_result(cache, key, response, requested_model, cache_ttl)
+            _store_cached_result(
+                cache, key, response, requested_model, response_model, cache_ttl
+            )
 
         return response  # type: ignore[return-value]
 
