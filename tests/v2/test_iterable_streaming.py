@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Iterable
+import asyncio
+from collections.abc import AsyncGenerator, Iterable
 from typing import Any, Union, cast
 
 import pytest
@@ -151,6 +152,34 @@ def test_create_iterable_response_model_streams_union_members(
 
     assert prepared.__name__ == "IterableWeatherOrGoogleSearch"
     assert list(prepared.tasks_from_chunks(UNION_CHUNKS)) == EXPECTED_UNION_TASKS
+
+
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+def test_iterable_streaming_preserves_best_matching_union_item(is_async: bool) -> None:
+    class Basic(BaseModel):
+        name: str
+
+    class Detailed(BaseModel):
+        name: str
+        address: str
+
+    prepared = cast(
+        type[IterableBase], prepare_response_model(Iterable[Basic | Detailed])
+    )
+    payload = '{"tasks":[{"name":"Alice","address":"Broadway"}]}'
+
+    async def source() -> AsyncGenerator[str, None]:
+        yield payload
+
+    async def collect() -> list[BaseModel]:
+        return [task async for task in prepared.tasks_from_chunks_async(source())]
+
+    tasks = (
+        asyncio.run(collect())
+        if is_async
+        else list(prepared.tasks_from_chunks([payload]))
+    )
+    assert tasks == [Detailed(name="Alice", address="Broadway")]
 
 
 def test_iterable_pep604_union_reports_unmatched_payload_as_value_error() -> None:
