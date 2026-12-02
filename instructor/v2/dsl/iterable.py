@@ -137,16 +137,24 @@ class IterableBase:
         task_parser: Callable[..., Generator[BaseModel, None, None]] | None = None,
         **kwargs: Any,
     ) -> Generator[BaseModel, None, None]:
-        if stream_extractor is None:
-            raise ValueError("stream_extractor is required for streaming responses")
-        try:
-            json_chunks = stream_extractor(completion)
-            parser = task_parser or cls.tasks_from_chunks
-            yield from parser(json_chunks, **kwargs)
-        finally:
-            close = getattr(completion, "close", None)
-            if callable(close):
-                close()
+        def parse() -> Generator[BaseModel | None, None, None]:
+            try:
+                yield None  # Arm cleanup before the caller reads the response.
+                if stream_extractor is None:
+                    raise ValueError(
+                        "stream_extractor is required for streaming responses"
+                    )
+                json_chunks = stream_extractor(completion)
+                parser = task_parser or cls.tasks_from_chunks
+                yield from parser(json_chunks, **kwargs)
+            finally:
+                close = getattr(completion, "close", None)
+                if callable(close):
+                    close()
+
+        items = parse()
+        next(items)
+        return cast(Generator[BaseModel, None, None], items)
 
     @classmethod
     async def from_streaming_response_async(
