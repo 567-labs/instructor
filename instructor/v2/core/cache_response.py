@@ -131,7 +131,11 @@ def load_cached_response(
             raw_json = data.get("raw")
     else:
         obj = validate_document(cached, by_alias=True)
-    if raw_json is not None:
+    from instructor.v2.dsl.simple_type import AdapterBase
+
+    if isinstance(obj, AdapterBase):
+        obj = obj.content
+    if raw_json is not None and isinstance(obj, BaseModel):
         # `_raw_response` is an internal attribute used by Instructor; it may not
         # be declared on the Pydantic model type.
         try:

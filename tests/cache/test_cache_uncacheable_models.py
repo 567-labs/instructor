@@ -10,7 +10,7 @@ provider again. These tests pin the warning that says so.
 
 import json
 import logging
-from typing import Any, cast
+from typing import Annotated, Any, Literal, Union, cast
 
 import pytest
 
@@ -22,7 +22,7 @@ from openai.types.chat.chat_completion_message_function_tool_call import (
     Function,
 )
 from openai.types.completion_usage import CompletionUsage
-from pydantic import BaseModel
+from pydantic import AfterValidator, BaseModel
 
 from instructor.cache import AutoCache
 from instructor.v2.core.mode import Mode
@@ -151,3 +151,85 @@ async def test_async_scalar_cache_warning_contains_only_types(caplog):
         for message in messages
     )
     assert all("private-result" not in message for message in messages)
+
+
+class EmailReply(BaseModel):
+    kind: Literal["email"]
+    address: str
+
+
+class SmsReply(BaseModel):
+    kind: Literal["sms"]
+    phone: str
+
+
+def test_cache_roundtrips_union_and_annotated_pydantic_models():
+    create, calls = _create(
+        {"content": {"kind": "sms", "phone": "555-0100"}},
+        tool_name="Response",
+    )
+    cache = AutoCache(maxsize=10)
+
+    first = create(
+        messages=_messages(),
+        response_model=Union[EmailReply, SmsReply],
+        cache=cache,
+    )
+    second = create(
+        messages=_messages(),
+        response_model=Union[EmailReply, SmsReply],
+        cache=cache,
+    )
+
+    assert isinstance(first, SmsReply)
+    assert isinstance(second, SmsReply)
+    assert first == second == SmsReply(kind="sms", phone="555-0100")
+    assert len(calls) == 1
+
+    annotated_create, annotated_calls = _create(
+        {"content": {"name": "Alice", "age": 30}},
+        tool_name="Response",
+    )
+    annotated_model = Annotated[User, AfterValidator(lambda u: u)]
+    annotated_cache = AutoCache(maxsize=10)
+
+    a1 = annotated_create(
+        messages=_messages(),
+        response_model=annotated_model,
+        cache=annotated_cache,
+    )
+    a2 = annotated_create(
+        messages=_messages(),
+        response_model=annotated_model,
+        cache=annotated_cache,
+    )
+    assert a1 == a2 == User(name="Alice", age=30)
+    assert len(annotated_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_async_cache_roundtrips_union_pydantic_models():
+    calls: list[int] = []
+
+    async def fake_create(**_kwargs):
+        calls.append(1)
+        return _completion(
+            {"content": {"kind": "email", "address": "a@example.com"}},
+            "Response",
+        )
+
+    create = patch(create=fake_create, mode=Mode.TOOLS, provider=Provider.OPENAI)
+    cache = AutoCache(maxsize=10)
+
+    first = await create(
+        messages=_messages(),
+        response_model=cast(Any, Union[EmailReply, SmsReply]),
+        cache=cache,
+    )
+    second = await create(
+        messages=_messages(),
+        response_model=cast(Any, Union[EmailReply, SmsReply]),
+        cache=cache,
+    )
+    assert first == second == EmailReply(kind="email", address="a@example.com")
+    assert len(calls) == 1
