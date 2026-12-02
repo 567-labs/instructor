@@ -129,7 +129,7 @@ class BatchJob:
                     # JSON schema response
                     if "content" in message:
                         content = message["content"]
-                        if isinstance(content, str):
+                        if isinstance(content, str) and content.strip():
                             return json.loads(content)
 
                     # Tool calls (legacy)

@@ -33,6 +33,86 @@ class Person(BaseModel):
     age: int
 
 
+@pytest.mark.parametrize("content", [None, "", " \t\n"])
+@pytest.mark.parametrize("has_tool", [False, True])
+@pytest.mark.parametrize("truncated", [False, True])
+def test_legacy_batch_tool_calls_with_blank_content(
+    tmp_path: Path, content: str | None, has_tool: bool, truncated: bool
+) -> None:
+    message: dict[str, object] = {"role": "assistant", "content": content}
+    if has_tool:
+        message["tool_calls"] = [
+            {
+                "id": "call_1",
+                "type": "function",
+                "function": {
+                    "name": "Person",
+                    "arguments": '{"name": "Ada", "age": 36}',
+                },
+            }
+        ]
+    record = {
+        "custom_id": "tool-result",
+        "response": {
+            "body": {
+                "choices": [
+                    {
+                        "finish_reason": "length"
+                        if truncated
+                        else ("tool_calls" if has_tool else "stop"),
+                        "message": message,
+                    }
+                ]
+            }
+        },
+    }
+    serialized = json.dumps(record)
+    result_file = tmp_path / "results.jsonl"
+    result_file.write_text(serialized, encoding="utf-8")
+    expected = (
+        ([Person(name="Ada", age=36)], [])
+        if has_tool and not truncated
+        else ([], [record])
+    )
+
+    assert BatchJob.parse_from_string(serialized, Person) == expected
+    assert BatchJob.parse_from_file(str(result_file), Person) == expected
+
+
+@pytest.mark.parametrize(
+    ("content", "expected_results"),
+    [('{"name": "Lin", "age": 28}', [Person(name="Lin", age=28)]), ("not JSON", [])],
+)
+def test_legacy_batch_nonblank_content_keeps_priority_over_tools(
+    content: str, expected_results: list[Person]
+) -> None:
+    record = {
+        "response": {
+            "body": {
+                "choices": [
+                    {
+                        "message": {
+                            "content": content,
+                            "tool_calls": [
+                                {
+                                    "function": {
+                                        "arguments": '{"name": "Ada", "age": 36}'
+                                    }
+                                }
+                            ],
+                        }
+                    }
+                ]
+            }
+        }
+    }
+
+    results, errors = BatchJob.parse_from_string(json.dumps(record), Person)
+
+    assert results == expected_results
+    assert errors == ([] if expected_results else [record])
+
+
 def test_batch_file_round_trips_utf8_result_text(tmp_path: Path) -> None:
     name = "Ren" + chr(0xE9) + "e"
     result = {
