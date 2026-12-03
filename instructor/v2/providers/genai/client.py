@@ -73,55 +73,36 @@ def from_genai(
 
     normalized_mode = require_mode(Provider.GENAI, mode)
 
+    def generate(models: Any, call_kwargs: dict[str, Any]) -> Any:
+        model_name = call_kwargs.pop("model", None) or model or ""
+        method = (
+            models.generate_content_stream
+            if call_kwargs.pop("stream", False)
+            else models.generate_content
+        )
+        return method(model=model_name, **call_kwargs)
+
     if use_async:
 
         async def async_wrapper(*_args: Any, **call_kwargs: Any) -> Any:
-            # Extract model and stream from kwargs
-            # default_model will be injected by patch_v2 if not present
-            model_param: str = call_kwargs.pop("model", None) or model or ""
-            stream = call_kwargs.pop("stream", False)
-
-            # contents should be in call_kwargs from handler
-            if stream:
-                return await client.aio.models.generate_content_stream(
-                    model=model_param, **call_kwargs
-                )  # type: ignore[attr-defined]
-
-            return await client.aio.models.generate_content(
-                model=model_param, **call_kwargs
-            )  # type: ignore[attr-defined]
+            return await generate(client.aio.models, call_kwargs)
 
         create = async_wrapper
         wrapper = AsyncInstructor
     else:
 
         def sync_wrapper(*_args: Any, **call_kwargs: Any) -> Any:
-            # Extract model and stream from kwargs
-            # default_model will be injected by patch_v2 if not present
-            model_param: str = call_kwargs.pop("model", None) or model or ""
-            stream = call_kwargs.pop("stream", False)
-
-            # contents should be in call_kwargs from handler
-            if stream:
-                return client.models.generate_content_stream(
-                    model=model_param, **call_kwargs
-                )
-
-            return client.models.generate_content(model=model_param, **call_kwargs)
+            return generate(client.models, call_kwargs)
 
         create = sync_wrapper
         wrapper = Instructor
 
-    patched = patch_v2(
-        func=create,
-        provider=Provider.GENAI,
-        mode=normalized_mode,
+    return wrapper._from_sdk(
+        patch_v2,
+        client,
+        create,
+        Provider.GENAI,
+        normalized_mode,
+        kwargs,
         default_model=model,
-    )
-    return wrapper(
-        client=client,
-        create=patched,
-        provider=Provider.GENAI,
-        mode=normalized_mode,
-        **kwargs,
     )

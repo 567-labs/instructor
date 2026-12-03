@@ -65,19 +65,9 @@ def from_gemini(
         )
 
     create = client.generate_content_async if use_async else client.generate_content
-    patched_create = patch_v2(
-        func=create,
-        provider=Provider.GEMINI,
-        mode=normalized_mode,
-    )
-
     wrapper = AsyncInstructor if use_async else Instructor
-    return wrapper(
-        client=client,
-        create=patched_create,
-        provider=Provider.GEMINI,
-        mode=normalized_mode,
-        **kwargs,
+    return wrapper._from_sdk(
+        patch_v2, client, create, Provider.GEMINI, normalized_mode, kwargs
     )
 
 

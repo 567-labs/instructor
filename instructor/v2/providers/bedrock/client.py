@@ -53,24 +53,11 @@ def from_bedrock(
     model: str | None = None,
     **kwargs: Any,
 ) -> Instructor | AsyncInstructor:
-    """Create an Instructor instance from a Bedrock client using v2 registry.
+    """Wrap a Bedrock SDK client for structured output.
 
-    Bedrock uses the Converse API through a boto3 BaseClient. This factory supports
-    TOOLS and MD_JSON modes, and can wrap calls in an async interface if needed.
-
-    Args:
-        client: boto3 Bedrock Runtime client
-        mode: The mode to use (defaults to Mode.TOOLS)
-        async_client: Whether to return an async Instructor wrapper
-        model: Optional model to inject if not provided in requests
-        **kwargs: Additional keyword arguments to pass to the Instructor constructor
-
-    Returns:
-        An Instructor instance (sync or async depending on async_client)
-
-    Raises:
-        ModeError: If mode is not registered for Bedrock
-        ClientError: If client is not a valid BaseClient or botocore not installed
+    Set async_client=True to expose boto3 Converse through an async wrapper.
+    The model and extra options supply defaults for requests.
+    Invalid clients raise ClientError. Unsupported modes raise ModeError.
     """
     from instructor.v2.core.registry import require_mode
 
@@ -98,33 +85,17 @@ def from_bedrock(
         async def async_wrapper(**async_kwargs: Any):
             return create(**async_kwargs)
 
-        patched_create = patch_v2(
-            func=async_wrapper,
-            provider=Provider.BEDROCK,
-            mode=mode,
+        return AsyncInstructor._from_sdk(
+            patch_v2,
+            client,
+            async_wrapper,
+            Provider.BEDROCK,
+            mode,
+            kwargs,
             default_model=model,
         )
-        return AsyncInstructor(
-            client=client,
-            create=patched_create,
-            provider=Provider.BEDROCK,
-            mode=mode,
-            **kwargs,
-        )
-
-    patched_create = patch_v2(
-        func=create,
-        provider=Provider.BEDROCK,
-        mode=mode,
-        default_model=model,
-    )
-
-    return Instructor(
-        client=client,
-        create=patched_create,
-        provider=Provider.BEDROCK,
-        mode=mode,
-        **kwargs,
+    return Instructor._from_sdk(
+        patch_v2, client, create, Provider.BEDROCK, mode, kwargs, default_model=model
     )
 
 

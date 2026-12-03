@@ -58,23 +58,11 @@ def from_fireworks(
     model: str | None = None,
     **kwargs: Any,
 ) -> Instructor | AsyncInstructor:
-    """Create an Instructor instance from a Fireworks client using v2 registry.
+    """Wrap a sync or async Fireworks SDK client for structured output.
 
-    Fireworks uses an OpenAI-compatible API, so this factory follows the same pattern
-    as the OpenAI factory. Fireworks supports TOOLS and MD_JSON modes.
-
-    Args:
-        client: An instance of Fireworks client (sync or async)
-        mode: The mode to use (defaults to Mode.TOOLS)
-        model: Optional model to inject if not provided in requests
-        **kwargs: Additional keyword arguments to pass to the Instructor constructor
-
-    Returns:
-        An Instructor instance (sync or async depending on the client type)
-
-    Raises:
-        ModeError: If mode is not registered for Fireworks
-        ClientError: If client is not a valid Fireworks client instance or fireworks not installed
+    Accepts both current and legacy Fireworks clients.
+    The model and extra options supply defaults for requests.
+    Invalid clients raise ClientError. Unsupported modes raise ModeError.
 
     Examples:
         >>> from fireworks.client import Fireworks
@@ -89,7 +77,6 @@ def from_fireworks(
     """
     from instructor.v2.core.registry import require_mode
 
-    # Check if fireworks is installed
     if Fireworks is None or AsyncFireworks is None:
         from instructor.v2.core.errors import ClientError
 
@@ -101,7 +88,6 @@ def from_fireworks(
 
     _require_client(client, Fireworks, AsyncFireworks)
 
-    # Get create function - Fireworks uses chat.completions.create like OpenAI
     if isinstance(client, AsyncFireworks):
         completions = client.chat.completions
         sdk_create = getattr(completions, _async_create_method)
@@ -116,20 +102,7 @@ def from_fireworks(
     else:
         create = client.chat.completions.create
 
-    # Patch using v2 registry, passing the model for injection
-    patched_create = patch_v2(
-        func=create,
-        provider=Provider.FIREWORKS,
-        mode=mode,
-        default_model=model,
-    )
-
-    # Return sync or async instructor
     wrapper = Instructor if isinstance(client, Fireworks) else AsyncInstructor
-    return wrapper(
-        client=client,
-        create=patched_create,
-        provider=Provider.FIREWORKS,
-        mode=mode,
-        **kwargs,
+    return wrapper._from_sdk(
+        patch_v2, client, create, Provider.FIREWORKS, mode, kwargs, default_model=model
     )

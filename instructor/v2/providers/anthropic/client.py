@@ -65,21 +65,11 @@ def from_anthropic(
     model: str | None = None,
     **kwargs: Any,
 ) -> Instructor | AsyncInstructor:
-    """Create an Instructor instance from an Anthropic client using v2 registry.
+    """Wrap a sync or async Anthropic SDK client for structured output.
 
-    Args:
-        client: An instance of Anthropic client (sync or async)
-        mode: The mode to use (defaults to Mode.TOOLS)
-        beta: Whether to use beta API features (uses client.beta.messages.create)
-        model: Optional model to inject if not provided in requests
-        **kwargs: Additional keyword arguments to pass to the Instructor constructor
-
-    Returns:
-        An Instructor instance (sync or async depending on the client type)
-
-    Raises:
-        ValueError: If mode is not registered
-        TypeError: If client is not a valid Anthropic client instance
+    Bedrock and Vertex clients are supported. Set beta=True to use beta.messages.
+    The model and extra options supply defaults for requests.
+    Invalid clients raise ClientError. Unsupported modes raise ModeError.
 
     Examples:
         >>> import anthropic
@@ -111,21 +101,11 @@ def from_anthropic(
         anthropic.AsyncAnthropicVertex,
     )
 
-    # Get create function (beta or regular)
     if beta:
         create = client.beta.messages.create
     else:
         create = client.messages.create
 
-    # Patch using v2 registry, passing the model for injection
-    patched_create = patch_v2(
-        func=create,
-        provider=Provider.ANTHROPIC,
-        mode=mode,
-        default_model=model,
-    )
-
-    # Return sync or async instructor
     wrapper = (
         Instructor
         if isinstance(
@@ -138,10 +118,6 @@ def from_anthropic(
         )
         else AsyncInstructor
     )
-    return wrapper(
-        client=client,
-        create=patched_create,
-        provider=Provider.ANTHROPIC,
-        mode=mode,
-        **kwargs,
+    return wrapper._from_sdk(
+        patch_v2, client, create, Provider.ANTHROPIC, mode, kwargs, default_model=model
     )

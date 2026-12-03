@@ -64,19 +64,11 @@ def from_cohere(
     mode: Mode = Mode.TOOLS,
     **kwargs: Any,
 ) -> Instructor | AsyncInstructor:
-    """Create an Instructor instance from a Cohere client using v2 registry.
+    """Wrap a sync or async Cohere SDK client for structured output.
 
-    Args:
-        client: A Cohere client instance (V1 or V2, sync or async)
-        mode: The mode to use (defaults to Mode.TOOLS)
-        **kwargs: Additional keyword arguments to pass to the Instructor constructor
-
-    Returns:
-        An Instructor instance (sync or async depending on the client type)
-
-    Raises:
-        ModeError: If mode is not registered for Cohere
-        ClientError: If client is not a valid Cohere client instance
+    Accepts V1 and V2 clients. Streaming uses chat_stream.
+    Extra options supply defaults for requests.
+    Invalid clients raise ClientError. Unsupported modes raise ModeError.
 
     Examples:
         >>> import cohere
@@ -139,16 +131,4 @@ def from_cohere(
         create = sync_wrapper
         wrapper = Instructor
 
-    patched_create = patch_v2(
-        func=create,
-        provider=Provider.COHERE,
-        mode=mode,
-    )
-
-    return wrapper(
-        client=client,
-        create=patched_create,
-        provider=Provider.COHERE,
-        mode=mode,
-        **kwargs,
-    )
+    return wrapper._from_sdk(patch_v2, client, create, Provider.COHERE, mode, kwargs)

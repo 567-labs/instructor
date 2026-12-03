@@ -69,24 +69,11 @@ def from_mistral(
     model: str | None = None,
     **kwargs: Any,
 ) -> Instructor | AsyncInstructor:
-    """Create an Instructor instance from a Mistral client using v2 registry.
+    """Wrap a Mistral SDK client for structured output.
 
-    Mistral uses a single client class with both sync and async methods.
-    The `use_async` parameter determines which methods to use.
-
-    Args:
-        client: An instance of Mistral client
-        mode: The mode to use (defaults to Mode.TOOLS)
-        use_async: Whether to use async methods (defaults to False)
-        model: Optional model to inject if not provided in requests
-        **kwargs: Additional keyword arguments to pass to the Instructor constructor
-
-    Returns:
-        An Instructor instance (sync or async depending on use_async)
-
-    Raises:
-        ModeError: If mode is not registered for Mistral
-        ClientError: If client is not a valid Mistral client instance or mistralai not installed
+    Set use_async=True to use the SDK’s async completion and stream methods.
+    The model and extra options supply defaults for requests.
+    Invalid clients raise ClientError. Unsupported modes raise ModeError.
 
     Examples:
         >>> try:
@@ -107,7 +94,6 @@ def from_mistral(
     """
     from instructor.v2.core.registry import require_mode
 
-    # Check if mistralai is installed
     if Mistral is None:
         from instructor.v2.core.errors import ClientError
 
@@ -135,8 +121,6 @@ def from_mistral(
                 return await client.chat.stream_async(*args, **wrapper_kwargs)
             return await client.chat.complete_async(*args, **wrapper_kwargs)
 
-        # Patch using v2 registry
-
         create = async_wrapper
         wrapper = AsyncInstructor
     else:
@@ -147,22 +131,9 @@ def from_mistral(
                 return client.chat.stream(*args, **wrapper_kwargs)
             return client.chat.complete(*args, **wrapper_kwargs)
 
-        # Patch using v2 registry
-
         create = sync_wrapper
         wrapper = Instructor
 
-    patched_create = patch_v2(
-        func=create,
-        provider=Provider.MISTRAL,
-        mode=mode,
-        default_model=model,
-    )
-
-    return wrapper(
-        client=client,
-        create=patched_create,
-        provider=Provider.MISTRAL,
-        mode=mode,
-        **kwargs,
+    return wrapper._from_sdk(
+        patch_v2, client, create, Provider.MISTRAL, mode, kwargs, default_model=model
     )

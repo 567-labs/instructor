@@ -62,20 +62,9 @@ def _from_openai_compat(
         )
     else:
         create = client.chat.completions.create
-    patched_create = patch_v2(
-        func=create,
-        provider=provider,
-        mode=normalized_mode,
-        default_model=model,
-    )
-
     wrapper = Instructor if isinstance(client, openai.OpenAI) else AsyncInstructor
-    return wrapper(
-        client=client,
-        create=patched_create,
-        provider=provider,
-        mode=normalized_mode,
-        **kwargs,
+    return wrapper._from_sdk(
+        patch_v2, client, create, provider, normalized_mode, kwargs, default_model=model
     )
 
 

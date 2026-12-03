@@ -50,23 +50,11 @@ def from_writer(
     model: str | None = None,
     **kwargs: Any,
 ) -> Instructor | AsyncInstructor:
-    """Create an Instructor instance from a Writer client using v2 registry.
+    """Wrap a sync or async Writer SDK client for structured output.
 
-    Writer uses the writerai SDK and supports TOOLS, JSON_SCHEMA, and MD_JSON modes.
-    The API uses `client.chat.chat` for completions.
-
-    Args:
-        client: An instance of Writer client (sync or async)
-        mode: The mode to use (defaults to Mode.TOOLS)
-        model: Optional model to inject if not provided in requests
-        **kwargs: Additional keyword arguments to pass to the Instructor constructor
-
-    Returns:
-        An Instructor instance (sync or async depending on the client type)
-
-    Raises:
-        ModeError: If mode is not registered for Writer
-        ClientError: If client is not a valid Writer client instance or SDK not installed
+    Completions use client.chat.chat.
+    The model and extra options supply defaults for requests.
+    Invalid clients raise ClientError. Unsupported modes raise ModeError.
 
     Examples:
         >>> from writerai import Writer
@@ -81,7 +69,6 @@ def from_writer(
     """
     from instructor.v2.core.registry import require_mode
 
-    # Check if writerai SDK is installed
     if Writer is None or AsyncWriter is None:
         from instructor.v2.core.errors import ClientError
 
@@ -93,23 +80,9 @@ def from_writer(
 
     _require_client(client, Writer, AsyncWriter)
 
-    # Get create function - Writer uses chat.chat instead of chat.completions.create
     create = client.chat.chat
 
-    # Patch using v2 registry, passing the model for injection
-    patched_create = patch_v2(
-        func=create,
-        provider=Provider.WRITER,
-        mode=mode,
-        default_model=model,
-    )
-
-    # Return sync or async instructor
     wrapper = Instructor if isinstance(client, Writer) else AsyncInstructor
-    return wrapper(
-        client=client,
-        create=patched_create,
-        provider=Provider.WRITER,
-        mode=mode,
-        **kwargs,
+    return wrapper._from_sdk(
+        patch_v2, client, create, Provider.WRITER, mode, kwargs, default_model=model
     )

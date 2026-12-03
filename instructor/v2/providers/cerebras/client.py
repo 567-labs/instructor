@@ -51,23 +51,10 @@ def from_cerebras(
     model: str | None = None,
     **kwargs: Any,
 ) -> Instructor | AsyncInstructor:
-    """Create an Instructor instance from a Cerebras client using v2 registry.
+    """Wrap a sync or async Cerebras SDK client for structured output.
 
-    Cerebras uses an OpenAI-compatible API, so this factory follows the same pattern
-    as the OpenAI factory. Cerebras supports TOOLS and MD_JSON modes.
-
-    Args:
-        client: An instance of Cerebras client (sync or async)
-        mode: The mode to use (defaults to Mode.TOOLS)
-        model: Optional model to inject if not provided in requests
-        **kwargs: Additional keyword arguments to pass to the Instructor constructor
-
-    Returns:
-        An Instructor instance (sync or async depending on the client type)
-
-    Raises:
-        ModeError: If mode is not registered for Cerebras
-        ClientError: If client is not a valid Cerebras client instance or SDK not installed
+    The model and extra options supply defaults for requests.
+    Invalid clients raise ClientError. Unsupported modes raise ModeError.
 
     Examples:
         >>> from cerebras.cloud.sdk import Cerebras
@@ -82,7 +69,6 @@ def from_cerebras(
     """
     from instructor.v2.core.registry import require_mode
 
-    # Check if cerebras SDK is installed
     if Cerebras is None or AsyncCerebras is None:
         from instructor.v2.core.errors import ClientError
 
@@ -94,23 +80,9 @@ def from_cerebras(
 
     _require_client(client, Cerebras, AsyncCerebras)
 
-    # Get create function - Cerebras uses chat.completions.create like OpenAI
     create = client.chat.completions.create
 
-    # Patch using v2 registry, passing the model for injection
-    patched_create = patch_v2(
-        func=create,
-        provider=Provider.CEREBRAS,
-        mode=mode,
-        default_model=model,
-    )
-
-    # Return sync or async instructor
     wrapper = Instructor if isinstance(client, Cerebras) else AsyncInstructor
-    return wrapper(
-        client=client,
-        create=patched_create,
-        provider=Provider.CEREBRAS,
-        mode=mode,
-        **kwargs,
+    return wrapper._from_sdk(
+        patch_v2, client, create, Provider.CEREBRAS, mode, kwargs, default_model=model
     )

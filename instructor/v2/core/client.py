@@ -429,6 +429,23 @@ class Instructor(Generic[_ResponseT]):
                 else Response(client=self),
             )
 
+    @classmethod
+    def _from_sdk(
+        cls,
+        patch: Callable[..., Any],
+        client: Any,
+        create: Callable[..., Any],
+        provider: Provider,
+        mode: Mode,
+        defaults: dict[str, Any],
+        **patch_options: Any,
+    ) -> Self:
+        """Use the same provider and mode for the patch and its client wrapper."""
+        patched = patch(func=create, provider=provider, mode=mode, **patch_options)
+        return cls(
+            client=client, create=patched, provider=provider, mode=mode, **defaults
+        )
+
     def on(
         self,
         hook_name: HookNameType,
