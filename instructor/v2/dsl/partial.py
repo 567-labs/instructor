@@ -35,6 +35,8 @@ from pydantic import AliasChoices, AliasPath, BaseModel, create_model
 from pydantic.fields import FieldInfo
 from pydantic_core import PydanticUndefined
 
+from instructor.v2.core.errors import IncompleteOutputException
+from instructor.v2.dsl.iterable import _ToolCallStart
 from instructor.v2.dsl.json_tracker import (
     JsonCompleteness,
     is_json_complete as is_json_complete,
@@ -417,6 +419,12 @@ def _make_field_optional(field: FieldInfo) -> tuple[Any, FieldInfo]:
     return _wrap_field(field, True, {})
 
 
+def _snapshot_interval(value: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError("snapshot_interval must be a positive integer")
+    return value
+
+
 class _PartialStream:
     """Own the lexical state and validate each complete snapshot once."""
 
@@ -424,6 +432,14 @@ class _PartialStream:
         self.model = (
             model if hasattr(model, "_original_model") else model.get_partial_model()
         )
+        self.interval = _snapshot_interval(
+            kwargs.pop(
+                "snapshot_interval",
+                getattr(model, "__instructor_snapshot_interval__", 1),
+            )
+        )
+        self.pending: list[str] = []
+        self.first = True
         self.kwargs = kwargs
         self.text = ""
         self.sanitize = _JsonControlCharSanitizer()
@@ -436,10 +452,31 @@ class _PartialStream:
                 chunk = str(chunk)
             except Exception:
                 return
+        if self.interval > 1:
+            if isinstance(chunk, _ToolCallStart):
+                yield from self.flush()
+                self.text = ""
+                self.sanitize = _JsonControlCharSanitizer()
+                self.first = True
+            if not self.first:
+                self.pending.append(chunk)
+                if len(self.pending) == self.interval:
+                    yield from self.flush()
+                return
+            self.first = False
+        yield self._snapshot(chunk)
+
+    def _snapshot(self, chunk: str) -> Any:
         self.text += self.sanitize(chunk)
-        yield process_potential_object(
+        return process_potential_object(
             self.text, "trailing-strings", self.model, **self.kwargs
         )
+
+    def flush(self) -> Generator[Any, None, None]:
+        if self.pending:
+            chunk = "".join(self.pending)
+            self.pending.clear()
+            yield self._snapshot(chunk)
 
 
 class PartialBase(Generic[T_Model]):
@@ -457,28 +494,9 @@ class PartialBase(Generic[T_Model]):
             f"{cls.__name__} must be a subclass of BaseModel"
         )
 
-        model_name = (
-            cls.__name__
-            if cls.__name__.startswith("Partial")
-            else f"Partial{cls.__name__}"
+        return _build_partial_model(
+            cls, cls, getattr(cls, "_original_model", cls), True
         )
-
-        siblings: dict[type, type] = {}
-        partial_model = create_model(  # ty: ignore[no-matching-overload]
-            model_name,
-            __base__=cls,
-            __module__=cls.__module__,
-            **{
-                field_name: _wrap_field(field_info, True, siblings)
-                for field_name, field_info in cls.model_fields.items()
-            },
-        )
-
-        # Store reference to original model for validation of complete objects
-        original = getattr(cls, "_original_model", cls)
-        partial_model._original_model = original  # type: ignore[attr-defined]
-
-        return partial_model
 
     @classmethod
     def from_streaming_response(
@@ -532,17 +550,29 @@ class PartialBase(Generic[T_Model]):
         cls, json_chunks: Iterable[Any], **kwargs: Any
     ) -> Generator[T_Model, None, None]:
         stream = _PartialStream(cls, kwargs)
-        for chunk in json_chunks:
-            yield from stream.feed(chunk)
+        try:
+            for chunk in json_chunks:
+                yield from stream.feed(chunk)
+        except IncompleteOutputException:
+            yield from stream.flush()
+            raise
+        yield from stream.flush()
 
     @classmethod
     async def model_from_chunks_async(
         cls, json_chunks: AsyncGenerator[str, None], **kwargs: Any
     ) -> AsyncGenerator[T_Model, None]:
         stream = _PartialStream(cls, kwargs)
-        async for chunk in json_chunks:
-            for snapshot in stream.feed(chunk):
+        try:
+            async for chunk in json_chunks:
+                for snapshot in stream.feed(chunk):
+                    yield snapshot
+        except IncompleteOutputException:
+            for snapshot in stream.flush():
                 yield snapshot
+            raise
+        for snapshot in stream.flush():
+            yield snapshot
 
     @staticmethod
     def extract_json(
@@ -672,26 +702,26 @@ class Partial(Generic[T_Model]):
         if isinstance(wrapped_class, tuple):
             wrapped_class, _ = wrapped_class
 
-        # Siblings have identical recursion guards. Keep reuse local to this
-        # parent so another ancestry or a later model rebuild gets a fresh class.
-        siblings: dict[type, type] = {}
-        model_name = (
-            wrapped_class.__name__
-            if wrapped_class.__name__.startswith("Partial")
-            else f"Partial{wrapped_class.__name__}"
+        return _build_partial_model(
+            wrapped_class, (wrapped_class, PartialBase), wrapped_class, optional
         )
 
-        partial_model = create_model(  # ty: ignore[no-matching-overload]
-            model_name,
-            __base__=(wrapped_class, PartialBase),
-            __module__=wrapped_class.__module__,
-            **{
-                field_name: _wrap_field(field_info, optional, siblings)
-                for field_name, field_info in wrapped_class.model_fields.items()
-            },
-        )
 
-        # Store reference to original model for final validation
-        partial_model._original_model = wrapped_class  # type: ignore[attr-defined]
-
-        return partial_model
+def _build_partial_model(
+    model: type[BaseModel], bases: Any, original: Any, optional: bool
+) -> Any:
+    # Reuse sibling types only within this ancestry and model build.
+    siblings: dict[type, type] = {}
+    name = model.__name__
+    fields: dict[str, Any] = {
+        key: _wrap_field(info, optional, siblings)
+        for key, info in model.model_fields.items()
+    }
+    partial_model: Any = create_model(
+        name if name.startswith("Partial") else f"Partial{name}",
+        __base__=bases,
+        __module__=model.__module__,
+        **fields,
+    )
+    partial_model._original_model = original
+    return partial_model

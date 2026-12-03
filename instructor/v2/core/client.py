@@ -26,7 +26,7 @@ from tenacity import (
 from collections.abc import Generator, Iterable, Awaitable, AsyncGenerator, Coroutine
 from typing_extensions import Self, TypeVar, overload
 from pydantic_core import PydanticUndefined, PydanticUndefinedType
-from instructor.v2.dsl.partial import Partial
+from instructor.v2.dsl.partial import Partial, _snapshot_interval
 from instructor.v2.core.hooks import Hooks, HookNameType, HookName as HookName
 
 
@@ -561,6 +561,8 @@ class Instructor(Generic[_ResponseT]):
         context: dict[str, Any] | None = None,
         strict: bool = True,
         hooks: Hooks | None = None,
+        *,
+        snapshot_interval: int = 1,
         **kwargs: Any,
     ) -> AsyncGenerator[T, None]: ...
 
@@ -573,6 +575,8 @@ class Instructor(Generic[_ResponseT]):
         context: dict[str, Any] | None = None,
         strict: bool = True,
         hooks: Hooks | None = None,
+        *,
+        snapshot_interval: int = 1,
         **kwargs: Any,
     ) -> Generator[T, None, None]: ...
 
@@ -584,6 +588,8 @@ class Instructor(Generic[_ResponseT]):
         context: dict[str, Any] | None = None,
         strict: bool | PydanticUndefinedType = PydanticUndefined,
         hooks: Hooks | None = None,
+        *,
+        snapshot_interval: int = 1,
         **kwargs: Any,
     ) -> Generator[T, None, None] | AsyncGenerator[T, None]:
         return self._request(
@@ -595,6 +601,7 @@ class Instructor(Generic[_ResponseT]):
             hooks,
             kwargs,
             stream=Partial,
+            snapshot_interval=snapshot_interval,
         )
 
     @overload
@@ -717,6 +724,7 @@ class Instructor(Generic[_ResponseT]):
         *,
         token_budget: int | None = None,
         stream: Any = None,
+        snapshot_interval: int = 1,
     ) -> Any:
         from instructor.v2.validation.async_validators import reject_async_validators
 
@@ -729,8 +737,16 @@ class Instructor(Generic[_ResponseT]):
         if token_budget is not None:
             kwargs["token_budget"] = token_budget
         combined = self.hooks if hooks is None else self.hooks + hooks
+        if stream:
+            model = stream[model]
+            if stream is Partial:
+                # Partial creates a fresh class per invocation. Keep parser options
+                # off the SDK payload, validation context and caller's model.
+                model.__instructor_snapshot_interval__ = _snapshot_interval(
+                    snapshot_interval
+                )
         return self.create_fn(
-            response_model=stream[model] if stream else model,
+            response_model=model,
             messages=messages,
             max_retries=retries,
             context=context,
@@ -840,6 +856,8 @@ class AsyncInstructor(Instructor[AsyncResponse]):
         context: dict[str, Any] | None = None,
         strict: bool | PydanticUndefinedType = PydanticUndefined,
         hooks: Hooks | None = None,
+        *,
+        snapshot_interval: int = 1,
         **kwargs: Any,
     ) -> AsyncGenerator[T, None]:
         response = await self._request(
@@ -851,6 +869,7 @@ class AsyncInstructor(Instructor[AsyncResponse]):
             hooks,
             kwargs,
             stream=Partial,
+            snapshot_interval=snapshot_interval,
         )
         try:
             async for item in response:
