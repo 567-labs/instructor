@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncGenerator, Generator
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from pydantic import BaseModel
 
@@ -23,6 +23,10 @@ from instructor.v2.providers.genai.request import (
     apply_openai_generation_config,
     update_genai_kwargs,
 )
+
+
+if TYPE_CHECKING:
+    from google.genai.types import ContentUnionDict
 
 
 def reask_genai_tools(
@@ -186,16 +190,16 @@ class GenAIHandlerBase(ModeHandler):
     def _pop_autodetect_images(self, kwargs: dict[str, Any]) -> bool:
         return bool(kwargs.pop("autodetect_images", False))
 
-    def _extract_system_instruction(self, kwargs: dict[str, Any]) -> str | None:
+    def _extract_system_instruction(
+        self, kwargs: dict[str, Any]
+    ) -> ContentUnionDict | None:
         """Build the GenAI system instruction from `system=` and message history.
 
         `system=` is combined with any `role: system` texts in `messages`, with
         the keyword argument first. History texts are joined and validated by
         `extract_genai_system_message`.
         """
-        system_kwarg: str | None = None
-        if "system" in kwargs and kwargs["system"] is not None:
-            system_kwarg = cast(str, kwargs.pop("system"))
+        system_kwarg: ContentUnionDict | None = kwargs.pop("system", None)
 
         history_system = ""
         if "messages" in kwargs:
@@ -211,7 +215,26 @@ class GenAIHandlerBase(ModeHandler):
         if not history_system:
             return system_kwarg
 
-        return f"{system_kwarg}\n\n{history_system}"
+        if isinstance(system_kwarg, str):
+            return f"{system_kwarg}\n\n{history_system}"
+
+        from google.genai import types
+
+        if isinstance(system_kwarg, dict):
+            # Let the SDK distinguish Content dictionaries from Part/File dictionaries.
+            system_kwarg = types.GenerateContentConfig(
+                system_instruction=system_kwarg
+            ).system_instruction
+        if system_kwarg is None:
+            return history_system
+        history_part = types.Part.from_text(text=history_system)
+        if isinstance(system_kwarg, types.Content):
+            return system_kwarg.model_copy(
+                update={"parts": [*(system_kwarg.parts or []), history_part]}
+            )
+        if isinstance(system_kwarg, list):
+            return [*system_kwarg, history_part]
+        return [system_kwarg, history_part]
 
     def _extract_chunk_json(self, chunk: Any) -> str | None:
         # `candidates` can be empty (e.g. a safety-blocked chunk), which

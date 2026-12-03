@@ -241,6 +241,48 @@ def test_prepare_request_with_response_model_merges_system_kwarg_and_history(
     ]
 
 
+@pytest.mark.parametrize("mode", [Mode.TOOLS, Mode.JSON])
+@pytest.mark.parametrize("response_model", [None, _Reply])
+@pytest.mark.parametrize("system_kind", ["content", "content_dict", "part", "list"])
+def test_prepare_request_preserves_native_system_instruction_parts(
+    mode: Mode, response_model: type[BaseModel] | None, system_kind: str
+) -> None:
+    types = pytest.importorskip("google.genai.types")
+    first = types.Part.from_text(text="First policy")
+    second = types.Part.from_text(text="Second policy")
+    original = types.Content(role="user", parts=[first, second])
+    options = {
+        "content": original,
+        "content_dict": original.model_dump(exclude_none=True),
+        "part": first,
+        "list": ["First policy", second],
+    }
+    handler_cls = (
+        GenAIToolsHandler if mode == Mode.TOOLS else GenAIStructuredOutputsHandler
+    )
+
+    _, request = handler_cls(mode=mode).prepare_request(
+        response_model,
+        {"system": options[system_kind], "messages": list(_TRAVEL_HISTORY)},
+    )
+
+    config = request["config"]
+    instruction = (
+        config["system_instruction"]
+        if isinstance(config, dict)
+        else config.system_instruction
+    )
+    parts = instruction.parts if isinstance(instruction, types.Content) else instruction
+    texts = [part if isinstance(part, str) else part.text for part in parts]
+    expected = ["First policy"]
+    if system_kind != "part":
+        expected.append("Second policy")
+    assert texts[:-1] == expected
+    assert texts[-1].strip() == _GERMAN_SYSTEM
+    assert [part.text for part in original.parts] == ["First policy", "Second policy"]
+    assert options["list"] == ["First policy", second]
+
+
 def test_structured_outputs_parse_response_unwraps_adapter(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
