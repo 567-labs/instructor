@@ -48,45 +48,21 @@ class Provider(Enum):
     OPENROUTER = "openrouter"
 
 
+# Provider-specific legacy names use the provider enum prefix. Generic
+# modes such as FUNCTIONS must continue to respect the caller's default.
+_LEGACY_PROVIDERS = {
+    mode: Provider[_prefix]
+    for mode in DEPRECATED_TO_CORE
+    if (_prefix := mode.name.partition("_")[0]) in Provider.__members__
+}
+_LEGACY_PROVIDERS.update(
+    {Mode.AZURE_TOOLS: Provider.AZURE_OPENAI, Mode.AZURE_JSON: Provider.AZURE_OPENAI}
+)
+
+
 def provider_from_mode(mode: Mode, default: Provider = Provider.OPENAI) -> Provider:
     """Infer provider from a provider-specific Mode."""
-    mapping = {
-        Mode.ANTHROPIC_TOOLS: Provider.ANTHROPIC,
-        Mode.ANTHROPIC_JSON: Provider.ANTHROPIC,
-        Mode.ANTHROPIC_PARALLEL_TOOLS: Provider.ANTHROPIC,
-        Mode.ANTHROPIC_REASONING_TOOLS: Provider.ANTHROPIC,
-        Mode.COHERE_TOOLS: Provider.COHERE,
-        Mode.COHERE_JSON_SCHEMA: Provider.COHERE,
-        Mode.SARVAM_TOOLS: Provider.SARVAM,
-        Mode.SARVAM_JSON: Provider.SARVAM,
-        Mode.MINIMAX_TOOLS: Provider.MINIMAX,
-        Mode.MINIMAX_JSON: Provider.MINIMAX,
-        Mode.MISTRAL_TOOLS: Provider.MISTRAL,
-        Mode.MISTRAL_STRUCTURED_OUTPUTS: Provider.MISTRAL,
-        Mode.VERTEXAI_TOOLS: Provider.VERTEXAI,
-        Mode.VERTEXAI_JSON: Provider.VERTEXAI,
-        Mode.VERTEXAI_PARALLEL_TOOLS: Provider.VERTEXAI,
-        Mode.GEMINI_TOOLS: Provider.GEMINI,
-        Mode.GEMINI_JSON: Provider.GEMINI,
-        Mode.GENAI_TOOLS: Provider.GENAI,
-        Mode.GENAI_JSON: Provider.GENAI,
-        Mode.GENAI_STRUCTURED_OUTPUTS: Provider.GENAI,
-        Mode.XAI_TOOLS: Provider.XAI,
-        Mode.XAI_JSON: Provider.XAI,
-        Mode.CEREBRAS_TOOLS: Provider.CEREBRAS,
-        Mode.CEREBRAS_JSON: Provider.CEREBRAS,
-        Mode.FIREWORKS_TOOLS: Provider.FIREWORKS,
-        Mode.FIREWORKS_JSON: Provider.FIREWORKS,
-        Mode.WRITER_TOOLS: Provider.WRITER,
-        Mode.WRITER_JSON: Provider.WRITER,
-        Mode.BEDROCK_TOOLS: Provider.BEDROCK,
-        Mode.BEDROCK_JSON: Provider.BEDROCK,
-        Mode.PERPLEXITY_JSON: Provider.PERPLEXITY,
-        Mode.OPENROUTER_STRUCTURED_OUTPUTS: Provider.OPENROUTER,
-        Mode.AZURE_TOOLS: Provider.AZURE_OPENAI,
-        Mode.AZURE_JSON: Provider.AZURE_OPENAI,
-    }
-    return mapping.get(mode, default)
+    return _LEGACY_PROVIDERS.get(mode, default)
 
 
 def normalize_mode_for_provider(mode: Mode, _provider: Provider) -> Mode:

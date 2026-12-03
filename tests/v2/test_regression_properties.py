@@ -541,3 +541,26 @@ def test_typed_dict_optional_readonly_fields(value: str, count: int | None) -> N
     item = wrapper.task_type.model_validate(record)
     assert item.model_dump(exclude_unset=True) == record
     assert wrapper.task_type.model_json_schema()["required"] == ["value"]
+
+
+def test_legacy_mode_ownership_is_exhaustive():
+    """Generic modes respect the default. Each SDK-specific alias has one owner."""
+    from instructor.v2.core.mode import DEPRECATED_TO_CORE, Mode
+    from instructor.v2.core.provider_specs import PROVIDER_SPECS
+    from instructor.v2.core.providers import Provider, provider_from_mode
+
+    generic = {
+        Mode.FUNCTIONS,
+        Mode.TOOLS_STRICT,
+        Mode.JSON_O1,
+        Mode.RESPONSES_TOOLS_WITH_INBUILT_TOOLS,
+    }
+    for mode in Mode:
+        if mode not in DEPRECATED_TO_CORE or mode in generic:
+            for default in Provider:
+                assert provider_from_mode(mode, default) is default
+            continue
+        owner = provider_from_mode(mode, Provider.UNKNOWN)
+        assert owner is not Provider.UNKNOWN
+        assert PROVIDER_SPECS[owner].legacy_modes[mode] is DEPRECATED_TO_CORE[mode]
+        assert DEPRECATED_TO_CORE[mode] in PROVIDER_SPECS[owner].supported_modes
