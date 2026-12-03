@@ -68,19 +68,6 @@ def _max_attempts(max_retries: int | Retrying | AsyncRetrying) -> int | None:
     return max(max_retries, 0) + 1 if isinstance(max_retries, int) else None
 
 
-def _attempt_metadata(
-    *,
-    attempt_number: int,
-    max_attempts: int | None,
-    is_last_attempt: bool,
-) -> dict[str, Any]:
-    return {
-        "attempt_number": attempt_number,
-        "max_attempts": max_attempts,
-        "is_last_attempt": is_last_attempt,
-    }
-
-
 def _finalize_parsed_response(
     parsed: Any,
     response: Any,
@@ -148,6 +135,178 @@ def _initialize_usage(provider: Provider | Mode) -> Any:
     return total_usage
 
 
+Policy = TypeVar("Policy", Retrying, AsyncRetrying)
+
+
+def _retry_policy(retries: int | Policy, factory: type[Policy], timeout: Any) -> Policy:
+    if not isinstance(retries, int):
+        return retries
+    stop = stop_after_attempt(max(retries, 0) + 1)
+    if isinstance(timeout, (int, float)):
+        stop = stop | stop_after_delay(timeout)
+    return factory(
+        stop=stop, retry=retry_if_exception_type(_RETRYABLE_PARSE_ERRORS), reraise=True
+    )
+
+
+class _RetryState:
+    """Request-local accounting and validation shared by both Tenacity loops."""
+
+    def __init__(
+        self,
+        provider: Provider,
+        mode: Mode,
+        kwargs: dict[str, Any],
+        retries: int | Retrying | AsyncRetrying,
+        hooks: Hooks | None,
+        budget: int | None,
+    ) -> None:
+        self.kwargs = isolate_retry_kwargs(kwargs)
+        RegistryValidationMixin.validate_mode_registration(provider, mode)
+        self.handlers = mode_registry.get_handlers(provider, mode)
+        self.hooks = hooks
+        self.budget = budget
+        self.max_attempts = _max_attempts(retries)
+        self.attempt = 0
+        self.failed: list[FailedAttempt] = []
+        self.usage = _initialize_usage(provider)
+        self.usage_complete = True
+
+    def metadata(self, last: bool) -> dict[str, Any]:
+        return {
+            "attempt_number": self.attempt,
+            "max_attempts": self.max_attempts,
+            "is_last_attempt": last,
+        }
+
+    def begin(self, number: int) -> None:
+        self.attempt = number
+        if self.hooks:
+            self.hooks.emit_completion_arguments(**self.kwargs)
+
+    def api_error(self, exc: Exception) -> None:
+        logger.error(
+            "API call failed on attempt %d (%s)", self.attempt, type(exc).__name__
+        )
+        if self.hooks:
+            last = self.max_attempts is not None and (
+                not isinstance(exc, ValidationError)
+                or self.attempt >= self.max_attempts
+            )
+            self.hooks.emit_completion_error(exc, **self.metadata(last))
+
+    def parse(
+        self,
+        response: Any,
+        model: type[T_Model],
+        context: dict[str, Any] | None,
+        strict: bool,
+        *,
+        is_async: bool,
+    ) -> T_Model:
+        if self.hooks:
+            self.hooks.emit_completion_response(response)
+        available = has_compatible_usage(response, self.usage)
+        self.usage_complete = self.usage_complete and available
+        update_total_usage(response=response, total_usage=self.usage)
+        if self.hooks and self.usage_complete:
+            self.hooks.emit_completion_usage(
+                _usage_snapshot(self.usage), attempt_number=self.attempt
+            )
+
+        try:
+            stream = self.kwargs.get("stream", False)
+            parsed = self.handlers.response_parser(
+                response=response,
+                response_model=model,
+                validation_context=context,
+                strict=strict,
+                stream=stream,
+                is_async=is_async,
+            )
+            if (
+                not is_async
+                and stream
+                and isinstance(parsed, Generator)
+                and isinstance(model, type)
+                and issubclass(model, PartialBase)
+            ):
+                # Retry only before the first snapshot reaches the caller.
+                try:
+                    first = next(parsed)
+                except StopIteration:
+                    pass
+                else:
+                    replay = _replay_first_partial(first, parsed)
+                    next(replay)  # Enter cleanup even if closed before iteration.
+                    parsed = replay
+            logger.debug("Successfully parsed response on attempt %d", self.attempt)
+            return _finalize_parsed_response(
+                parsed,
+                response,
+                total_usage=self.usage if self.usage_complete else None,
+            )
+        except IncompleteOutputException:
+            raise
+        except _RETRYABLE_PARSE_ERRORS as exc:
+            self.reask(response, exc)
+            raise
+
+    def reask(self, response: Any, exc: Exception) -> None:
+        logger.debug(
+            "Validation error on attempt %d (%s)", self.attempt, type(exc).__name__
+        )
+        self.failed.append(
+            FailedAttempt(
+                attempt_number=self.attempt, exception=exc, completion=response
+            )
+        )
+        error = _budget_error(
+            token_budget=self.budget,
+            usage_available=self.usage_complete,
+            total_usage=self.usage,
+            attempt_number=self.attempt,
+            response=response,
+            kwargs=self.kwargs,
+            failed_attempts=self.failed,
+        )
+        if self.hooks:
+            self.hooks.emit_parse_error(
+                exc,
+                **self.metadata(self.max_attempts == self.attempt or error is not None),
+            )
+        if error is not None:
+            if self.hooks:
+                self.hooks.emit_completion_last_attempt(error, **self.metadata(True))
+            raise error from exc
+        self.kwargs = self.handlers.reask_handler(
+            kwargs=self.kwargs, response=response, exception=exc
+        )
+
+    def exhausted(self, exc: Exception | None = None) -> InstructorRetryException:
+        if exc is not None:
+            logger.error(
+                "Max retries exceeded. Total attempts: %d (%s)",
+                self.attempt,
+                type(exc).__name__,
+            )
+            if self.hooks:
+                self.hooks.emit_completion_last_attempt(exc, **self.metadata(True))
+            message = str(exc)
+        else:
+            # A custom policy can finish without re-raising its last error.
+            message = str(self.failed[-1].exception) if self.failed else "Unknown error"
+        return InstructorRetryException(
+            message,
+            last_completion=self.failed[-1].completion if self.failed else None,
+            n_attempts=self.attempt,
+            total_usage=self.usage,
+            messages=extract_messages(self.kwargs),
+            create_kwargs=self.kwargs,
+            failed_attempts=self.failed,
+        )
+
+
 def retry_sync_v2(
     func: Callable[..., Any],
     response_model: type[T_Model] | None,
@@ -196,217 +355,28 @@ def retry_sync_v2(
         # No structured output, just call the API
         return func(*args, **kwargs)
 
-    # Keep appended retry history out of caller-owned lists.
-    kwargs = isolate_retry_kwargs(kwargs)
-
-    # Validate and get handlers from registry
-    RegistryValidationMixin.validate_mode_registration(provider, mode)
-    handlers = mode_registry.get_handlers(provider, mode)
-
-    # Setup retrying
-    if isinstance(max_retries, int):
-        stop_condition = stop_after_attempt(max(max_retries, 0) + 1)
-        timeout = kwargs.get("timeout")
-        if isinstance(timeout, (int, float)):
-            stop_condition = stop_condition | stop_after_delay(timeout)
-        max_retries_instance = Retrying(
-            stop=stop_condition,
-            retry=retry_if_exception_type(_RETRYABLE_PARSE_ERRORS),
-            reraise=True,
-        )
-    else:
-        max_retries_instance = max_retries
-
-    max_attempts = _max_attempts(max_retries)
-    failed_attempts: list[FailedAttempt] = []
-    last_attempt_number = 0
-    total_usage = _initialize_usage(provider)
-    usage_complete = True
-
+    state = _RetryState(provider, mode, kwargs, max_retries, hooks, token_budget)
+    policy = _retry_policy(max_retries, Retrying, kwargs.get("timeout"))
     try:
-        for attempt in max_retries_instance:
+        for attempt in policy:
             with attempt:
-                attempt_number = attempt.retry_state.attempt_number
-                last_attempt_number = attempt_number
-                # Call API
-                if hooks:
-                    hooks.emit_completion_arguments(**kwargs)
-
+                state.begin(attempt.retry_state.attempt_number)
                 try:
-                    response = func(*args, **kwargs)
+                    response = func(*args, **state.kwargs)
                 except IncompleteOutputException:
                     raise
-                except Exception as e:
-                    logger.error(
-                        "API call failed on attempt %d (%s)",
-                        attempt_number,
-                        type(e).__name__,
-                    )
-                    if hooks:
-                        hooks.emit_completion_error(
-                            e,
-                            **_attempt_metadata(
-                                attempt_number=attempt_number,
-                                max_attempts=max_attempts,
-                                is_last_attempt=(
-                                    max_attempts is not None
-                                    and (
-                                        not isinstance(e, ValidationError)
-                                        or attempt_number >= max_attempts
-                                    )
-                                ),
-                            ),
-                        )
+                except Exception as exc:
+                    state.api_error(exc)
                     raise
-
-                if hooks:
-                    hooks.emit_completion_response(response)
-
-                usage_available = has_compatible_usage(response, total_usage)
-                usage_complete = usage_complete and usage_available
-                update_total_usage(response=response, total_usage=total_usage)
-                if hooks and usage_complete:
-                    hooks.emit_completion_usage(
-                        _usage_snapshot(total_usage),
-                        attempt_number=attempt_number,
-                    )
-
-                # Parse response using registry
-                try:
-                    stream = kwargs.get("stream", False)
-                    parsed = handlers.response_parser(
-                        response=response,
-                        response_model=response_model,
-                        validation_context=context,
-                        strict=strict,
-                        stream=stream,
-                        is_async=False,
-                    )
-                    if (
-                        stream
-                        and isinstance(parsed, Generator)
-                        and isinstance(response_model, type)
-                        and issubclass(response_model, PartialBase)
-                    ):
-                        # Retry before exposing a snapshot. Replaying a stream
-                        # after delivery would duplicate the caller's output.
-                        try:
-                            first = next(parsed)
-                        except StopIteration:
-                            pass
-                        else:
-                            replay = _replay_first_partial(first, parsed)
-                            # Enter cleanup even if closed before iteration.
-                            next(replay)
-                            parsed = replay
-                    logger.debug(
-                        f"Successfully parsed response on attempt "
-                        f"{attempt.retry_state.attempt_number}"
-                    )
-                    return _finalize_parsed_response(
-                        parsed,
-                        response,
-                        total_usage=total_usage if usage_complete else None,
-                    )
-
-                except IncompleteOutputException:
-                    raise
-                except _RETRYABLE_PARSE_ERRORS as e:
-                    logger.debug(
-                        "Validation error on attempt %d (%s)",
-                        attempt_number,
-                        type(e).__name__,
-                    )
-                    failed_attempts.append(
-                        FailedAttempt(
-                            attempt_number=attempt_number,
-                            exception=e,
-                            completion=response,
-                        )
-                    )
-
-                    budget_error = _budget_error(
-                        token_budget=token_budget,
-                        usage_available=usage_complete,
-                        total_usage=total_usage,
-                        attempt_number=attempt_number,
-                        response=response,
-                        kwargs=kwargs,
-                        failed_attempts=failed_attempts,
-                    )
-                    if hooks:
-                        hooks.emit_parse_error(
-                            e,
-                            **_attempt_metadata(
-                                attempt_number=attempt_number,
-                                max_attempts=max_attempts,
-                                is_last_attempt=(
-                                    max_attempts == attempt_number
-                                    or budget_error is not None
-                                ),
-                            ),
-                        )
-                    if budget_error is not None:
-                        if hooks:
-                            hooks.emit_completion_last_attempt(
-                                budget_error,
-                                **_attempt_metadata(
-                                    attempt_number=attempt_number,
-                                    max_attempts=max_attempts,
-                                    is_last_attempt=True,
-                                ),
-                            )
-                        raise budget_error from e
-                    # Prepare reask using registry
-                    kwargs = handlers.reask_handler(
-                        kwargs=kwargs,
-                        response=response,
-                        exception=e,
-                    )
-
-                    # Will retry with modified kwargs
-                    raise
-
+                return state.parse(
+                    response, response_model, context, strict, is_async=False
+                )
     except (IncompleteOutputException, TokenBudgetError):
         raise
-    except Exception as e:
-        # Max retries exceeded or non-validation error occurred
-        logger.error(
-            "Max retries exceeded. Total attempts: %d (%s)",
-            last_attempt_number,
-            type(e).__name__,
-        )
-        if hooks:
-            hooks.emit_completion_last_attempt(
-                e,
-                **_attempt_metadata(
-                    attempt_number=last_attempt_number or len(failed_attempts),
-                    max_attempts=max_attempts,
-                    is_last_attempt=True,
-                ),
-            )
-
-        raise InstructorRetryException(
-            str(e),
-            last_completion=failed_attempts[-1].completion if failed_attempts else None,
-            n_attempts=last_attempt_number,
-            total_usage=total_usage,
-            messages=extract_messages(kwargs),
-            create_kwargs=kwargs,
-            failed_attempts=failed_attempts,
-        ) from e
-
-    # A custom retry policy can finish without re-raising its last error.
+    except Exception as exc:
+        raise state.exhausted(exc) from exc
     logger.error("Unexpected code path in retry_sync_v2")
-    raise InstructorRetryException(
-        str(failed_attempts[-1].exception) if failed_attempts else "Unknown error",
-        last_completion=failed_attempts[-1].completion if failed_attempts else None,
-        n_attempts=last_attempt_number,
-        total_usage=total_usage,
-        messages=extract_messages(kwargs),
-        create_kwargs=kwargs,
-        failed_attempts=failed_attempts,
-    )
+    raise state.exhausted()
 
 
 def retry_sync(
@@ -517,197 +487,25 @@ async def retry_async_v2(
         # No structured output, just call the API
         return await func(*args, **kwargs)
 
-    # Keep appended retry history out of caller-owned lists.
-    kwargs = isolate_retry_kwargs(kwargs)
-
-    # Validate and get handlers from registry
-    RegistryValidationMixin.validate_mode_registration(provider, mode)
-    handlers = mode_registry.get_handlers(provider, mode)
-
-    # Setup retrying
-    if isinstance(max_retries, int):
-        stop_condition = stop_after_attempt(max(max_retries, 0) + 1)
-        timeout = kwargs.get("timeout")
-        if isinstance(timeout, (int, float)):
-            stop_condition = stop_condition | stop_after_delay(timeout)
-        max_retries_instance = AsyncRetrying(
-            stop=stop_condition,
-            retry=retry_if_exception_type(_RETRYABLE_PARSE_ERRORS),
-            reraise=True,
-        )
-    else:
-        max_retries_instance = max_retries
-
-    max_attempts = _max_attempts(max_retries)
-    failed_attempts: list[FailedAttempt] = []
-    last_attempt_number = 0
-    total_usage = _initialize_usage(provider)
-    usage_complete = True
-
+    state = _RetryState(provider, mode, kwargs, max_retries, hooks, token_budget)
+    policy = _retry_policy(max_retries, AsyncRetrying, kwargs.get("timeout"))
     try:
-        async for attempt in max_retries_instance:
+        async for attempt in policy:
             with attempt:
-                attempt_number = attempt.retry_state.attempt_number
-                last_attempt_number = attempt_number
-                # Call API
-                if hooks:
-                    hooks.emit_completion_arguments(**kwargs)
-
+                state.begin(attempt.retry_state.attempt_number)
                 try:
-                    response = await func(*args, **kwargs)
+                    response = await func(*args, **state.kwargs)
                 except IncompleteOutputException:
                     raise
-                except Exception as e:
-                    logger.error(
-                        "API call failed on attempt %d (%s)",
-                        attempt_number,
-                        type(e).__name__,
-                    )
-                    if hooks:
-                        hooks.emit_completion_error(
-                            e,
-                            **_attempt_metadata(
-                                attempt_number=attempt_number,
-                                max_attempts=max_attempts,
-                                is_last_attempt=(
-                                    max_attempts is not None
-                                    and (
-                                        not isinstance(e, ValidationError)
-                                        or attempt_number >= max_attempts
-                                    )
-                                ),
-                            ),
-                        )
+                except Exception as exc:
+                    state.api_error(exc)
                     raise
-
-                if hooks:
-                    hooks.emit_completion_response(response)
-
-                usage_available = has_compatible_usage(response, total_usage)
-                usage_complete = usage_complete and usage_available
-                update_total_usage(response=response, total_usage=total_usage)
-                if hooks and usage_complete:
-                    hooks.emit_completion_usage(
-                        _usage_snapshot(total_usage),
-                        attempt_number=attempt_number,
-                    )
-
-                # Parse response using registry
-                try:
-                    stream = kwargs.get("stream", False)
-                    parsed = handlers.response_parser(
-                        response=response,
-                        response_model=response_model,
-                        validation_context=context,
-                        strict=strict,
-                        stream=stream,
-                        is_async=True,
-                    )
-                    logger.debug(
-                        f"Successfully parsed response on attempt "
-                        f"{attempt.retry_state.attempt_number}"
-                    )
-                    return _finalize_parsed_response(
-                        parsed,
-                        response,
-                        total_usage=total_usage if usage_complete else None,
-                    )
-
-                except IncompleteOutputException:
-                    raise
-                except _RETRYABLE_PARSE_ERRORS as e:
-                    logger.debug(
-                        "Validation error on attempt %d (%s)",
-                        attempt_number,
-                        type(e).__name__,
-                    )
-                    failed_attempts.append(
-                        FailedAttempt(
-                            attempt_number=attempt_number,
-                            exception=e,
-                            completion=response,
-                        )
-                    )
-
-                    budget_error = _budget_error(
-                        token_budget=token_budget,
-                        usage_available=usage_complete,
-                        total_usage=total_usage,
-                        attempt_number=attempt_number,
-                        response=response,
-                        kwargs=kwargs,
-                        failed_attempts=failed_attempts,
-                    )
-                    if hooks:
-                        hooks.emit_parse_error(
-                            e,
-                            **_attempt_metadata(
-                                attempt_number=attempt_number,
-                                max_attempts=max_attempts,
-                                is_last_attempt=(
-                                    max_attempts == attempt_number
-                                    or budget_error is not None
-                                ),
-                            ),
-                        )
-                    if budget_error is not None:
-                        if hooks:
-                            hooks.emit_completion_last_attempt(
-                                budget_error,
-                                **_attempt_metadata(
-                                    attempt_number=attempt_number,
-                                    max_attempts=max_attempts,
-                                    is_last_attempt=True,
-                                ),
-                            )
-                        raise budget_error from e
-                    # Prepare reask using registry
-                    kwargs = handlers.reask_handler(
-                        kwargs=kwargs,
-                        response=response,
-                        exception=e,
-                    )
-
-                    # Will retry with modified kwargs
-                    raise
-
+                return state.parse(
+                    response, response_model, context, strict, is_async=True
+                )
     except (IncompleteOutputException, TokenBudgetError):
         raise
-    except Exception as e:
-        # Max retries exceeded or non-validation error occurred
-        logger.error(
-            "Max retries exceeded. Total attempts: %d (%s)",
-            last_attempt_number,
-            type(e).__name__,
-        )
-        if hooks:
-            hooks.emit_completion_last_attempt(
-                e,
-                **_attempt_metadata(
-                    attempt_number=last_attempt_number or len(failed_attempts),
-                    max_attempts=max_attempts,
-                    is_last_attempt=True,
-                ),
-            )
-
-        raise InstructorRetryException(
-            str(e),
-            last_completion=failed_attempts[-1].completion if failed_attempts else None,
-            n_attempts=last_attempt_number,
-            total_usage=total_usage,
-            messages=extract_messages(kwargs),
-            create_kwargs=kwargs,
-            failed_attempts=failed_attempts,
-        ) from e
-
-    # A custom retry policy can finish without re-raising its last error.
+    except Exception as exc:
+        raise state.exhausted(exc) from exc
     logger.error("Unexpected code path in retry_async_v2")
-    raise InstructorRetryException(
-        str(failed_attempts[-1].exception) if failed_attempts else "Unknown error",
-        last_completion=failed_attempts[-1].completion if failed_attempts else None,
-        n_attempts=last_attempt_number,
-        total_usage=total_usage,
-        messages=extract_messages(kwargs),
-        create_kwargs=kwargs,
-        failed_attempts=failed_attempts,
-    )
+    raise state.exhausted()
