@@ -82,6 +82,7 @@ FIXED_PAIRS: list[tuple[Provider, Mode]] = [
     (Provider.XAI, Mode.JSON_SCHEMA),
     (Provider.XAI, Mode.MD_JSON),
     (Provider.OPENROUTER, Mode.JSON_SCHEMA),
+    (Provider.PERPLEXITY, Mode.MD_JSON),
 ]
 
 
@@ -178,6 +179,7 @@ REASK_MUTATION_PAIRS: list[tuple[Provider, Mode]] = [
     (Provider.XAI, Mode.PARALLEL_TOOLS),
     (Provider.XAI, Mode.JSON_SCHEMA),
     (Provider.OPENROUTER, Mode.JSON_SCHEMA),
+    (Provider.PERPLEXITY, Mode.MD_JSON),
 ]
 
 
