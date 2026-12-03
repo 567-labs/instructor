@@ -98,6 +98,60 @@ _AUDIO_SUFFIX_MEDIA_TYPES = {
 }
 
 
+def _detect_safely(detect: Callable[..., V], source: str | Path | bytes) -> V | str:
+    try:
+        return detect(source)
+    except ValueError:
+        return str(source)
+    except OSError:
+        if isinstance(source, Path):
+            return str(source)
+        raise
+
+
+def _from_gcs(
+    build: Callable[..., V],
+    uri: str,
+    timeout: int,
+    kind: str,
+    limit: int,
+    allowed: list[str],
+) -> V:
+    if not uri.startswith("gs://"):
+        raise ValueError("URL must start with gs://")
+    try:
+        response = fetch_remote_content(
+            f"https://storage.googleapis.com/{uri[5:]}",
+            max_bytes=limit,
+            timeout=timeout,
+        )
+        media_type = response.content_type
+        if kind == "audio":
+            media_type = _normalize_audio_media_type(media_type)
+        elif kind == "PDF":
+            media_type = media_type or "application/pdf"
+        if media_type not in allowed:
+            raise ValueError(f"Unsupported {kind} format: {media_type}")
+        data = base64.b64encode(response.content).decode("utf-8")
+        return build(source=uri, media_type=media_type, data=data)
+    except requests.RequestException as exc:
+        raise ValueError(
+            f"Failed to access GCS {kind} (must be publicly readable)"
+        ) from exc
+
+
+def _url_type(url: str, kind: str, allowed: list[str]) -> str:
+    media_type, _ = mimetypes.guess_type(urlparse(url).path)
+    if not media_type:
+        try:
+            media_type = probe_remote_content_type(url, timeout=30)
+        except requests.RequestException as exc:
+            raise ValueError(f"Failed to fetch {kind} from URL") from exc
+    if media_type is None or media_type not in allowed:
+        raise ValueError(f"Unsupported {kind} format: {media_type}")
+    return media_type
+
+
 class ImageParamsBase(TypedDict):
     type: Literal["image"]
     source: str
@@ -150,22 +204,8 @@ class Image(BaseModel):
 
     @classmethod
     def autodetect_safely(cls, source: Union[str, Path, bytes]) -> Union[Image, str]:  # noqa: UP007
-        """Safely attempt to autodetect an image from a source string or path.
-
-        Args:
-            source (Union[str,path]): The source string or path.
-        Returns:
-            An Image if the source is detected to be a valid image, otherwise
-            the source itself as a string.
-        """
-        try:
-            return cls.autodetect(source)
-        except ValueError:
-            return str(source)
-        except OSError:
-            if isinstance(source, Path):
-                return str(source)
-            raise
+        """Detect image content or return the unrecognized source as text."""
+        return _detect_safely(cls.autodetect, source)
 
     @classmethod
     def is_base64(cls, s: str) -> bool:
@@ -188,35 +228,10 @@ class Image(BaseModel):
 
     @classmethod
     def from_gs_url(cls, data_uri: str, timeout: int = 30) -> Image:
-        """
-        Create an Image instance from a Google Cloud Storage URL.
-
-        Args:
-            data_uri: GCS URL starting with gs://
-            timeout: Request timeout in seconds (default: 30)
-        """
-        if not data_uri.startswith("gs://"):
-            raise ValueError("URL must start with gs://")
-
-        public_url = f"https://storage.googleapis.com/{data_uri[5:]}"
-
-        try:
-            response = fetch_remote_content(
-                public_url,
-                max_bytes=MAX_IMAGE_BYTES,
-                timeout=timeout,
-            )
-            media_type = response.content_type
-            if media_type not in VALID_MIME_TYPES:
-                raise ValueError(f"Unsupported image format: {media_type}")
-
-            data = base64.b64encode(response.content).decode("utf-8")
-
-            return cls(source=data_uri, media_type=media_type, data=data)
-        except requests.RequestException as e:
-            raise ValueError(
-                "Failed to access GCS image (must be publicly readable)"
-            ) from e
+        """Load publicly readable image content from a gs:// URL."""
+        return _from_gcs(
+            cls, data_uri, timeout, "image", MAX_IMAGE_BYTES, VALID_MIME_TYPES
+        )
 
     @classmethod  # Caching likely unnecessary
     def from_raw_base64(cls, data: str) -> Image:
@@ -252,17 +267,7 @@ class Image(BaseModel):
         if cls.is_base64(url):
             return cls.from_base64(url)
 
-        parsed_url = urlparse(url)
-        media_type, _ = mimetypes.guess_type(parsed_url.path)
-
-        if not media_type:
-            try:
-                media_type = probe_remote_content_type(url, timeout=30)
-            except requests.RequestException as e:
-                raise ValueError(f"Failed to fetch image from URL") from e
-
-        if media_type not in VALID_MIME_TYPES:
-            raise ValueError(f"Unsupported image format: {media_type}")
+        media_type = _url_type(url, "image", VALID_MIME_TYPES)
         return cls(source=url, media_type=media_type, data=None)
 
     @classmethod
@@ -340,22 +345,8 @@ class Audio(BaseModel):
 
     @classmethod
     def autodetect_safely(cls, source: Union[str, Path]) -> Union[Audio, str]:  # noqa: UP007
-        """Safely attempt to autodetect an audio from a source string or path.
-
-        Args:
-            source (Union[str,path]): The source string or path.
-        Returns:
-            An Audio if the source is detected to be a valid audio, otherwise
-            the source itself as a string.
-        """
-        try:
-            return cls.autodetect(source)
-        except ValueError:
-            return str(source)
-        except OSError:
-            if isinstance(source, Path):
-                return str(source)
-            raise
+        """Detect audio content or return the unrecognized source as text."""
+        return _detect_safely(cls.autodetect, source)
 
     @classmethod
     def is_base64(cls, s: str) -> bool:
@@ -415,35 +406,10 @@ class Audio(BaseModel):
 
     @classmethod
     def from_gs_url(cls, data_uri: str, timeout: int = 30) -> Audio:
-        """
-        Create an Audio instance from a Google Cloud Storage URL.
-
-        Args:
-            data_uri: GCS URL starting with gs://
-            timeout: Request timeout in seconds (default: 30)
-        """
-        if not data_uri.startswith("gs://"):
-            raise ValueError("URL must start with gs://")
-
-        public_url = f"https://storage.googleapis.com/{data_uri[5:]}"
-
-        try:
-            response = fetch_remote_content(
-                public_url,
-                max_bytes=MAX_AUDIO_BYTES,
-                timeout=timeout,
-            )
-            media_type = _normalize_audio_media_type(response.content_type)
-            if media_type is None or media_type not in VALID_AUDIO_MIME_TYPES:
-                raise ValueError(f"Unsupported audio format: {media_type}")
-
-            data = base64.b64encode(response.content).decode("utf-8")
-
-            return cls(source=data_uri, media_type=media_type, data=data)
-        except requests.RequestException as e:
-            raise ValueError(
-                "Failed to access GCS audio (must be publicly readable)"
-            ) from e
+        """Load publicly readable audio content from a gs:// URL."""
+        return _from_gcs(
+            cls, data_uri, timeout, "audio", MAX_AUDIO_BYTES, VALID_AUDIO_MIME_TYPES
+        )
 
     def to_openai(self, mode: Mode) -> dict[str, Any]:
         from instructor.v2.providers.openai.multimodal import audio_to_openai
@@ -548,22 +514,8 @@ class PDF(BaseModel):
 
     @classmethod
     def autodetect_safely(cls, source: Union[str, Path]) -> Union[PDF, str]:  # noqa: UP007
-        """Safely attempt to autodetect a PDF from a source string or path.
-
-        Args:
-            source (Union[str,path]): The source string or path.
-        Returns:
-            A PDF if the source is detected to be a valid PDF, otherwise
-            the source itself as a string.
-        """
-        try:
-            return cls.autodetect(source)
-        except ValueError:
-            return str(source)
-        except OSError:
-            if isinstance(source, Path):
-                return str(source)
-            raise
+        """Detect PDF content or return the unrecognized source as text."""
+        return _detect_safely(cls.autodetect, source)
 
     @classmethod
     def is_base64(cls, s: str) -> bool:
@@ -614,51 +566,16 @@ class PDF(BaseModel):
 
     @classmethod
     def from_gs_url(cls, data_uri: str, timeout: int = 30) -> PDF:
-        """
-        Create a PDF instance from a Google Cloud Storage URL.
-
-        Args:
-            data_uri: GCS URL starting with gs://
-            timeout: Request timeout in seconds (default: 30)
-        """
-        if not data_uri.startswith("gs://"):
-            raise ValueError("URL must start with gs://")
-
-        public_url = f"https://storage.googleapis.com/{data_uri[5:]}"
-
-        try:
-            response = fetch_remote_content(
-                public_url,
-                max_bytes=MAX_PDF_BYTES,
-                timeout=timeout,
-            )
-            media_type = response.content_type or "application/pdf"
-            if media_type not in VALID_PDF_MIME_TYPES:
-                raise ValueError(f"Unsupported PDF format: {media_type}")
-
-            data = base64.b64encode(response.content).decode("utf-8")
-
-            return cls(source=data_uri, media_type=media_type, data=data)
-        except requests.RequestException as e:
-            raise ValueError(
-                "Failed to access GCS PDF (must be publicly readable)"
-            ) from e
+        """Load publicly readable PDF content from a gs:// URL."""
+        return _from_gcs(
+            cls, data_uri, timeout, "PDF", MAX_PDF_BYTES, VALID_PDF_MIME_TYPES
+        )
 
     @classmethod
     def from_url(cls, url: str) -> PDF:
         if url.startswith("gs://"):
             return cls.from_gs_url(url)
-        parsed_url = urlparse(url)
-        media_type, _ = mimetypes.guess_type(parsed_url.path)
-
-        if not media_type:
-            try:
-                media_type = probe_remote_content_type(url, timeout=30)
-            except requests.RequestException as e:
-                raise ValueError("Failed to fetch PDF from URL") from e
-
-        if media_type not in VALID_PDF_MIME_TYPES:
-            raise ValueError(f"Unsupported PDF format: {media_type}")
+        media_type = _url_type(url, "PDF", VALID_PDF_MIME_TYPES)
         return cls(source=url, media_type=media_type, data=None)
 
     def to_mistral(self) -> dict[str, Any]:
