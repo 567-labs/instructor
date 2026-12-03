@@ -36,6 +36,15 @@ The v2 architecture uses a hierarchical registry system for managing provider mo
   `instructor/dsl`, and `instructor/validation` are compatibility facades over
   v2-owned implementations.
 
+A patched request resolves its registry entry during preparation. Retries and
+response parsing keep that entry for the life of the request. Replacing a
+registration affects later requests. Direct retry calls resolve their own entry.
+
+Handlers can inherit `StreamingResponseHandler` to route streams separately
+from ordinary completions and share result finalization. The provider supplies
+both parsing methods. The partial parser owns snapshot frequency, so provider
+extractors can emit native chunks without reading or forwarding that option.
+
 ## Core Components
 
 ### Protocols (`instructor/v2/core/protocols.py`)

@@ -75,6 +75,9 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [1.19.0] - 2026-12-03
 
+### Added
+- Set `snapshot_interval` on `create_partial` to reduce intermediate parsing. The default remains one snapshot per extracted chunk.
+
 ### Changed
 - Share provider setup and retry handling, speed up citation matching and partial parsing, and preserve stream and tool boundaries. ([#3178](https://github.com/567-labs/instructor/pull/3178))
 
