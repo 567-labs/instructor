@@ -12,12 +12,9 @@ Mistral has its own API format that differs from OpenAI:
 
 from __future__ import annotations
 
-import inspect
 import json
-from functools import partial
 from collections.abc import (
     AsyncGenerator,
-    AsyncIterator,
     Generator,
     Iterable as TypingIterable,
 )
@@ -52,6 +49,7 @@ from instructor.v2.core.messages import (
 )
 from instructor.v2.core.decorators import register_mode_handler
 from instructor.v2.core.handler import ModeHandler
+from instructor.v2.core.streaming import parse_model_stream
 from instructor.v2.core.streaming import StreamingModelState
 
 
@@ -187,49 +185,16 @@ class MistralHandlerBase(StreamingModelState, ModeHandler):
         validation_context: dict[str, Any] | None,
         strict: bool | None,
     ) -> Any:
-        """Parse a streaming response using DSL methods."""
-        parse_kwargs: dict[str, Any] = {}
-        if validation_context is not None:
-            parse_kwargs["context"] = validation_context
-        if strict is not None:
-            parse_kwargs["strict"] = strict
-
-        streaming_model = cast(Any, response_model)
-        task_parser = None
-        if (
-            self.mode == Mode.TOOLS
-            and inspect.isclass(response_model)
-            and issubclass(response_model, IterableBase)
-        ):
-            task_parser = streaming_model.tasks_from_task_list_chunks
-
-        if inspect.isasyncgen(response) or isinstance(response, AsyncIterator):
-            if task_parser is not None:
-                parse_kwargs["task_parser"] = (
-                    streaming_model.tasks_from_task_list_chunks_async
-                )
-            return streaming_model.from_streaming_response_async(
-                response,
-                stream_extractor=partial(
-                    self.extract_streaming_json_async,
-                    single_model=not issubclass(response_model, IterableBase),
-                ),
-                **parse_kwargs,
-            )
-
-        if task_parser is not None:
-            parse_kwargs["task_parser"] = task_parser
-        generator = streaming_model.from_streaming_response(
+        return parse_model_stream(
+            response_model,
             response,
-            stream_extractor=partial(
-                self.extract_streaming_json,
-                single_model=not issubclass(response_model, IterableBase),
-            ),
-            **parse_kwargs,
+            validation_context,
+            strict,
+            self.extract_streaming_json,
+            self.extract_streaming_json_async,
+            task_lists=self.mode == Mode.TOOLS,
+            single_model=not issubclass(response_model, IterableBase),
         )
-        if inspect.isclass(response_model) and issubclass(response_model, IterableBase):
-            return generator
-        return list(generator)
 
     def _extract_tool_call_json(self, response: Any) -> str:
         """Extract JSON from tool call response.

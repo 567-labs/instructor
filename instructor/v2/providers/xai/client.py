@@ -96,55 +96,68 @@ def _add_md_json_instructions(
 
 
 def _iter_tool_call_arg_deltas(stream_iter: Any) -> Any:
-    """Yield tool call argument deltas from sync xAI streams."""
-    last_tool_args: dict[str, str] = {}
-    last_args_value = ""
-    for resp, _ in stream_iter:
-        tool_calls = getattr(resp, "tool_calls", None) or []
-        for index, tool_call in enumerate(tool_calls):
-            function = getattr(tool_call, "function", None)
-            args = getattr(function, "arguments", None)
-            if args is None:
-                continue
-            if isinstance(args, dict):
-                args = json.dumps(args)
-            tool_id = getattr(tool_call, "id", None) or str(index)
-            delta = args
-            previous = last_tool_args.get(tool_id, "")
-            if previous and delta.startswith(previous):
-                delta = delta[len(previous) :]
-            elif last_args_value and delta.startswith(last_args_value):
-                delta = delta[len(last_args_value) :]
-            last_tool_args[tool_id] = args
-            last_args_value = args
-            if delta:
-                yield delta
+    tools = handlers._ToolArguments()
+    for response, _ in stream_iter:
+        yield from tools.feed(response, native=True)
 
 
 async def _aiter_tool_call_arg_deltas(stream_iter: Any) -> Any:
-    """Yield tool call argument deltas from async xAI streams."""
-    last_tool_args: dict[str, str] = {}
-    last_args_value = ""
-    async for resp, _ in stream_iter:
-        tool_calls = getattr(resp, "tool_calls", None) or []
-        for index, tool_call in enumerate(tool_calls):
-            function = getattr(tool_call, "function", None)
-            args = getattr(function, "arguments", None)
-            if args is None:
-                continue
-            if isinstance(args, dict):
-                args = json.dumps(args)
-            tool_id = getattr(tool_call, "id", None) or str(index)
-            delta = args
-            previous = last_tool_args.get(tool_id, "")
-            if previous and delta.startswith(previous):
-                delta = delta[len(previous) :]
-            elif last_args_value and delta.startswith(last_args_value):
-                delta = delta[len(last_args_value) :]
-            last_tool_args[tool_id] = args
-            last_args_value = args
-            if delta:
-                yield delta
+    tools = handlers._ToolArguments()
+    async for response, _ in stream_iter:
+        for delta in tools.feed(response, native=True):
+            yield delta
+
+
+def _parse_sample(response: Any, model: Any, mode: Mode, strict: bool) -> Any:
+    from instructor.v2.core.function_calls import _validate_model_from_json
+    from instructor.v2.core.json import extract_json_from_codeblock
+
+    if mode == Mode.TOOLS and response.tool_calls:
+        payload = response.tool_calls[0].function.arguments
+    else:
+        text = handlers._response_text(response)
+        if not text:
+            if mode == Mode.TOOLS:
+                raise ValueError(
+                    f"No tool calls returned from xAI and no text content available. Response: {response}"
+                )
+            raise ValueError(f"Could not extract JSON from xAI response: {response}")
+        payload = extract_json_from_codeblock(text)
+    parsed = _validate_model_from_json(model, payload, None, strict)
+    return _finalize_parsed_response(parsed, response)
+
+
+def _stream_models(
+    chat: Any, mode: Mode, prepared: Any, original: Any, *, use_async: bool
+) -> Any:
+    events = chat.stream()
+    if mode == Mode.TOOLS:
+        chunks = (
+            _aiter_tool_call_arg_deltas(events)
+            if use_async
+            else _iter_tool_call_arg_deltas(events)
+        )
+    elif use_async:
+        chunks = (chunk.content async for _, chunk in events)
+    else:
+        chunks = (chunk.content for _, chunk in events)
+    if issubclass(prepared, IterableBase):
+        parser = (
+            prepared.tasks_from_chunks_async
+            if use_async
+            else prepared.tasks_from_chunks
+        )
+    elif issubclass(prepared, PartialBase):
+        parser = (
+            prepared.model_from_chunks_async
+            if use_async
+            else prepared.model_from_chunks
+        )
+    else:
+        raise ValueError(
+            f"Unsupported response model type for streaming: {_get_model_name(original)}"
+        )
+    return parser(chunks)
 
 
 @overload
@@ -218,13 +231,11 @@ def from_xai(
     # Validate that handlers are registered for this mode
     mode_registry.get_handlers(Provider.XAI, mode)
 
-    # Create async wrapper for xAI's unique API
-    async def acreate(
+    def prepare(
         response_model: type[BaseModel] | None,
         messages: list[dict[str, Any]],
-        strict: bool = True,
-        **call_kwargs: Any,
-    ) -> Any:
+        call_kwargs: dict[str, Any],
+    ) -> tuple[Any, Any, dict[str, Any]]:
         model = call_kwargs.pop("model")
         # Remove instructor-specific kwargs that xAI doesn't support
         max_retries = call_kwargs.pop("max_retries", 3)
@@ -250,264 +261,32 @@ def from_xai(
         )
 
         if response_model is None:
-            return await chat.sample()  # type: ignore[misc]
-
-        if mode == Mode.JSON_SCHEMA:
-            if is_stream:
-                chat.proto.response_format.CopyFrom(
-                    xchat.chat_pb2.ResponseFormat(
-                        format_type="FORMAT_TYPE_JSON_SCHEMA",
-                        schema=json.dumps(_get_model_schema(prepared_model)),
-                    )
+            return chat, None, {}
+        if mode == Mode.JSON_SCHEMA and is_stream:
+            chat.proto.response_format.CopyFrom(
+                xchat.chat_pb2.ResponseFormat(
+                    format_type="FORMAT_TYPE_JSON_SCHEMA",
+                    schema=json.dumps(_get_model_schema(prepared_model)),
                 )
-                json_chunks = (chunk.content async for _, chunk in chat.stream())  # type: ignore[misc]
-                rm = cast(type[BaseModel], prepared_model)
-                if issubclass(rm, IterableBase):
-                    return rm.tasks_from_chunks_async(json_chunks)
-                if issubclass(rm, PartialBase):
-                    return rm.model_from_chunks_async(json_chunks)  # type: ignore
-                raise ValueError(
-                    f"Unsupported response model type for streaming: {_get_model_name(response_model)}"
-                )
-            raw, parsed = await chat.parse(response_model)  # type: ignore[misc]
-            parsed._raw_response = raw
-            return parsed
-        if mode == Mode.TOOLS:
-            tool_obj = xchat.tool(
+            )
+        elif mode == Mode.TOOLS:
+            tool = xchat.tool(
                 name=_get_model_name(prepared_model),
                 description=prepared_model.__doc__ or "",
                 parameters=_get_model_schema(prepared_model),
             )
-            chat.proto.tools.append(cast(Any, tool_obj))
-            tool_name = tool_obj.function.name  # type: ignore[attr-defined]
-            chat.proto.tool_choice.CopyFrom(xchat.required_tool(tool_name))
-            if is_stream:
-                stream_iter = chat.stream()  # type: ignore[misc]
-                args = _aiter_tool_call_arg_deltas(stream_iter)
-                rm = cast(type[BaseModel], prepared_model)
-                if issubclass(rm, IterableBase):
-                    return rm.tasks_from_chunks_async(args)
-                if issubclass(rm, PartialBase):
-                    return rm.model_from_chunks_async(args)  # type: ignore
-                raise ValueError(
-                    f"Unsupported response model type for streaming: {_get_model_name(response_model)}"
-                )
-            resp = await chat.sample()  # type: ignore[misc]
-            if not resp.tool_calls:  # type: ignore[attr-defined]
-                # Try to extract from text content
-                from instructor.v2.core.function_calls import (
-                    _validate_model_from_json,
-                )
-                from instructor.v2.core.json import extract_json_from_codeblock
-
-                text_content: str = ""
-                if hasattr(resp, "text") and resp.text:  # type: ignore[attr-defined]
-                    text_content = str(resp.text)  # type: ignore[attr-defined]
-                elif hasattr(resp, "content") and resp.content:  # type: ignore[attr-defined]
-                    content = resp.content  # type: ignore[attr-defined]
-                    if isinstance(content, str):
-                        text_content = content
-                    elif isinstance(content, list) and content:
-                        text_content = str(content[0])
-
-                if text_content:
-                    json_str = extract_json_from_codeblock(text_content)
-                    model_for_validation = cast(type[Any], prepared_model)
-                    parsed = _validate_model_from_json(
-                        model_for_validation, json_str, None, strict
-                    )
-                    return _finalize_parsed_response(parsed, resp)
-
-                raise ValueError(
-                    f"No tool calls returned from xAI and no text content available. "
-                    f"Response: {resp}"
-                )
-
-            args = resp.tool_calls[0].function.arguments  # type: ignore[index,attr-defined]
-            from instructor.v2.core.function_calls import (
-                _validate_model_from_json,
-            )
-
-            model_for_validation = cast(type[Any], prepared_model)
-            parsed = _validate_model_from_json(model_for_validation, args, None, strict)
-            return _finalize_parsed_response(parsed, resp)
-        if mode == Mode.PARALLEL_TOOLS:
-            for model_type in get_types_array(response_model):  # type: ignore[arg-type]
-                tool_obj = xchat.tool(
-                    name=_get_model_schema(model_type)["title"],
-                    description=model_type.__doc__ or "",
-                    parameters=_get_model_schema(model_type),
-                )
-                chat.proto.tools.append(cast(Any, tool_obj))
-            from instructor.v2.core.retry import retry_async_v2
-
-            async def sample_parallel(**retry_kwargs: Any) -> Any:
-                request = dict(call_kwargs)
-                request.update(
-                    model=model,
-                    messages=_convert_messages(retry_kwargs["messages"]),
-                    tools=list(chat.proto.tools),
-                )
-                return await cast(AsyncClient, client).chat.create(**request).sample()
-
-            return await retry_async_v2(
-                func=sample_parallel,
-                response_model=response_model,
-                provider=Provider.XAI,
-                mode=mode,
-                context=validation_context,
-                max_retries=max_retries,
-                args=(),
-                kwargs={"messages": list(messages)},
-                strict=strict,
-            )
-        # MD_JSON mode - use sample() and extract from text
-        resp = await chat.sample()  # type: ignore[misc]
-        from instructor.v2.core.function_calls import _validate_model_from_json
-        from instructor.v2.core.json import extract_json_from_codeblock
-
-        text_content = ""
-        if hasattr(resp, "text") and resp.text:
-            text_content = str(resp.text)
-        elif hasattr(resp, "content") and resp.content:
-            content = resp.content
-            if isinstance(content, str):
-                text_content = content
-            elif isinstance(content, list) and content:
-                text_content = str(content[0])
-
-        if text_content:
-            json_str = extract_json_from_codeblock(text_content)
-            model_for_validation = cast(type[Any], prepared_model)
-            parsed = _validate_model_from_json(
-                model_for_validation, json_str, None, strict
-            )
-            return _finalize_parsed_response(parsed, resp)
-
-        raise ValueError(f"Could not extract JSON from xAI response: {resp}")
-
-    # Create sync wrapper for xAI's unique API
-    def create(
-        response_model: type[BaseModel] | None,
-        messages: list[dict[str, Any]],
-        strict: bool = True,
-        **call_kwargs: Any,
-    ) -> Any:
-        model = call_kwargs.pop("model")
-        # Remove instructor-specific kwargs that xAI doesn't support
-        max_retries = call_kwargs.pop("max_retries", 3)
-        validation_context = call_kwargs.pop(
-            "validation_context", call_kwargs.pop("context", None)
-        )
-        call_kwargs.pop("hooks", None)
-        if call_kwargs.pop("token_budget", None) is not None:
-            raise ValueError("token_budget is not supported for xAI requests")
-        is_stream = call_kwargs.pop("stream", False)
-
-        prepared_model = response_model
-        if response_model is not None and (
-            mode in {Mode.TOOLS, Mode.PARALLEL_TOOLS, Mode.MD_JSON} or is_stream
-        ):
-            prepared_model = prepare_response_model(response_model)
-            if mode == Mode.MD_JSON:
-                messages = _add_md_json_instructions(messages, prepared_model)
-
-        x_messages = _convert_messages(messages)
-        chat = cast(
-            Any, client.chat.create(model=model, messages=x_messages, **call_kwargs)
-        )
-
-        if response_model is None:
-            return chat.sample()  # type: ignore[misc]
-
-        if mode == Mode.JSON_SCHEMA:
-            if is_stream:
-                chat.proto.response_format.CopyFrom(
-                    xchat.chat_pb2.ResponseFormat(
-                        format_type="FORMAT_TYPE_JSON_SCHEMA",
-                        schema=json.dumps(_get_model_schema(prepared_model)),
+            chat.proto.tools.append(tool)
+            chat.proto.tool_choice.CopyFrom(xchat.required_tool(tool.function.name))
+        elif mode == Mode.PARALLEL_TOOLS:
+            for item in get_types_array(response_model):
+                schema = _get_model_schema(item)
+                chat.proto.tools.append(
+                    xchat.tool(
+                        name=schema["title"],
+                        description=item.__doc__ or "",
+                        parameters=schema,
                     )
                 )
-                json_chunks = (chunk.content for _, chunk in chat.stream())  # type: ignore[misc]
-                rm = cast(type[BaseModel], prepared_model)
-                if issubclass(rm, IterableBase):
-                    return rm.tasks_from_chunks(json_chunks)
-                if issubclass(rm, PartialBase):
-                    return cast(Any, rm).model_from_chunks(json_chunks)
-                raise ValueError(
-                    f"Unsupported response model type for streaming: {_get_model_name(response_model)}"
-                )
-            raw, parsed = chat.parse(response_model)  # type: ignore[misc]
-            parsed._raw_response = raw
-            return parsed
-        if mode == Mode.TOOLS:
-            tool_obj = xchat.tool(
-                name=_get_model_name(prepared_model),
-                description=prepared_model.__doc__ or "",
-                parameters=_get_model_schema(prepared_model),
-            )
-            chat.proto.tools.append(cast(Any, tool_obj))
-            tool_name = tool_obj.function.name  # type: ignore[attr-defined]
-            chat.proto.tool_choice.CopyFrom(xchat.required_tool(tool_name))
-            if is_stream:
-                stream_iter = chat.stream()  # type: ignore[misc]
-                args = _iter_tool_call_arg_deltas(stream_iter)
-                rm = cast(type[BaseModel], prepared_model)
-                if issubclass(rm, IterableBase):
-                    return rm.tasks_from_chunks(args)
-                if issubclass(rm, PartialBase):
-                    return cast(Any, rm).model_from_chunks(args)
-                raise ValueError(
-                    f"Unsupported response model type for streaming: {_get_model_name(response_model)}"
-                )
-            resp = chat.sample()  # type: ignore[misc]
-            if not resp.tool_calls:  # type: ignore[attr-defined]
-                # Try to extract from text content
-                from instructor.v2.core.function_calls import (
-                    _validate_model_from_json,
-                )
-                from instructor.v2.core.json import extract_json_from_codeblock
-
-                text_content: str = ""
-                if hasattr(resp, "text") and resp.text:  # type: ignore[attr-defined]
-                    text_content = str(resp.text)  # type: ignore[attr-defined]
-                elif hasattr(resp, "content") and resp.content:  # type: ignore[attr-defined]
-                    content = resp.content  # type: ignore[attr-defined]
-                    if isinstance(content, str):
-                        text_content = content
-                    elif isinstance(content, list) and content:
-                        text_content = str(content[0])
-
-                if text_content:
-                    json_str = extract_json_from_codeblock(text_content)
-                    model_for_validation = cast(type[Any], prepared_model)
-                    parsed = _validate_model_from_json(
-                        model_for_validation, json_str, None, strict
-                    )
-                    return _finalize_parsed_response(parsed, resp)
-
-                raise ValueError(
-                    f"No tool calls returned from xAI and no text content available. "
-                    f"Response: {resp}"
-                )
-
-            args = resp.tool_calls[0].function.arguments  # type: ignore[index,attr-defined]
-            from instructor.v2.core.function_calls import (
-                _validate_model_from_json,
-            )
-
-            model_for_validation = cast(type[Any], prepared_model)
-            parsed = _validate_model_from_json(model_for_validation, args, None, strict)
-            return _finalize_parsed_response(parsed, resp)
-        if mode == Mode.PARALLEL_TOOLS:
-            for model_type in get_types_array(response_model):  # type: ignore[arg-type]
-                tool_obj = xchat.tool(
-                    name=_get_model_schema(model_type)["title"],
-                    description=model_type.__doc__ or "",
-                    parameters=_get_model_schema(model_type),
-                )
-                chat.proto.tools.append(cast(Any, tool_obj))
-            from instructor.v2.core.retry import retry_sync_v2
 
             def sample_parallel(**retry_kwargs: Any) -> Any:
                 request = dict(call_kwargs)
@@ -516,43 +295,71 @@ def from_xai(
                     messages=_convert_messages(retry_kwargs["messages"]),
                     tools=list(chat.proto.tools),
                 )
+                # Async clients return a coroutine awaited by retry_async_v2.
                 return client.chat.create(**request).sample()
 
+            return (
+                chat,
+                prepared_model,
+                {
+                    "func": sample_parallel,
+                    "provider": Provider.XAI,
+                    "mode": mode,
+                    "context": validation_context,
+                    "max_retries": max_retries,
+                    "args": (),
+                    "kwargs": {"messages": list(messages)},
+                },
+            )
+        return chat, prepared_model, {}
+
+    async def acreate(
+        response_model: type[BaseModel] | None,
+        messages: list[dict[str, Any]],
+        strict: bool = True,
+        **call_kwargs: Any,
+    ) -> Any:
+        stream = call_kwargs.get("stream", False)
+        chat, prepared, retry_options = prepare(response_model, messages, call_kwargs)
+        if response_model is None:
+            return await chat.sample()
+        if stream and mode in {Mode.TOOLS, Mode.JSON_SCHEMA}:
+            return _stream_models(chat, mode, prepared, response_model, use_async=True)
+        if mode == Mode.JSON_SCHEMA:
+            raw, parsed = await chat.parse(response_model)
+            parsed._raw_response = raw
+            return parsed
+        if mode == Mode.PARALLEL_TOOLS:
+            from instructor.v2.core.retry import retry_async_v2
+
+            return await retry_async_v2(
+                response_model=response_model, strict=strict, **retry_options
+            )
+        return _parse_sample(await chat.sample(), prepared, mode, strict)
+
+    def create(
+        response_model: type[BaseModel] | None,
+        messages: list[dict[str, Any]],
+        strict: bool = True,
+        **call_kwargs: Any,
+    ) -> Any:
+        stream = call_kwargs.get("stream", False)
+        chat, prepared, retry_options = prepare(response_model, messages, call_kwargs)
+        if response_model is None:
+            return chat.sample()
+        if stream and mode in {Mode.TOOLS, Mode.JSON_SCHEMA}:
+            return _stream_models(chat, mode, prepared, response_model, use_async=False)
+        if mode == Mode.JSON_SCHEMA:
+            raw, parsed = chat.parse(response_model)
+            parsed._raw_response = raw
+            return parsed
+        if mode == Mode.PARALLEL_TOOLS:
+            from instructor.v2.core.retry import retry_sync_v2
+
             return retry_sync_v2(
-                func=sample_parallel,
-                response_model=response_model,
-                provider=Provider.XAI,
-                mode=mode,
-                context=validation_context,
-                max_retries=max_retries,
-                args=(),
-                kwargs={"messages": list(messages)},
-                strict=strict,
+                response_model=response_model, strict=strict, **retry_options
             )
-        # MD_JSON mode - use sample() and extract from text
-        resp = chat.sample()  # type: ignore[misc]
-        from instructor.v2.core.function_calls import _validate_model_from_json
-        from instructor.v2.core.json import extract_json_from_codeblock
-
-        text_content = ""
-        if hasattr(resp, "text") and resp.text:
-            text_content = str(resp.text)
-        elif hasattr(resp, "content") and resp.content:
-            content = resp.content
-            if isinstance(content, str):
-                text_content = content
-            elif isinstance(content, list) and content:
-                text_content = str(content[0])
-
-        if text_content:
-            json_str = extract_json_from_codeblock(text_content)
-            model_for_validation = cast(type[Any], prepared_model)
-            parsed = _validate_model_from_json(
-                model_for_validation, json_str, None, strict
-            )
-            return _finalize_parsed_response(parsed, resp)
-
-        raise ValueError(f"Could not extract JSON from xAI response: {resp}")
+        return _parse_sample(chat.sample(), prepared, mode, strict)
 
     # Return sync or async instructor
     if isinstance(client, AsyncClient):

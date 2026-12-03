@@ -6,11 +6,10 @@ import inspect
 import json
 from collections.abc import (
     AsyncGenerator,
-    AsyncIterator,
     Generator,
     Iterable as TypingIterable,
 )
-from typing import Any, cast
+from typing import Any
 
 from pydantic import BaseModel
 
@@ -27,11 +26,10 @@ from instructor.v2.providers.gemini.utils import (
 )
 from instructor.v2.core.decorators import register_mode_handler
 from instructor.v2.core.handler import ModeHandler
+from instructor.v2.core.streaming import parse_model_stream
 from instructor.v2.core.errors import IncompleteOutputException, ResponseParsingError
 from instructor.v2.core.json import (
     extract_json_from_codeblock,
-    extract_json_from_stream,
-    extract_json_from_stream_async,
 )
 
 
@@ -235,43 +233,15 @@ class GeminiHandlerBase(ModeHandler):
         validation_context: dict[str, Any] | None,
         strict: bool | None,
     ) -> Any:
-        parse_kwargs: dict[str, Any] = {}
-        if validation_context is not None:
-            parse_kwargs["context"] = validation_context
-        if strict is not None:
-            parse_kwargs["strict"] = strict
-
-        streaming_model = cast(Any, response_model)
-        single_json = self.mode == Mode.MD_JSON and not issubclass(
-            response_model, IterableBase
-        )
-        if inspect.isasyncgen(response) or isinstance(response, AsyncIterator):
-            return streaming_model.from_streaming_response_async(
-                response,
-                stream_extractor=(
-                    lambda events: extract_json_from_stream_async(
-                        self.extract_streaming_json_async(events), single_model=True
-                    )
-                )
-                if single_json
-                else self.extract_streaming_json_async,
-                **parse_kwargs,
-            )
-
-        generator = streaming_model.from_streaming_response(
+        return parse_model_stream(
+            response_model,
             response,
-            stream_extractor=(
-                lambda events: extract_json_from_stream(
-                    self.extract_streaming_json(events), single_model=True
-                )
-            )
-            if single_json
-            else self.extract_streaming_json,
-            **parse_kwargs,
+            validation_context,
+            strict,
+            self.extract_streaming_json,
+            self.extract_streaming_json_async,
+            select_last_json=self.mode == Mode.MD_JSON,
         )
-        if inspect.isclass(response_model) and issubclass(response_model, IterableBase):
-            return generator
-        return list(generator)
 
     def _finalize(
         self,
@@ -284,6 +254,29 @@ class GeminiHandlerBase(ModeHandler):
         if isinstance(parsed, BaseModel):
             parsed._raw_response = response  # type: ignore[attr-defined]
         return parsed
+
+    def parse_response(
+        self,
+        response: Any,
+        response_model: type[BaseModel],
+        validation_context: dict[str, Any] | None = None,
+        strict: bool | None = None,
+        stream: bool = False,
+        is_async: bool = False,  # noqa: ARG002
+    ) -> Any:
+        if (
+            stream
+            and inspect.isclass(response_model)
+            and issubclass(response_model, (IterableBase, PartialBase))
+        ):
+            return self._parse_streaming(
+                response_model, response, validation_context, strict
+            )
+        if is_truncated_at_max_tokens(response):
+            raise IncompleteOutputException(last_completion=response)
+        parse = parse_gemini_tools if self.mode == Mode.TOOLS else parse_gemini_json
+        parsed = parse(response_model, response, validation_context, strict)
+        return self._finalize(response_model, response, parsed)
 
 
 @register_mode_handler(Provider.GEMINI, Mode.TOOLS)
@@ -308,30 +301,6 @@ class GeminiToolsHandler(GeminiHandlerBase):
     ) -> dict[str, Any]:
         return reask_gemini_tools(kwargs, response, exception)
 
-    def parse_response(
-        self,
-        response: Any,
-        response_model: type[BaseModel],
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-        stream: bool = False,
-        is_async: bool = False,  # noqa: ARG002
-    ) -> Any:
-        if (
-            stream
-            and inspect.isclass(response_model)
-            and issubclass(response_model, (IterableBase, PartialBase))
-        ):
-            return self._parse_streaming(
-                response_model, response, validation_context, strict
-            )
-        if is_truncated_at_max_tokens(response):
-            raise IncompleteOutputException(last_completion=response)
-        parsed = parse_gemini_tools(
-            response_model, response, validation_context, strict
-        )
-        return self._finalize(response_model, response, parsed)
-
 
 @register_mode_handler(Provider.GEMINI, Mode.MD_JSON)
 class GeminiJSONHandler(GeminiHandlerBase):
@@ -354,28 +323,6 @@ class GeminiJSONHandler(GeminiHandlerBase):
         exception: Exception,
     ) -> dict[str, Any]:
         return reask_gemini_json(kwargs, response, exception)
-
-    def parse_response(
-        self,
-        response: Any,
-        response_model: type[BaseModel],
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-        stream: bool = False,
-        is_async: bool = False,  # noqa: ARG002
-    ) -> Any:
-        if (
-            stream
-            and inspect.isclass(response_model)
-            and issubclass(response_model, (IterableBase, PartialBase))
-        ):
-            return self._parse_streaming(
-                response_model, response, validation_context, strict
-            )
-        if is_truncated_at_max_tokens(response):
-            raise IncompleteOutputException(last_completion=response)
-        parsed = parse_gemini_json(response_model, response, validation_context, strict)
-        return self._finalize(response_model, response, parsed)
 
 
 __all__ = ["GeminiToolsHandler", "GeminiJSONHandler"]

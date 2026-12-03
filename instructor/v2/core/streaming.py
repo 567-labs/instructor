@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 import inspect
+from collections.abc import AsyncIterator, Callable
+from functools import partial
 from typing import Any
 from weakref import WeakKeyDictionary
 
 from pydantic import BaseModel
 
+from instructor.v2.core.json import (
+    extract_json_from_stream,
+    extract_json_from_stream_async,
+)
 from instructor.v2.dsl.iterable import IterableBase
 from instructor.v2.dsl.parallel import ParallelBase
 from instructor.v2.dsl.partial import PartialBase
@@ -63,3 +69,51 @@ class StreamingModelState:
             and issubclass(response_model, (IterableBase, PartialBase))
             and (registered if stream is None else stream)
         )
+
+
+def parse_model_stream(
+    model: Any,
+    response: Any,
+    validation_context: dict[str, Any] | None,
+    strict: bool | None,
+    extract: Callable[..., Any],
+    extract_async: Callable[..., Any],
+    *,
+    select_last_json: bool = False,
+    task_lists: bool = False,
+    **extract_options: Any,
+) -> Any:
+    """Route DSL streams for providers that collect synchronous partial snapshots."""
+    asynchronous = isinstance(response, AsyncIterator)
+    iterable = inspect.isclass(model) and issubclass(model, IterableBase)
+    options: dict[str, Any] = {}
+    if validation_context is not None:
+        options["context"] = validation_context
+    if strict is not None:
+        options["strict"] = strict
+    if task_lists and iterable:
+        options["task_parser"] = (
+            model.tasks_from_task_list_chunks_async
+            if asynchronous
+            else model.tasks_from_task_list_chunks
+        )
+
+    raw = extract_async if asynchronous else extract
+    if select_last_json and not iterable:
+        select = (
+            extract_json_from_stream_async if asynchronous else extract_json_from_stream
+        )
+
+        def extractor(events: Any) -> Any:
+            return select(raw(events), single_model=True)
+    else:
+        extractor = partial(raw, **extract_options) if extract_options else raw
+
+    if asynchronous:
+        return model.from_streaming_response_async(
+            response, stream_extractor=extractor, **options
+        )
+    results = model.from_streaming_response(
+        response, stream_extractor=extractor, **options
+    )
+    return results if iterable else list(results)
