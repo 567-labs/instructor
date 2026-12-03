@@ -488,6 +488,53 @@ _CHAT_TEXT_MODES = (Mode.JSON, Mode.MD_JSON, Mode.JSON_SCHEMA)
 _CHAT_TOOL_MODES = (Mode.TOOLS, Mode.TOOLS_STRICT, Mode.PARALLEL_TOOLS)
 
 
+class _OpenAIStream:
+    """Decode one completion. Report truncation only after downstream JSON is flushed."""
+
+    def __init__(
+        self, mode: Mode, name: str | None, single_model: bool, require_complete: bool
+    ):
+        self.mode = mode
+        self.text = mode in _CHAT_TEXT_MODES
+        self.result = (
+            _ResponsesStreamResult(name) if mode == Mode.RESPONSES_TOOLS else None
+        )
+        self.tools = _ChatToolArguments(single_model)
+        self.require_complete = require_complete
+        self.incomplete_chunk: Any = None
+
+    def feed(self, chunk: Any) -> TypingIterable[str]:
+        if self.result is not None:
+            delta = self.result.delta(chunk)
+            return () if delta is None else (delta,)
+        choices = getattr(chunk, "choices", None)
+        if not choices:
+            return ()
+        choice = choices[0]
+        if self.require_complete and getattr(choice, "finish_reason", None) == "length":
+            self.incomplete_chunk = chunk
+        if self.text:
+            text = choice.delta.content
+            return (text,) if text else ()
+        if self.mode in _CHAT_TOOL_MODES:
+            return self.tools.feed(choice.delta.tool_calls)
+        if self.mode == Mode.FUNCTIONS:
+            Mode.warn_mode_functions_deprecation()
+            if text := choice.delta.function_call.arguments:
+                return (text,)
+        return ()
+
+    def check_complete(self) -> None:
+        response = self.result.incomplete_response if self.result is not None else None
+        if self.require_complete and response is not None:
+            raise IncompleteOutputException(
+                last_completion=response,
+                message=_responses_incomplete_message(response),
+            )
+        if self.incomplete_chunk is not None:
+            raise IncompleteOutputException(last_completion=self.incomplete_chunk)
+
+
 class OpenAIHandlerBase(StreamingModelState, ModeHandler):
     """Base class for OpenAI handlers with shared utilities."""
 
@@ -503,58 +550,17 @@ class OpenAIHandlerBase(StreamingModelState, ModeHandler):
         _group_candidates: bool = False,
     ) -> Generator[str, None, None]:
         """Extract JSON chunks from OpenAI-compatible streaming responses."""
-        # Raised only after every complete item has been flushed downstream.
-        truncated: list[IncompleteOutputException] = []
+        state = _OpenAIStream(
+            self.mode, response_tool_name, single_model, require_complete
+        )
 
         def _raw_chunks() -> Generator[str, None, None]:
-            result = _ResponsesStreamResult(response_tool_name)
-            tool_arguments = _ChatToolArguments(single_model)
-            incomplete_chunk: Any = None
             for chunk in completion:
                 try:
-                    if self.mode == Mode.RESPONSES_TOOLS:
-                        if (delta := result.delta(chunk)) is not None:
-                            yield delta
-                        continue
-
-                    if not getattr(chunk, "choices", None):
-                        continue
-
-                    if (
-                        require_complete
-                        and getattr(chunk.choices[0], "finish_reason", None) == "length"
-                    ):
-                        incomplete_chunk = chunk
-
-                    if self.mode == Mode.FUNCTIONS:
-                        Mode.warn_mode_functions_deprecation()
-                        if json_chunk := chunk.choices[0].delta.function_call.arguments:
-                            yield json_chunk
-                    elif self.mode in _CHAT_TEXT_MODES:
-                        if json_chunk := chunk.choices[0].delta.content:
-                            yield json_chunk
-                    elif self.mode in _CHAT_TOOL_MODES:
-                        for arguments in tool_arguments.feed(
-                            chunk.choices[0].delta.tool_calls
-                        ):
-                            yield arguments
+                    yield from state.feed(chunk)
                 except AttributeError:
                     continue
-            for arguments in tool_arguments.finish():
-                yield arguments
-            if require_complete and result.incomplete_response is not None:
-                truncated.append(
-                    IncompleteOutputException(
-                        last_completion=result.incomplete_response,
-                        message=_responses_incomplete_message(
-                            result.incomplete_response
-                        ),
-                    )
-                )
-            elif incomplete_chunk is not None:
-                truncated.append(
-                    IncompleteOutputException(last_completion=incomplete_chunk)
-                )
+            yield from state.tools.finish()
 
         raw_chunks = _raw_chunks()
         if self.mode == Mode.MD_JSON:
@@ -565,8 +571,7 @@ class OpenAIHandlerBase(StreamingModelState, ModeHandler):
             )
         else:
             yield from raw_chunks
-        if truncated:
-            raise truncated[0]
+        state.check_complete()
 
     async def extract_streaming_json_async(
         self,
@@ -578,57 +583,19 @@ class OpenAIHandlerBase(StreamingModelState, ModeHandler):
         _group_candidates: bool = False,
     ) -> AsyncGenerator[str, None]:
         """Extract JSON chunks from OpenAI-compatible async streams."""
-        truncated: list[IncompleteOutputException] = []
+        state = _OpenAIStream(
+            self.mode, response_tool_name, single_model, require_complete
+        )
 
         async def _raw_chunks() -> AsyncGenerator[str, None]:
-            result = _ResponsesStreamResult(response_tool_name)
-            tool_arguments = _ChatToolArguments(single_model)
-            incomplete_chunk: Any = None
             async for chunk in completion:
                 try:
-                    if self.mode == Mode.RESPONSES_TOOLS:
-                        if (delta := result.delta(chunk)) is not None:
-                            yield delta
-                        continue
-
-                    if not getattr(chunk, "choices", None):
-                        continue
-
-                    if (
-                        require_complete
-                        and getattr(chunk.choices[0], "finish_reason", None) == "length"
-                    ):
-                        incomplete_chunk = chunk
-
-                    if self.mode == Mode.FUNCTIONS:
-                        Mode.warn_mode_functions_deprecation()
-                        if json_chunk := chunk.choices[0].delta.function_call.arguments:
-                            yield json_chunk
-                    elif self.mode in _CHAT_TEXT_MODES:
-                        if json_chunk := chunk.choices[0].delta.content:
-                            yield json_chunk
-                    elif self.mode in _CHAT_TOOL_MODES:
-                        for arguments in tool_arguments.feed(
-                            chunk.choices[0].delta.tool_calls
-                        ):
-                            yield arguments
+                    for text in state.feed(chunk):
+                        yield text
                 except AttributeError:
                     continue
-            for arguments in tool_arguments.finish():
-                yield arguments
-            if require_complete and result.incomplete_response is not None:
-                truncated.append(
-                    IncompleteOutputException(
-                        last_completion=result.incomplete_response,
-                        message=_responses_incomplete_message(
-                            result.incomplete_response
-                        ),
-                    )
-                )
-            elif incomplete_chunk is not None:
-                truncated.append(
-                    IncompleteOutputException(last_completion=incomplete_chunk)
-                )
+            for text in state.tools.finish():
+                yield text
 
         raw_chunks = _raw_chunks()
         if self.mode == Mode.MD_JSON:
@@ -641,8 +608,7 @@ class OpenAIHandlerBase(StreamingModelState, ModeHandler):
         else:
             async for chunk in raw_chunks:
                 yield chunk
-        if truncated:
-            raise truncated[0]
+        state.check_complete()
 
     def convert_messages(
         self, messages: list[dict[str, Any]], autodetect_images: bool = False
