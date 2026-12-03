@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import inspect
-from abc import abstractmethod
 import json
 import warnings
 from collections.abc import (
@@ -40,9 +39,8 @@ from instructor.v2.core.json import (
 )
 from instructor.v2.providers.anthropic.schema import generate_anthropic_schema
 from instructor.v2.core.decorators import register_mode_handler
-from instructor.v2.core.handler import ModeHandler
 from instructor.v2.core.streaming import parse_model_stream
-from instructor.v2.core.streaming import StreamingModelState
+from instructor.v2.core.streaming import StreamingResponseHandler
 
 
 class SystemMessage(TypedDict, total=False):
@@ -221,7 +219,7 @@ def _move_system_messages(new_kwargs: dict[str, Any]) -> None:
     ]
 
 
-class AnthropicHandlerBase(StreamingModelState, ModeHandler):
+class AnthropicHandlerBase(StreamingResponseHandler):
     """Common utilities for Anthropic handlers."""
 
     mode: Mode
@@ -305,33 +303,6 @@ class AnthropicHandlerBase(StreamingModelState, ModeHandler):
             select_last_json=self.mode == Mode.JSON,
             require_complete=issubclass(response_model, IterableBase),
         )
-
-    @abstractmethod
-    def _parse_completion(
-        self,
-        response: Any,
-        response_model: type[BaseModel],
-        validation_context: dict[str, Any] | None,
-        strict: bool | None,
-    ) -> Any: ...
-
-    def parse_response(
-        self,
-        response: Any,
-        response_model: type[BaseModel],
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-        stream: bool | None = None,
-        is_async: bool = False,  # noqa: ARG002
-    ) -> Any:
-        if self._should_parse_streaming(response_model, stream):
-            return self._parse_streaming_response(
-                response_model, response, validation_context, strict
-            )
-        parsed = self._parse_completion(
-            response, response_model, validation_context, strict
-        )
-        return self._finalize_parsed_result(response_model, response, parsed)
 
     def handle_reask(
         self,

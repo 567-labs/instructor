@@ -25,8 +25,7 @@ from instructor.v2.core.hooks import Hooks
 from instructor.v2.core.templating import handle_templating
 from instructor.v2.core.utils import is_async
 from instructor.v2.core.exceptions import RegistryValidationMixin
-from instructor.v2.core.registry import mode_registry
-from instructor.v2.core.messages import isolate_retry_kwargs
+from instructor.v2.core.registry import ModeHandlers, mode_registry
 from instructor.v2.core.response_model import prepare_response_model
 from instructor.v2.core.retry import retry_async_v2, retry_sync_v2
 
@@ -231,6 +230,7 @@ def apatch(
 
 @dataclass(slots=True)
 class _PreparedRequest:
+    handlers: ModeHandlers
     model: type[BaseModel] | None
     kwargs: dict[str, Any]
     strict: bool
@@ -341,7 +341,7 @@ def _create_wrapper(
                     )
 
         return _PreparedRequest(
-            response_model, new_kwargs, strict, cache, key, cache_ttl, cached
+            handlers, response_model, new_kwargs, strict, cache, key, cache_ttl, cached
         )
 
     @wraps(func)
@@ -368,7 +368,8 @@ def _create_wrapper(
             context=context,
             max_retries=max_retries,
             args=args,
-            kwargs=isolate_retry_kwargs(request.kwargs),
+            kwargs=request.kwargs,
+            _handlers=request.handlers,
             strict=request.strict,
             hooks=hooks,
             token_budget=token_budget,
@@ -401,7 +402,8 @@ def _create_wrapper(
             context=context,
             max_retries=max_retries,
             args=args,
-            kwargs=isolate_retry_kwargs(request.kwargs),
+            kwargs=request.kwargs,
+            _handlers=request.handlers,
             strict=request.strict,
             hooks=hooks,
             token_budget=token_budget,

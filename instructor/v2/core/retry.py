@@ -46,7 +46,7 @@ from instructor.v2.core.usage import (
     update_total_usage,
 )
 from instructor.v2.core.exceptions import RegistryValidationMixin
-from instructor.v2.core.registry import mode_registry
+from instructor.v2.core.registry import ModeHandlers, mode_registry
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -160,10 +160,13 @@ class _RetryState:
         retries: int | Retrying | AsyncRetrying,
         hooks: Hooks | None,
         budget: int | None,
+        handlers: ModeHandlers | None,
     ) -> None:
         self.kwargs = isolate_retry_kwargs(kwargs)
-        RegistryValidationMixin.validate_mode_registration(provider, mode)
-        self.handlers = mode_registry.get_handlers(provider, mode)
+        if handlers is None:
+            RegistryValidationMixin.validate_mode_registration(provider, mode)
+            handlers = mode_registry.get_handlers(provider, mode)
+        self.handlers = handlers
         self.hooks = hooks
         self.budget = budget
         self.max_attempts = _max_attempts(retries)
@@ -319,6 +322,8 @@ def retry_sync_v2(
     strict: bool,
     hooks: Hooks | None = None,
     token_budget: int | None = None,
+    *,
+    _handlers: ModeHandlers | None = None,
 ) -> T_Model:
     """Sync retry logic using v2 registry handlers.
 
@@ -355,7 +360,9 @@ def retry_sync_v2(
         # No structured output, just call the API
         return func(*args, **kwargs)
 
-    state = _RetryState(provider, mode, kwargs, max_retries, hooks, token_budget)
+    state = _RetryState(
+        provider, mode, kwargs, max_retries, hooks, token_budget, _handlers
+    )
     policy = _retry_policy(max_retries, Retrying, kwargs.get("timeout"))
     try:
         for attempt in policy:
@@ -451,6 +458,8 @@ async def retry_async_v2(
     strict: bool,
     hooks: Hooks | None = None,
     token_budget: int | None = None,
+    *,
+    _handlers: ModeHandlers | None = None,
 ) -> T_Model:
     """Async retry logic using v2 registry handlers.
 
@@ -487,7 +496,9 @@ async def retry_async_v2(
         # No structured output, just call the API
         return await func(*args, **kwargs)
 
-    state = _RetryState(provider, mode, kwargs, max_retries, hooks, token_budget)
+    state = _RetryState(
+        provider, mode, kwargs, max_retries, hooks, token_budget, _handlers
+    )
     policy = _retry_policy(max_retries, AsyncRetrying, kwargs.get("timeout"))
     try:
         async for attempt in policy:

@@ -11,11 +11,9 @@ import json
 import logging
 from collections.abc import (
     AsyncGenerator,
-    AsyncIterator,
     Generator,
     Iterable as TypingIterable,
 )
-from functools import partial
 from typing import TYPE_CHECKING, Any, cast, get_origin
 
 from pydantic import BaseModel
@@ -55,7 +53,12 @@ from instructor.v2.providers.openai.schema import (
 )
 from instructor.v2.core.decorators import register_mode_handler
 from instructor.v2.core.handler import ModeHandler
-from instructor.v2.core.streaming import JSONPromptHandler, StreamingModelState
+from instructor.v2.core.streaming import (
+    JSONPromptHandler,
+    StreamingResponseHandler,
+    StreamingModelState,
+    parse_model_stream,
+)
 
 logger = logging.getLogger("instructor")
 
@@ -626,14 +629,8 @@ class OpenAIHandlerBase(StreamingModelState, ModeHandler):
         strict: bool | None,
     ) -> Any:
         """Parse a streaming response using DSL methods."""
-        parse_kwargs: dict[str, Any] = {}
-        if validation_context is not None:
-            parse_kwargs["context"] = validation_context
-        if strict is not None:
-            parse_kwargs["strict"] = strict
-
         streaming_model = cast(Any, response_model)
-        streaming_kwargs = dict(parse_kwargs)
+        streaming_kwargs: dict[str, Any] = {}
         try:
             if (
                 "mode"
@@ -663,26 +660,18 @@ class OpenAIHandlerBase(StreamingModelState, ModeHandler):
             if type(self) is OpenAIMDJSONHandler:
                 extractor_options["_group_candidates"] = True
 
-        if inspect.isasyncgen(response) or isinstance(response, AsyncIterator):
-            return streaming_model.from_streaming_response_async(
-                response,
-                stream_extractor=partial(
-                    self.extract_streaming_json_async,
-                    **extractor_options,
-                ),
-                **streaming_kwargs,
-            )
-
-        generator = streaming_model.from_streaming_response(
+        return parse_model_stream(
+            response_model,
             response,
-            stream_extractor=partial(self.extract_streaming_json, **extractor_options),
-            **streaming_kwargs,
+            validation_context,
+            strict,
+            self.extract_streaming_json,
+            self.extract_streaming_json_async,
+            lazy_partial=inspect.isclass(response_model)
+            and issubclass(response_model, PartialBase),
+            parser_options=streaming_kwargs,
+            **extractor_options,
         )
-        if inspect.isclass(response_model) and issubclass(
-            response_model, (IterableBase, PartialBase)
-        ):
-            return generator
-        return list(generator)
 
     def _extract_tool_call_json(self, response: Any) -> str:
         """Extract JSON from tool call response."""
@@ -746,41 +735,11 @@ class OpenAIHandlerBase(StreamingModelState, ModeHandler):
             return text_from_content_blocks(content) or ""
         return content or ""
 
-    def _parse_json_response(
-        self,
-        response: Any,
-        response_model: type[BaseModel],
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-        stream: bool | None = None,
-    ) -> Any:
-        if self._should_parse_streaming(response_model, stream):
-            return self._parse_streaming_response(
-                response_model,
-                response,
-                validation_context,
-                strict,
-            )
-
-        if hasattr(response, "choices") and response.choices:
-            if response.choices[0].finish_reason == "length":
-                raise IncompleteOutputException(last_completion=response)
-
-        text = self._extract_text_content(response)
-        if self.mode == Mode.MD_JSON:
-            text = extract_json_from_codeblock(text)
-        parsed = response_model.model_validate_json(
-            text,
-            context=validation_context,
-            strict=strict,
-        )
-        return self._finalize_parsed_result(response_model, response, parsed)
-
 
 @register_mode_handler(
     OPENAI_COMPAT_PROVIDERS + endpoint_providers(Mode.TOOLS), Mode.TOOLS
 )
-class OpenAIToolsHandler(OpenAIHandlerBase):
+class OpenAIToolsHandler(OpenAIHandlerBase, StreamingResponseHandler):
     """Handler for OpenAI TOOLS mode.
 
     Supports `strict=True` parameter for strict schema validation.
@@ -831,25 +790,13 @@ class OpenAIToolsHandler(OpenAIHandlerBase):
         """Handle reask for tools mode."""
         return reask_tools(kwargs, response, exception)
 
-    def parse_response(
+    def _parse_completion(
         self,
         response: Any,
         response_model: type[BaseModel],
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-        stream: bool | None = None,
-        is_async: bool = False,  # noqa: ARG002
+        validation_context: dict[str, Any] | None,
+        strict: bool | None,
     ) -> Any:
-        """Parse tool call response."""
-        # Check for streaming
-        if self._should_parse_streaming(response_model, stream):
-            return self._parse_streaming_response(
-                response_model,
-                response,
-                validation_context,
-                strict,
-            )
-
         # Check for incomplete output
         if hasattr(response, "choices") and response.choices:
             if response.choices[0].finish_reason == "length":
@@ -864,15 +811,34 @@ class OpenAIToolsHandler(OpenAIHandlerBase):
 
         # Standard tool call parsing
         json_str = self._extract_tool_call_json(response)
-        parsed = response_model.model_validate_json(
+        return response_model.model_validate_json(
             json_str,
             context=validation_context,
             strict=strict,
         )
-        return self._finalize_parsed_result(response_model, response, parsed)
 
 
-class _OpenAIJSONBase(OpenAIHandlerBase):
+class _OpenAIJSONBase(OpenAIHandlerBase, StreamingResponseHandler):
+    def _parse_completion(
+        self,
+        response: Any,
+        response_model: type[BaseModel],
+        validation_context: dict[str, Any] | None,
+        strict: bool | None,
+    ) -> Any:
+        if hasattr(response, "choices") and response.choices:
+            if response.choices[0].finish_reason == "length":
+                raise IncompleteOutputException(last_completion=response)
+
+        text = self._extract_text_content(response)
+        if self.mode == Mode.MD_JSON:
+            text = extract_json_from_codeblock(text)
+        return response_model.model_validate_json(
+            text,
+            context=validation_context,
+            strict=strict,
+        )
+
     def handle_reask(
         self,
         kwargs: dict[str, Any],
@@ -881,19 +847,6 @@ class _OpenAIJSONBase(OpenAIHandlerBase):
     ) -> dict[str, Any]:
         """Handle reask for JSON modes."""
         return reask_md_json(kwargs, response, exception)
-
-    def parse_response(
-        self,
-        response: Any,
-        response_model: type[BaseModel],
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-        stream: bool | None = None,
-        is_async: bool = False,  # noqa: ARG002
-    ) -> Any:
-        return self._parse_json_response(
-            response, response_model, validation_context, strict, stream
-        )
 
 
 @register_mode_handler(
@@ -1046,7 +999,7 @@ class OpenAIParallelToolsHandler(OpenAIHandlerBase):
 
 
 @register_mode_handler([Provider.OPENAI, Provider.AZURE_OPENAI], Mode.RESPONSES_TOOLS)
-class OpenAIResponsesToolsHandler(OpenAIHandlerBase):
+class OpenAIResponsesToolsHandler(OpenAIHandlerBase, StreamingResponseHandler):
     """Handler for OpenAI Responses API with tools."""
 
     mode = Mode.RESPONSES_TOOLS
@@ -1116,25 +1069,13 @@ class OpenAIResponsesToolsHandler(OpenAIHandlerBase):
         """Handle reask for Responses API."""
         return reask_responses_tools(kwargs, response, exception)
 
-    def parse_response(
+    def _parse_completion(
         self,
         response: Any,
         response_model: type[BaseModel],
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-        stream: bool | None = None,
-        is_async: bool = False,  # noqa: ARG002
+        validation_context: dict[str, Any] | None,
+        strict: bool | None,
     ) -> Any:
-        """Parse Responses API response."""
-        # Check for streaming
-        if self._should_parse_streaming(response_model, stream):
-            return self._parse_streaming_response(
-                response_model,
-                response,
-                validation_context,
-                strict,
-            )
-
         if getattr(response, "status", None) == "incomplete":
             raise IncompleteOutputException(
                 last_completion=response,
@@ -1162,13 +1103,10 @@ class OpenAIResponsesToolsHandler(OpenAIHandlerBase):
                             getattr(item, "name", "unknown"),
                         )
                     if args:
-                        parsed = response_model.model_validate_json(
+                        return response_model.model_validate_json(
                             args,
                             context=validation_context,
                             strict=strict,
-                        )
-                        return self._finalize_parsed_result(
-                            response_model, response, parsed
                         )
 
         # With built-in tools, text.format can carry the structured final answer.
@@ -1178,12 +1116,11 @@ class OpenAIResponsesToolsHandler(OpenAIHandlerBase):
             if isinstance(output_text, str) and output_text
             else self._extract_tool_call_json(response)
         )
-        parsed = response_model.model_validate_json(
+        return response_model.model_validate_json(
             json_str,
             context=validation_context,
             strict=strict,
         )
-        return self._finalize_parsed_result(response_model, response, parsed)
 
 
 __all__ = [

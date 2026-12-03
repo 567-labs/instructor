@@ -7,6 +7,29 @@ description: Use create_partial to display fields as they arrive and validate th
 
 Use `client.create_partial(response_model=User, ...)` to update a form or preview as fields arrive. Each result is a snapshot of the same object. To process a sequence of completed records, use [`create_iterable`](iterable.md).
 
+### Control how often snapshots are built
+
+By default, the partial parser builds one snapshot per extracted JSON chunk.
+For long responses, pass `snapshot_interval=16` to either the synchronous or
+asynchronous `create_partial` method. The interval must be a positive integer.
+
+```python
+for user in client.create_partial(
+    response_model=User, messages=messages, snapshot_interval=16
+):
+    print(user)
+```
+
+The parser builds the first snapshot immediately, then one per 16 additional
+chunks. It flushes pending text at the end, at a new tool call, or before
+propagating a truncation error from the extractor. A marker starts a new
+object. Closing a stream early discards pending text.
+
+This reduces parsing work and the number of intermediate validations. A slow
+stream may go longer between updates. Keep the default if validators have
+side effects or if you need each intermediate state. Providers that collect
+snapshots before returning them still do so.
+
 !!! tip "Literal fields (optional / legacy)"
 
     You do **not** need `PartialLiteralMixin` anymore. Completeness-based validation handles
