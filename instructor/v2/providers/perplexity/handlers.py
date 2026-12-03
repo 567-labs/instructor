@@ -21,6 +21,7 @@ def reask_perplexity_json(
     from instructor.v2.core.messages import dump_message
 
     kwargs = kwargs.copy()
+    kwargs["messages"] = list(kwargs.get("messages", []))
     reask_msgs = []
     if getattr(response, "choices", None):
         reask_msgs.append(dump_message(response.choices[0].message))
@@ -59,9 +60,11 @@ class PerplexityMDJSONHandler(OpenAIMDJSONHandler):
         response_model: type[BaseModel] | None,
         kwargs: dict[str, Any],
     ) -> tuple[type[BaseModel] | None, dict[str, Any]]:
+        self._register_streaming_from_kwargs(response_model, kwargs)
         if response_model is None:
             return None, kwargs
         new_kwargs = kwargs.copy()
+        new_kwargs["messages"] = list(kwargs.get("messages", []))
         return handle_perplexity_json(response_model, new_kwargs)
 
     def handle_reask(
