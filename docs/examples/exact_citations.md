@@ -25,7 +25,9 @@ The `Fact` class encapsulates a single statement or fact. It contains two fields
 
 This method validates the sources (`substring_quote`) in the context. It utilizes regex to find the span of each substring quote in the given context. If the span is not found, the quote is removed from the list.
 
-```python hl_lines="6 8-13"
+```python hl_lines="8 10-15"
+import re
+
 from pydantic import Field, BaseModel, model_validator, ValidationInfo
 from typing import List
 
@@ -66,6 +68,7 @@ from pydantic import BaseModel, Field, model_validator
 from typing import List
 
 # <%hide%>
+import re
 from pydantic import ValidationInfo
 
 
@@ -117,6 +120,7 @@ client = instructor.from_provider("openai/gpt-6-luna")
 
 
 # <%hide%>
+import re
 from pydantic import ValidationInfo, BaseModel, Field, model_validator
 from typing import List
 
