@@ -92,28 +92,32 @@ class CitationMixin(BaseModel):
         if not quote or not context:
             return
 
+        start = context.find(quote)
+        if start >= 0:
+            yield start, start + len(quote)
+            return
+
+        budget = min(errs, len(quote) // 3)
+        if budget <= 0 or len(context) < len(quote) - budget:
+            return
+
+        # At most k edits can disrupt k of k+1 disjoint blocks. If no block
+        # survives verbatim, even the largest allowed fuzzy search must fail.
+        width = len(quote) // (budget + 1)
+        if not any(
+            quote[i : i + width] in context
+            for i in range(0, width * (budget + 1), width)
+        ):
+            return
+
         import regex
 
-        # Escape the quote so regex metacharacters in LLM-generated text
-        # (e.g. unbalanced parentheses or brackets) are matched literally
-        # instead of crashing the fuzzy search with a regex compile error.
-        minor = regex.escape(quote)
-        major = context
-
-        # Cap the error budget to 1/3 of the quote length (up to max `errs`)
-        # so short quotes do not match arbitrary substrings via excessive fuzzy edits.
-        max_errs = min(errs, len(quote) // 3)
-
-        errs_ = 0
-        s = regex.search(f"({minor}){{e<={errs_}}}", major)
-        while s is None and errs_ < max_errs:
-            errs_ += 1
-            s = regex.search(f"({minor}){{e<={errs_}}}", major)
-
-        if s is not None:
-            for start, end in s.spans():
-                if start != end:
-                    yield (start, end)
+        literal = regex.escape(quote)
+        for errors in range(1, budget + 1):
+            match = regex.search(f"({literal}){{e<={errors}}}", context)
+            if match is not None:
+                yield match.span()
+                return
 
     def get_spans(self, context: str) -> Generator[tuple[int, int], None, None]:
         for quote in self.substring_quotes:

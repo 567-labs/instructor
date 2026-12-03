@@ -54,6 +54,7 @@ class JsonCompleteness:
     """
 
     def __init__(self) -> None:
+        self._root_complete = False
         self._complete_paths: set[str] = set()
         self._complete_subtrees: dict[str, list[Any]] = {}
         self._shared_json: str | None = None
@@ -64,6 +65,7 @@ class JsonCompleteness:
 
     def _analyze(self, json_str: str, parsed_partial: Any = None) -> None:
         """Optionally reuse a trailing-strings parse of this exact input."""
+        self._root_complete = False
         self._shared_json = None
         self._complete_paths.clear()
         self._complete_subtrees.clear()
@@ -84,6 +86,7 @@ class JsonCompleteness:
             except ValueError:
                 pass
             else:
+                self._root_complete = True
                 self._mark_complete(parsed, "")
                 return
 
@@ -186,4 +189,4 @@ class JsonCompleteness:
 
     def is_root_complete(self) -> bool:
         """Check if the root JSON structure is complete."""
-        return "" in self._complete_paths
+        return self._root_complete

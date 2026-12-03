@@ -133,6 +133,45 @@ def _validate_model_from_json(
         raise
 
 
+def _legacy_parser(name: str, provider: Provider, mode: Mode):
+    """Keep the deprecated class methods bound to the calling subclass."""
+    recommended = mode.name.removeprefix("ANTHROPIC_")
+    if mode is Mode.FUNCTIONS:
+        recommended = "TOOLS"
+    target = (
+        "" if provider is Provider.OPENAI else f"provider=Provider.{provider.name}, "
+    )
+    alternative = ""
+    if provider is Provider.OPENAI:
+        alternative = " or ResponseSchema.from_response"
+    elif provider is Provider.ANTHROPIC:
+        alternative = " or ResponseSchema.from_response with core modes"
+    warning = (
+        f"ResponseSchema.{name} is deprecated. "
+        f"Use process_response(..., {target}mode=Mode.{recommended}){alternative}."
+    )
+
+    def parse(
+        cls: type[ResponseSchema],
+        completion: Any,
+        validation_context: dict[str, Any] | None = None,
+        strict: bool | None = None,
+    ) -> BaseModel:
+        return cls._parse_with_registry(
+            completion,
+            mode=mode,
+            provider=provider,
+            validation_context=validation_context,
+            strict=strict,
+            warning=warning,
+        )
+
+    parse.__name__ = name
+    parse.__qualname__ = f"ResponseSchema.{name}"
+    parse.__doc__ = warning
+    return classmethod(parse)
+
+
 class ResponseSchema(BaseModel):
     # Ignore classproperty, since Pydantic doesn't understand it like it would a normal property.
     model_config = ConfigDict(ignored_types=(classproperty,))
@@ -227,187 +266,52 @@ class ResponseSchema(BaseModel):
             provider=provider,
         )
 
-    @classmethod
-    def parse_genai_structured_outputs(
-        cls: type[ResponseSchema],
-        completion: ChatCompletion,
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-    ) -> BaseModel:
-        """Legacy GenAI structured parser (deprecated)."""
-        return cls._parse_with_registry(
-            completion,
-            mode=Mode.JSON,
-            provider=Provider.GENAI,
-            validation_context=validation_context,
-            strict=strict,
-            warning=(
-                "ResponseSchema.parse_genai_structured_outputs is deprecated. "
-                "Use process_response(..., provider=Provider.GENAI, mode=Mode.JSON)."
-            ),
-        )
-
-    @classmethod
-    def parse_genai_tools(
-        cls: type[ResponseSchema],
-        completion: ChatCompletion,
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-    ) -> BaseModel:
-        """Legacy GenAI tools parser (deprecated)."""
-        return cls._parse_with_registry(
-            completion,
-            mode=Mode.TOOLS,
-            provider=Provider.GENAI,
-            validation_context=validation_context,
-            strict=strict,
-            warning=(
-                "ResponseSchema.parse_genai_tools is deprecated. "
-                "Use process_response(..., provider=Provider.GENAI, mode=Mode.TOOLS)."
-            ),
-        )
-
-    @classmethod
-    def parse_cohere_json_schema(
-        cls: type[ResponseSchema],
-        completion: ChatCompletion,
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-    ):
-        """Legacy Cohere JSON schema parser (deprecated)."""
-        return cls._parse_with_registry(
-            completion,
-            mode=Mode.JSON_SCHEMA,
-            provider=Provider.COHERE,
-            validation_context=validation_context,
-            strict=strict,
-            warning=(
-                "ResponseSchema.parse_cohere_json_schema is deprecated. "
-                "Use process_response(..., provider=Provider.COHERE, mode=Mode.JSON_SCHEMA)."
-            ),
-        )
-
-    @classmethod
-    def parse_anthropic_tools(
-        cls: type[ResponseSchema],
-        completion: ChatCompletion,
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-    ) -> BaseModel:
-        """Legacy Anthropic tools parser (deprecated)."""
-        return cls._parse_with_registry(
-            completion,
-            mode=Mode.ANTHROPIC_TOOLS,
-            provider=Provider.ANTHROPIC,
-            validation_context=validation_context,
-            strict=strict,
-            warning=(
-                "ResponseSchema.parse_anthropic_tools is deprecated. "
-                "Use process_response(..., provider=Provider.ANTHROPIC, mode=Mode.TOOLS) "
-                "or ResponseSchema.from_response with core modes."
-            ),
-        )
-
-    @classmethod
-    def parse_anthropic_json(
-        cls: type[ResponseSchema],
-        completion: ChatCompletion,
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-    ) -> BaseModel:
-        """Legacy Anthropic JSON parser (deprecated)."""
-        return cls._parse_with_registry(
-            completion,
-            mode=Mode.ANTHROPIC_JSON,
-            provider=Provider.ANTHROPIC,
-            validation_context=validation_context,
-            strict=strict,
-            warning=(
-                "ResponseSchema.parse_anthropic_json is deprecated. "
-                "Use process_response(..., provider=Provider.ANTHROPIC, mode=Mode.JSON) "
-                "or ResponseSchema.from_response with core modes."
-            ),
-        )
-
-    @classmethod
-    def parse_bedrock_json(
-        cls: type[ResponseSchema],
-        completion: Any,
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-    ) -> BaseModel:
-        """Legacy Bedrock JSON parser (deprecated)."""
-        return cls._parse_with_registry(
-            completion,
-            mode=Mode.MD_JSON,
-            provider=Provider.BEDROCK,
-            validation_context=validation_context,
-            strict=strict,
-            warning=(
-                "ResponseSchema.parse_bedrock_json is deprecated. "
-                "Use process_response(..., provider=Provider.BEDROCK, mode=Mode.MD_JSON)."
-            ),
-        )
-
-    @classmethod
-    def parse_bedrock_tools(
-        cls: type[ResponseSchema],
-        completion: Any,
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-    ) -> BaseModel:
-        """Legacy Bedrock tools parser (deprecated)."""
-        return cls._parse_with_registry(
-            completion,
-            mode=Mode.TOOLS,
-            provider=Provider.BEDROCK,
-            validation_context=validation_context,
-            strict=strict,
-            warning=(
-                "ResponseSchema.parse_bedrock_tools is deprecated. "
-                "Use process_response(..., provider=Provider.BEDROCK, mode=Mode.TOOLS)."
-            ),
-        )
-
-    @classmethod
-    def parse_gemini_json(
-        cls: type[ResponseSchema],
-        completion: Any,
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-    ) -> BaseModel:
-        """Legacy Gemini JSON parser (deprecated)."""
-        return cls._parse_with_registry(
-            completion,
-            mode=Mode.MD_JSON,
-            provider=Provider.GEMINI,
-            validation_context=validation_context,
-            strict=strict,
-            warning=(
-                "ResponseSchema.parse_gemini_json is deprecated. "
-                "Use process_response(..., provider=Provider.GEMINI, mode=Mode.MD_JSON)."
-            ),
-        )
-
-    @classmethod
-    def parse_gemini_tools(
-        cls: type[ResponseSchema],
-        completion: Any,
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-    ) -> BaseModel:
-        """Legacy Gemini tools parser (deprecated)."""
-        return cls._parse_with_registry(
-            completion,
-            mode=Mode.TOOLS,
-            provider=Provider.GEMINI,
-            validation_context=validation_context,
-            strict=strict,
-            warning=(
-                "ResponseSchema.parse_gemini_tools is deprecated. "
-                "Use process_response(..., provider=Provider.GEMINI, mode=Mode.TOOLS)."
-            ),
-        )
+    parse_genai_structured_outputs = _legacy_parser(
+        "parse_genai_structured_outputs", Provider.GENAI, Mode.JSON
+    )
+    parse_genai_tools = _legacy_parser("parse_genai_tools", Provider.GENAI, Mode.TOOLS)
+    parse_cohere_json_schema = _legacy_parser(
+        "parse_cohere_json_schema", Provider.COHERE, Mode.JSON_SCHEMA
+    )
+    parse_anthropic_tools = _legacy_parser(
+        "parse_anthropic_tools", Provider.ANTHROPIC, Mode.ANTHROPIC_TOOLS
+    )
+    parse_anthropic_json = _legacy_parser(
+        "parse_anthropic_json", Provider.ANTHROPIC, Mode.ANTHROPIC_JSON
+    )
+    parse_bedrock_json = _legacy_parser(
+        "parse_bedrock_json", Provider.BEDROCK, Mode.MD_JSON
+    )
+    parse_bedrock_tools = _legacy_parser(
+        "parse_bedrock_tools", Provider.BEDROCK, Mode.TOOLS
+    )
+    parse_gemini_json = _legacy_parser(
+        "parse_gemini_json", Provider.GEMINI, Mode.MD_JSON
+    )
+    parse_gemini_tools = _legacy_parser(
+        "parse_gemini_tools", Provider.GEMINI, Mode.TOOLS
+    )
+    parse_vertexai_json = _legacy_parser(
+        "parse_vertexai_json", Provider.VERTEXAI, Mode.MD_JSON
+    )
+    parse_cohere_tools = _legacy_parser(
+        "parse_cohere_tools", Provider.COHERE, Mode.TOOLS
+    )
+    parse_writer_tools = _legacy_parser(
+        "parse_writer_tools", Provider.WRITER, Mode.TOOLS
+    )
+    parse_writer_json = _legacy_parser(
+        "parse_writer_json", Provider.WRITER, Mode.MD_JSON
+    )
+    parse_functions = _legacy_parser("parse_functions", Provider.OPENAI, Mode.FUNCTIONS)
+    parse_responses_tools = _legacy_parser(
+        "parse_responses_tools", Provider.OPENAI, Mode.RESPONSES_TOOLS
+    )
+    parse_tools = _legacy_parser("parse_tools", Provider.OPENAI, Mode.TOOLS)
+    parse_mistral_structured_outputs = _legacy_parser(
+        "parse_mistral_structured_outputs", Provider.MISTRAL, Mode.JSON_SCHEMA
+    )
+    parse_json = _legacy_parser("parse_json", Provider.OPENAI, Mode.JSON)
 
     @classmethod
     def parse_vertexai_tools(
@@ -425,186 +329,6 @@ class ResponseSchema(BaseModel):
             warning=(
                 "ResponseSchema.parse_vertexai_tools is deprecated. "
                 "Use process_response(..., provider=Provider.VERTEXAI, mode=Mode.TOOLS)."
-            ),
-        )
-
-    @classmethod
-    def parse_vertexai_json(
-        cls: type[ResponseSchema],
-        completion: ChatCompletion,
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-    ) -> BaseModel:
-        """Legacy VertexAI JSON parser (deprecated)."""
-        return cls._parse_with_registry(
-            completion,
-            mode=Mode.MD_JSON,
-            provider=Provider.VERTEXAI,
-            validation_context=validation_context,
-            strict=strict,
-            warning=(
-                "ResponseSchema.parse_vertexai_json is deprecated. "
-                "Use process_response(..., provider=Provider.VERTEXAI, mode=Mode.MD_JSON)."
-            ),
-        )
-
-    @classmethod
-    def parse_cohere_tools(
-        cls: type[ResponseSchema],
-        completion: ChatCompletion,
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-    ) -> BaseModel:
-        """Legacy Cohere tools parser (deprecated)."""
-        return cls._parse_with_registry(
-            completion,
-            mode=Mode.TOOLS,
-            provider=Provider.COHERE,
-            validation_context=validation_context,
-            strict=strict,
-            warning=(
-                "ResponseSchema.parse_cohere_tools is deprecated. "
-                "Use process_response(..., provider=Provider.COHERE, mode=Mode.TOOLS)."
-            ),
-        )
-
-    @classmethod
-    def parse_writer_tools(
-        cls: type[ResponseSchema],
-        completion: ChatCompletion,
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-    ) -> BaseModel:
-        """Legacy Writer tools parser (deprecated)."""
-        return cls._parse_with_registry(
-            completion,
-            mode=Mode.TOOLS,
-            provider=Provider.WRITER,
-            validation_context=validation_context,
-            strict=strict,
-            warning=(
-                "ResponseSchema.parse_writer_tools is deprecated. "
-                "Use process_response(..., provider=Provider.WRITER, mode=Mode.TOOLS)."
-            ),
-        )
-
-    @classmethod
-    def parse_writer_json(
-        cls: type[ResponseSchema],
-        completion: ChatCompletion,
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-    ) -> BaseModel:
-        """Legacy Writer JSON parser (deprecated)."""
-        return cls._parse_with_registry(
-            completion,
-            mode=Mode.MD_JSON,
-            provider=Provider.WRITER,
-            validation_context=validation_context,
-            strict=strict,
-            warning=(
-                "ResponseSchema.parse_writer_json is deprecated. "
-                "Use process_response(..., provider=Provider.WRITER, mode=Mode.MD_JSON)."
-            ),
-        )
-
-    @classmethod
-    def parse_functions(
-        cls: type[ResponseSchema],
-        completion: ChatCompletion,
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-    ) -> BaseModel:
-        """Legacy OpenAI FUNCTIONS parser (deprecated)."""
-        return cls._parse_with_registry(
-            completion,
-            mode=Mode.FUNCTIONS,
-            provider=Provider.OPENAI,
-            validation_context=validation_context,
-            strict=strict,
-            warning=(
-                "ResponseSchema.parse_functions is deprecated. "
-                "Use process_response(..., mode=Mode.TOOLS) or ResponseSchema.from_response."
-            ),
-        )
-
-    @classmethod
-    def parse_responses_tools(
-        cls: type[ResponseSchema],
-        completion: Any,
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-    ) -> BaseModel:
-        """Legacy OpenAI Responses Tools parser (deprecated)."""
-        return cls._parse_with_registry(
-            completion,
-            mode=Mode.RESPONSES_TOOLS,
-            provider=Provider.OPENAI,
-            validation_context=validation_context,
-            strict=strict,
-            warning=(
-                "ResponseSchema.parse_responses_tools is deprecated. "
-                "Use process_response(..., mode=Mode.RESPONSES_TOOLS) or ResponseSchema.from_response."
-            ),
-        )
-
-    @classmethod
-    def parse_tools(
-        cls: type[ResponseSchema],
-        completion: ChatCompletion,
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-    ) -> BaseModel:
-        """Legacy OpenAI tools parser (deprecated)."""
-        return cls._parse_with_registry(
-            completion,
-            mode=Mode.TOOLS,
-            provider=Provider.OPENAI,
-            validation_context=validation_context,
-            strict=strict,
-            warning=(
-                "ResponseSchema.parse_tools is deprecated. "
-                "Use process_response(..., mode=Mode.TOOLS) or ResponseSchema.from_response."
-            ),
-        )
-
-    @classmethod
-    def parse_mistral_structured_outputs(
-        cls: type[ResponseSchema],
-        completion: ChatCompletion,
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-    ) -> BaseModel:
-        """Legacy Mistral structured-output parser (deprecated)."""
-        return cls._parse_with_registry(
-            completion,
-            mode=Mode.JSON_SCHEMA,
-            provider=Provider.MISTRAL,
-            validation_context=validation_context,
-            strict=strict,
-            warning=(
-                "ResponseSchema.parse_mistral_structured_outputs is deprecated. "
-                "Use process_response(..., provider=Provider.MISTRAL, mode=Mode.JSON_SCHEMA)."
-            ),
-        )
-
-    @classmethod
-    def parse_json(
-        cls: type[ResponseSchema],
-        completion: ChatCompletion,
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-    ) -> BaseModel:
-        """Legacy JSON parser (deprecated)."""
-        return cls._parse_with_registry(
-            completion,
-            mode=Mode.JSON,
-            provider=Provider.OPENAI,
-            validation_context=validation_context,
-            strict=strict,
-            warning=(
-                "ResponseSchema.parse_json is deprecated. "
-                "Use process_response(..., mode=Mode.JSON) or ResponseSchema.from_response."
             ),
         )
 

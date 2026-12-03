@@ -16,7 +16,6 @@ from collections.abc import (
     Iterable as TypingIterable,
 )
 from functools import partial
-from textwrap import dedent
 from typing import TYPE_CHECKING, Any, cast, get_origin
 
 from pydantic import BaseModel
@@ -48,10 +47,8 @@ from instructor.v2.core.json import (
     extract_json_from_stream_async,
 )
 from instructor.v2.core.messages import (
-    append_system_instruction,
-    copy_messages_for_mutation,
     dump_message,
-    merge_consecutive_messages,
+    json_prompt_messages,
 )
 from instructor.v2.providers.openai.schema import (
     generate_openai_schema,
@@ -805,6 +802,8 @@ class OpenAIHandlerBase(StreamingModelState, ModeHandler):
                 raise IncompleteOutputException(last_completion=response)
 
         text = self._extract_text_content(response)
+        if self.mode == Mode.MD_JSON:
+            text = extract_json_from_codeblock(text)
         parsed = response_model.model_validate_json(
             text,
             context=validation_context,
@@ -917,11 +916,35 @@ class OpenAIToolsHandler(OpenAIHandlerBase):
         return self._finalize_parsed_result(response_model, response, parsed)
 
 
+class _OpenAIJSONBase(OpenAIHandlerBase):
+    def handle_reask(
+        self,
+        kwargs: dict[str, Any],
+        response: ChatCompletion,
+        exception: Exception,
+    ) -> dict[str, Any]:
+        """Handle reask for JSON modes."""
+        return reask_md_json(kwargs, response, exception)
+
+    def parse_response(
+        self,
+        response: Any,
+        response_model: type[BaseModel],
+        validation_context: dict[str, Any] | None = None,
+        strict: bool | None = None,
+        stream: bool | None = None,
+        is_async: bool = False,  # noqa: ARG002
+    ) -> Any:
+        return self._parse_json_response(
+            response, response_model, validation_context, strict, stream
+        )
+
+
 @register_mode_handler(
     OPENAI_JSON_SCHEMA_PROVIDERS + endpoint_providers(Mode.JSON_SCHEMA),
     Mode.JSON_SCHEMA,
 )
-class OpenAIJSONSchemaHandler(OpenAIHandlerBase):
+class OpenAIJSONSchemaHandler(_OpenAIJSONBase):
     """Handler for OpenAI structured outputs (JSON_SCHEMA mode).
 
     Uses OpenAI's native structured outputs via response_format parameter.
@@ -946,33 +969,11 @@ class OpenAIJSONSchemaHandler(OpenAIHandlerBase):
         self._register_streaming_from_kwargs(model, prepared)
         return model, prepared
 
-    def handle_reask(
-        self,
-        kwargs: dict[str, Any],
-        response: ChatCompletion,
-        exception: Exception,
-    ) -> dict[str, Any]:
-        """Handle reask for JSON schema mode."""
-        return reask_md_json(kwargs, response, exception)
-
-    def parse_response(
-        self,
-        response: Any,
-        response_model: type[BaseModel],
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-        stream: bool | None = None,
-        is_async: bool = False,  # noqa: ARG002
-    ) -> Any:
-        return self._parse_json_response(
-            response, response_model, validation_context, strict, stream
-        )
-
 
 @register_mode_handler(
     OPENAI_COMPAT_PROVIDERS + endpoint_providers(Mode.JSON), Mode.JSON
 )
-class OpenAIJSONHandler(OpenAIHandlerBase):
+class OpenAIJSONHandler(_OpenAIJSONBase):
     """Handler for OpenAI JSON mode (response_format=json_object)."""
 
     mode = Mode.JSON
@@ -989,51 +990,18 @@ class OpenAIJSONHandler(OpenAIHandlerBase):
 
         new_kwargs = kwargs.copy()
         new_kwargs["response_format"] = {"type": "json_object"}
-        schema = response_model.model_json_schema()
-        message = dedent(
-            f"""
-            As a genius expert, your task is to understand the content and provide
-            the parsed objects in json that match the following json_schema:\n
-
-            {json.dumps(schema, indent=2, ensure_ascii=False)}
-
-            Make sure to return an instance of the JSON, not the schema itself
-            """
+        new_kwargs["messages"] = json_prompt_messages(
+            kwargs.get("messages", []),
+            response_model.model_json_schema(),
+            markdown=False,
         )
-        messages = copy_messages_for_mutation(new_kwargs.get("messages", []))
-        if messages and messages[0]["role"] == "system":
-            append_system_instruction(messages[0], message)
-        else:
-            messages.insert(0, {"role": "system", "content": message})
-        new_kwargs["messages"] = merge_consecutive_messages(messages)
         return response_model, new_kwargs
-
-    def handle_reask(
-        self,
-        kwargs: dict[str, Any],
-        response: ChatCompletion,
-        exception: Exception,
-    ) -> dict[str, Any]:
-        return reask_md_json(kwargs, response, exception)
-
-    def parse_response(
-        self,
-        response: Any,
-        response_model: type[BaseModel],
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-        stream: bool | None = None,
-        is_async: bool = False,  # noqa: ARG002
-    ) -> Any:
-        return self._parse_json_response(
-            response, response_model, validation_context, strict, stream
-        )
 
 
 @register_mode_handler(
     OPENAI_COMPAT_PROVIDERS + endpoint_providers(Mode.MD_JSON), Mode.MD_JSON
 )
-class OpenAIMDJSONHandler(OpenAIHandlerBase):
+class OpenAIMDJSONHandler(_OpenAIJSONBase):
     """Handler for MD_JSON mode - extract JSON from markdown code blocks."""
 
     mode = Mode.MD_JSON
@@ -1050,78 +1018,12 @@ class OpenAIMDJSONHandler(OpenAIHandlerBase):
             return None, kwargs
 
         new_kwargs = kwargs.copy()
-        schema = response_model.model_json_schema()
-
-        message = dedent(
-            f"""
-            As a genius expert, your task is to understand the content and provide
-            the parsed objects in json that match the following json_schema:\n
-
-            {json.dumps(schema, indent=2, ensure_ascii=False)}
-
-            Make sure to return an instance of the JSON, not the schema itself
-            """
+        new_kwargs["messages"] = json_prompt_messages(
+            kwargs.get("messages", []),
+            response_model.model_json_schema(),
+            markdown=True,
         )
-
-        # Add system message with schema
-        messages = copy_messages_for_mutation(new_kwargs.get("messages", []))
-        if messages and messages[0]["role"] == "system":
-            append_system_instruction(messages[0], message)
-        else:
-            messages.insert(0, {"role": "system", "content": message})
-
-        # Add user message requesting JSON in code block
-        messages.append(
-            {
-                "role": "user",
-                "content": "Return the correct JSON response within a ```json codeblock. not the JSON_SCHEMA",
-            },
-        )
-        new_kwargs["messages"] = merge_consecutive_messages(messages)
-
         return response_model, new_kwargs
-
-    def handle_reask(
-        self,
-        kwargs: dict[str, Any],
-        response: ChatCompletion,
-        exception: Exception,
-    ) -> dict[str, Any]:
-        """Handle reask for MD_JSON mode."""
-        return reask_md_json(kwargs, response, exception)
-
-    def parse_response(
-        self,
-        response: Any,
-        response_model: type[BaseModel],
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-        stream: bool | None = None,
-        is_async: bool = False,  # noqa: ARG002
-    ) -> Any:
-        """Parse JSON from markdown code block in response."""
-        # Check for streaming
-        if self._should_parse_streaming(response_model, stream):
-            return self._parse_streaming_response(
-                response_model,
-                response,
-                validation_context,
-                strict,
-            )
-
-        # Check for incomplete output
-        if hasattr(response, "choices") and response.choices:
-            if response.choices[0].finish_reason == "length":
-                raise IncompleteOutputException(last_completion=response)
-
-        text = self._extract_text_content(response)
-        json_str = extract_json_from_codeblock(text)
-        parsed = response_model.model_validate_json(
-            json_str,
-            context=validation_context,
-            strict=strict,
-        )
-        return self._finalize_parsed_result(response_model, response, parsed)
 
 
 @register_mode_handler(

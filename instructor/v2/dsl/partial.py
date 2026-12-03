@@ -14,7 +14,7 @@ import warnings
 from collections.abc import AsyncGenerator, Callable, Generator, Iterable, Mapping
 from contextvars import ContextVar
 from copy import deepcopy
-from functools import cache
+from functools import lru_cache
 from functools import reduce
 from inspect import Parameter, signature
 from operator import or_
@@ -35,7 +35,10 @@ from pydantic import AliasChoices, AliasPath, BaseModel, create_model
 from pydantic.fields import FieldInfo
 from pydantic_core import PydanticUndefined
 
-from instructor.v2.dsl.json_tracker import JsonCompleteness, is_json_complete
+from instructor.v2.dsl.json_tracker import (
+    JsonCompleteness,
+    is_json_complete as is_json_complete,
+)
 
 T_Model = TypeVar("T_Model", bound=BaseModel)
 
@@ -45,8 +48,8 @@ UNION_ORIGINS = (Union, UNION_TYPE) if UNION_TYPE is not None else (Union,)
 # Track models currently being processed to prevent infinite recursion
 # with self-referential models (e.g., TreeNode with children: List["TreeNode"]).
 # Each top-level partial-model construction receives an isolated guard.
-_processing_models: ContextVar[set[type] | None] = ContextVar(
-    "processing_models", default=None
+_processing_models: ContextVar[frozenset[type]] = ContextVar(
+    "processing_models", default=frozenset()
 )
 
 
@@ -121,7 +124,14 @@ class _JsonControlCharSanitizer:
         result: list[str] = []
         # C0 removal can join a backslash and quote. Track the repaired text,
         # not the raw chunk, so removed characters never consume an escape.
-        for char in remove_control_chars(chunk):
+        chunk = remove_control_chars(chunk)
+        if chunk.isascii() and "\\" not in chunk and "\x7f" not in chunk:
+            if chunk.count('"', int(self._escaped)) % 2:
+                self._in_string = not self._in_string
+            if chunk:
+                self._escaped = False
+            return chunk
+        for char in chunk:
             if self._in_string:
                 if self._escaped:
                     self._escaped = False
@@ -240,6 +250,7 @@ def _build_partial_object(
     model: type[BaseModel],
     tracker: JsonCompleteness,
     path: str,
+    missing_parents: tuple[type, ...] = (),
     **kwargs: Any,
 ) -> Any:
     """Build a partial object using model_construct() to skip validation.
@@ -275,9 +286,14 @@ def _build_partial_object(
         field_type = field_info.annotation
         if not field_info.is_required():
             result[field_name] = _get_partial_default(field_info)
-        elif isinstance(field_type, type) and issubclass(field_type, BaseModel):
+        elif (
+            isinstance(field_type, type)
+            and issubclass(field_type, BaseModel)
+            and field_type is not model
+            and field_type not in missing_parents
+        ):
             result[field_name] = _build_partial_object(
-                {}, field_type, tracker, "", **kwargs
+                {}, field_type, tracker, "", (*missing_parents, model), **kwargs
             )
         else:
             result[field_name] = None
@@ -344,51 +360,26 @@ def _build_partial_value(
     return value
 
 
-def _process_generic_arg(
-    arg: Any,
-    make_fields_optional: bool = False,
-) -> Any:
-    if _processing_models.get() is None:
-        token = _processing_models.set(set())
+def _process_generic_arg(arg: Any, optional: bool, siblings: dict[type, type]) -> Any:
+    origin = get_origin(arg)
+    if origin is not None:
+        args = tuple(
+            _process_generic_arg(child, optional, siblings) for child in get_args(arg)
+        )
+        return reduce(or_, args) if origin is UNION_TYPE else origin[args]
+
+    if not isinstance(arg, type) or not issubclass(arg, BaseModel):
+        return arg
+    ancestors = _processing_models.get()
+    if arg in ancestors:
+        return arg
+    if arg not in siblings:
+        token = _processing_models.set(ancestors | {arg})
         try:
-            return _process_generic_arg(arg, make_fields_optional=make_fields_optional)
+            siblings[arg] = _make_partial_type(arg, make_fields_optional=optional)
         finally:
             _processing_models.reset(token)
-
-    processing_models = _processing_models.get()
-    assert processing_models is not None
-    arg_origin = get_origin(arg)
-
-    if arg_origin is not None:
-        # Handle any nested generic type (Union, List, Dict, etc.)
-        nested_args = get_args(arg)
-        modified_nested_args = tuple(
-            _process_generic_arg(
-                t,
-                make_fields_optional=make_fields_optional,
-            )
-            for t in nested_args
-        )
-        # Special handling for Union types (types.UnionType isn't subscriptable)
-        if arg_origin in UNION_ORIGINS:
-            return _subscript_type(Union, modified_nested_args)
-
-        return arg_origin[modified_nested_args]
-    if isinstance(arg, type) and issubclass(arg, BaseModel):
-        # Prevent infinite recursion for self-referential models
-        if arg in processing_models:
-            return arg  # Already processing this model, return unwrapped
-        processing_models.add(arg)
-        try:
-            return (
-                _make_partial_type(arg, make_fields_optional=True)
-                if make_fields_optional
-                else Partial[arg]
-            )
-        finally:
-            processing_models.discard(arg)
-    else:
-        return arg
+    return siblings[arg]
 
 
 def _subscript_type(origin: Any, args: Any) -> Any:
@@ -407,53 +398,53 @@ def _make_partial_type(
     return Partial.__class_getitem__(key)
 
 
-def _make_field_optional(
-    field: FieldInfo,
+def _wrap_field(
+    field: FieldInfo, optional: bool, siblings: dict[type, type]
 ) -> tuple[Any, FieldInfo]:
-    tmp_field = deepcopy(field)
-
+    copied = deepcopy(field)
     annotation = field.annotation
+    wrapped = _process_generic_arg(annotation, optional, siblings)
+    if optional:
+        wrapped = _make_optional_type(wrapped)
+        nested = isinstance(annotation, type) and issubclass(annotation, BaseModel)
+        copied.default = {} if nested else None
+        copied.default_factory = None
+    copied.annotation = wrapped
+    return wrapped, copied
 
-    # Handle generics (like List, Dict, Union, Literal, etc.)
-    if get_origin(annotation) is not None:
-        # Get the generic base (like List, Dict) and its arguments (like User in List[User])
-        generic_base = get_origin(annotation)
-        generic_args = get_args(annotation)
 
-        modified_args = tuple(
-            _process_generic_arg(arg, make_fields_optional=True) for arg in generic_args
+def _make_field_optional(field: FieldInfo) -> tuple[Any, FieldInfo]:
+    return _wrap_field(field, True, {})
+
+
+class _PartialStream:
+    """Own the lexical state and validate each complete snapshot once."""
+
+    def __init__(self, model: Any, kwargs: dict[str, Any]) -> None:
+        self.model = (
+            model if hasattr(model, "_original_model") else model.get_partial_model()
         )
+        self.kwargs = kwargs
+        self.text = ""
+        self.sanitize = _JsonControlCharSanitizer()
 
-        # Reconstruct the generic type with modified arguments
-        if generic_base is UNION_TYPE:
-            tmp_field.annotation = _make_optional_type(reduce(or_, modified_args))
-        else:
-            tmp_field.annotation = (
-                _make_optional_type(_subscript_type(generic_base, modified_args))
-                if generic_base
-                else None
-            )
-        tmp_field.default = None
-        tmp_field.default_factory = None
-    # If the field is a BaseModel, then recursively convert it's
-    # attributes to optionals.
-    elif isinstance(annotation, type) and issubclass(annotation, BaseModel):
-        tmp_field.annotation = _make_optional_type(
-            _make_partial_type(annotation, make_fields_optional=True)
+    def feed(self, chunk: Any) -> Generator[Any, None, None]:
+        if chunk is None:
+            return
+        if not isinstance(chunk, str):
+            try:
+                chunk = str(chunk)
+            except Exception:
+                return
+        self.text += self.sanitize(chunk)
+        yield process_potential_object(
+            self.text, "trailing-strings", self.model, **self.kwargs
         )
-        tmp_field.default = {}
-        tmp_field.default_factory = None
-    else:
-        tmp_field.annotation = _make_optional_type(field.annotation)
-        tmp_field.default = None
-        tmp_field.default_factory = None
-
-    return tmp_field.annotation, tmp_field
 
 
 class PartialBase(Generic[T_Model]):
     @classmethod
-    @cache
+    @lru_cache(maxsize=256)
     def get_partial_model(cls) -> type[T_Model]:
         """Return a partial model for holding incomplete streaming data.
 
@@ -472,13 +463,13 @@ class PartialBase(Generic[T_Model]):
             else f"Partial{cls.__name__}"
         )
 
-        # Create partial model with optional fields
+        siblings: dict[type, type] = {}
         partial_model = create_model(  # ty: ignore[no-matching-overload]
             model_name,
             __base__=cls,
             __module__=cls.__module__,
             **{
-                field_name: _make_field_optional(field_info)
+                field_name: _wrap_field(field_info, True, siblings)
                 for field_name, field_info in cls.model_fields.items()
             },
         )
@@ -540,83 +531,18 @@ class PartialBase(Generic[T_Model]):
     def model_from_chunks(
         cls, json_chunks: Iterable[Any], **kwargs: Any
     ) -> Generator[T_Model, None, None]:
-        potential_object = ""
-        sanitize = _JsonControlCharSanitizer()
-        partial_model = cls.get_partial_model()
-        # Always use trailing-strings mode to preserve incomplete data during streaming
-        # PartialLiteralMixin is deprecated - completeness-based validation handles Literals
-        partial_mode = "trailing-strings"
-        final_obj = None
+        stream = _PartialStream(cls, kwargs)
         for chunk in json_chunks:
-            if chunk is None:
-                continue
-            if not isinstance(chunk, str):
-                try:
-                    chunk = str(chunk)
-                except Exception:
-                    continue
-            potential_object += sanitize(chunk)
-            obj = process_potential_object(
-                potential_object, partial_mode, partial_model, **kwargs
-            )
-            final_obj = obj
-            yield obj
-
-        # Final validation: only validate if the JSON is structurally complete
-        # If JSON is incomplete (stream ended mid-object), skip validation.
-        # Validate the accumulated JSON itself rather than a
-        # model_dump(exclude_none=True) round-trip, which would strip fields
-        # the model legitimately returned as null and make required-but-nullable
-        # fields fail re-validation as "missing".
-        if final_obj is not None:
-            original_model = getattr(cls, "_original_model", None)
-            if original_model is not None:
-                json_str = potential_object.strip() or "{}"
-                if is_json_complete(json_str):
-                    original_model.model_validate(
-                        from_json(json_str.encode()), **kwargs
-                    )
+            yield from stream.feed(chunk)
 
     @classmethod
     async def model_from_chunks_async(
         cls, json_chunks: AsyncGenerator[str, None], **kwargs: Any
     ) -> AsyncGenerator[T_Model, None]:
-        potential_object = ""
-        sanitize = _JsonControlCharSanitizer()
-        partial_model = cls.get_partial_model()
-        # Always use trailing-strings mode to preserve incomplete data during streaming
-        # PartialLiteralMixin is deprecated - completeness-based validation handles Literals
-        partial_mode = "trailing-strings"
-        final_obj = None
+        stream = _PartialStream(cls, kwargs)
         async for chunk in json_chunks:
-            if chunk is None:
-                continue
-            if not isinstance(chunk, str):
-                try:
-                    chunk = str(chunk)
-                except Exception:
-                    continue
-            potential_object += sanitize(chunk)
-            obj = process_potential_object(
-                potential_object, partial_mode, partial_model, **kwargs
-            )
-            final_obj = obj
-            yield obj
-
-        # Final validation: only validate if the JSON is structurally complete
-        # If JSON is incomplete (stream ended mid-object), skip validation.
-        # Validate the accumulated JSON itself rather than a
-        # model_dump(exclude_none=True) round-trip, which would strip fields
-        # the model legitimately returned as null and make required-but-nullable
-        # fields fail re-validation as "missing".
-        if final_obj is not None:
-            original_model = getattr(cls, "_original_model", None)
-            if original_model is not None:
-                json_str = potential_object.strip() or "{}"
-                if is_json_complete(json_str):
-                    original_model.model_validate(
-                        from_json(json_str.encode()), **kwargs
-                    )
+            for snapshot in stream.feed(chunk):
+                yield snapshot
 
     @staticmethod
     def extract_json(
@@ -742,56 +668,13 @@ class Partial(Generic[T_Model]):
         to support partially defined fields.
 
         """
-        if _processing_models.get() is None:
-            token = _processing_models.set(set())
-            try:
-                return cls.__class_getitem__(wrapped_class)
-            finally:
-                _processing_models.reset(token)
-
-        processing_models = _processing_models.get()
-        assert processing_models is not None
-
-        make_fields_optional = None
+        optional = isinstance(wrapped_class, tuple)
         if isinstance(wrapped_class, tuple):
-            wrapped_class, make_fields_optional = wrapped_class
+            wrapped_class, _ = wrapped_class
 
-        def _wrap_models(field: FieldInfo) -> tuple[object, FieldInfo]:
-            tmp_field = deepcopy(field)
-
-            annotation = field.annotation
-
-            # Handle generics (like List, Dict, etc.)
-            if get_origin(annotation) is not None:
-                # Get the generic base (like List, Dict) and its arguments (like User in List[User])
-                generic_base = get_origin(annotation)
-                generic_args = get_args(annotation)
-
-                modified_args = tuple(_process_generic_arg(arg) for arg in generic_args)
-
-                # Reconstruct the generic type with modified arguments
-                if generic_base is UNION_TYPE:
-                    tmp_field.annotation = reduce(or_, modified_args)
-                else:
-                    tmp_field.annotation = (
-                        generic_base[modified_args] if generic_base else None
-                    )
-            # If the field is a BaseModel, then recursively convert it's
-            # attributes to optionals.
-            elif isinstance(annotation, type) and issubclass(annotation, BaseModel):
-                # Prevent infinite recursion for self-referential models
-                if annotation in processing_models:
-                    tmp_field.annotation = (
-                        annotation  # Already processing, keep unwrapped
-                    )
-                else:
-                    processing_models.add(annotation)
-                    try:
-                        tmp_field.annotation = Partial[annotation]
-                    finally:
-                        processing_models.discard(annotation)
-            return tmp_field.annotation, tmp_field
-
+        # Siblings have identical recursion guards. Keep reuse local to this
+        # parent so another ancestry or a later model rebuild gets a fresh class.
+        siblings: dict[type, type] = {}
         model_name = (
             wrapped_class.__name__
             if wrapped_class.__name__.startswith("Partial")
@@ -803,11 +686,7 @@ class Partial(Generic[T_Model]):
             __base__=(wrapped_class, PartialBase),
             __module__=wrapped_class.__module__,
             **{
-                field_name: (
-                    _make_field_optional(field_info)
-                    if make_fields_optional is not None
-                    else _wrap_models(field_info)
-                )
+                field_name: _wrap_field(field_info, optional, siblings)
                 for field_name, field_info in wrapped_class.model_fields.items()
             },
         )
