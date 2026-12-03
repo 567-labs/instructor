@@ -15,7 +15,7 @@ from instructor.decisions.client import (
     DecisionsClient,
     from_openai_decisions,
 )
-from instructor.v2.core.client import AsyncInstructor, Instructor
+from instructor.v2.core.client import AsyncInstructor, Instructor, _require_client
 from instructor.v2.core.mode import Mode
 from instructor.v2.core.providers import Provider
 from instructor.v2.core.openai_endpoints import OPENAI_ENDPOINTS
@@ -42,35 +42,17 @@ def _from_openai_compat(
     model: str | None = None,
     **kwargs: Any,
 ) -> Instructor | AsyncInstructor:
-    from instructor.v2.core.registry import mode_registry, normalize_mode
+    from instructor.v2.core.registry import require_mode
 
-    normalized_mode = (
-        Mode.RESPONSES_TOOLS
+    normalized_mode = require_mode(
+        provider,
+        mode,
+        lookup=Mode.RESPONSES_TOOLS
         if mode == Mode.RESPONSES_TOOLS_WITH_INBUILT_TOOLS
-        else normalize_mode(provider, mode)
-    )
-    if not mode_registry.is_registered(provider, normalized_mode):
-        from instructor.v2.core.errors import ModeError
-
-        available_modes = mode_registry.get_modes_for_provider(provider)
-        raise ModeError(
-            mode=str(mode.value),
-            provider=provider.value,
-            valid_modes=[str(m.value) for m in available_modes],
-        )
-
-    valid_client_types = (
-        openai.OpenAI,
-        openai.AsyncOpenAI,
+        else None,
     )
 
-    if not isinstance(client, valid_client_types):
-        from instructor.v2.core.errors import ClientError
-
-        raise ClientError(
-            f"Client must be an instance of one of: {', '.join(t.__name__ for t in valid_client_types)}. "
-            f"Got: {type(client).__name__}"
-        )
+    _require_client(client, openai.OpenAI, openai.AsyncOpenAI)
 
     if mode in {Mode.RESPONSES_TOOLS, Mode.RESPONSES_TOOLS_WITH_INBUILT_TOOLS}:
         create = (
@@ -87,15 +69,8 @@ def _from_openai_compat(
         default_model=model,
     )
 
-    if isinstance(client, openai.OpenAI):
-        return Instructor(
-            client=client,
-            create=patched_create,
-            provider=provider,
-            mode=normalized_mode,
-            **kwargs,
-        )
-    return AsyncInstructor(
+    wrapper = Instructor if isinstance(client, openai.OpenAI) else AsyncInstructor
+    return wrapper(
         client=client,
         create=patched_create,
         provider=provider,

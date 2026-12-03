@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, overload
 
-from instructor.v2.core.client import AsyncInstructor, Instructor
+from instructor.v2.core.client import AsyncInstructor, Instructor, _require_client
 from instructor.v2.core.mode import Mode
 from instructor.v2.core.providers import Provider
 from instructor.v2.core.patch import patch_v2
@@ -79,7 +79,7 @@ def from_groq(
         >>> # Or use MD_JSON mode for text extraction
         >>> instructor_client = from_groq(client, mode=Mode.MD_JSON)
     """
-    from instructor.v2.core.registry import mode_registry, normalize_mode
+    from instructor.v2.core.registry import require_mode
 
     # Check if groq is installed
     if groq is None:
@@ -87,36 +87,9 @@ def from_groq(
 
         raise ClientError("groq is not installed. Install it with: pip install groq")
 
-    # Normalize provider-specific modes to generic modes
-    normalized_mode = normalize_mode(Provider.GROQ, mode)
+    mode = require_mode(Provider.GROQ, mode)
 
-    # Validate mode is registered (use normalized mode for check)
-    if not mode_registry.is_registered(Provider.GROQ, normalized_mode):
-        from instructor.v2.core.errors import ModeError
-
-        available_modes = mode_registry.get_modes_for_provider(Provider.GROQ)
-        raise ModeError(
-            mode=str(mode.value),
-            provider=Provider.GROQ.value,
-            valid_modes=[str(m.value) for m in available_modes],
-        )
-
-    # Use normalized mode for patching
-    mode = normalized_mode
-
-    # Validate client type
-    valid_client_types = (
-        groq.Groq,
-        groq.AsyncGroq,
-    )
-
-    if not isinstance(client, valid_client_types):
-        from instructor.v2.core.errors import ClientError
-
-        raise ClientError(
-            f"Client must be an instance of one of: {', '.join(t.__name__ for t in valid_client_types)}. "
-            f"Got: {type(client).__name__}"
-        )
+    _require_client(client, groq.Groq, groq.AsyncGroq)
 
     # Get create function
     create = client.chat.completions.create
@@ -130,15 +103,8 @@ def from_groq(
     )
 
     # Return sync or async instructor
-    if isinstance(client, groq.Groq):
-        return Instructor(
-            client=client,
-            create=patched_create,
-            provider=Provider.GROQ,
-            mode=mode,
-            **kwargs,
-        )
-    return AsyncInstructor(
+    wrapper = Instructor if isinstance(client, groq.Groq) else AsyncInstructor
+    return wrapper(
         client=client,
         create=patched_create,
         provider=Provider.GROQ,

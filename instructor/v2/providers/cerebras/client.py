@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, overload
 
-from instructor.v2.core.client import AsyncInstructor, Instructor
+from instructor.v2.core.client import AsyncInstructor, Instructor, _require_client
 from instructor.v2.core.mode import Mode
 from instructor.v2.core.providers import Provider
 from instructor.v2.core.patch import patch_v2
@@ -80,7 +80,7 @@ def from_cerebras(
         >>> # Or use MD_JSON mode for text extraction
         >>> instructor_client = from_cerebras(client, mode=Mode.MD_JSON)
     """
-    from instructor.v2.core.registry import mode_registry, normalize_mode
+    from instructor.v2.core.registry import require_mode
 
     # Check if cerebras SDK is installed
     if Cerebras is None or AsyncCerebras is None:
@@ -90,37 +90,9 @@ def from_cerebras(
             "cerebras is not installed. Install it with: pip install cerebras-cloud-sdk"
         )
 
-    # Normalize provider-specific modes to generic modes
-    # CEREBRAS_TOOLS -> TOOLS, CEREBRAS_JSON -> MD_JSON
-    normalized_mode = normalize_mode(Provider.CEREBRAS, mode)
+    mode = require_mode(Provider.CEREBRAS, mode)
 
-    # Validate mode is registered (use normalized mode for check)
-    if not mode_registry.is_registered(Provider.CEREBRAS, normalized_mode):
-        from instructor.v2.core.errors import ModeError
-
-        available_modes = mode_registry.get_modes_for_provider(Provider.CEREBRAS)
-        raise ModeError(
-            mode=str(mode.value),
-            provider=Provider.CEREBRAS.value,
-            valid_modes=[str(m.value) for m in available_modes],
-        )
-
-    # Use normalized mode for patching
-    mode = normalized_mode
-
-    # Validate client type
-    valid_client_types = (
-        Cerebras,
-        AsyncCerebras,
-    )
-
-    if not isinstance(client, valid_client_types):
-        from instructor.v2.core.errors import ClientError
-
-        raise ClientError(
-            f"Client must be an instance of one of: {', '.join(t.__name__ for t in valid_client_types)}. "
-            f"Got: {type(client).__name__}"
-        )
+    _require_client(client, Cerebras, AsyncCerebras)
 
     # Get create function - Cerebras uses chat.completions.create like OpenAI
     create = client.chat.completions.create
@@ -134,15 +106,8 @@ def from_cerebras(
     )
 
     # Return sync or async instructor
-    if isinstance(client, Cerebras):
-        return Instructor(
-            client=client,
-            create=patched_create,
-            provider=Provider.CEREBRAS,
-            mode=mode,
-            **kwargs,
-        )
-    return AsyncInstructor(
+    wrapper = Instructor if isinstance(client, Cerebras) else AsyncInstructor
+    return wrapper(
         client=client,
         create=patched_create,
         provider=Provider.CEREBRAS,

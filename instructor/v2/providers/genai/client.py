@@ -7,7 +7,7 @@ from instructor.v2.core.errors import ClientError
 from instructor.v2.core.mode import Mode
 from instructor.v2.core.providers import Provider
 from ...core.patch import patch_v2
-from ...core.registry import mode_registry, normalize_mode
+from ...core.registry import require_mode
 
 # Ensure handlers are registered (decorators auto-register on import)
 from . import handlers  # noqa: F401
@@ -71,19 +71,7 @@ def from_genai(
             f"Client must be an instance of google.genai.Client. Got: {type(client).__name__}"
         )
 
-    # Normalize mode for handler lookup and client metadata.
-    normalized_mode = normalize_mode(Provider.GENAI, mode)
-
-    # Validate mode is registered (use normalized mode for check)
-    if not mode_registry.is_registered(Provider.GENAI, normalized_mode):
-        from instructor.v2.core.errors import ModeError
-
-        available_modes = mode_registry.get_modes_for_provider(Provider.GENAI)
-        raise ModeError(
-            mode=str(mode.value),
-            provider=Provider.GENAI.value,
-            valid_modes=[str(m.value) for m in available_modes],
-        )
+    normalized_mode = require_mode(Provider.GENAI, mode)
 
     if use_async:
 
@@ -103,41 +91,34 @@ def from_genai(
                 model=model_param, **call_kwargs
             )  # type: ignore[attr-defined]
 
-        patched = patch_v2(
-            func=async_wrapper,
-            provider=Provider.GENAI,
-            mode=normalized_mode,
-            default_model=model,
-        )
-        return AsyncInstructor(
-            client=client,
-            create=patched,
-            provider=Provider.GENAI,
-            mode=normalized_mode,
-            **kwargs,
-        )
+        create = async_wrapper
+        wrapper = AsyncInstructor
+    else:
 
-    def sync_wrapper(*_args: Any, **call_kwargs: Any) -> Any:
-        # Extract model and stream from kwargs
-        # default_model will be injected by patch_v2 if not present
-        model_param: str = call_kwargs.pop("model", None) or model or ""
-        stream = call_kwargs.pop("stream", False)
+        def sync_wrapper(*_args: Any, **call_kwargs: Any) -> Any:
+            # Extract model and stream from kwargs
+            # default_model will be injected by patch_v2 if not present
+            model_param: str = call_kwargs.pop("model", None) or model or ""
+            stream = call_kwargs.pop("stream", False)
 
-        # contents should be in call_kwargs from handler
-        if stream:
-            return client.models.generate_content_stream(
-                model=model_param, **call_kwargs
-            )
+            # contents should be in call_kwargs from handler
+            if stream:
+                return client.models.generate_content_stream(
+                    model=model_param, **call_kwargs
+                )
 
-        return client.models.generate_content(model=model_param, **call_kwargs)
+            return client.models.generate_content(model=model_param, **call_kwargs)
+
+        create = sync_wrapper
+        wrapper = Instructor
 
     patched = patch_v2(
-        func=sync_wrapper,
+        func=create,
         provider=Provider.GENAI,
         mode=normalized_mode,
         default_model=model,
     )
-    return Instructor(
+    return wrapper(
         client=client,
         create=patched,
         provider=Provider.GENAI,

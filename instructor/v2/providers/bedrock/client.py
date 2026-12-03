@@ -72,7 +72,7 @@ def from_bedrock(
         ModeError: If mode is not registered for Bedrock
         ClientError: If client is not a valid BaseClient or botocore not installed
     """
-    from instructor.v2.core.registry import mode_registry, normalize_mode
+    from instructor.v2.core.registry import require_mode
 
     if BaseClient is None:
         from instructor.v2.core.errors import ClientError
@@ -81,19 +81,7 @@ def from_bedrock(
             "botocore is not installed. Install it with: pip install boto3"
         )
 
-    normalized_mode = normalize_mode(Provider.BEDROCK, mode)
-
-    if not mode_registry.is_registered(Provider.BEDROCK, normalized_mode):
-        from instructor.v2.core.errors import ModeError
-
-        available_modes = mode_registry.get_modes_for_provider(Provider.BEDROCK)
-        raise ModeError(
-            mode=str(mode.value),
-            provider=Provider.BEDROCK.value,
-            valid_modes=[str(m.value) for m in available_modes],
-        )
-
-    mode = normalized_mode
+    mode = require_mode(Provider.BEDROCK, mode)
 
     if not isinstance(client, BaseClient):
         from instructor.v2.core.errors import ClientError

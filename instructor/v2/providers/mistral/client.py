@@ -105,7 +105,7 @@ def from_mistral(
         >>> # Or use structured outputs
         >>> instructor_client = from_mistral(client, mode=Mode.JSON_SCHEMA)
     """
-    from instructor.v2.core.registry import mode_registry, normalize_mode
+    from instructor.v2.core.registry import require_mode
 
     # Check if mistralai is installed
     if Mistral is None:
@@ -115,22 +115,7 @@ def from_mistral(
             "mistralai is not installed. Install it with: pip install mistralai"
         )
 
-    # Normalize provider-specific modes to generic modes
-    normalized_mode = normalize_mode(Provider.MISTRAL, mode)
-
-    # Validate mode is registered (use normalized mode for check)
-    if not mode_registry.is_registered(Provider.MISTRAL, normalized_mode):
-        from instructor.v2.core.errors import ModeError
-
-        available_modes = mode_registry.get_modes_for_provider(Provider.MISTRAL)
-        raise ModeError(
-            mode=str(mode.value),
-            provider=Provider.MISTRAL.value,
-            valid_modes=[str(m.value) for m in available_modes],
-        )
-
-    # Use normalized mode for patching
-    mode = normalized_mode
+    mode = require_mode(Provider.MISTRAL, mode)
 
     # Validate client type
     if not isinstance(client, Mistral):
@@ -151,36 +136,30 @@ def from_mistral(
             return await client.chat.complete_async(*args, **wrapper_kwargs)
 
         # Patch using v2 registry
-        patched_create = patch_v2(
-            func=async_wrapper,
-            provider=Provider.MISTRAL,
-            mode=mode,
-            default_model=model,
-        )
 
-        return AsyncInstructor(
-            client=client,
-            create=patched_create,
-            provider=Provider.MISTRAL,
-            mode=mode,
-            **kwargs,
-        )
+        create = async_wrapper
+        wrapper = AsyncInstructor
+    else:
 
-    def sync_wrapper(*args: Any, **wrapper_kwargs: Any) -> Any:
-        """Sync wrapper that handles streaming."""
-        if wrapper_kwargs.pop("stream", False):
-            return client.chat.stream(*args, **wrapper_kwargs)
-        return client.chat.complete(*args, **wrapper_kwargs)
+        def sync_wrapper(*args: Any, **wrapper_kwargs: Any) -> Any:
+            """Sync wrapper that handles streaming."""
+            if wrapper_kwargs.pop("stream", False):
+                return client.chat.stream(*args, **wrapper_kwargs)
+            return client.chat.complete(*args, **wrapper_kwargs)
 
-    # Patch using v2 registry
+        # Patch using v2 registry
+
+        create = sync_wrapper
+        wrapper = Instructor
+
     patched_create = patch_v2(
-        func=sync_wrapper,
+        func=create,
         provider=Provider.MISTRAL,
         mode=mode,
         default_model=model,
     )
 
-    return Instructor(
+    return wrapper(
         client=client,
         create=patched_create,
         provider=Provider.MISTRAL,

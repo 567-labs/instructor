@@ -10,7 +10,7 @@ import inspect
 
 from typing import TYPE_CHECKING, Any, overload
 
-from instructor.v2.core.client import AsyncInstructor, Instructor
+from instructor.v2.core.client import AsyncInstructor, Instructor, _require_client
 from instructor.v2.core.mode import Mode
 from instructor.v2.core.providers import Provider
 from instructor.v2.core.patch import patch_v2
@@ -87,7 +87,7 @@ def from_fireworks(
         >>> # Or use MD_JSON mode for text extraction
         >>> instructor_client = from_fireworks(client, mode=Mode.MD_JSON)
     """
-    from instructor.v2.core.registry import mode_registry, normalize_mode
+    from instructor.v2.core.registry import require_mode
 
     # Check if fireworks is installed
     if Fireworks is None or AsyncFireworks is None:
@@ -97,37 +97,9 @@ def from_fireworks(
             "fireworks is not installed. Install it with: pip install fireworks-ai"
         )
 
-    # Normalize provider-specific modes to generic modes
-    # FIREWORKS_TOOLS -> TOOLS, FIREWORKS_JSON -> MD_JSON
-    normalized_mode = normalize_mode(Provider.FIREWORKS, mode)
+    mode = require_mode(Provider.FIREWORKS, mode)
 
-    # Validate mode is registered (use normalized mode for check)
-    if not mode_registry.is_registered(Provider.FIREWORKS, normalized_mode):
-        from instructor.v2.core.errors import ModeError
-
-        available_modes = mode_registry.get_modes_for_provider(Provider.FIREWORKS)
-        raise ModeError(
-            mode=str(mode.value),
-            provider=Provider.FIREWORKS.value,
-            valid_modes=[str(m.value) for m in available_modes],
-        )
-
-    # Use normalized mode for patching
-    mode = normalized_mode
-
-    # Validate client type
-    valid_client_types = (
-        Fireworks,
-        AsyncFireworks,
-    )
-
-    if not isinstance(client, valid_client_types):
-        from instructor.v2.core.errors import ClientError
-
-        raise ClientError(
-            f"Client must be an instance of one of: {', '.join(t.__name__ for t in valid_client_types)}. "
-            f"Got: {type(client).__name__}"
-        )
+    _require_client(client, Fireworks, AsyncFireworks)
 
     # Get create function - Fireworks uses chat.completions.create like OpenAI
     if isinstance(client, AsyncFireworks):
@@ -153,15 +125,8 @@ def from_fireworks(
     )
 
     # Return sync or async instructor
-    if isinstance(client, Fireworks):
-        return Instructor(
-            client=client,
-            create=patched_create,
-            provider=Provider.FIREWORKS,
-            mode=mode,
-            **kwargs,
-        )
-    return AsyncInstructor(
+    wrapper = Instructor if isinstance(client, Fireworks) else AsyncInstructor
+    return wrapper(
         client=client,
         create=patched_create,
         provider=Provider.FIREWORKS,

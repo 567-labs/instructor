@@ -33,6 +33,16 @@ from instructor.v2.core.hooks import Hooks, HookName
 T = TypeVar("T")
 
 
+def _require_client(client: object, *types: type) -> None:
+    if not isinstance(client, types):
+        from instructor.v2.core.errors import ClientError
+
+        names = ", ".join(t.__name__ for t in types)
+        raise ClientError(
+            f"Client must be an instance of one of: {names}. Got: {type(client).__name__}"
+        )
+
+
 def _strict_kwargs(
     strict: bool | PydanticUndefinedType, create: Callable[..., Any] | None = None
 ) -> dict[str, bool]:

@@ -193,25 +193,9 @@ def from_xai(
         >>> # Or use JSON_SCHEMA mode
         >>> instructor_client = from_xai(client, mode=Mode.JSON_SCHEMA)
     """
-    from instructor.v2.core.registry import mode_registry, normalize_mode
+    from instructor.v2.core.registry import mode_registry, require_mode
 
-    # Normalize provider-specific modes to generic modes
-    # XAI_TOOLS -> TOOLS, XAI_JSON -> MD_JSON
-    normalized_mode = normalize_mode(Provider.XAI, mode)
-
-    # Validate mode is registered (use normalized mode for check)
-    if not mode_registry.is_registered(Provider.XAI, normalized_mode):
-        from instructor.v2.core.errors import ModeError
-
-        available_modes = mode_registry.get_modes_for_provider(Provider.XAI)
-        raise ModeError(
-            mode=str(mode.value),
-            provider=Provider.XAI.value,
-            valid_modes=[str(m.value) for m in available_modes],
-        )
-
-    # Use normalized mode
-    mode = normalized_mode
+    mode = require_mode(Provider.XAI, mode)
 
     # Validate client type
     if SyncClient is None or AsyncClient is None:
