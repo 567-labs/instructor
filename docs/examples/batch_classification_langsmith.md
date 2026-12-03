@@ -7,28 +7,23 @@ description: Discover how to integrate LangSmith with the OpenAI client for impr
 
 Its a common misconception that LangChain's [LangSmith](https://www.langchain.com/langsmith) is only compatible with LangChain's models. In reality, LangSmith is a unified DevOps platform for developing, collaborating, testing, deploying, and monitoring LLM applications. In this blog we will explore how LangSmith can be used to enhance the OpenAI client alongside `instructor`.
 
-First, install the necessary packages:
-
-```bash
-pip install -U langsmith
-```
-
 ## LangSmith
 
-In order to use langsmith, you first need to set your LangSmith API key.
+Install Instructor and the LangSmith SDK.
 
 ```bash
-export LANGCHAIN_API_KEY=<your-api-key>
+pip install -U instructor langsmith
 ```
 
-Next, you will need to install the LangSmith SDK:
+Set your API keys and enable [LangSmith tracing for OpenAI](https://docs.langchain.com/langsmith/trace-openai).
 
 ```bash
-pip install -U langsmith
-pip install -U instructor
+export OPENAI_API_KEY="your-openai-api-key"
+export LANGSMITH_API_KEY="your-langsmith-api-key"
+export LANGSMITH_TRACING=true
 ```
 
-In this example we'll use the `wrap_openai` function to wrap the OpenAI client with LangSmith. This will allow us to use LangSmith's observability and monitoring features with the OpenAI client. Then we'll use `instructor` to patch the client with the `TOOLS` mode. This will allow us to use `instructor` to add additional functionality to the client.
+Use `wrap_openai` to trace an async OpenAI client, then pass that client to Instructor in `TOOLS` mode for structured output.
 
 ```python
 import instructor
@@ -42,11 +37,8 @@ from pydantic import BaseModel, Field, field_validator
 from typing import List
 from enum import Enum
 
-# Wrap the OpenAI client with LangSmith
-client = wrap_openai(AsyncOpenAI())
-
-# Patch the client with instructor
-client = instructor.from_provider("openai/gpt-6-luna")
+openai_client = wrap_openai(AsyncOpenAI())
+client = instructor.from_openai(openai_client, mode=instructor.Mode.TOOLS)
 
 # Rate limit the number of requests
 sem = asyncio.Semaphore(5)
@@ -96,7 +88,7 @@ class QuestionClassification(BaseModel):
 
 
 @traceable(name="classify-question")
-async def classify(data: str) -> QuestionClassification:
+async def classify(data: str) -> tuple[str, QuestionClassification]:
     """
     Perform multi-label classification on the input text.
     Change the prompt to fit your use case.
@@ -117,18 +109,20 @@ async def classify(data: str) -> QuestionClassification:
         )
 
 
-async def main(questions: List[str]):
+async def main(questions: List[str]) -> list[dict[str, str | list[str]]]:
     tasks = [classify(question) for question in questions]
+    results: list[dict[str, str | list[str]]] = []
 
     for task in asyncio.as_completed(tasks):
         question, label = await task
-        resp = {
-            "question": question,
-            "classification": [c.value for c in label.classification],
-            "chain_of_thought": label.chain_of_thought,
-        }
-        resps.append(resp)
-    return resps
+        results.append(
+            {
+                "question": question,
+                "classification": [c.value for c in label.classification],
+                "chain_of_thought": label.chain_of_thought,
+            }
+        )
+    return results
 
 
 if __name__ == "__main__":
