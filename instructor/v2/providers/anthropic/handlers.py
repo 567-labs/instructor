@@ -12,7 +12,7 @@ from collections.abc import (
     Iterable as TypingIterable,
 )
 from textwrap import dedent
-from typing import TYPE_CHECKING, Any, TypedDict, cast, get_origin
+from typing import TYPE_CHECKING, Any, TypedDict, get_origin
 
 from pydantic import BaseModel, Field, TypeAdapter
 from typing import Annotated
@@ -210,6 +210,17 @@ def process_messages_for_anthropic(
     return processed
 
 
+def _move_system_messages(new_kwargs: dict[str, Any]) -> None:
+    system_messages = extract_system_messages(new_kwargs.get("messages", []))
+    if system_messages:
+        new_kwargs["system"] = combine_system_messages(
+            new_kwargs.get("system"), system_messages
+        )
+    new_kwargs["messages"] = [
+        m for m in new_kwargs.get("messages", []) if m["role"] != "system"
+    ]
+
+
 class AnthropicHandlerBase(StreamingModelState, ModeHandler):
     """Common utilities for Anthropic handlers."""
 
@@ -357,35 +368,15 @@ class AnthropicToolsHandler(AnthropicHandlerBase):
         kwargs: dict[str, Any],
     ) -> tuple[type[BaseModel] | None, dict[str, Any]]:
         new_kwargs = kwargs.copy()
-        system_messages = extract_system_messages(new_kwargs.get("messages", []))
-        if system_messages:
-            new_kwargs["system"] = combine_system_messages(
-                new_kwargs.get("system"), system_messages
-            )
-        new_kwargs["messages"] = [
-            m for m in new_kwargs.get("messages", []) if m["role"] != "system"
-        ]
+        _move_system_messages(new_kwargs)
         new_kwargs["messages"] = process_messages_for_anthropic(new_kwargs["messages"])
 
         if response_model is None:
             return None, new_kwargs
 
-        # Detect if this is a parallel tools request (Iterable[Union[...]])
-        # When streaming, treat Iterable[T] as streaming instead of parallel tools.
-        origin = get_origin(response_model)
-        is_parallel = origin is TypingIterable and not new_kwargs.get("stream")
-
-        # Prepare response model: wrap simple types in ModelAdapter
-        # Skip for parallel tools as they're handled separately
-        if not is_parallel:
-            from instructor.v2.core.response_model import prepare_response_model
-
-            # Use prepare_response_model to handle simple types, TypedDict, etc.
-            response_model = cast(
-                type[BaseModel], prepare_response_model(response_model)
-            )
-
-        self._register_streaming_from_kwargs(response_model, new_kwargs)
+        response_model, is_parallel = self._prepare_tool_model(
+            response_model, new_kwargs
+        )
 
         if is_parallel:
             tool_schemas = handle_anthropic_parallel_model(response_model)
@@ -543,14 +534,7 @@ class AnthropicParallelToolsHandler(AnthropicHandlerBase):
                 "stream=True is not supported when using PARALLEL_TOOLS mode"
             )
 
-        system_messages = extract_system_messages(new_kwargs.get("messages", []))
-        if system_messages:
-            new_kwargs["system"] = combine_system_messages(
-                new_kwargs.get("system"), system_messages
-            )
-        new_kwargs["messages"] = [
-            m for m in new_kwargs.get("messages", []) if m["role"] != "system"
-        ]
+        _move_system_messages(new_kwargs)
 
         if response_model is None:
             return None, new_kwargs
@@ -595,14 +579,7 @@ class AnthropicJSONHandler(AnthropicHandlerBase):
         self._register_streaming_from_kwargs(response_model, kwargs)
 
         new_kwargs = kwargs.copy()
-        system_messages = extract_system_messages(new_kwargs.get("messages", []))
-        if system_messages:
-            new_kwargs["system"] = combine_system_messages(
-                new_kwargs.get("system"), system_messages
-            )
-        new_kwargs["messages"] = [
-            m for m in new_kwargs.get("messages", []) if m["role"] != "system"
-        ]
+        _move_system_messages(new_kwargs)
         new_kwargs["messages"] = process_messages_for_anthropic(new_kwargs["messages"])
 
         if response_model is None:
@@ -711,14 +688,7 @@ class AnthropicStructuredOutputsHandler(AnthropicHandlerBase):
             return json_handler.prepare_request(response_model, kwargs)
 
         new_kwargs = kwargs.copy()
-        system_messages = extract_system_messages(new_kwargs.get("messages", []))
-        if system_messages:
-            new_kwargs["system"] = combine_system_messages(
-                new_kwargs.get("system"), system_messages
-            )
-        new_kwargs["messages"] = [
-            m for m in new_kwargs.get("messages", []) if m["role"] != "system"
-        ]
+        _move_system_messages(new_kwargs)
         new_kwargs["messages"] = process_messages_for_anthropic(new_kwargs["messages"])
 
         import anthropic

@@ -424,9 +424,8 @@ class GenAIHandlerBase(ModeHandler):
         return kwargs.copy()
 
 
-@register_mode_handler(Provider.GENAI, Mode.TOOLS)
-class GenAIToolsHandler(GenAIHandlerBase):
-    """Mode handler for GenAI tools/function calling."""
+class _GenAIRequestHandler(GenAIHandlerBase):
+    _uses_tools: bool
 
     def prepare_request(
         self,
@@ -446,19 +445,13 @@ class GenAIToolsHandler(GenAIHandlerBase):
             )
 
         prepared_model = self._wrap_streaming_model(prepared_model, stream)
-        schema = gemini_utils.map_to_genai_schema(
-            gemini_utils._get_model_schema(prepared_model)
+        schema_config = gemini_utils._genai_schema_config(
+            cast(type[BaseModel], prepared_model), tools=self._uses_tools
         )
-        function_decl = types.FunctionDeclaration(
-            name=gemini_utils._get_model_name(prepared_model),
-            description=getattr(prepared_model, "__doc__", None),
-            parameters=schema,
-        )
-
         system_instruction = self._extract_system_instruction(new_kwargs)
 
         # Move OpenAI-style params to generation_config for conversion
-        generation_config_dict = new_kwargs.pop("generation_config", {})
+        generation_config_dict = new_kwargs.setdefault("generation_config", {})
         for key in (
             "max_tokens",
             "temperature",
@@ -472,26 +465,20 @@ class GenAIToolsHandler(GenAIHandlerBase):
             if key in new_kwargs:
                 generation_config_dict[key] = new_kwargs.pop(key)
 
-        base_config = {
-            "system_instruction": system_instruction,
-            "tools": [types.Tool(function_declarations=[function_decl])],
-            "tool_config": types.ToolConfig(
-                function_calling_config=types.FunctionCallingConfig(
-                    mode=types.FunctionCallingConfigMode.ANY,
-                    allowed_function_names=[
-                        gemini_utils._get_model_name(prepared_model)
-                    ],
-                ),
-            ),
-        }
-        # Temporarily put generation_config back for update_genai_kwargs to process
-        new_kwargs["generation_config"] = generation_config_dict
+        base_config = {"system_instruction": system_instruction, **schema_config}
         generation_config = update_genai_kwargs(new_kwargs, base_config)
         new_kwargs.pop("generation_config", None)  # Remove it after processing
         new_kwargs["config"] = types.GenerateContentConfig(**generation_config)
         new_kwargs = self._convert_messages_to_contents(new_kwargs, autodetect_images)
         new_kwargs = self._cleanup_provider_kwargs(new_kwargs)
         return prepared_model, new_kwargs
+
+
+@register_mode_handler(Provider.GENAI, Mode.TOOLS)
+class GenAIToolsHandler(_GenAIRequestHandler):
+    """Mode handler for GenAI tools/function calling."""
+
+    _uses_tools = True
 
     def handle_reask(
         self,
@@ -507,62 +494,10 @@ class GenAIToolsHandler(GenAIHandlerBase):
 
 
 @register_mode_handler(Provider.GENAI, Mode.JSON)
-class GenAIStructuredOutputsHandler(GenAIHandlerBase):
+class GenAIStructuredOutputsHandler(_GenAIRequestHandler):
     """Mode handler for GenAI structured outputs / JSON schema."""
 
-    def prepare_request(
-        self,
-        response_model: type[BaseModel] | None,
-        kwargs: dict[str, Any],
-    ) -> tuple[type[BaseModel] | None, dict[str, Any]]:
-        from google.genai import types
-
-        new_kwargs = self._clone_kwargs(kwargs)
-        autodetect_images = self._pop_autodetect_images(new_kwargs)
-        stream = bool(new_kwargs.get("stream", False))
-
-        prepared_model = prepare_response_model(response_model)
-        if prepared_model is None:
-            return None, self._prepare_without_response_model(
-                new_kwargs, autodetect_images
-            )
-
-        prepared_model = self._wrap_streaming_model(prepared_model, stream)
-        # Validate schema for unsupported union types
-        gemini_utils.map_to_gemini_function_schema(
-            gemini_utils._get_model_schema(prepared_model)
-        )
-
-        system_instruction = self._extract_system_instruction(new_kwargs)
-
-        # Move OpenAI-style params to generation_config for conversion
-        generation_config_dict = new_kwargs.pop("generation_config", {})
-        for key in (
-            "max_tokens",
-            "temperature",
-            "top_p",
-            "n",
-            "stop",
-            "seed",
-            "presence_penalty",
-            "frequency_penalty",
-        ):
-            if key in new_kwargs:
-                generation_config_dict[key] = new_kwargs.pop(key)
-
-        base_config = {
-            "system_instruction": system_instruction,
-            "response_mime_type": "application/json",
-            "response_schema": prepared_model,
-        }
-        # Temporarily put generation_config back for update_genai_kwargs to process
-        new_kwargs["generation_config"] = generation_config_dict
-        generation_config = update_genai_kwargs(new_kwargs, base_config)
-        new_kwargs.pop("generation_config", None)  # Remove it after processing
-        new_kwargs["config"] = types.GenerateContentConfig(**generation_config)
-        new_kwargs = self._convert_messages_to_contents(new_kwargs, autodetect_images)
-        new_kwargs = self._cleanup_provider_kwargs(new_kwargs)
-        return prepared_model, new_kwargs
+    _uses_tools = False
 
     def handle_reask(
         self,

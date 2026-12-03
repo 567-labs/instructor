@@ -9,22 +9,18 @@ request preparation and response parsing.
 
 from __future__ import annotations
 
-import json
-from textwrap import dedent
 from typing import Any
 
 from pydantic import BaseModel
 
+from instructor.v2.core.streaming import JSONPromptHandler
 from instructor.v2.core.mode import Mode
 from instructor.v2.core.providers import Provider
 from instructor.v2.core.errors import IncompleteOutputException, ResponseParsingError
 from instructor.v2.core.json import extract_json_from_codeblock
 from instructor.v2.providers.openai.schema import generate_openai_schema
 from instructor.v2.core.messages import (
-    append_system_instruction,
-    copy_messages_for_mutation,
     dump_message,
-    merge_consecutive_messages,
 )
 from instructor.v2.core.decorators import register_mode_handler
 from instructor.v2.providers.openai.handlers import OpenAIHandlerBase
@@ -257,7 +253,7 @@ class _WriterJSONBase(WriterHandlerBase):
 
 
 @register_mode_handler(Provider.WRITER, Mode.MD_JSON)
-class WriterMDJSONHandler(_WriterJSONBase):
+class WriterMDJSONHandler(JSONPromptHandler, _WriterJSONBase):
     """Handler for Writer MD_JSON mode.
 
     Extracts JSON from markdown code blocks in the response text.
@@ -265,48 +261,6 @@ class WriterMDJSONHandler(_WriterJSONBase):
     """
 
     mode = Mode.MD_JSON
-
-    def prepare_request(
-        self,
-        response_model: type[BaseModel] | None,
-        kwargs: dict[str, Any],
-    ) -> tuple[type[BaseModel] | None, dict[str, Any]]:
-        """Prepare request with JSON schema instruction in messages."""
-        if response_model is None:
-            return None, kwargs
-
-        new_kwargs = kwargs.copy()
-        self._register_streaming_from_kwargs(response_model, new_kwargs)
-        schema = response_model.model_json_schema()
-
-        message = dedent(
-            f"""
-            As a genius expert, your task is to understand the content and provide
-            the parsed objects in json that match the following json_schema:\n
-
-            {json.dumps(schema, indent=2, ensure_ascii=False)}
-
-            Make sure to return an instance of the JSON, not the schema itself
-            """
-        )
-
-        # Add system message with schema
-        messages = copy_messages_for_mutation(new_kwargs.get("messages", []))
-        if messages and messages[0]["role"] == "system":
-            append_system_instruction(messages[0], message)
-        else:
-            messages.insert(0, {"role": "system", "content": message})
-
-        # Add user message requesting JSON in code block
-        messages.append(
-            {
-                "role": "user",
-                "content": "Return the correct JSON response within a ```json codeblock. not the JSON_SCHEMA",
-            },
-        )
-        new_kwargs["messages"] = merge_consecutive_messages(messages)
-
-        return response_model, new_kwargs
 
 
 @register_mode_handler(Provider.WRITER, Mode.JSON_SCHEMA)

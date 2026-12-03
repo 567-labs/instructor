@@ -489,10 +489,39 @@ def handle_gemini_tools(
     return response_model, new_kwargs
 
 
-def handle_genai_structured_outputs(
+def _genai_schema_config(
+    model: type[Any], *, tools: bool, cached: bool = False
+) -> dict[str, Any]:
+    from google.genai import types
+
+    if not tools:
+        map_to_gemini_function_schema(_get_model_schema(model))
+        return {"response_mime_type": "application/json", "response_schema": model}
+
+    declaration = types.FunctionDeclaration(
+        name=_get_model_name(model),
+        description=getattr(model, "__doc__", None),
+        parameters=map_to_genai_schema(_get_model_schema(model)),
+    )
+    if cached:
+        return {}
+    return {
+        "tools": [types.Tool(function_declarations=[declaration])],
+        "tool_config": types.ToolConfig(
+            function_calling_config=types.FunctionCallingConfig(
+                mode=types.FunctionCallingConfigMode.ANY,
+                allowed_function_names=[_get_model_name(model)],
+            )
+        ),
+    }
+
+
+def _handle_genai(
     response_model: type[Any] | None,
     new_kwargs: dict[str, Any],
-    autodetect_images: bool = False,
+    autodetect_images: bool,
+    *,
+    tools: bool,
 ) -> tuple[type[Any] | None, dict[str, Any]]:
     from google.genai import types
 
@@ -504,20 +533,20 @@ def handle_genai_structured_outputs(
         response_model = Partial[response_model]
 
     user_config = new_kwargs.get("config")
-    user_thinking_config = None
-    user_cached_content = None
     if isinstance(user_config, dict):
-        user_thinking_config = user_config.get("thinking_config")
-        user_cached_content = user_config.get("cached_content")
-    elif user_config is not None:
-        if hasattr(user_config, "thinking_config"):
-            user_thinking_config = user_config.thinking_config
-        if hasattr(user_config, "cached_content"):
-            user_cached_content = user_config.cached_content
+        thinking = user_config.get("thinking_config")
+        cached = user_config.get("cached_content")
+    else:
+        thinking = getattr(user_config, "thinking_config", None)
+        cached = getattr(user_config, "cached_content", None)
+    if thinking is not None:
+        new_kwargs.setdefault("thinking_config", thinking)
 
-    if "thinking_config" not in new_kwargs and user_thinking_config is not None:
-        new_kwargs["thinking_config"] = user_thinking_config
-
+    base_config = (
+        _genai_schema_config(response_model, tools=True, cached=cached is not None)
+        if tools
+        else {}
+    )
     if new_kwargs.get("system"):
         system_message = new_kwargs.pop("system")
     elif new_kwargs.get("messages"):
@@ -533,19 +562,14 @@ def handle_genai_structured_outputs(
         new_kwargs["contents"], autodetect_images
     )
 
-    map_to_gemini_function_schema(_get_model_schema(response_model))
-
-    base_config: dict[str, Any] = {
-        "response_mime_type": "application/json",
-        "response_schema": response_model,
-    }
-
-    if user_cached_content is None:
+    if not tools:
+        base_config = _genai_schema_config(response_model, tools=False)
+    if cached is None:
         base_config["system_instruction"] = system_message
-
     generation_config = update_genai_kwargs(new_kwargs, base_config)
 
     new_kwargs["config"] = types.GenerateContentConfig(**generation_config)
+
     new_kwargs.pop("response_model", None)
     new_kwargs.pop("messages", None)
     new_kwargs.pop("generation_config", None)
@@ -553,6 +577,14 @@ def handle_genai_structured_outputs(
     new_kwargs.pop("thinking_config", None)
 
     return response_model, new_kwargs
+
+
+def handle_genai_structured_outputs(
+    response_model: type[Any] | None,
+    new_kwargs: dict[str, Any],
+    autodetect_images: bool = False,
+) -> tuple[type[Any] | None, dict[str, Any]]:
+    return _handle_genai(response_model, new_kwargs, autodetect_images, tools=False)
 
 
 def handle_genai_tools(
@@ -560,75 +592,7 @@ def handle_genai_tools(
     new_kwargs: dict[str, Any],
     autodetect_images: bool = False,
 ) -> tuple[type[Any] | None, dict[str, Any]]:
-    from google.genai import types
-
-    if response_model is None:
-        new_kwargs = handle_genai_message_conversion(new_kwargs, autodetect_images)
-        return None, new_kwargs
-
-    if new_kwargs.get("stream", False) and not issubclass(response_model, PartialBase):
-        response_model = Partial[response_model]
-
-    user_config = new_kwargs.get("config")
-    user_thinking_config = None
-    user_cached_content = None
-    if isinstance(user_config, dict):
-        user_thinking_config = user_config.get("thinking_config")
-        user_cached_content = user_config.get("cached_content")
-    elif user_config is not None:
-        if hasattr(user_config, "thinking_config"):
-            user_thinking_config = user_config.thinking_config
-        if hasattr(user_config, "cached_content"):
-            user_cached_content = user_config.cached_content
-
-    if "thinking_config" not in new_kwargs and user_thinking_config is not None:
-        new_kwargs["thinking_config"] = user_thinking_config
-
-    schema = map_to_genai_schema(_get_model_schema(response_model))
-    function_definition = types.FunctionDeclaration(
-        name=_get_model_name(response_model),
-        description=getattr(response_model, "__doc__", None),
-        parameters=schema,
-    )
-
-    if new_kwargs.get("system"):
-        system_message = new_kwargs.pop("system")
-    elif new_kwargs.get("messages"):
-        system_message = extract_genai_system_message(new_kwargs["messages"])
-    else:
-        system_message = None
-
-    base_config: dict[str, Any] = {}
-
-    if user_cached_content is None:
-        base_config["system_instruction"] = system_message
-        base_config["tools"] = [types.Tool(function_declarations=[function_definition])]
-        base_config["tool_config"] = types.ToolConfig(
-            function_calling_config=types.FunctionCallingConfig(
-                mode=types.FunctionCallingConfigMode.ANY,
-                allowed_function_names=[_get_model_name(response_model)],
-            )
-        )
-
-    new_kwargs["contents"] = convert_to_genai_messages(new_kwargs["messages"])
-
-    from instructor.v2.core.multimodal import extract_genai_multimodal_content
-
-    new_kwargs["contents"] = extract_genai_multimodal_content(
-        new_kwargs["contents"], autodetect_images
-    )
-
-    generation_config = update_genai_kwargs(new_kwargs, base_config)
-
-    new_kwargs["config"] = types.GenerateContentConfig(**generation_config)
-
-    new_kwargs.pop("response_model", None)
-    new_kwargs.pop("messages", None)
-    new_kwargs.pop("generation_config", None)
-    new_kwargs.pop("safety_settings", None)
-    new_kwargs.pop("thinking_config", None)
-
-    return response_model, new_kwargs
+    return _handle_genai(response_model, new_kwargs, autodetect_images, tools=True)
 
 
 def handle_vertexai_parallel_tools(

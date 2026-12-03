@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import inspect
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterable
 from functools import partial
-from typing import Any
+from typing import Any, get_origin
 from weakref import WeakKeyDictionary
 
 from pydantic import BaseModel
@@ -31,6 +31,18 @@ class StreamingModelState:
 
     def __init__(self) -> None:
         self._streaming_models: WeakKeyDictionary[type[Any], None] = WeakKeyDictionary()
+
+    def _prepare_tool_model(
+        self, model: Any, kwargs: dict[str, Any]
+    ) -> tuple[Any, bool]:
+        # Streaming Iterable[T] collects items. Non-streaming Iterable[T] selects parallel tools.
+        parallel = get_origin(model) is Iterable and not kwargs.get("stream")
+        if not parallel:
+            from instructor.v2.core.response_model import prepare_response_model
+
+            model = prepare_response_model(model)
+        self._register_streaming_from_kwargs(model, kwargs)
+        return model, parallel
 
     def _register_streaming_from_kwargs(
         self, response_model: type[BaseModel] | None, kwargs: dict[str, Any]
@@ -69,6 +81,32 @@ class StreamingModelState:
             and issubclass(response_model, (IterableBase, PartialBase))
             and (registered if stream is None else stream)
         )
+
+
+class JSONPromptHandler(StreamingModelState):
+    """Inject a schema prompt into chat messages without mutating the caller's list."""
+
+    _markdown = True
+
+    def prepare_request(
+        self,
+        response_model: type[BaseModel] | None,
+        kwargs: dict[str, Any],
+    ) -> tuple[type[BaseModel] | None, dict[str, Any]]:
+        from instructor.v2.core.messages import json_prompt_messages
+
+        self._register_streaming_from_kwargs(response_model, kwargs)
+        if response_model is None:
+            return None, kwargs
+        prepared = kwargs.copy()
+        if not self._markdown:
+            prepared["response_format"] = {"type": "json_object"}
+        prepared["messages"] = json_prompt_messages(
+            kwargs.get("messages", []),
+            response_model.model_json_schema(),
+            markdown=self._markdown,
+        )
+        return response_model, prepared
 
 
 def parse_model_stream(

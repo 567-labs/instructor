@@ -44,13 +44,12 @@ from instructor.v2.core.json import (
 from instructor.v2.providers.openai.schema import generate_openai_schema
 from instructor.v2.core.messages import (
     dump_message,
-    json_prompt_messages,
     text_from_content_blocks,
 )
 from instructor.v2.core.decorators import register_mode_handler
 from instructor.v2.core.handler import ModeHandler
 from instructor.v2.core.streaming import parse_model_stream
-from instructor.v2.core.streaming import StreamingModelState
+from instructor.v2.core.streaming import JSONPromptHandler, StreamingModelState
 
 
 def _first_choice_message(response: Any) -> Any | None:
@@ -250,22 +249,13 @@ class MistralToolsHandler(MistralHandlerBase):
         if response_model is None:
             return None, new_kwargs
 
-        # Detect if this is a parallel tools request (Iterable[Union[...]])
-        # When streaming, treat Iterable[T] as streaming instead of parallel tools.
-        origin = get_origin(response_model)
-        is_parallel = origin is TypingIterable and not new_kwargs.get("stream")
-
-        # Prepare response model: wrap simple types in ModelAdapter
-        if not is_parallel:
-            from instructor.v2.core.response_model import prepare_response_model
-
-            response_model = prepare_response_model(response_model)
-
-        self._register_streaming_from_kwargs(response_model, new_kwargs)
+        response_model, is_parallel = self._prepare_tool_model(
+            response_model, new_kwargs
+        )
 
         if is_parallel:
             # Handle parallel model - generate tools for each type
-            the_types = ParallelModel(cast(Any, response_model)).models
+            the_types = ParallelModel(response_model).models
             tools = []
             for model_type in the_types:
                 schema = generate_openai_schema(model_type)
@@ -493,29 +483,10 @@ class MistralJSONSchemaHandler(_MistralJSONBase):
 
 
 @register_mode_handler(Provider.MISTRAL, Mode.MD_JSON)
-class MistralMDJSONHandler(_MistralJSONBase):
+class MistralMDJSONHandler(JSONPromptHandler, _MistralJSONBase):
     """Handler for MD_JSON mode - extract JSON from markdown code blocks."""
 
     mode = Mode.MD_JSON
-
-    def prepare_request(
-        self,
-        response_model: type[BaseModel] | None,
-        kwargs: dict[str, Any],
-    ) -> tuple[type[BaseModel] | None, dict[str, Any]]:
-        """Prepare request with JSON schema instruction in messages."""
-        self._register_streaming_from_kwargs(response_model, kwargs)
-
-        if response_model is None:
-            return None, kwargs
-
-        new_kwargs = kwargs.copy()
-        new_kwargs["messages"] = json_prompt_messages(
-            kwargs.get("messages", []),
-            response_model.model_json_schema(),
-            markdown=True,
-        )
-        return response_model, new_kwargs
 
 
 __all__ = [

@@ -48,7 +48,6 @@ from instructor.v2.core.json import (
 )
 from instructor.v2.core.messages import (
     dump_message,
-    json_prompt_messages,
 )
 from instructor.v2.providers.openai.schema import (
     generate_openai_schema,
@@ -56,7 +55,7 @@ from instructor.v2.providers.openai.schema import (
 )
 from instructor.v2.core.decorators import register_mode_handler
 from instructor.v2.core.handler import ModeHandler
-from instructor.v2.core.streaming import StreamingModelState
+from instructor.v2.core.streaming import JSONPromptHandler, StreamingModelState
 
 logger = logging.getLogger("instructor")
 
@@ -836,24 +835,15 @@ class OpenAIToolsHandler(OpenAIHandlerBase):
         if response_model is None:
             return None, new_kwargs
 
-        # Detect if this is a parallel tools request (Iterable[Union[...]])
-        # When streaming, treat Iterable[T] as streaming instead of parallel tools.
-        origin = get_origin(response_model)
-        is_parallel = origin is TypingIterable and not new_kwargs.get("stream")
-
-        # Prepare response model: wrap simple types in ModelAdapter
-        if not is_parallel:
-            from instructor.v2.core.response_model import prepare_response_model
-
-            response_model = prepare_response_model(response_model)
-
-        self._register_streaming_from_kwargs(response_model, new_kwargs)
+        response_model, is_parallel = self._prepare_tool_model(
+            response_model, new_kwargs
+        )
 
         if is_parallel:
             # Handle parallel model
             from instructor.v2.dsl.parallel import handle_parallel_model
 
-            new_kwargs["tools"] = handle_parallel_model(cast(Any, response_model))
+            new_kwargs["tools"] = handle_parallel_model(response_model)
             new_kwargs["tool_choice"] = "auto"
         else:
             schema = generate_openai_schema(response_model)
@@ -973,57 +963,21 @@ class OpenAIJSONSchemaHandler(_OpenAIJSONBase):
 @register_mode_handler(
     OPENAI_COMPAT_PROVIDERS + endpoint_providers(Mode.JSON), Mode.JSON
 )
-class OpenAIJSONHandler(_OpenAIJSONBase):
+class OpenAIJSONHandler(JSONPromptHandler, _OpenAIJSONBase):
     """Handler for OpenAI JSON mode (response_format=json_object)."""
 
     mode = Mode.JSON
 
-    def prepare_request(
-        self,
-        response_model: type[BaseModel] | None,
-        kwargs: dict[str, Any],
-    ) -> tuple[type[BaseModel] | None, dict[str, Any]]:
-        self._register_streaming_from_kwargs(response_model, kwargs)
-
-        if response_model is None:
-            return None, kwargs
-
-        new_kwargs = kwargs.copy()
-        new_kwargs["response_format"] = {"type": "json_object"}
-        new_kwargs["messages"] = json_prompt_messages(
-            kwargs.get("messages", []),
-            response_model.model_json_schema(),
-            markdown=False,
-        )
-        return response_model, new_kwargs
+    _markdown = False
 
 
 @register_mode_handler(
     OPENAI_COMPAT_PROVIDERS + endpoint_providers(Mode.MD_JSON), Mode.MD_JSON
 )
-class OpenAIMDJSONHandler(_OpenAIJSONBase):
+class OpenAIMDJSONHandler(JSONPromptHandler, _OpenAIJSONBase):
     """Handler for MD_JSON mode - extract JSON from markdown code blocks."""
 
     mode = Mode.MD_JSON
-
-    def prepare_request(
-        self,
-        response_model: type[BaseModel] | None,
-        kwargs: dict[str, Any],
-    ) -> tuple[type[BaseModel] | None, dict[str, Any]]:
-        """Prepare request with JSON schema instruction in messages."""
-        self._register_streaming_from_kwargs(response_model, kwargs)
-
-        if response_model is None:
-            return None, kwargs
-
-        new_kwargs = kwargs.copy()
-        new_kwargs["messages"] = json_prompt_messages(
-            kwargs.get("messages", []),
-            response_model.model_json_schema(),
-            markdown=True,
-        )
-        return response_model, new_kwargs
 
 
 @register_mode_handler(
