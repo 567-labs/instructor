@@ -143,7 +143,7 @@ print(response)
 
 ### System Messages
 
-System messages help set context and instructions for the model. With Gemini models, you can provide system messages in two different ways:
+System messages help set context and instructions for the model. With Gemini models, you can provide system messages as a `system=` argument, as `role: system` entries in `messages`, or both. When you pass both, the `system=` text is placed first.
 
 ```python
 from google import genai

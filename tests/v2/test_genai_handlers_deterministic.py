@@ -152,6 +152,137 @@ def test_tools_handler_prepare_request_without_response_model(
     assert "temperature" not in kwargs
 
 
+def _system_instruction_text(config: Any) -> str:
+    instruction = getattr(config, "system_instruction", None)
+    if instruction is None:
+        stored = getattr(config, "kwargs", None)
+        if isinstance(stored, dict):
+            instruction = stored.get("system_instruction")
+    if instruction is None:
+        return ""
+    if isinstance(instruction, str):
+        return instruction
+    parts = getattr(instruction, "parts", None) or []
+    texts = [getattr(part, "text", None) or "" for part in parts]
+    if any(texts):
+        return "".join(texts)
+    return str(instruction)
+
+
+_TRAVEL_SYSTEM = "You are a travel assistant. Answer briefly, in English."
+_GERMAN_SYSTEM = "From now on, reply only in German."
+_TRAVEL_HISTORY = [
+    {"role": "user", "content": "Is the Paris-Lyon train running today?"},
+    {"role": "model", "content": "Yes, all lines are running."},
+    {"role": "system", "content": _GERMAN_SYSTEM},
+    {"role": "user", "content": "Any delays expected later today?"},
+]
+
+
+@pytest.mark.parametrize("mode", [Mode.TOOLS, Mode.JSON])
+def test_prepare_request_merges_system_kwarg_with_history_system_messages(
+    monkeypatch: pytest.MonkeyPatch,
+    mode: Mode,
+) -> None:
+    _install_fake_genai_types(monkeypatch)
+    handler_cls = (
+        GenAIToolsHandler if mode == Mode.TOOLS else GenAIStructuredOutputsHandler
+    )
+
+    _, request = handler_cls(mode=mode).prepare_request(
+        None,
+        {"system": _TRAVEL_SYSTEM, "messages": list(_TRAVEL_HISTORY)},
+    )
+
+    instruction = _system_instruction_text(request["config"])
+    assert _TRAVEL_SYSTEM in instruction
+    assert _GERMAN_SYSTEM in instruction
+    assert instruction.index(_TRAVEL_SYSTEM) < instruction.index(_GERMAN_SYSTEM)
+    assert instruction == f"{_TRAVEL_SYSTEM}\n\n{_GERMAN_SYSTEM}\n\n"
+    assert [content.role for content in request["contents"]] == [
+        "user",
+        "model",
+        "user",
+    ]
+    assert [content.parts[0].text for content in request["contents"]] == [
+        "Is the Paris-Lyon train running today?",
+        "Yes, all lines are running.",
+        "Any delays expected later today?",
+    ]
+
+
+class _Reply(BaseModel):
+    text: str
+
+
+@pytest.mark.parametrize("mode", [Mode.TOOLS, Mode.JSON])
+def test_prepare_request_with_response_model_merges_system_kwarg_and_history(
+    mode: Mode,
+) -> None:
+    pytest.importorskip("google.genai.types")
+    handler_cls = (
+        GenAIToolsHandler if mode == Mode.TOOLS else GenAIStructuredOutputsHandler
+    )
+
+    _, request = handler_cls(mode=mode).prepare_request(
+        _Reply,
+        {"system": _TRAVEL_SYSTEM, "messages": list(_TRAVEL_HISTORY)},
+    )
+
+    instruction = _system_instruction_text(request["config"])
+    assert _TRAVEL_SYSTEM in instruction
+    assert _GERMAN_SYSTEM in instruction
+    assert instruction.index(_TRAVEL_SYSTEM) < instruction.index(_GERMAN_SYSTEM)
+    assert instruction.startswith(_TRAVEL_SYSTEM)
+    assert [content.parts[0].text for content in request["contents"]] == [
+        "Is the Paris-Lyon train running today?",
+        "Yes, all lines are running.",
+        "Any delays expected later today?",
+    ]
+
+
+@pytest.mark.parametrize("mode", [Mode.TOOLS, Mode.JSON])
+@pytest.mark.parametrize("response_model", [None, _Reply])
+@pytest.mark.parametrize("system_kind", ["content", "content_dict", "part", "list"])
+def test_prepare_request_preserves_native_system_instruction_parts(
+    mode: Mode, response_model: type[BaseModel] | None, system_kind: str
+) -> None:
+    types = pytest.importorskip("google.genai.types")
+    first = types.Part.from_text(text="First policy")
+    second = types.Part.from_text(text="Second policy")
+    original = types.Content(role="user", parts=[first, second])
+    options = {
+        "content": original,
+        "content_dict": original.model_dump(exclude_none=True),
+        "part": first,
+        "list": ["First policy", second],
+    }
+    handler_cls = (
+        GenAIToolsHandler if mode == Mode.TOOLS else GenAIStructuredOutputsHandler
+    )
+
+    _, request = handler_cls(mode=mode).prepare_request(
+        response_model,
+        {"system": options[system_kind], "messages": list(_TRAVEL_HISTORY)},
+    )
+
+    config = request["config"]
+    instruction = (
+        config["system_instruction"]
+        if isinstance(config, dict)
+        else config.system_instruction
+    )
+    parts = instruction.parts if isinstance(instruction, types.Content) else instruction
+    texts = [part if isinstance(part, str) else part.text for part in parts]
+    expected = ["First policy"]
+    if system_kind != "part":
+        expected.append("Second policy")
+    assert texts[:-1] == expected
+    assert texts[-1].strip() == _GERMAN_SYSTEM
+    assert [part.text for part in original.parts] == ["First policy", "Second policy"]
+    assert options["list"] == ["First policy", second]
+
+
 def test_structured_outputs_parse_response_unwraps_adapter(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
