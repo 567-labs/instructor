@@ -8,7 +8,6 @@ description: Reuse validated responses in memory, on disk, or in Redis. Configur
 - [Prompt Caching](./prompt_caching.md) - Cache prompts for cost optimization
 - [Performance Optimization](../examples/sqlmodel.md#performance-optimization) - Performance best practices
 - [Cost Optimization](../examples/batch_job_oai.md) - Reduce API costs
-- [Hooks](./hooks.md) - Monitor cache hits and misses
 
 For more details on caching concepts, see our [blog](../blog/posts/caching.md).
 
@@ -33,18 +32,12 @@ Cached models are revalidated using the current call's context and strictness.
 If request objects cannot be serialized reliably, the built-in cache is bypassed
 for that call instead of reusing an ambiguous key.
 
-Instructor supports caching for every client. Pass a cache adapter when you create the client. The cache parameter flows through to all provider implementations via **kwargs:
+Pass a cache adapter when you create the client. Use `AutoCache` to keep
+validated responses in memory for the life of the process.
 
 ```python
 from instructor import from_provider
-from instructor.cache import AutoCache, DiskCache
-
-# Works with any provider - cache flows through **kwargs automatically
-client = from_provider("openai/gpt-6-luna", cache=AutoCache(maxsize=1000))
-client = from_provider("anthropic/claude-haiku-5-5", cache=AutoCache(maxsize=1000))
-client = from_provider("google/gemini-2.5-flash", cache=DiskCache(directory=".cache"))
-
-# Your normal calls are now cached automatically
+from instructor.cache import AutoCache
 from pydantic import BaseModel
 
 
@@ -52,19 +45,22 @@ class User(BaseModel):
     name: str
 
 
-first = client.create(
-    messages=[{"role": "user", "content": "Hi."}], response_model=User
+client = from_provider(
+    "openai/gpt-6-luna", cache=AutoCache(maxsize=1000), reasoning_effort="none"
 )
-second = client.create(
-    messages=[{"role": "user", "content": "Hi."}], response_model=User
-)
-assert first.name == second.name  # second call was served from cache
+messages = [{"role": "user", "content": "Extract the name: Ada Lovelace."}]
+first = client.create(messages=messages, response_model=User)
+second = client.create(messages=messages, response_model=User)
 ```
+
+To confirm a cache hit, enable debug logging for the `instructor.cache` logger.
+It logs a `cache hit` message when Instructor restores a cached response.
 
 ### `cache_ttl` per-call override
 
-Pass `cache_ttl=<seconds>` alongside `cache=` if you want a result to
-expire automatically:
+Install the optional dependency with `pip install "instructor[diskcache]"` to
+use `DiskCache`. Pass `cache_ttl=<seconds>` alongside `cache=` to let an entry
+expire automatically.
 
 ```python
 from instructor import from_provider
@@ -77,10 +73,10 @@ class User(BaseModel):
 
 
 cache = DiskCache(directory=".cache")
-client = from_provider("openai/gpt-6-luna")
+client = from_provider("openai/gpt-6-luna", reasoning_effort="none")
 
 client.create(
-    messages=[{"role": "user", "content": "Hi"}],
+    messages=[{"role": "user", "content": "Extract the name: Ada Lovelace."}],
     response_model=User,
     cache=cache,
     cache_ttl=3600,  # 1 hour
@@ -249,17 +245,39 @@ Call `extract` multiple times with the same argument, and the result will be cac
 
 ## 2. Persistent disk caching
 
-Use the same `DiskCache` directory for persistent storage. To share entries
-across clients serving the same account and endpoint, pass the same stable
+After installing `instructor[diskcache]`, use the same cache directory to
+persist entries across clients or process restarts. For clients using the same
+endpoint, account, and validation policy, pass the same stable
 `cache_namespace` on each request.
 
 ```python
 from instructor import from_provider
 from instructor.cache import DiskCache
+from pydantic import BaseModel
 
-cache = DiskCache("./my_cache_directory")
-client = from_provider("openai/gpt-6-luna", cache=cache)
-async_client = from_provider("openai/gpt-6-luna", async_client=True, cache=cache)
+
+class User(BaseModel):
+    name: str
+
+
+first_cache = DiskCache("./my_cache_directory")
+second_cache = DiskCache("./my_cache_directory")
+first_client = from_provider(
+    "openai/gpt-6-luna", cache=first_cache, reasoning_effort="none"
+)
+second_client = from_provider(
+    "openai/gpt-6-luna", cache=second_cache, reasoning_effort="none"
+)
+
+namespace = "my-app:openai:account-a:extract-v1"
+messages = [{"role": "user", "content": "Extract the name: Ada Lovelace."}]
+
+first = first_client.create(
+    messages=messages, response_model=User, cache_namespace=namespace
+)
+second = second_client.create(
+    messages=messages, response_model=User, cache_namespace=namespace
+)
 ```
 
 ## 3. Shared Redis caching
