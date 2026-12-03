@@ -251,6 +251,22 @@ def test_pdf_to_bedrock_decodes_base64_bytes() -> None:
     assert result["document"]["source"]["bytes"] == b"%PDF-1.7 demo"
 
 
+@pytest.mark.parametrize("mode", [Mode.TOOLS, Mode.RESPONSES_TOOLS])
+@pytest.mark.parametrize("use_data_uri", [False, True])
+def test_pdf_to_openai_uses_a_filename_for_embedded_data(
+    mode: Mode, use_data_uri: bool
+) -> None:
+    encoded = base64.b64encode(b"%PDF-1.7 demo").decode("ascii")
+    data_uri = f"data:application/pdf;base64,{encoded}"
+    pdf = PDF.from_base64(data_uri) if use_data_uri else PDF.from_raw_base64(encoded)
+
+    content = pdf.to_openai(mode)
+    file = content["file"] if mode == Mode.TOOLS else content
+
+    assert file["filename"] == "document.pdf"
+    assert file["file_data"] == data_uri
+
+
 @pytest.mark.parametrize("name", [None, "Invoice"])
 def test_pdf_to_bedrock_with_raw_base64_source(name: str | None) -> None:
     body = (Path(__file__).parents[1] / "assets" / "invoice.pdf").read_bytes()

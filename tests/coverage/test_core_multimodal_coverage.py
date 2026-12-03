@@ -194,7 +194,7 @@ def test_convert_messages_autodetects_data_uri_with_parameters() -> None:
                 {
                     "type": "file",
                     "file": {
-                        "filename": pdf_uri,
+                        "filename": "document.pdf",
                         "file_data": "data:application/pdf;base64,JVBERi0=",
                     },
                 },

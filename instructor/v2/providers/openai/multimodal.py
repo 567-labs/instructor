@@ -90,9 +90,11 @@ def pdf_to_openai(pdf: Any, mode: Mode) -> dict[str, Any]:
                 "file_data": f"data:{pdf.media_type};base64,{data}",
             },
         }
-    if pdf.data or pdf.is_base64(str(pdf.source)):
-        data = pdf.data or str(pdf.source).split(",", 1)[1]
-        filename = pdf.source if isinstance(pdf.source, str) else str(pdf.source)
+    source = str(pdf.source)
+    is_data_uri = pdf.is_base64(source)
+    if pdf.data or is_data_uri:
+        data = pdf.data or source.split(",", 1)[1]
+        filename = "document.pdf" if is_data_uri or source == data else source
         if mode in RESPONSES_MODES:
             return {
                 "type": input_file_type,
