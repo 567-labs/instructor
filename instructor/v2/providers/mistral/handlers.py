@@ -47,9 +47,8 @@ from instructor.v2.core.messages import (
     text_from_content_blocks,
 )
 from instructor.v2.core.decorators import register_mode_handler
-from instructor.v2.core.handler import ModeHandler
 from instructor.v2.core.streaming import parse_model_stream
-from instructor.v2.core.streaming import JSONPromptHandler, StreamingModelState
+from instructor.v2.core.streaming import JSONPromptHandler, StreamingResponseHandler
 
 
 def _first_choice_message(response: Any) -> Any | None:
@@ -66,7 +65,7 @@ def _first_choice_message(response: Any) -> Any | None:
     return choices[0].message
 
 
-class MistralHandlerBase(StreamingModelState, ModeHandler):
+class MistralHandlerBase(StreamingResponseHandler):
     """Base class for Mistral handlers with shared utilities."""
 
     mode: Mode
@@ -314,25 +313,13 @@ class MistralToolsHandler(MistralHandlerBase):
         kwargs["messages"].extend(reask_msgs)
         return kwargs
 
-    def parse_response(
+    def _parse_completion(
         self,
         response: Any,
         response_model: type[BaseModel],
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-        stream: bool | None = None,
-        is_async: bool = False,  # noqa: ARG002
+        validation_context: dict[str, Any] | None,
+        strict: bool | None,
     ) -> Any:
-        """Parse tool call response."""
-        # Check for streaming
-        if self._should_parse_streaming(response_model, stream):
-            return self._parse_streaming_response(
-                response_model,
-                response,
-                validation_context,
-                strict,
-            )
-
         # Check for incomplete output
         if hasattr(response, "choices") and response.choices:
             finish_reason = getattr(response.choices[0], "finish_reason", None)
@@ -366,12 +353,11 @@ class MistralToolsHandler(MistralHandlerBase):
 
         # Standard tool call parsing
         json_str = self._extract_tool_call_json(response)
-        parsed = response_model.model_validate_json(
+        return response_model.model_validate_json(
             json_str,
             context=validation_context,
             strict=strict,
         )
-        return self._finalize_parsed_result(response_model, response, parsed)
 
 
 class _MistralJSONBase(MistralHandlerBase):
@@ -408,25 +394,13 @@ class _MistralJSONBase(MistralHandlerBase):
         kwargs["messages"].extend(reask_msgs)
         return kwargs
 
-    def parse_response(
+    def _parse_completion(
         self,
         response: Any,
         response_model: type[BaseModel],
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-        stream: bool | None = None,
-        is_async: bool = False,  # noqa: ARG002
+        validation_context: dict[str, Any] | None,
+        strict: bool | None,
     ) -> Any:
-        """Parse a structured or Markdown JSON response."""
-        # Check for streaming
-        if self._should_parse_streaming(response_model, stream):
-            return self._parse_streaming_response(
-                response_model,
-                response,
-                validation_context,
-                strict,
-            )
-
         # Check for incomplete output
         if hasattr(response, "choices") and response.choices:
             finish_reason = getattr(response.choices[0], "finish_reason", None)
@@ -436,12 +410,11 @@ class _MistralJSONBase(MistralHandlerBase):
         text = self._extract_text_content(response)
         if self.mode == Mode.MD_JSON:
             text = extract_json_from_codeblock(text)
-        parsed = response_model.model_validate_json(
+        return response_model.model_validate_json(
             text,
             context=validation_context,
             strict=strict,
         )
-        return self._finalize_parsed_result(response_model, response, parsed)
 
 
 @register_mode_handler(Provider.MISTRAL, Mode.JSON_SCHEMA)

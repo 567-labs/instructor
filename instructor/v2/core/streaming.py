@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import inspect
+from abc import abstractmethod
+from instructor.v2.core.handler import ModeHandler
 from collections.abc import AsyncIterator, Callable, Iterable
 from functools import partial
 from typing import Any, get_origin
@@ -83,6 +85,46 @@ class StreamingModelState:
         )
 
 
+class StreamingResponseHandler(StreamingModelState, ModeHandler):
+    """Dispatch request-local streams and finalize provider-parsed completions."""
+
+    @abstractmethod
+    def _parse_streaming_response(
+        self,
+        response_model: type[BaseModel],
+        response: Any,
+        validation_context: dict[str, Any] | None,
+        strict: bool | None,
+    ) -> Any: ...
+
+    @abstractmethod
+    def _parse_completion(
+        self,
+        response: Any,
+        response_model: type[BaseModel],
+        validation_context: dict[str, Any] | None,
+        strict: bool | None,
+    ) -> Any: ...
+
+    def parse_response(
+        self,
+        response: Any,
+        response_model: type[BaseModel],
+        validation_context: dict[str, Any] | None = None,
+        strict: bool | None = None,
+        stream: bool | None = None,
+        is_async: bool = False,  # noqa: ARG002
+    ) -> Any:
+        if self._should_parse_streaming(response_model, stream):
+            return self._parse_streaming_response(
+                response_model, response, validation_context, strict
+            )
+        parsed = self._parse_completion(
+            response, response_model, validation_context, strict
+        )
+        return self._finalize_parsed_result(response_model, response, parsed)
+
+
 class JSONPromptHandler(StreamingModelState):
     """Inject a schema prompt into chat messages without mutating the caller's list."""
 
@@ -118,13 +160,15 @@ def parse_model_stream(
     extract_async: Callable[..., Any],
     *,
     select_last_json: bool = False,
+    lazy_partial: bool = False,
+    parser_options: dict[str, Any] | None = None,
     task_lists: bool = False,
     **extract_options: Any,
 ) -> Any:
     """Route DSL streams for providers that collect synchronous partial snapshots."""
     asynchronous = isinstance(response, AsyncIterator)
     iterable = inspect.isclass(model) and issubclass(model, IterableBase)
-    options: dict[str, Any] = {}
+    options = dict(parser_options or {})
     if validation_context is not None:
         options["context"] = validation_context
     if strict is not None:
@@ -154,4 +198,4 @@ def parse_model_stream(
     results = model.from_streaming_response(
         response, stream_extractor=extractor, **options
     )
-    return results if iterable else list(results)
+    return results if iterable or lazy_partial else list(results)

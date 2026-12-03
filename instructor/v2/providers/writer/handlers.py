@@ -117,6 +117,51 @@ def handle_writer_json(
 class WriterHandlerBase(OpenAIHandlerBase):
     """Shared Writer helpers for OpenAI-compatible streaming responses."""
 
+    def parse_response(
+        self,
+        response: Any,
+        response_model: type[BaseModel],
+        validation_context: dict[str, Any] | None = None,
+        strict: bool | None = None,
+        stream: bool = False,  # noqa: ARG002
+        is_async: bool = False,  # noqa: ARG002
+    ) -> BaseModel:
+        """Parse a Writer completion or a previously registered stream."""
+        if isinstance(response_model, type) and self._consume_streaming_flag(
+            response_model
+        ):
+            return self._parse_streaming_response(
+                response_model,
+                response,
+                validation_context,
+                strict,
+            )
+        if self.mode == Mode.TOOLS and not getattr(response, "choices", None):
+            raise ResponseParsingError(
+                "No choices in Writer response",
+                mode=self.mode.value,
+                raw_response=response,
+            )
+        choice = response.choices[0]
+        if choice.finish_reason == "length":
+            raise IncompleteOutputException(last_completion=response)
+        if self.mode == Mode.TOOLS:
+            calls = choice.message.tool_calls
+            if not calls:
+                raise ResponseParsingError(
+                    "No tool calls in Writer response",
+                    mode=self.mode.value,
+                    raw_response=response,
+                )
+            text = calls[0].function.arguments
+        else:
+            text = choice.message.content or ""
+            if self.mode == Mode.MD_JSON:
+                text = extract_json_from_codeblock(text)
+        return response_model.model_validate_json(
+            text, context=validation_context, strict=strict
+        )
+
 
 @register_mode_handler(Provider.WRITER, Mode.TOOLS)
 class WriterToolsHandler(WriterHandlerBase):
@@ -160,53 +205,6 @@ class WriterToolsHandler(WriterHandlerBase):
         """Handle reask for Writer tools mode."""
         return reask_writer_tools(kwargs, response, exception)
 
-    def parse_response(
-        self,
-        response: Any,
-        response_model: type[BaseModel],
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-        stream: bool = False,  # noqa: ARG002
-        is_async: bool = False,  # noqa: ARG002
-    ) -> BaseModel:
-        """Parse tool call response from Writer."""
-        if isinstance(response_model, type) and self._consume_streaming_flag(
-            response_model
-        ):
-            return self._parse_streaming_response(
-                response_model,
-                response,
-                validation_context,
-                strict,
-            )
-        # Check for truncated output
-        choices = getattr(response, "choices", None)
-        if not choices:
-            raise ResponseParsingError(
-                "No choices in Writer response",
-                mode=str(self.mode.value),
-                raw_response=response,
-            )
-        if choices[0].finish_reason == "length":
-            raise IncompleteOutputException(last_completion=response)
-
-        # Extract JSON from tool call
-        tool_calls = choices[0].message.tool_calls
-        if not tool_calls:
-            raise ResponseParsingError(
-                "No tool calls in Writer response",
-                mode=str(self.mode.value),
-                raw_response=response,
-            )
-        tool_call = tool_calls[0]
-        json_str = tool_call.function.arguments
-
-        return response_model.model_validate_json(
-            json_str,
-            context=validation_context,
-            strict=strict,
-        )
-
 
 class _WriterJSONBase(WriterHandlerBase):
     mode: Mode
@@ -219,37 +217,6 @@ class _WriterJSONBase(WriterHandlerBase):
     ) -> dict[str, Any]:
         """Handle reask for Writer MD_JSON mode."""
         return reask_writer_json(kwargs, response, exception)
-
-    def parse_response(
-        self,
-        response: Any,
-        response_model: type[BaseModel],
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-        stream: bool = False,  # noqa: ARG002
-        is_async: bool = False,  # noqa: ARG002
-    ) -> BaseModel:
-        """Validate a native or Markdown JSON response."""
-        if isinstance(response_model, type) and self._consume_streaming_flag(
-            response_model
-        ):
-            return self._parse_streaming_response(
-                response_model,
-                response,
-                validation_context,
-                strict,
-            )
-        if response.choices[0].finish_reason == "length":
-            raise IncompleteOutputException(last_completion=response)
-        text = response.choices[0].message.content or ""
-        if self.mode == Mode.MD_JSON:
-            text = extract_json_from_codeblock(text)
-
-        return response_model.model_validate_json(
-            text,
-            context=validation_context,
-            strict=strict,
-        )
 
 
 @register_mode_handler(Provider.WRITER, Mode.MD_JSON)
