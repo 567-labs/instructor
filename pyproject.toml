@@ -29,7 +29,7 @@ dependencies = [
     "regex>=2023.0.0,<2027.0.0",
 ]
 name = "instructor"
-version = "1.18.0"
+version = "1.19.0"
 description = "Extract, validate, and stream structured LLM outputs in Python with Pydantic."
 readme = "README.md"
 
