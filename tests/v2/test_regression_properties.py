@@ -30,6 +30,8 @@ from instructor.v2.dsl.citation import CitationMixin
 from instructor.v2.dsl.iterable import IterableModel, _ToolCallStart
 from instructor.v2.dsl.json_tracker import JsonCompleteness
 from instructor.v2.dsl.partial import Partial
+from instructor.v2.providers.mistral.handlers import MistralMDJSONHandler
+from instructor.v2.providers.openai.handlers import OpenAIMDJSONHandler
 from instructor.v2.providers.openai.schema import make_strict_schema
 
 text = st.text(max_size=32)
@@ -343,9 +345,6 @@ def test_partial_mapping_validates_finished_siblings(values: list[int]) -> None:
 
 @given(text, text)
 def test_provider_json_prompts_do_not_mutate_input(system: str, user: str) -> None:
-    from instructor.v2.providers.mistral.handlers import MistralMDJSONHandler
-    from instructor.v2.providers.openai.handlers import OpenAIMDJSONHandler
-
     request = {
         "messages": [
             {"role": "system", "content": [{"type": "text", "text": system}]},
