@@ -73,6 +73,11 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 - Update the pinned checkout, artifact, setup-uv, and Codex actions.
 
+## [1.19.0] - 2026-12-03
+
+### Changed
+- Share provider setup and retry handling, speed up citation matching and partial parsing, and preserve stream and tool boundaries. ([#3178](https://github.com/567-labs/instructor/pull/3178))
+
 ## [1.18.0] - 2026-09-26
 
 ### Added
@@ -472,7 +477,8 @@ previous published version is 1.16.0.
 ### Fixed
 - Pydantic v2 deprecation warnings resolved by migrating from class `Config` to `ConfigDict` ([#1782](https://github.com/567-labs/instructor/pull/1782))
 
-[Unreleased]: https://github.com/567-labs/instructor/compare/v1.18.0...HEAD
+[Unreleased]: https://github.com/567-labs/instructor/compare/v1.19.0...HEAD
+[1.19.0]: https://github.com/567-labs/instructor/compare/v1.18.0...v1.19.0
 [1.18.0]: https://github.com/567-labs/instructor/compare/v1.17.1...v1.18.0
 [1.17.1]: https://github.com/567-labs/instructor/compare/v1.17.0...v1.17.1
 [1.17.0]: https://github.com/567-labs/instructor/compare/v1.16.0...v1.17.0

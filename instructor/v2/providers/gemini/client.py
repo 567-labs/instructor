@@ -43,18 +43,9 @@ def from_gemini(
     use_async: bool = False,
     **kwargs: Any,
 ) -> Instructor | AsyncInstructor:
-    from instructor.v2.core.registry import mode_registry, normalize_mode
+    from instructor.v2.core.registry import require_mode
 
-    normalized_mode = normalize_mode(Provider.GEMINI, mode)
-    if not mode_registry.is_registered(Provider.GEMINI, normalized_mode):
-        from instructor.v2.core.errors import ModeError
-
-        available_modes = mode_registry.get_modes_for_provider(Provider.GEMINI)
-        raise ModeError(
-            mode=str(mode.value),
-            provider=Provider.GEMINI.value,
-            valid_modes=[str(m.value) for m in available_modes],
-        )
+    normalized_mode = require_mode(Provider.GEMINI, mode)
 
     if genai is None:
         from instructor.v2.core.errors import ClientError
@@ -74,26 +65,9 @@ def from_gemini(
         )
 
     create = client.generate_content_async if use_async else client.generate_content
-    patched_create = patch_v2(
-        func=create,
-        provider=Provider.GEMINI,
-        mode=normalized_mode,
-    )
-
-    if use_async:
-        return AsyncInstructor(
-            client=client,
-            create=patched_create,
-            provider=Provider.GEMINI,
-            mode=normalized_mode,
-            **kwargs,
-        )
-    return Instructor(
-        client=client,
-        create=patched_create,
-        provider=Provider.GEMINI,
-        mode=normalized_mode,
-        **kwargs,
+    wrapper = AsyncInstructor if use_async else Instructor
+    return wrapper._from_sdk(
+        patch_v2, client, create, Provider.GEMINI, normalized_mode, kwargs
     )
 
 

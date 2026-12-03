@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from textwrap import dedent
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -160,3 +161,35 @@ def get_message_content(message: ChatCompletionMessageParam | None) -> list[Any]
     if isinstance(content, list):
         return list(content) if content else [""]
     return [content if content is not None else ""]
+
+
+def json_prompt_messages(
+    messages: list[dict[str, Any]], schema: dict[str, Any], *, markdown: bool
+) -> list[dict[str, Any]]:
+    """Inject the shared JSON prompt into a private copy of the messages."""
+    message = dedent(
+        f"""
+            As a genius expert, your task is to understand the content and provide
+            the parsed objects in json that match the following json_schema:\n
+
+            {json.dumps(schema, indent=2, ensure_ascii=False)}
+
+            Make sure to return an instance of the JSON, not the schema itself
+            """
+    )
+
+    # Add system message with schema
+    messages = copy_messages_for_mutation(messages)
+    if messages and messages[0]["role"] == "system":
+        append_system_instruction(messages[0], message)
+    else:
+        messages.insert(0, {"role": "system", "content": message})
+
+    if markdown:
+        messages.append(
+            {
+                "role": "user",
+                "content": "Return the correct JSON response within a ```json codeblock. not the JSON_SCHEMA",
+            },
+        )
+    return merge_consecutive_messages(messages)

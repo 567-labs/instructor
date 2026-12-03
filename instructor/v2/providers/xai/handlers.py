@@ -169,102 +169,78 @@ def handle_xai_tools(
     return response_model, new_kwargs
 
 
+def _response_text(response: Any) -> str:
+    if text := getattr(response, "text", None):
+        return str(text)
+    content = getattr(response, "content", None)
+    if isinstance(content, str):
+        return content
+    return str(content[0]) if isinstance(content, list) and content else ""
+
+
+class _ToolArguments:
+    """Turn cumulative tool snapshots into deltas. State belongs to one stream."""
+
+    def __init__(self) -> None:
+        self.previous: dict[str, str] = {}
+        self.last = ""
+
+    def feed(
+        self, response: Any, *, native: bool = False
+    ) -> Generator[str, None, None]:
+        for index, call in enumerate(getattr(response, "tool_calls", None) or []):
+            args = getattr(getattr(call, "function", None), "arguments", None)
+            # Native snapshots may reset a call to empty arguments.
+            if args is None or (not native and not args):
+                continue
+            if native and isinstance(args, dict):
+                args = json.dumps(args)
+            key = getattr(call, "id", None) or str(index)
+            prefix = self.previous.get(key, "")
+            if not prefix or not args.startswith(prefix):
+                prefix = self.last
+            self.previous[key] = self.last = args
+            if delta := args.removeprefix(prefix):
+                yield delta
+
+
 class XAIHandlerBase(StreamingModelState, ModeHandler):
     """Base class for xAI handlers with shared utilities."""
 
     mode: Mode
 
+    def _chunks(self, chunk: Any, tools: _ToolArguments) -> Generator[str, None, None]:
+        for choice in getattr(chunk, "choices", None) or [chunk]:
+            delta = getattr(choice, "delta", None)
+            if delta is None:
+                continue
+            if self.mode in {Mode.JSON_SCHEMA, Mode.MD_JSON}:
+                if text := getattr(delta, "content", None):
+                    yield text
+            elif self.mode == Mode.TOOLS:
+                yield from tools.feed(delta)
+
     def extract_streaming_json(
         self, completion: TypingIterable[Any], *, single_model: bool = False
     ) -> Generator[str, None, None]:
-        """Extract JSON chunks from xAI streaming responses."""
-
-        def _raw_chunks() -> Generator[str, None, None]:
-            last_tool_args: dict[str, str] = {}
-            last_args_value = ""
-            for chunk in completion:
-                choices = getattr(chunk, "choices", None)
-                for choice in choices or [chunk]:
-                    delta = getattr(choice, "delta", None)
-                    if delta is None:
-                        continue
-                    if self.mode in {Mode.JSON_SCHEMA, Mode.MD_JSON}:
-                        json_chunk = getattr(delta, "content", None)
-                        if json_chunk:
-                            yield json_chunk
-                    elif self.mode == Mode.TOOLS:
-                        tool_calls = getattr(delta, "tool_calls", None) or []
-                        for index, tool_call in enumerate(tool_calls):
-                            function = getattr(tool_call, "function", None)
-                            json_chunk = getattr(function, "arguments", None)
-                            if not json_chunk:
-                                continue
-                            tool_id = getattr(tool_call, "id", None) or str(index)
-                            previous = last_tool_args.get(tool_id, "")
-                            if previous and json_chunk.startswith(previous):
-                                json_chunk = json_chunk[len(previous) :]
-                            elif last_args_value and json_chunk.startswith(
-                                last_args_value
-                            ):
-                                json_chunk = json_chunk[len(last_args_value) :]
-                            last_tool_args[tool_id] = getattr(function, "arguments", "")
-                            last_args_value = getattr(function, "arguments", "")
-                            if json_chunk:
-                                yield json_chunk
-
-        raw_chunks = _raw_chunks()
+        tools = _ToolArguments()
+        chunks = (text for event in completion for text in self._chunks(event, tools))
         if self.mode == Mode.MD_JSON:
-            yield from extract_json_from_stream(raw_chunks, single_model=single_model)
-            return
-        yield from raw_chunks
+            yield from extract_json_from_stream(chunks, single_model=single_model)
+        else:
+            yield from chunks
 
     async def extract_streaming_json_async(
         self, completion: AsyncGenerator[Any, None], *, single_model: bool = False
     ) -> AsyncGenerator[str, None]:
-        """Extract JSON chunks from xAI async streams."""
-
-        async def _raw_chunks() -> AsyncGenerator[str, None]:
-            last_tool_args: dict[str, str] = {}
-            last_args_value = ""
-            async for chunk in completion:
-                choices = getattr(chunk, "choices", None)
-                for choice in choices or [chunk]:
-                    delta = getattr(choice, "delta", None)
-                    if delta is None:
-                        continue
-                    if self.mode in {Mode.JSON_SCHEMA, Mode.MD_JSON}:
-                        json_chunk = getattr(delta, "content", None)
-                        if json_chunk:
-                            yield json_chunk
-                    elif self.mode == Mode.TOOLS:
-                        tool_calls = getattr(delta, "tool_calls", None) or []
-                        for index, tool_call in enumerate(tool_calls):
-                            function = getattr(tool_call, "function", None)
-                            json_chunk = getattr(function, "arguments", None)
-                            if not json_chunk:
-                                continue
-                            tool_id = getattr(tool_call, "id", None) or str(index)
-                            previous = last_tool_args.get(tool_id, "")
-                            if previous and json_chunk.startswith(previous):
-                                json_chunk = json_chunk[len(previous) :]
-                            elif last_args_value and json_chunk.startswith(
-                                last_args_value
-                            ):
-                                json_chunk = json_chunk[len(last_args_value) :]
-                            last_tool_args[tool_id] = getattr(function, "arguments", "")
-                            last_args_value = getattr(function, "arguments", "")
-                            if json_chunk:
-                                yield json_chunk
-
-        raw_chunks = _raw_chunks()
+        tools = _ToolArguments()
+        chunks = (
+            text async for event in completion for text in self._chunks(event, tools)
+        )
         if self.mode == Mode.MD_JSON:
-            async for chunk in extract_json_from_stream_async(
-                raw_chunks, single_model=single_model
-            ):
-                yield chunk
-            return
-        async for chunk in raw_chunks:
-            yield chunk
+            chunks = extract_json_from_stream_async(chunks, single_model=single_model)
+        async for text in chunks:
+            yield text
 
     def _parse_streaming_response(
         self,
@@ -340,6 +316,16 @@ class XAIHandlerBase(StreamingModelState, ModeHandler):
             return generator
         return list(generator)
 
+    def handle_reask(
+        self,
+        kwargs: dict[str, Any],
+        response: Any,
+        exception: Exception,
+    ) -> dict[str, Any]:
+        if self.mode in {Mode.TOOLS, Mode.PARALLEL_TOOLS}:
+            return reask_xai_tools(kwargs, response, exception)
+        return reask_xai_json(kwargs, response, exception)
+
 
 @register_mode_handler(Provider.XAI, Mode.TOOLS)
 class XAIToolsHandler(XAIHandlerBase):
@@ -382,14 +368,6 @@ class XAIToolsHandler(XAIHandlerBase):
 
         return prepared_model, new_kwargs
 
-    def handle_reask(
-        self,
-        kwargs: dict[str, Any],
-        response: Any,
-        exception: Exception,
-    ) -> dict[str, Any]:
-        return reask_xai_tools(kwargs, response, exception)
-
     def parse_response(
         self,
         response: Any,
@@ -423,15 +401,7 @@ class XAIToolsHandler(XAIHandlerBase):
             return self._finalize_parsed_result(response_model, response, parsed)
 
         # Fallback: try to extract from text content
-        text_content = ""
-        if hasattr(response, "text") and response.text:
-            text_content = str(response.text)
-        elif hasattr(response, "content") and response.content:
-            content = response.content
-            if isinstance(content, str):
-                text_content = content
-            elif isinstance(content, list) and content:
-                text_content = str(content[0])
+        text_content = _response_text(response)
 
         if text_content:
             json_str = extract_json_from_codeblock(text_content)
@@ -475,15 +445,6 @@ class XAIParallelToolsHandler(XAIHandlerBase):
         new_kwargs["_xai_tools"] = handle_parallel_model(response_model)  # type: ignore[arg-type]
         parallel_model = ParallelModel(cast(Any, response_model))
         return cast(type[BaseModel], parallel_model), new_kwargs
-
-    def handle_reask(
-        self,
-        kwargs: dict[str, Any],
-        response: Any,
-        exception: Exception,
-    ) -> dict[str, Any]:
-        """Handle reask for parallel tools mode."""
-        return reask_xai_tools(kwargs, response, exception)
 
     def parse_response(
         self,
@@ -557,14 +518,6 @@ class XAIJSONSchemaHandler(XAIHandlerBase):
 
         return response_model, new_kwargs
 
-    def handle_reask(
-        self,
-        kwargs: dict[str, Any],
-        response: Any,
-        exception: Exception,
-    ) -> dict[str, Any]:
-        return reask_xai_json(kwargs, response, exception)
-
     def parse_response(
         self,
         response: Any,
@@ -593,15 +546,7 @@ class XAIJSONSchemaHandler(XAIHandlerBase):
                 return parsed
 
         # Handle direct response object
-        text_content = ""
-        if hasattr(response, "text") and response.text:
-            text_content = str(response.text)
-        elif hasattr(response, "content") and response.content:
-            content = response.content
-            if isinstance(content, str):
-                text_content = content
-            elif isinstance(content, list) and content:
-                text_content = str(content[0])
+        text_content = _response_text(response)
 
         if text_content:
             parsed = response_model.model_validate_json(
@@ -667,14 +612,6 @@ class XAIMDJSONHandler(XAIHandlerBase):
 
         return response_model, new_kwargs
 
-    def handle_reask(
-        self,
-        kwargs: dict[str, Any],
-        response: Any,
-        exception: Exception,
-    ) -> dict[str, Any]:
-        return reask_xai_json(kwargs, response, exception)
-
     def parse_response(
         self,
         response: Any,
@@ -695,15 +632,7 @@ class XAIMDJSONHandler(XAIHandlerBase):
             )
 
         # Extract text content from response
-        text_content = ""
-        if hasattr(response, "text") and response.text:
-            text_content = str(response.text)
-        elif hasattr(response, "content") and response.content:
-            content = response.content
-            if isinstance(content, str):
-                text_content = content
-            elif isinstance(content, list) and content:
-                text_content = str(content[0])
+        text_content = _response_text(response)
 
         if text_content:
             json_str = extract_json_from_codeblock(text_content)

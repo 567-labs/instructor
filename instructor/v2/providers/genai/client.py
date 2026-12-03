@@ -7,7 +7,7 @@ from instructor.v2.core.errors import ClientError
 from instructor.v2.core.mode import Mode
 from instructor.v2.core.providers import Provider
 from ...core.patch import patch_v2
-from ...core.registry import mode_registry, normalize_mode
+from ...core.registry import require_mode
 
 # Ensure handlers are registered (decorators auto-register on import)
 from . import handlers  # noqa: F401
@@ -71,76 +71,38 @@ def from_genai(
             f"Client must be an instance of google.genai.Client. Got: {type(client).__name__}"
         )
 
-    # Normalize mode for handler lookup and client metadata.
-    normalized_mode = normalize_mode(Provider.GENAI, mode)
+    normalized_mode = require_mode(Provider.GENAI, mode)
 
-    # Validate mode is registered (use normalized mode for check)
-    if not mode_registry.is_registered(Provider.GENAI, normalized_mode):
-        from instructor.v2.core.errors import ModeError
-
-        available_modes = mode_registry.get_modes_for_provider(Provider.GENAI)
-        raise ModeError(
-            mode=str(mode.value),
-            provider=Provider.GENAI.value,
-            valid_modes=[str(m.value) for m in available_modes],
+    def generate(models: Any, call_kwargs: dict[str, Any]) -> Any:
+        model_name = call_kwargs.pop("model", None) or model or ""
+        method = (
+            models.generate_content_stream
+            if call_kwargs.pop("stream", False)
+            else models.generate_content
         )
+        return method(model=model_name, **call_kwargs)
 
     if use_async:
 
         async def async_wrapper(*_args: Any, **call_kwargs: Any) -> Any:
-            # Extract model and stream from kwargs
-            # default_model will be injected by patch_v2 if not present
-            model_param: str = call_kwargs.pop("model", None) or model or ""
-            stream = call_kwargs.pop("stream", False)
+            return await generate(client.aio.models, call_kwargs)
 
-            # contents should be in call_kwargs from handler
-            if stream:
-                return await client.aio.models.generate_content_stream(
-                    model=model_param, **call_kwargs
-                )  # type: ignore[attr-defined]
+        create = async_wrapper
+        wrapper = AsyncInstructor
+    else:
 
-            return await client.aio.models.generate_content(
-                model=model_param, **call_kwargs
-            )  # type: ignore[attr-defined]
+        def sync_wrapper(*_args: Any, **call_kwargs: Any) -> Any:
+            return generate(client.models, call_kwargs)
 
-        patched = patch_v2(
-            func=async_wrapper,
-            provider=Provider.GENAI,
-            mode=normalized_mode,
-            default_model=model,
-        )
-        return AsyncInstructor(
-            client=client,
-            create=patched,
-            provider=Provider.GENAI,
-            mode=normalized_mode,
-            **kwargs,
-        )
+        create = sync_wrapper
+        wrapper = Instructor
 
-    def sync_wrapper(*_args: Any, **call_kwargs: Any) -> Any:
-        # Extract model and stream from kwargs
-        # default_model will be injected by patch_v2 if not present
-        model_param: str = call_kwargs.pop("model", None) or model or ""
-        stream = call_kwargs.pop("stream", False)
-
-        # contents should be in call_kwargs from handler
-        if stream:
-            return client.models.generate_content_stream(
-                model=model_param, **call_kwargs
-            )
-
-        return client.models.generate_content(model=model_param, **call_kwargs)
-
-    patched = patch_v2(
-        func=sync_wrapper,
-        provider=Provider.GENAI,
-        mode=normalized_mode,
+    return wrapper._from_sdk(
+        patch_v2,
+        client,
+        create,
+        Provider.GENAI,
+        normalized_mode,
+        kwargs,
         default_model=model,
-    )
-    return Instructor(
-        client=client,
-        create=patched,
-        provider=Provider.GENAI,
-        mode=normalized_mode,
-        **kwargs,
     )

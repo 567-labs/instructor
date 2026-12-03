@@ -178,59 +178,16 @@ async def process_response_async(
         Parallel, Adapter) and applies appropriate processing logic for each.
     """
 
-    _log_raw_response(response)
-    from instructor.v2.validation.async_validators import reject_async_validators
-
-    reject_async_validators(response_model)
-    if response_model is None:
-        return response
-
-    provider = provider_from_mode(mode, provider)
-    mode = normalize_mode_for_provider(mode, provider)
-
-    if (
-        inspect.isclass(response_model)
-        and issubclass(response_model, IterableBase)
-        and not stream
-        and not hasattr(response, "choices")
-        and hasattr(response_model, "from_response")
-    ):
-        dynamic_response_model = cast(Any, response_model)
-        model = dynamic_response_model.from_response(
-            response,
-            validation_context=validation_context,
-            strict=strict,
-            mode=mode,
-            **_provider_kwarg(dynamic_response_model.from_response, provider),
-        )
-        # Provider parsers may return the IterableBase or its finalized task list.
-        return _finalize_response(model, response_model, response)
-
-    _ensure_registry_loaded()
-    handlers = mode_registry.get_handlers(provider, mode)
-    handler_obj = getattr(handlers.response_parser, "__self__", None)
-    if handler_obj and hasattr(handler_obj, "mark_streaming_model"):
-        handler_obj.mark_streaming_model(response_model, stream)
-
-    model = handlers.response_parser(
-        response=response,
-        response_model=response_model,
-        validation_context=validation_context,
-        strict=strict,
-        stream=stream,
+    return _process_response(
+        response,
+        response_model,
+        stream,
+        validation_context,
+        strict,
+        mode,
+        provider,
         is_async=True,
     )
-
-    if inspect.isasyncgen(model):
-        return model
-    if (
-        stream
-        and inspect.isclass(response_model)
-        and issubclass(response_model, PartialBase)
-    ):
-        return model
-
-    return _finalize_response(model, response_model, response)
 
 
 def process_response(
@@ -292,13 +249,37 @@ def process_response(
         as `_raw_response`. This allows access to metadata like token usage, model
         info, and other provider-specific fields after parsing.
     """
+    return _process_response(
+        response,
+        response_model,
+        stream,
+        validation_context,
+        strict,
+        mode,
+        provider,
+        is_async=False,
+    )
+
+
+def _process_response(
+    response: Any,
+    response_model: type[Any] | None,
+    stream: bool,
+    validation_context: dict[str, Any] | None,
+    strict: bool | None,
+    mode: Mode,
+    provider: Provider,
+    *,
+    is_async: bool,
+) -> Any:
     _log_raw_response(response)
 
     from instructor.v2.validation.async_validators import reject_async_validators
 
     reject_async_validators(response_model)
     if response_model is None:
-        logger.debug("No response model, returning response as is")
+        if not is_async:
+            logger.debug("No response model, returning response as is")
         return response
 
     provider = provider_from_mode(mode, provider)
@@ -334,10 +315,11 @@ def process_response(
         validation_context=validation_context,
         strict=strict,
         stream=stream,
-        is_async=False,
+        is_async=is_async,
     )
 
-    if inspect.isgenerator(model):
+    is_generator = inspect.isasyncgen if is_async else inspect.isgenerator
+    if is_generator(model):
         return model
     if (
         stream

@@ -4,7 +4,7 @@ from typing import Any, cast
 import pytest
 from pydantic import AliasChoices, AliasPath, BaseModel, Field, model_validator
 
-from instructor.v2.dsl.json_tracker import JsonCompleteness
+from instructor.v2.dsl.json_tracker import JsonCompleteness, is_json_complete
 from instructor.v2.dsl.partial import Partial
 
 
@@ -183,7 +183,8 @@ def test_tracker_keeps_exact_flattened_paths(
 ) -> None:
     tracker = JsonCompleteness()
     tracker.analyze(document)
-    assert tracker.is_root_complete() == ("" in expected)
+    # A completed empty key can share the flattened root path.
+    assert tracker.is_root_complete() == is_json_complete(document)
     assert all(tracker.is_path_complete(path) for path in expected)
     assert not any(tracker.is_path_complete(path) for path in absent)
     returned = tracker.get_complete_paths()

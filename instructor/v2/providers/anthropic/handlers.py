@@ -3,16 +3,16 @@
 from __future__ import annotations
 
 import inspect
+from abc import abstractmethod
 import json
 import warnings
 from collections.abc import (
     AsyncGenerator,
-    AsyncIterator,
     Generator,
     Iterable as TypingIterable,
 )
 from textwrap import dedent
-from typing import TYPE_CHECKING, Any, Callable, TypedDict, cast, get_origin
+from typing import TYPE_CHECKING, Any, TypedDict, get_origin
 
 from pydantic import BaseModel, Field, TypeAdapter
 from typing import Annotated
@@ -37,12 +37,11 @@ from instructor.v2.core.multimodal import Audio, Image, PDF
 from instructor.v2.core.multimodal import convert_messages as convert_messages_v1
 from instructor.v2.core.json import (
     extract_json_from_codeblock,
-    extract_json_from_stream,
-    extract_json_from_stream_async,
 )
 from instructor.v2.providers.anthropic.schema import generate_anthropic_schema
 from instructor.v2.core.decorators import register_mode_handler
 from instructor.v2.core.handler import ModeHandler
+from instructor.v2.core.streaming import parse_model_stream
 from instructor.v2.core.streaming import StreamingModelState
 
 
@@ -211,6 +210,17 @@ def process_messages_for_anthropic(
     return processed
 
 
+def _move_system_messages(new_kwargs: dict[str, Any]) -> None:
+    system_messages = extract_system_messages(new_kwargs.get("messages", []))
+    if system_messages:
+        new_kwargs["system"] = combine_system_messages(
+            new_kwargs.get("system"), system_messages
+        )
+    new_kwargs["messages"] = [
+        m for m in new_kwargs.get("messages", []) if m["role"] != "system"
+    ]
+
+
 class AnthropicHandlerBase(StreamingModelState, ModeHandler):
     """Common utilities for Anthropic handlers."""
 
@@ -285,71 +295,65 @@ class AnthropicHandlerBase(StreamingModelState, ModeHandler):
         validation_context: dict[str, Any] | None,
         strict: bool | None,
     ) -> Any:
-        parse_kwargs: dict[str, Any] = {}
-        if validation_context is not None:
-            parse_kwargs["context"] = validation_context
-        if strict is not None:
-            parse_kwargs["strict"] = strict
-
-        streaming_model = cast(Any, response_model)
-        single_json = self.mode == Mode.JSON and not issubclass(
-            response_model, IterableBase
-        )
-        require_complete = issubclass(response_model, IterableBase)
-        if inspect.isasyncgen(response) or isinstance(response, AsyncIterator):
-            return streaming_model.from_streaming_response_async(
-                response,
-                stream_extractor=(
-                    lambda events: extract_json_from_stream_async(
-                        self.extract_streaming_json_async(events), single_model=True
-                    )
-                )
-                if single_json
-                else lambda events: self.extract_streaming_json_async(
-                    events, require_complete=require_complete
-                ),
-                **parse_kwargs,
-            )
-
-        generator = streaming_model.from_streaming_response(
+        return parse_model_stream(
+            response_model,
             response,
-            stream_extractor=(
-                lambda events: extract_json_from_stream(
-                    self.extract_streaming_json(events), single_model=True
-                )
-            )
-            if single_json
-            else lambda events: self.extract_streaming_json(
-                events, require_complete=require_complete
-            ),
-            **parse_kwargs,
+            validation_context,
+            strict,
+            self.extract_streaming_json,
+            self.extract_streaming_json_async,
+            select_last_json=self.mode == Mode.JSON,
+            require_complete=issubclass(response_model, IterableBase),
         )
-        if inspect.isclass(response_model) and issubclass(response_model, IterableBase):
-            return generator
-        return list(generator)
 
-    def _parse_with_callback(
+    @abstractmethod
+    def _parse_completion(
         self,
         response: Any,
         response_model: type[BaseModel],
         validation_context: dict[str, Any] | None,
         strict: bool | None,
-        parser: Callable[
-            [Any, type[BaseModel], dict[str, Any] | None, bool | None],
-            Any,
-        ],
+    ) -> Any: ...
+
+    def parse_response(
+        self,
+        response: Any,
+        response_model: type[BaseModel],
+        validation_context: dict[str, Any] | None = None,
+        strict: bool | None = None,
         stream: bool | None = None,
+        is_async: bool = False,  # noqa: ARG002
     ) -> Any:
         if self._should_parse_streaming(response_model, stream):
             return self._parse_streaming_response(
-                response_model,
-                response,
-                validation_context,
-                strict,
+                response_model, response, validation_context, strict
             )
-
-        parsed = parser(response, response_model, validation_context, strict)
+        parsed = self._parse_completion(
+            response, response_model, validation_context, strict
+        )
         return self._finalize_parsed_result(response_model, response, parsed)
+
+    def handle_reask(
+        self,
+        kwargs: dict[str, Any],
+        response: Message,
+        exception: Exception,
+    ) -> dict[str, Any]:
+        kwargs = kwargs.copy()
+        text_blocks = [c for c in response.content if c.type == "text"]
+        if not text_blocks:
+            text_content = "No text content found in response"
+        else:
+            text_content = text_blocks[-1].text
+        reask_msg = {
+            "role": "user",
+            "content": (
+                "Validation Errors found:\n"
+                f"{exception}\nRecall the function correctly, fix the errors found in the following attempt:\n{text_content}"
+            ),
+        }
+        kwargs["messages"].append(reask_msg)
+        return kwargs
 
 
 @register_mode_handler(Provider.ANTHROPIC, Mode.TOOLS)
@@ -364,35 +368,15 @@ class AnthropicToolsHandler(AnthropicHandlerBase):
         kwargs: dict[str, Any],
     ) -> tuple[type[BaseModel] | None, dict[str, Any]]:
         new_kwargs = kwargs.copy()
-        system_messages = extract_system_messages(new_kwargs.get("messages", []))
-        if system_messages:
-            new_kwargs["system"] = combine_system_messages(
-                new_kwargs.get("system"), system_messages
-            )
-        new_kwargs["messages"] = [
-            m for m in new_kwargs.get("messages", []) if m["role"] != "system"
-        ]
+        _move_system_messages(new_kwargs)
         new_kwargs["messages"] = process_messages_for_anthropic(new_kwargs["messages"])
 
         if response_model is None:
             return None, new_kwargs
 
-        # Detect if this is a parallel tools request (Iterable[Union[...]])
-        # When streaming, treat Iterable[T] as streaming instead of parallel tools.
-        origin = get_origin(response_model)
-        is_parallel = origin is TypingIterable and not new_kwargs.get("stream")
-
-        # Prepare response model: wrap simple types in ModelAdapter
-        # Skip for parallel tools as they're handled separately
-        if not is_parallel:
-            from instructor.v2.core.response_model import prepare_response_model
-
-            # Use prepare_response_model to handle simple types, TypedDict, etc.
-            response_model = cast(
-                type[BaseModel], prepare_response_model(response_model)
-            )
-
-        self._register_streaming_from_kwargs(response_model, new_kwargs)
+        response_model, is_parallel = self._prepare_tool_model(
+            response_model, new_kwargs
+        )
 
         if is_parallel:
             tool_schemas = handle_anthropic_parallel_model(response_model)
@@ -499,25 +483,7 @@ class AnthropicToolsHandler(AnthropicHandlerBase):
         kwargs["messages"].extend(reask_msgs)
         return kwargs
 
-    def parse_response(
-        self,
-        response: Any,
-        response_model: type[BaseModel],
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-        stream: bool | None = None,
-        is_async: bool = False,  # noqa: ARG002
-    ) -> Any:
-        return self._parse_with_callback(
-            response,
-            response_model,
-            validation_context,
-            strict,
-            self._parse_tool_response,
-            stream,
-        )
-
-    def _parse_tool_response(
+    def _parse_completion(
         self,
         response: Any,
         response_model: type[BaseModel],
@@ -568,14 +534,7 @@ class AnthropicParallelToolsHandler(AnthropicHandlerBase):
                 "stream=True is not supported when using PARALLEL_TOOLS mode"
             )
 
-        system_messages = extract_system_messages(new_kwargs.get("messages", []))
-        if system_messages:
-            new_kwargs["system"] = combine_system_messages(
-                new_kwargs.get("system"), system_messages
-            )
-        new_kwargs["messages"] = [
-            m for m in new_kwargs.get("messages", []) if m["role"] != "system"
-        ]
+        _move_system_messages(new_kwargs)
 
         if response_model is None:
             return None, new_kwargs
@@ -593,25 +552,7 @@ class AnthropicParallelToolsHandler(AnthropicHandlerBase):
     ) -> dict[str, Any]:
         return AnthropicToolsHandler().handle_reask(kwargs, response, exception)
 
-    def parse_response(
-        self,
-        response: Any,
-        response_model: type[BaseModel],
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-        stream: bool | None = None,
-        is_async: bool = False,  # noqa: ARG002
-    ) -> Any:
-        return self._parse_with_callback(
-            response,
-            response_model,
-            validation_context,
-            strict,
-            self._parse_parallel_response,
-            stream,
-        )
-
-    def _parse_parallel_response(
+    def _parse_completion(
         self,
         response: Any,
         response_model: type[BaseModel],
@@ -638,14 +579,7 @@ class AnthropicJSONHandler(AnthropicHandlerBase):
         self._register_streaming_from_kwargs(response_model, kwargs)
 
         new_kwargs = kwargs.copy()
-        system_messages = extract_system_messages(new_kwargs.get("messages", []))
-        if system_messages:
-            new_kwargs["system"] = combine_system_messages(
-                new_kwargs.get("system"), system_messages
-            )
-        new_kwargs["messages"] = [
-            m for m in new_kwargs.get("messages", []) if m["role"] != "system"
-        ]
+        _move_system_messages(new_kwargs)
         new_kwargs["messages"] = process_messages_for_anthropic(new_kwargs["messages"])
 
         if response_model is None:
@@ -666,47 +600,7 @@ class AnthropicJSONHandler(AnthropicHandlerBase):
         )
         return response_model, new_kwargs
 
-    def handle_reask(
-        self,
-        kwargs: dict[str, Any],
-        response: Message,
-        exception: Exception,
-    ) -> dict[str, Any]:
-        kwargs = kwargs.copy()
-        text_blocks = [c for c in response.content if c.type == "text"]
-        if not text_blocks:
-            text_content = "No text content found in response"
-        else:
-            text_content = text_blocks[-1].text
-        reask_msg = {
-            "role": "user",
-            "content": (
-                "Validation Errors found:\n"
-                f"{exception}\nRecall the function correctly, fix the errors found in the following attempt:\n{text_content}"
-            ),
-        }
-        kwargs["messages"].append(reask_msg)
-        return kwargs
-
-    def parse_response(
-        self,
-        response: Any,
-        response_model: type[BaseModel],
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-        stream: bool | None = None,
-        is_async: bool = False,  # noqa: ARG002
-    ) -> Any:
-        return self._parse_with_callback(
-            response,
-            response_model,
-            validation_context,
-            strict,
-            self._parse_json_response,
-            stream,
-        )
-
-    def _parse_json_response(
+    def _parse_completion(
         self,
         response: Any,
         response_model: type[BaseModel],
@@ -794,14 +688,7 @@ class AnthropicStructuredOutputsHandler(AnthropicHandlerBase):
             return json_handler.prepare_request(response_model, kwargs)
 
         new_kwargs = kwargs.copy()
-        system_messages = extract_system_messages(new_kwargs.get("messages", []))
-        if system_messages:
-            new_kwargs["system"] = combine_system_messages(
-                new_kwargs.get("system"), system_messages
-            )
-        new_kwargs["messages"] = [
-            m for m in new_kwargs.get("messages", []) if m["role"] != "system"
-        ]
+        _move_system_messages(new_kwargs)
         new_kwargs["messages"] = process_messages_for_anthropic(new_kwargs["messages"])
 
         import anthropic
@@ -852,48 +739,7 @@ class AnthropicStructuredOutputsHandler(AnthropicHandlerBase):
 
         return response_model, new_kwargs
 
-    def handle_reask(
-        self,
-        kwargs: dict[str, Any],
-        response: Message,
-        exception: Exception,
-    ) -> dict[str, Any]:
-        # Use same reask logic as JSON mode
-        kwargs = kwargs.copy()
-        text_blocks = [c for c in response.content if c.type == "text"]
-        if not text_blocks:
-            text_content = "No text content found in response"
-        else:
-            text_content = text_blocks[-1].text
-        reask_msg = {
-            "role": "user",
-            "content": (
-                "Validation Errors found:\n"
-                f"{exception}\nRecall the function correctly, fix the errors found in the following attempt:\n{text_content}"
-            ),
-        }
-        kwargs["messages"].append(reask_msg)
-        return kwargs
-
-    def parse_response(
-        self,
-        response: Any,
-        response_model: type[BaseModel],
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-        stream: bool | None = None,
-        is_async: bool = False,  # noqa: ARG002
-    ) -> Any:
-        return self._parse_with_callback(
-            response,
-            response_model,
-            validation_context,
-            strict,
-            self._parse_structured_output_response,
-            stream,
-        )
-
-    def _parse_structured_output_response(
+    def _parse_completion(
         self,
         response: Any,
         response_model: type[BaseModel],

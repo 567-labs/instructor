@@ -665,8 +665,43 @@ class BedrockToolsStrictHandler(BedrockToolsHandler):
         return handle_bedrock_tools(prepared_model, new_kwargs, strict=True)
 
 
+class _BedrockJSONBase(ModeHandler):
+    mode: Mode
+
+    def handle_reask(
+        self,
+        kwargs: dict[str, Any],
+        response: Any,
+        exception: Exception,
+    ) -> dict[str, Any]:
+        return reask_bedrock_json(kwargs, response, exception)
+
+    def parse_response(
+        self,
+        response: Any,
+        response_model: type[BaseModel],
+        validation_context: dict[str, Any] | None = None,
+        strict: bool | None = None,
+        stream: bool = False,
+        is_async: bool = False,  # noqa: ARG002
+    ) -> BaseModel:
+        if stream:
+            raise ConfigurationError(
+                f"Streaming is not supported for Bedrock in {self.mode.name} mode."
+            )
+        _raise_if_max_tokens(response)
+        text = _extract_bedrock_text(response)
+        if self.mode == Mode.MD_JSON:
+            text = extract_json_from_codeblock(text)
+        return response_model.model_validate_json(
+            text,
+            context=validation_context,
+            strict=strict,
+        )
+
+
 @register_mode_handler(Provider.BEDROCK, Mode.MD_JSON)
-class BedrockMDJSONHandler(ModeHandler):
+class BedrockMDJSONHandler(_BedrockJSONBase):
     """Handler for Bedrock MD_JSON mode."""
 
     mode = Mode.MD_JSON
@@ -683,39 +718,9 @@ class BedrockMDJSONHandler(ModeHandler):
         prepared_model = cast(type[BaseModel], prepare_response_model(response_model))
         return handle_bedrock_json(prepared_model, new_kwargs)
 
-    def handle_reask(
-        self,
-        kwargs: dict[str, Any],
-        response: Any,
-        exception: Exception,
-    ) -> dict[str, Any]:
-        return reask_bedrock_json(kwargs, response, exception)
-
-    def parse_response(
-        self,
-        response: Any,
-        response_model: type[BaseModel],
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-        stream: bool = False,
-        is_async: bool = False,  # noqa: ARG002
-    ) -> BaseModel:
-        if stream:
-            raise ConfigurationError(
-                "Streaming is not supported for Bedrock in MD_JSON mode."
-            )
-        _raise_if_max_tokens(response)
-        text = _extract_bedrock_text(response)
-        text = extract_json_from_codeblock(text)
-        return response_model.model_validate_json(
-            text,
-            context=validation_context,
-            strict=strict,
-        )
-
 
 @register_mode_handler(Provider.BEDROCK, Mode.JSON_SCHEMA)
-class BedrockJSONSchemaHandler(ModeHandler):
+class BedrockJSONSchemaHandler(_BedrockJSONBase):
     """Handler for Bedrock native JSON schema constrained decoding."""
 
     mode = Mode.JSON_SCHEMA
@@ -731,34 +736,6 @@ class BedrockJSONSchemaHandler(ModeHandler):
 
         prepared_model = cast(type[BaseModel], prepare_response_model(response_model))
         return handle_bedrock_json_schema(prepared_model, new_kwargs)
-
-    def handle_reask(
-        self,
-        kwargs: dict[str, Any],
-        response: Any,
-        exception: Exception,
-    ) -> dict[str, Any]:
-        return reask_bedrock_json(kwargs, response, exception)
-
-    def parse_response(
-        self,
-        response: Any,
-        response_model: type[BaseModel],
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-        stream: bool = False,
-        is_async: bool = False,  # noqa: ARG002
-    ) -> BaseModel:
-        if stream:
-            raise ConfigurationError(
-                "Streaming is not supported for Bedrock in JSON_SCHEMA mode."
-            )
-        _raise_if_max_tokens(response)
-        return response_model.model_validate_json(
-            _extract_bedrock_text(response),
-            context=validation_context,
-            strict=strict,
-        )
 
 
 __all__ = [

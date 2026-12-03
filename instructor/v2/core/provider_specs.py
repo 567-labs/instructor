@@ -6,8 +6,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 
-from instructor.v2.core.mode import Mode
-from instructor.v2.core.providers import Provider
+from instructor.v2.core.mode import DEPRECATED_TO_CORE, Mode
+from instructor.v2.core.providers import Provider, provider_from_mode
 from instructor.v2.core.openai_endpoints import OPENAI_ENDPOINTS
 
 
@@ -29,487 +29,223 @@ class ProviderSpec:
     missing_sdk_message: str | None = None
 
 
-def _spec(
-    provider: Provider,
-    *,
-    aliases: tuple[str, ...],
-    canonical_provider: Provider | None = None,
-    handler_module: str | None,
-    supported_modes: tuple[Mode, ...],
-    unsupported_modes: tuple[Mode, ...],
-    legacy_modes: dict[Mode, Mode],
-    from_function: str | None,
-    client_module: str | None,
-    sdk_module: str | None,
-    provider_string: str | None = None,
-    basic_modes: tuple[Mode, ...] = (),
-    async_modes: tuple[Mode, ...] = (),
-    missing_sdk_message: str | None = None,
-) -> ProviderSpec:
-    return ProviderSpec(
-        provider=provider,
-        canonical_provider=canonical_provider or provider,
-        aliases=aliases,
-        handler_module=handler_module,
-        supported_modes=supported_modes,
-        unsupported_modes=unsupported_modes,
-        legacy_modes=MappingProxyType(legacy_modes),
-        from_function=from_function,
-        client_module=client_module,
-        sdk_module=sdk_module,
-        provider_string=provider_string,
-        basic_modes=basic_modes,
-        async_modes=async_modes,
-        missing_sdk_message=missing_sdk_message,
-    )
-
-
-_OPENAI_COMPAT_SUPPORTED_MODES = (
+_BASIC = (Mode.TOOLS, Mode.JSON_SCHEMA, Mode.MD_JSON)
+_PARALLEL = (*_BASIC, Mode.PARALLEL_TOOLS)
+_OPENAI = (
     Mode.TOOLS,
     Mode.JSON,
     Mode.JSON_SCHEMA,
     Mode.MD_JSON,
     Mode.PARALLEL_TOOLS,
+    Mode.RESPONSES_TOOLS,
 )
-_OPENAI_COMPAT_UNSUPPORTED_MODES = (Mode.RESPONSES_TOOLS,)
-_OPENAI_COMPAT_LEGACY_MODES = {
-    Mode.FUNCTIONS: Mode.TOOLS,
-    Mode.TOOLS_STRICT: Mode.TOOLS,
-    Mode.JSON_O1: Mode.JSON_SCHEMA,
-}
+_BEDROCK = (Mode.TOOLS, Mode.TOOLS_STRICT, Mode.JSON_SCHEMA, Mode.MD_JSON)
+_GENAI = (Mode.TOOLS, Mode.JSON)
 
 
-def _openai_compat_spec(
+_LEGACY: dict[Provider, dict[Mode, Mode]] = {}
+for _old, _new in DEPRECATED_TO_CORE.items():
+    _owner = provider_from_mode(_old, Provider.UNKNOWN)
+    _LEGACY.setdefault(_owner, {})[_old] = _new
+
+
+def _spec(
     provider: Provider,
+    sdk: str | None,
+    supported: tuple[Mode, ...] = _BASIC,
+    unsupported: tuple[Mode, ...] = (Mode.PARALLEL_TOOLS, Mode.RESPONSES_TOOLS),
     *,
-    alias: str,
-    from_function: str,
-    supported_modes: tuple[Mode, ...] = _OPENAI_COMPAT_SUPPORTED_MODES,
-    legacy_modes: dict[Mode, Mode] | None = None,
+    aliases: tuple[str, ...] = (),
+    canonical: Provider | None = None,
+    client: str | None = None,
+    handler: str | None = None,
+    provider_string: str | None = None,
+    basic: tuple[Mode, ...] = (),
+    missing_sdk_message: str | None = None,
+) -> ProviderSpec:
+    name = "azure" if provider is Provider.AZURE_OPENAI else provider.value
+    factory = client or (name if supported else None)
+    # OpenAI gateways accept generic legacy modes only for supported targets.
+    legacy = {}
+    if sdk == "openai":
+        legacy = {
+            old: new
+            for old, new in _LEGACY[Provider.UNKNOWN].items()
+            if new in supported
+        }
+    owner = Provider.GENAI if provider is Provider.GENERATIVE_AI else provider
+    legacy.update(_LEGACY.get(owner, {}))
+    return ProviderSpec(
+        provider=provider,
+        canonical_provider=canonical or provider,
+        aliases=aliases or (provider.value,),
+        handler_module=f"instructor.v2.providers.{handler or name}.handlers"
+        if supported
+        else None,
+        supported_modes=supported,
+        unsupported_modes=unsupported,
+        legacy_modes=MappingProxyType(legacy),
+        from_function=f"from_{name}" if factory else None,
+        client_module=f"instructor.v2.providers.{factory}.client" if factory else None,
+        sdk_module=sdk,
+        provider_string=provider_string,
+        basic_modes=basic,
+        async_modes=basic,
+        missing_sdk_message=missing_sdk_message,
+    )
+
+
+def _gateway(
+    provider: Provider, modes: tuple[Mode, ...] = _OPENAI[:-1]
 ) -> ProviderSpec:
     return _spec(
         provider,
-        aliases=(alias,),
-        handler_module="instructor.v2.providers.openai.handlers",
-        supported_modes=supported_modes,
-        unsupported_modes=tuple(
-            m
-            for m in (
-                *_OPENAI_COMPAT_SUPPORTED_MODES,
-                *_OPENAI_COMPAT_UNSUPPORTED_MODES,
-            )
-            if m not in supported_modes
-        ),
-        legacy_modes={
-            k: v
-            for k, v in {**_OPENAI_COMPAT_LEGACY_MODES, **(legacy_modes or {})}.items()
-            if v in supported_modes
-        },
-        from_function=from_function,
-        client_module="instructor.v2.providers.openai.client",
-        sdk_module="openai",
+        "openai",
+        modes,
+        tuple(m for m in _OPENAI if m not in modes),
+        client="openai",
+        handler="openai",
     )
 
 
 PROVIDER_SPECS: Mapping[Provider, ProviderSpec] = MappingProxyType(
     {
-        **{
-            provider: _openai_compat_spec(
-                provider,
-                alias=provider.value,
-                from_function=f"from_{provider.value}",
-                supported_modes=endpoint.modes,
-                legacy_modes={
-                    Provider.SARVAM: {
-                        Mode.SARVAM_TOOLS: Mode.TOOLS,
-                        Mode.SARVAM_JSON: Mode.MD_JSON,
-                    },
-                    Provider.MINIMAX: {
-                        Mode.MINIMAX_TOOLS: Mode.TOOLS,
-                        Mode.MINIMAX_JSON: Mode.MD_JSON,
-                    },
-                }.get(provider),
-            )
-            for provider, endpoint in OPENAI_ENDPOINTS.items()
-        },
-        Provider.OPENAI: _spec(
-            Provider.OPENAI,
-            aliases=("openai",),
-            handler_module="instructor.v2.providers.openai.handlers",
-            supported_modes=(
-                Mode.TOOLS,
-                Mode.JSON,
-                Mode.JSON_SCHEMA,
-                Mode.MD_JSON,
-                Mode.PARALLEL_TOOLS,
-                Mode.RESPONSES_TOOLS,
+        spec.provider: spec
+        for spec in (
+            *(_gateway(p, endpoint.modes) for p, endpoint in OPENAI_ENDPOINTS.items()),
+            _spec(
+                Provider.OPENAI,
+                "openai",
+                _OPENAI,
+                (),
+                provider_string="openai/gpt-6-luna",
+                basic=_BASIC,
             ),
-            unsupported_modes=(),
-            legacy_modes={
-                Mode.FUNCTIONS: Mode.TOOLS,
-                Mode.TOOLS_STRICT: Mode.TOOLS,
-                Mode.JSON_O1: Mode.JSON_SCHEMA,
-                Mode.RESPONSES_TOOLS_WITH_INBUILT_TOOLS: Mode.RESPONSES_TOOLS,
-            },
-            from_function="from_openai",
-            client_module="instructor.v2.providers.openai.client",
-            sdk_module="openai",
-            provider_string="openai/gpt-6-luna",
-            basic_modes=(Mode.TOOLS, Mode.JSON_SCHEMA, Mode.MD_JSON),
-            async_modes=(Mode.TOOLS, Mode.JSON_SCHEMA, Mode.MD_JSON),
-        ),
-        Provider.ANYSCALE: _openai_compat_spec(
-            Provider.ANYSCALE,
-            alias="anyscale",
-            from_function="from_anyscale",
-        ),
-        Provider.TOGETHER: _openai_compat_spec(
-            Provider.TOGETHER,
-            alias="together",
-            from_function="from_together",
-        ),
-        Provider.DATABRICKS: _openai_compat_spec(
-            Provider.DATABRICKS,
-            alias="databricks",
-            from_function="from_databricks",
-        ),
-        Provider.DEEPSEEK: _openai_compat_spec(
-            Provider.DEEPSEEK,
-            alias="deepseek",
-            from_function="from_deepseek",
-        ),
-        Provider.OPENROUTER: _spec(
-            Provider.OPENROUTER,
-            aliases=("openrouter",),
-            handler_module="instructor.v2.providers.openrouter.handlers",
-            supported_modes=(
-                Mode.TOOLS,
-                Mode.JSON_SCHEMA,
-                Mode.MD_JSON,
-                Mode.PARALLEL_TOOLS,
+            _gateway(Provider.ANYSCALE),
+            _gateway(Provider.TOGETHER),
+            _gateway(Provider.DATABRICKS),
+            _gateway(Provider.DEEPSEEK),
+            _spec(Provider.OPENROUTER, "openai", _PARALLEL, (Mode.RESPONSES_TOOLS,)),
+            _spec(
+                Provider.ANTHROPIC,
+                "anthropic",
+                (Mode.TOOLS, Mode.JSON, Mode.JSON_SCHEMA, Mode.PARALLEL_TOOLS),
+                (Mode.MD_JSON,),
+                provider_string="anthropic/claude-haiku-5-5",
+                basic=(Mode.TOOLS, Mode.JSON_SCHEMA),
             ),
-            unsupported_modes=(Mode.RESPONSES_TOOLS,),
-            legacy_modes={
-                Mode.FUNCTIONS: Mode.TOOLS,
-                Mode.TOOLS_STRICT: Mode.TOOLS,
-                Mode.JSON_O1: Mode.JSON_SCHEMA,
-                Mode.OPENROUTER_STRUCTURED_OUTPUTS: Mode.JSON_SCHEMA,
-            },
-            from_function="from_openrouter",
-            client_module="instructor.v2.providers.openrouter.client",
-            sdk_module="openai",
-        ),
-        Provider.ANTHROPIC: _spec(
-            Provider.ANTHROPIC,
-            aliases=("anthropic",),
-            handler_module="instructor.v2.providers.anthropic.handlers",
-            supported_modes=(
-                Mode.TOOLS,
-                Mode.JSON,
-                Mode.JSON_SCHEMA,
-                Mode.PARALLEL_TOOLS,
+            _spec(
+                Provider.GENAI,
+                "google.genai",
+                _GENAI,
+                (Mode.JSON_SCHEMA, Mode.MD_JSON, Mode.PARALLEL_TOOLS),
+                aliases=("google",),
+                provider_string="google/gemini-3.5-flash",
+                basic=_GENAI,
             ),
-            unsupported_modes=(Mode.MD_JSON,),
-            legacy_modes={
-                Mode.ANTHROPIC_TOOLS: Mode.TOOLS,
-                Mode.ANTHROPIC_REASONING_TOOLS: Mode.TOOLS,
-                Mode.ANTHROPIC_JSON: Mode.JSON,
-                Mode.ANTHROPIC_PARALLEL_TOOLS: Mode.PARALLEL_TOOLS,
-            },
-            from_function="from_anthropic",
-            client_module="instructor.v2.providers.anthropic.client",
-            sdk_module="anthropic",
-            provider_string="anthropic/claude-haiku-5-5",
-            basic_modes=(Mode.TOOLS, Mode.JSON_SCHEMA),
-            async_modes=(Mode.TOOLS, Mode.JSON_SCHEMA),
-        ),
-        Provider.GENAI: _spec(
-            Provider.GENAI,
-            aliases=("google",),
-            handler_module="instructor.v2.providers.genai.handlers",
-            supported_modes=(Mode.TOOLS, Mode.JSON),
-            unsupported_modes=(Mode.JSON_SCHEMA, Mode.MD_JSON, Mode.PARALLEL_TOOLS),
-            legacy_modes={
-                Mode.GENAI_TOOLS: Mode.TOOLS,
-                Mode.GENAI_JSON: Mode.JSON,
-                Mode.GENAI_STRUCTURED_OUTPUTS: Mode.JSON,
-            },
-            from_function="from_genai",
-            client_module="instructor.v2.providers.genai.client",
-            sdk_module="google.genai",
-            provider_string="google/gemini-3.5-flash",
-            basic_modes=(Mode.TOOLS, Mode.JSON),
-            async_modes=(Mode.TOOLS, Mode.JSON),
-        ),
-        Provider.GENERATIVE_AI: _spec(
-            Provider.GENERATIVE_AI,
-            aliases=("generative-ai",),
-            canonical_provider=Provider.GENAI,
-            handler_module=None,
-            supported_modes=(),
-            unsupported_modes=(),
-            legacy_modes={
-                Mode.GENAI_TOOLS: Mode.TOOLS,
-                Mode.GENAI_JSON: Mode.JSON,
-                Mode.GENAI_STRUCTURED_OUTPUTS: Mode.JSON,
-            },
-            from_function=None,
-            client_module=None,
-            sdk_module="google.genai",
-        ),
-        Provider.GEMINI: _spec(
-            Provider.GEMINI,
-            aliases=("gemini",),
-            handler_module="instructor.v2.providers.gemini.handlers",
-            supported_modes=(Mode.TOOLS, Mode.MD_JSON),
-            unsupported_modes=(
-                Mode.JSON,
-                Mode.JSON_SCHEMA,
-                Mode.PARALLEL_TOOLS,
-                Mode.RESPONSES_TOOLS,
+            _spec(
+                Provider.GENERATIVE_AI, "google.genai", (), (), canonical=Provider.GENAI
             ),
-            legacy_modes={
-                Mode.GEMINI_TOOLS: Mode.TOOLS,
-                Mode.GEMINI_JSON: Mode.MD_JSON,
-            },
-            from_function="from_gemini",
-            client_module="instructor.v2.providers.gemini.client",
-            sdk_module="google.generativeai",
-        ),
-        Provider.COHERE: _spec(
-            Provider.COHERE,
-            aliases=("cohere",),
-            handler_module="instructor.v2.providers.cohere.handlers",
-            supported_modes=(Mode.TOOLS, Mode.JSON_SCHEMA, Mode.MD_JSON),
-            unsupported_modes=(Mode.PARALLEL_TOOLS, Mode.RESPONSES_TOOLS),
-            legacy_modes={
-                Mode.COHERE_TOOLS: Mode.TOOLS,
-                Mode.COHERE_JSON_SCHEMA: Mode.JSON_SCHEMA,
-            },
-            from_function="from_cohere",
-            client_module="instructor.v2.providers.cohere.client",
-            sdk_module="cohere",
-            provider_string="cohere/command-a-03-2025",
-            basic_modes=(Mode.TOOLS, Mode.JSON_SCHEMA, Mode.MD_JSON),
-            async_modes=(Mode.TOOLS, Mode.JSON_SCHEMA, Mode.MD_JSON),
-        ),
-        Provider.PERPLEXITY: _spec(
-            Provider.PERPLEXITY,
-            aliases=("perplexity",),
-            handler_module="instructor.v2.providers.perplexity.handlers",
-            supported_modes=(Mode.MD_JSON,),
-            unsupported_modes=(
-                Mode.JSON,
-                Mode.TOOLS,
-                Mode.JSON_SCHEMA,
-                Mode.PARALLEL_TOOLS,
-                Mode.RESPONSES_TOOLS,
+            _spec(
+                Provider.GEMINI,
+                "google.generativeai",
+                (Mode.TOOLS, Mode.MD_JSON),
+                (
+                    Mode.JSON,
+                    Mode.JSON_SCHEMA,
+                    Mode.PARALLEL_TOOLS,
+                    Mode.RESPONSES_TOOLS,
+                ),
             ),
-            legacy_modes={Mode.PERPLEXITY_JSON: Mode.MD_JSON},
-            from_function="from_perplexity",
-            client_module="instructor.v2.providers.perplexity.client",
-            sdk_module="openai",
-        ),
-        Provider.XAI: _spec(
-            Provider.XAI,
-            aliases=("xai",),
-            handler_module="instructor.v2.providers.xai.handlers",
-            supported_modes=(
-                Mode.TOOLS,
-                Mode.JSON_SCHEMA,
-                Mode.MD_JSON,
-                Mode.PARALLEL_TOOLS,
+            _spec(
+                Provider.COHERE,
+                "cohere",
+                provider_string="cohere/command-a-03-2025",
+                basic=_BASIC,
             ),
-            unsupported_modes=(Mode.RESPONSES_TOOLS,),
-            legacy_modes={Mode.XAI_TOOLS: Mode.TOOLS, Mode.XAI_JSON: Mode.MD_JSON},
-            from_function="from_xai",
-            client_module="instructor.v2.providers.xai.client",
-            sdk_module="xai_sdk",
-            provider_string="xai/grok-4.20-reasoning",
-            basic_modes=(Mode.TOOLS, Mode.JSON_SCHEMA, Mode.MD_JSON),
-            async_modes=(Mode.TOOLS, Mode.JSON_SCHEMA, Mode.MD_JSON),
-        ),
-        Provider.GROQ: _spec(
-            Provider.GROQ,
-            aliases=("groq",),
-            handler_module="instructor.v2.providers.openai.handlers",
-            supported_modes=(Mode.TOOLS, Mode.JSON_SCHEMA, Mode.MD_JSON),
-            unsupported_modes=(Mode.PARALLEL_TOOLS, Mode.RESPONSES_TOOLS),
-            legacy_modes={},
-            from_function="from_groq",
-            client_module="instructor.v2.providers.groq.client",
-            sdk_module="groq",
-            provider_string="groq/llama-3.3-70b-versatile",
-            basic_modes=(Mode.TOOLS, Mode.JSON_SCHEMA, Mode.MD_JSON),
-            async_modes=(Mode.TOOLS, Mode.JSON_SCHEMA, Mode.MD_JSON),
-        ),
-        Provider.MISTRAL: _spec(
-            Provider.MISTRAL,
-            aliases=("mistral",),
-            handler_module="instructor.v2.providers.mistral.handlers",
-            supported_modes=(Mode.TOOLS, Mode.JSON_SCHEMA, Mode.MD_JSON),
-            unsupported_modes=(Mode.PARALLEL_TOOLS, Mode.RESPONSES_TOOLS),
-            legacy_modes={
-                Mode.MISTRAL_TOOLS: Mode.TOOLS,
-                Mode.MISTRAL_STRUCTURED_OUTPUTS: Mode.JSON_SCHEMA,
-            },
-            from_function="from_mistral",
-            client_module="instructor.v2.providers.mistral.client",
-            sdk_module="mistralai",
-            provider_string="mistral/ministral-8b-latest",
-            basic_modes=(Mode.TOOLS, Mode.JSON_SCHEMA, Mode.MD_JSON),
-            async_modes=(Mode.TOOLS, Mode.JSON_SCHEMA, Mode.MD_JSON),
-        ),
-        Provider.FIREWORKS: _spec(
-            Provider.FIREWORKS,
-            aliases=("fireworks",),
-            handler_module="instructor.v2.providers.openai.handlers",
-            supported_modes=(Mode.TOOLS, Mode.JSON_SCHEMA, Mode.MD_JSON),
-            unsupported_modes=(Mode.PARALLEL_TOOLS, Mode.RESPONSES_TOOLS),
-            legacy_modes={
-                Mode.FIREWORKS_TOOLS: Mode.TOOLS,
-                Mode.FIREWORKS_JSON: Mode.MD_JSON,
-            },
-            from_function="from_fireworks",
-            client_module="instructor.v2.providers.fireworks.client",
-            sdk_module="fireworks",
-            provider_string="fireworks/accounts/fireworks/models/kimi-k2p5",
-            basic_modes=(Mode.TOOLS, Mode.JSON_SCHEMA, Mode.MD_JSON),
-            async_modes=(Mode.TOOLS, Mode.JSON_SCHEMA, Mode.MD_JSON),
-        ),
-        Provider.CEREBRAS: _spec(
-            Provider.CEREBRAS,
-            aliases=("cerebras",),
-            handler_module="instructor.v2.providers.openai.handlers",
-            supported_modes=(
-                Mode.TOOLS,
-                Mode.JSON_SCHEMA,
-                Mode.MD_JSON,
-                Mode.PARALLEL_TOOLS,
+            _spec(
+                Provider.PERPLEXITY,
+                "openai",
+                (Mode.MD_JSON,),
+                (
+                    Mode.JSON,
+                    Mode.TOOLS,
+                    Mode.JSON_SCHEMA,
+                    Mode.PARALLEL_TOOLS,
+                    Mode.RESPONSES_TOOLS,
+                ),
             ),
-            unsupported_modes=(Mode.RESPONSES_TOOLS,),
-            legacy_modes={
-                Mode.CEREBRAS_TOOLS: Mode.TOOLS,
-                Mode.CEREBRAS_JSON: Mode.MD_JSON,
-            },
-            from_function="from_cerebras",
-            client_module="instructor.v2.providers.cerebras.client",
-            sdk_module="cerebras.cloud.sdk",
-            provider_string="cerebras/gpt-oss-120b",
-            basic_modes=(Mode.TOOLS, Mode.JSON_SCHEMA, Mode.MD_JSON),
-            async_modes=(Mode.TOOLS, Mode.JSON_SCHEMA, Mode.MD_JSON),
-            missing_sdk_message="cerebras is not installed",
-        ),
-        Provider.WRITER: _spec(
-            Provider.WRITER,
-            aliases=("writer",),
-            handler_module="instructor.v2.providers.writer.handlers",
-            supported_modes=(Mode.TOOLS, Mode.JSON_SCHEMA, Mode.MD_JSON),
-            unsupported_modes=(Mode.PARALLEL_TOOLS, Mode.RESPONSES_TOOLS),
-            legacy_modes={
-                Mode.WRITER_TOOLS: Mode.TOOLS,
-                Mode.WRITER_JSON: Mode.MD_JSON,
-            },
-            from_function="from_writer",
-            client_module="instructor.v2.providers.writer.client",
-            sdk_module="writerai",
-            provider_string="writer/palmyra-x5",
-            basic_modes=(Mode.TOOLS, Mode.JSON_SCHEMA, Mode.MD_JSON),
-            async_modes=(Mode.TOOLS, Mode.JSON_SCHEMA, Mode.MD_JSON),
-        ),
-        Provider.BEDROCK: _spec(
-            Provider.BEDROCK,
-            aliases=("bedrock",),
-            handler_module="instructor.v2.providers.bedrock.handlers",
-            supported_modes=(
-                Mode.TOOLS,
-                Mode.TOOLS_STRICT,
-                Mode.JSON_SCHEMA,
-                Mode.MD_JSON,
+            _spec(
+                Provider.XAI,
+                "xai_sdk",
+                _PARALLEL,
+                (Mode.RESPONSES_TOOLS,),
+                provider_string="xai/grok-4.20-reasoning",
+                basic=_BASIC,
             ),
-            unsupported_modes=(
-                Mode.PARALLEL_TOOLS,
-                Mode.RESPONSES_TOOLS,
+            _spec(
+                Provider.GROQ,
+                "groq",
+                handler="openai",
+                provider_string="groq/llama-3.3-70b-versatile",
+                basic=_BASIC,
             ),
-            legacy_modes={
-                Mode.BEDROCK_TOOLS: Mode.TOOLS,
-                Mode.BEDROCK_JSON: Mode.MD_JSON,
-            },
-            from_function="from_bedrock",
-            client_module="instructor.v2.providers.bedrock.client",
-            sdk_module="botocore",
-            provider_string="bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0",
-            basic_modes=(
-                Mode.TOOLS,
-                Mode.TOOLS_STRICT,
-                Mode.JSON_SCHEMA,
-                Mode.MD_JSON,
+            _spec(
+                Provider.MISTRAL,
+                "mistralai",
+                provider_string="mistral/ministral-8b-latest",
+                basic=_BASIC,
             ),
-            async_modes=(
-                Mode.TOOLS,
-                Mode.TOOLS_STRICT,
-                Mode.JSON_SCHEMA,
-                Mode.MD_JSON,
+            _spec(
+                Provider.FIREWORKS,
+                "fireworks",
+                handler="openai",
+                provider_string="fireworks/accounts/fireworks/models/kimi-k2p5",
+                basic=_BASIC,
             ),
-        ),
-        Provider.VERTEXAI: _spec(
-            Provider.VERTEXAI,
-            aliases=("vertexai",),
-            handler_module="instructor.v2.providers.vertexai.handlers",
-            supported_modes=(Mode.TOOLS, Mode.MD_JSON, Mode.PARALLEL_TOOLS),
-            unsupported_modes=(Mode.JSON, Mode.JSON_SCHEMA, Mode.RESPONSES_TOOLS),
-            legacy_modes={
-                Mode.VERTEXAI_TOOLS: Mode.TOOLS,
-                Mode.VERTEXAI_JSON: Mode.MD_JSON,
-                Mode.VERTEXAI_PARALLEL_TOOLS: Mode.PARALLEL_TOOLS,
-            },
-            from_function="from_vertexai",
-            client_module="instructor.v2.providers.vertexai.client",
-            sdk_module="vertexai",
-        ),
-        Provider.AZURE_OPENAI: _spec(
-            Provider.AZURE_OPENAI,
-            aliases=("azure", "azure_openai"),
-            canonical_provider=Provider.OPENAI,
-            handler_module="instructor.v2.providers.openai.handlers",
-            supported_modes=(*_OPENAI_COMPAT_SUPPORTED_MODES, Mode.RESPONSES_TOOLS),
-            unsupported_modes=(),
-            legacy_modes={
-                **_OPENAI_COMPAT_LEGACY_MODES,
-                Mode.RESPONSES_TOOLS_WITH_INBUILT_TOOLS: Mode.RESPONSES_TOOLS,
-                Mode.AZURE_TOOLS: Mode.TOOLS,
-                Mode.AZURE_JSON: Mode.JSON,
-            },
-            from_function="from_azure",
-            client_module="instructor.v2.providers.azure.client",
-            sdk_module="openai",
-            provider_string="azure_openai/gpt-4o-mini",
-            basic_modes=(Mode.TOOLS, Mode.JSON_SCHEMA, Mode.MD_JSON),
-            async_modes=(Mode.TOOLS, Mode.JSON_SCHEMA, Mode.MD_JSON),
-        ),
-        Provider.OLLAMA: _spec(
-            Provider.OLLAMA,
-            aliases=("ollama",),
-            canonical_provider=Provider.OPENAI,
-            handler_module=None,
-            supported_modes=(),
-            unsupported_modes=(),
-            legacy_modes={},
-            from_function=None,
-            client_module=None,
-            sdk_module="openai",
-        ),
-        Provider.LITELLM: _spec(
-            Provider.LITELLM,
-            aliases=("litellm",),
-            handler_module=None,
-            supported_modes=(),
-            unsupported_modes=(),
-            legacy_modes={},
-            from_function="from_litellm",
-            client_module="instructor.v2.providers.litellm.client",
-            sdk_module=None,
-        ),
+            _spec(
+                Provider.CEREBRAS,
+                "cerebras.cloud.sdk",
+                _PARALLEL,
+                (Mode.RESPONSES_TOOLS,),
+                handler="openai",
+                provider_string="cerebras/gpt-oss-120b",
+                basic=_BASIC,
+                missing_sdk_message="cerebras is not installed",
+            ),
+            _spec(
+                Provider.WRITER,
+                "writerai",
+                provider_string="writer/palmyra-x5",
+                basic=_BASIC,
+            ),
+            _spec(
+                Provider.BEDROCK,
+                "botocore",
+                _BEDROCK,
+                provider_string="bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0",
+                basic=_BEDROCK,
+            ),
+            _spec(
+                Provider.VERTEXAI,
+                "vertexai",
+                (Mode.TOOLS, Mode.MD_JSON, Mode.PARALLEL_TOOLS),
+                (Mode.JSON, Mode.JSON_SCHEMA, Mode.RESPONSES_TOOLS),
+            ),
+            _spec(
+                Provider.AZURE_OPENAI,
+                "openai",
+                _OPENAI,
+                (),
+                aliases=("azure", "azure_openai"),
+                canonical=Provider.OPENAI,
+                handler="openai",
+                provider_string="azure_openai/gpt-4o-mini",
+                basic=_BASIC,
+            ),
+            _spec(Provider.OLLAMA, "openai", (), (), canonical=Provider.OPENAI),
+            _spec(Provider.LITELLM, None, (), (), client="litellm"),
+        )
     }
 )
 

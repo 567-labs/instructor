@@ -12,16 +12,12 @@ Mistral has its own API format that differs from OpenAI:
 
 from __future__ import annotations
 
-import inspect
 import json
-from functools import partial
 from collections.abc import (
     AsyncGenerator,
-    AsyncIterator,
     Generator,
     Iterable as TypingIterable,
 )
-from textwrap import dedent
 from typing import Any, cast, get_origin
 
 from pydantic import BaseModel
@@ -47,15 +43,13 @@ from instructor.v2.core.json import (
 )
 from instructor.v2.providers.openai.schema import generate_openai_schema
 from instructor.v2.core.messages import (
-    append_system_instruction,
-    copy_messages_for_mutation,
     dump_message,
-    merge_consecutive_messages,
     text_from_content_blocks,
 )
 from instructor.v2.core.decorators import register_mode_handler
 from instructor.v2.core.handler import ModeHandler
-from instructor.v2.core.streaming import StreamingModelState
+from instructor.v2.core.streaming import parse_model_stream
+from instructor.v2.core.streaming import JSONPromptHandler, StreamingModelState
 
 
 def _first_choice_message(response: Any) -> Any | None:
@@ -190,49 +184,16 @@ class MistralHandlerBase(StreamingModelState, ModeHandler):
         validation_context: dict[str, Any] | None,
         strict: bool | None,
     ) -> Any:
-        """Parse a streaming response using DSL methods."""
-        parse_kwargs: dict[str, Any] = {}
-        if validation_context is not None:
-            parse_kwargs["context"] = validation_context
-        if strict is not None:
-            parse_kwargs["strict"] = strict
-
-        streaming_model = cast(Any, response_model)
-        task_parser = None
-        if (
-            self.mode == Mode.TOOLS
-            and inspect.isclass(response_model)
-            and issubclass(response_model, IterableBase)
-        ):
-            task_parser = streaming_model.tasks_from_task_list_chunks
-
-        if inspect.isasyncgen(response) or isinstance(response, AsyncIterator):
-            if task_parser is not None:
-                parse_kwargs["task_parser"] = (
-                    streaming_model.tasks_from_task_list_chunks_async
-                )
-            return streaming_model.from_streaming_response_async(
-                response,
-                stream_extractor=partial(
-                    self.extract_streaming_json_async,
-                    single_model=not issubclass(response_model, IterableBase),
-                ),
-                **parse_kwargs,
-            )
-
-        if task_parser is not None:
-            parse_kwargs["task_parser"] = task_parser
-        generator = streaming_model.from_streaming_response(
+        return parse_model_stream(
+            response_model,
             response,
-            stream_extractor=partial(
-                self.extract_streaming_json,
-                single_model=not issubclass(response_model, IterableBase),
-            ),
-            **parse_kwargs,
+            validation_context,
+            strict,
+            self.extract_streaming_json,
+            self.extract_streaming_json_async,
+            task_lists=self.mode == Mode.TOOLS,
+            single_model=not issubclass(response_model, IterableBase),
         )
-        if inspect.isclass(response_model) and issubclass(response_model, IterableBase):
-            return generator
-        return list(generator)
 
     def _extract_tool_call_json(self, response: Any) -> str:
         """Extract JSON from tool call response.
@@ -288,22 +249,13 @@ class MistralToolsHandler(MistralHandlerBase):
         if response_model is None:
             return None, new_kwargs
 
-        # Detect if this is a parallel tools request (Iterable[Union[...]])
-        # When streaming, treat Iterable[T] as streaming instead of parallel tools.
-        origin = get_origin(response_model)
-        is_parallel = origin is TypingIterable and not new_kwargs.get("stream")
-
-        # Prepare response model: wrap simple types in ModelAdapter
-        if not is_parallel:
-            from instructor.v2.core.response_model import prepare_response_model
-
-            response_model = prepare_response_model(response_model)
-
-        self._register_streaming_from_kwargs(response_model, new_kwargs)
+        response_model, is_parallel = self._prepare_tool_model(
+            response_model, new_kwargs
+        )
 
         if is_parallel:
             # Handle parallel model - generate tools for each type
-            the_types = ParallelModel(cast(Any, response_model)).models
+            the_types = ParallelModel(response_model).models
             tools = []
             for model_type in the_types:
                 schema = generate_openai_schema(model_type)
@@ -422,8 +374,78 @@ class MistralToolsHandler(MistralHandlerBase):
         return self._finalize_parsed_result(response_model, response, parsed)
 
 
+class _MistralJSONBase(MistralHandlerBase):
+    def handle_reask(
+        self,
+        kwargs: dict[str, Any],
+        response: Any,
+        exception: Exception,
+    ) -> dict[str, Any]:
+        """Handle reask for JSON modes."""
+        kwargs = kwargs.copy()
+        # With no completion choice there is no assistant message to replay;
+        # append only the correction prompt.
+        message = _first_choice_message(response)
+        reask_msgs = (
+            [
+                {
+                    "role": "assistant",
+                    "content": message.content,
+                },
+            ]
+            if message is not None
+            else []
+        )
+        reask_msgs.append(
+            {
+                "role": "user",
+                "content": (
+                    f"Validation Error found:\n{exception}\n"
+                    "Recall the function correctly, fix the errors"
+                ),
+            },
+        )
+        kwargs["messages"].extend(reask_msgs)
+        return kwargs
+
+    def parse_response(
+        self,
+        response: Any,
+        response_model: type[BaseModel],
+        validation_context: dict[str, Any] | None = None,
+        strict: bool | None = None,
+        stream: bool | None = None,
+        is_async: bool = False,  # noqa: ARG002
+    ) -> Any:
+        """Parse a structured or Markdown JSON response."""
+        # Check for streaming
+        if self._should_parse_streaming(response_model, stream):
+            return self._parse_streaming_response(
+                response_model,
+                response,
+                validation_context,
+                strict,
+            )
+
+        # Check for incomplete output
+        if hasattr(response, "choices") and response.choices:
+            finish_reason = getattr(response.choices[0], "finish_reason", None)
+            if finish_reason == "length":
+                raise IncompleteOutputException(last_completion=response)
+
+        text = self._extract_text_content(response)
+        if self.mode == Mode.MD_JSON:
+            text = extract_json_from_codeblock(text)
+        parsed = response_model.model_validate_json(
+            text,
+            context=validation_context,
+            strict=strict,
+        )
+        return self._finalize_parsed_result(response_model, response, parsed)
+
+
 @register_mode_handler(Provider.MISTRAL, Mode.JSON_SCHEMA)
-class MistralJSONSchemaHandler(MistralHandlerBase):
+class MistralJSONSchemaHandler(_MistralJSONBase):
     """Handler for Mistral structured outputs (JSON_SCHEMA mode).
 
     Uses Mistral's native structured outputs via response_format parameter.
@@ -459,188 +481,12 @@ class MistralJSONSchemaHandler(MistralHandlerBase):
 
         return response_model, new_kwargs
 
-    def handle_reask(
-        self,
-        kwargs: dict[str, Any],
-        response: Any,
-        exception: Exception,
-    ) -> dict[str, Any]:
-        """Handle reask for JSON schema mode."""
-        kwargs = kwargs.copy()
-        # With no completion choice there is no assistant message to replay;
-        # append only the correction prompt.
-        message = _first_choice_message(response)
-        reask_msgs = (
-            [
-                {
-                    "role": "assistant",
-                    "content": message.content,
-                },
-            ]
-            if message is not None
-            else []
-        )
-        reask_msgs.append(
-            {
-                "role": "user",
-                "content": (
-                    f"Validation Error found:\n{exception}\n"
-                    "Recall the function correctly, fix the errors"
-                ),
-            },
-        )
-        kwargs["messages"].extend(reask_msgs)
-        return kwargs
-
-    def parse_response(
-        self,
-        response: Any,
-        response_model: type[BaseModel],
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-        stream: bool | None = None,
-        is_async: bool = False,  # noqa: ARG002
-    ) -> Any:
-        """Parse JSON schema response."""
-        # Check for streaming
-        if self._should_parse_streaming(response_model, stream):
-            return self._parse_streaming_response(
-                response_model,
-                response,
-                validation_context,
-                strict,
-            )
-
-        # Check for incomplete output
-        if hasattr(response, "choices") and response.choices:
-            finish_reason = getattr(response.choices[0], "finish_reason", None)
-            if finish_reason == "length":
-                raise IncompleteOutputException(last_completion=response)
-
-        text = self._extract_text_content(response)
-        parsed = response_model.model_validate_json(
-            text,
-            context=validation_context,
-            strict=strict,
-        )
-        return self._finalize_parsed_result(response_model, response, parsed)
-
 
 @register_mode_handler(Provider.MISTRAL, Mode.MD_JSON)
-class MistralMDJSONHandler(MistralHandlerBase):
+class MistralMDJSONHandler(JSONPromptHandler, _MistralJSONBase):
     """Handler for MD_JSON mode - extract JSON from markdown code blocks."""
 
     mode = Mode.MD_JSON
-
-    def prepare_request(
-        self,
-        response_model: type[BaseModel] | None,
-        kwargs: dict[str, Any],
-    ) -> tuple[type[BaseModel] | None, dict[str, Any]]:
-        """Prepare request with JSON schema instruction in messages."""
-        self._register_streaming_from_kwargs(response_model, kwargs)
-
-        if response_model is None:
-            return None, kwargs
-
-        new_kwargs = kwargs.copy()
-        schema = response_model.model_json_schema()
-
-        message = dedent(
-            f"""
-            As a genius expert, your task is to understand the content and provide
-            the parsed objects in json that match the following json_schema:\n
-
-            {json.dumps(schema, indent=2, ensure_ascii=False)}
-
-            Make sure to return an instance of the JSON, not the schema itself
-            """
-        )
-
-        # Add system message with schema
-        messages = copy_messages_for_mutation(new_kwargs.get("messages", []))
-        if messages and messages[0]["role"] == "system":
-            append_system_instruction(messages[0], message)
-        else:
-            messages.insert(0, {"role": "system", "content": message})
-
-        # Add user message requesting JSON in code block
-        messages.append(
-            {
-                "role": "user",
-                "content": "Return the correct JSON response within a ```json codeblock. not the JSON_SCHEMA",
-            },
-        )
-        new_kwargs["messages"] = merge_consecutive_messages(messages)
-
-        return response_model, new_kwargs
-
-    def handle_reask(
-        self,
-        kwargs: dict[str, Any],
-        response: Any,
-        exception: Exception,
-    ) -> dict[str, Any]:
-        """Handle reask for MD_JSON mode."""
-        kwargs = kwargs.copy()
-        # With no completion choice there is no assistant message to replay;
-        # append only the correction prompt.
-        message = _first_choice_message(response)
-        reask_msgs = (
-            [
-                {
-                    "role": "assistant",
-                    "content": message.content,
-                },
-            ]
-            if message is not None
-            else []
-        )
-        reask_msgs.append(
-            {
-                "role": "user",
-                "content": (
-                    f"Validation Error found:\n{exception}\n"
-                    "Recall the function correctly, fix the errors"
-                ),
-            },
-        )
-        kwargs["messages"].extend(reask_msgs)
-        return kwargs
-
-    def parse_response(
-        self,
-        response: Any,
-        response_model: type[BaseModel],
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-        stream: bool | None = None,
-        is_async: bool = False,  # noqa: ARG002
-    ) -> Any:
-        """Parse JSON from markdown code block in response."""
-        # Check for streaming
-        if self._should_parse_streaming(response_model, stream):
-            return self._parse_streaming_response(
-                response_model,
-                response,
-                validation_context,
-                strict,
-            )
-
-        # Check for incomplete output
-        if hasattr(response, "choices") and response.choices:
-            finish_reason = getattr(response.choices[0], "finish_reason", None)
-            if finish_reason == "length":
-                raise IncompleteOutputException(last_completion=response)
-
-        text = self._extract_text_content(response)
-        json_str = extract_json_from_codeblock(text)
-        parsed = response_model.model_validate_json(
-            json_str,
-            context=validation_context,
-            strict=strict,
-        )
-        return self._finalize_parsed_result(response_model, response, parsed)
 
 
 __all__ = [

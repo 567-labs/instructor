@@ -15,7 +15,7 @@ from instructor.decisions.client import (
     DecisionsClient,
     from_openai_decisions,
 )
-from instructor.v2.core.client import AsyncInstructor, Instructor
+from instructor.v2.core.client import AsyncInstructor, Instructor, _require_client
 from instructor.v2.core.mode import Mode
 from instructor.v2.core.providers import Provider
 from instructor.v2.core.openai_endpoints import OPENAI_ENDPOINTS
@@ -42,35 +42,17 @@ def _from_openai_compat(
     model: str | None = None,
     **kwargs: Any,
 ) -> Instructor | AsyncInstructor:
-    from instructor.v2.core.registry import mode_registry, normalize_mode
+    from instructor.v2.core.registry import require_mode
 
-    normalized_mode = (
-        Mode.RESPONSES_TOOLS
+    normalized_mode = require_mode(
+        provider,
+        mode,
+        lookup=Mode.RESPONSES_TOOLS
         if mode == Mode.RESPONSES_TOOLS_WITH_INBUILT_TOOLS
-        else normalize_mode(provider, mode)
-    )
-    if not mode_registry.is_registered(provider, normalized_mode):
-        from instructor.v2.core.errors import ModeError
-
-        available_modes = mode_registry.get_modes_for_provider(provider)
-        raise ModeError(
-            mode=str(mode.value),
-            provider=provider.value,
-            valid_modes=[str(m.value) for m in available_modes],
-        )
-
-    valid_client_types = (
-        openai.OpenAI,
-        openai.AsyncOpenAI,
+        else None,
     )
 
-    if not isinstance(client, valid_client_types):
-        from instructor.v2.core.errors import ClientError
-
-        raise ClientError(
-            f"Client must be an instance of one of: {', '.join(t.__name__ for t in valid_client_types)}. "
-            f"Got: {type(client).__name__}"
-        )
+    _require_client(client, openai.OpenAI, openai.AsyncOpenAI)
 
     if mode in {Mode.RESPONSES_TOOLS, Mode.RESPONSES_TOOLS_WITH_INBUILT_TOOLS}:
         create = (
@@ -80,27 +62,9 @@ def _from_openai_compat(
         )
     else:
         create = client.chat.completions.create
-    patched_create = patch_v2(
-        func=create,
-        provider=provider,
-        mode=normalized_mode,
-        default_model=model,
-    )
-
-    if isinstance(client, openai.OpenAI):
-        return Instructor(
-            client=client,
-            create=patched_create,
-            provider=provider,
-            mode=normalized_mode,
-            **kwargs,
-        )
-    return AsyncInstructor(
-        client=client,
-        create=patched_create,
-        provider=provider,
-        mode=normalized_mode,
-        **kwargs,
+    wrapper = Instructor if isinstance(client, openai.OpenAI) else AsyncInstructor
+    return wrapper._from_sdk(
+        patch_v2, client, create, provider, normalized_mode, kwargs, default_model=model
     )
 
 
@@ -185,63 +149,92 @@ def from_openai(
     )
 
 
-@overload
-def from_anyscale(
-    model_or_client: str,
-    mode: Mode = Mode.TOOLS,
-    model: None = None,
-    async_client: Literal[False] = False,
-    **kwargs: Any,
-) -> Instructor: ...
+class _ModelOrClientFactory(Protocol):
+    """These four older gateways accept model and async_client positionally."""
+
+    @overload
+    def __call__(
+        self,
+        model_or_client: str,
+        mode: Mode = Mode.TOOLS,
+        model: None = None,
+        async_client: Literal[False] = False,
+        **kwargs: Any,
+    ) -> Instructor: ...
+
+    @overload
+    def __call__(
+        self,
+        model_or_client: str,
+        mode: Mode = Mode.TOOLS,
+        model: None = None,
+        async_client: Literal[True] = True,
+        **kwargs: Any,
+    ) -> AsyncInstructor: ...
+
+    @overload
+    def __call__(
+        self,
+        model_or_client: openai.OpenAI,
+        mode: Mode = Mode.TOOLS,
+        model: str | None = None,
+        **kwargs: Any,
+    ) -> Instructor: ...
+
+    @overload
+    def __call__(
+        self,
+        model_or_client: openai.AsyncOpenAI,
+        mode: Mode = Mode.TOOLS,
+        model: str | None = None,
+        **kwargs: Any,
+    ) -> AsyncInstructor: ...
 
 
-@overload
-def from_anyscale(
-    model_or_client: str,
-    mode: Mode = Mode.TOOLS,
-    model: None = None,
-    async_client: Literal[True] = True,
-    **kwargs: Any,
-) -> AsyncInstructor: ...
+def _model_or_client_factory(
+    provider: Provider, label: str, example_model: str, example_url: str
+) -> _ModelOrClientFactory:
+    def factory(
+        model_or_client: str | openai.OpenAI | openai.AsyncOpenAI,
+        mode: Mode = Mode.TOOLS,
+        model: str | None = None,
+        async_client: bool = False,
+        **kwargs: Any,
+    ) -> Instructor | AsyncInstructor:
+        # String-based: delegate to from_provider
+        if isinstance(model_or_client, str):
+            from instructor import from_provider
 
+            return from_provider(
+                f"{provider.value}/{model_or_client}",
+                mode=mode,
+                async_client=async_client,
+                **kwargs,
+            )
 
-@overload
-def from_anyscale(
-    model_or_client: openai.OpenAI,
-    mode: Mode = Mode.TOOLS,
-    model: str | None = None,
-    **kwargs: Any,
-) -> Instructor: ...
+        # Client-based: existing behavior
+        return _from_openai_compat(
+            model_or_client,
+            provider=provider,
+            mode=mode,
+            model=model,
+            **kwargs,
+        )
 
-
-@overload
-def from_anyscale(
-    model_or_client: openai.AsyncOpenAI,
-    mode: Mode = Mode.TOOLS,
-    model: str | None = None,
-    **kwargs: Any,
-) -> AsyncInstructor: ...
-
-
-def from_anyscale(
-    model_or_client: str | openai.OpenAI | openai.AsyncOpenAI,
-    mode: Mode = Mode.TOOLS,
-    model: str | None = None,
-    async_client: bool = False,
-    **kwargs: Any,
-) -> Instructor | AsyncInstructor:
-    """Create an Instructor instance for Anyscale.
+    name = f"from_{provider.value}"
+    factory.__name__ = factory.__qualname__ = name
+    factory.__doc__ = f"""Create an Instructor instance for {label}.
 
     Supports two usage patterns:
 
     1. String-based (recommended): Pass a model name string
-       >>> from instructor.v2 import from_anyscale
-       >>> client = from_anyscale("Mixtral-8x7B-Instruct-v0.1", mode=Mode.TOOLS)
+       >>> from instructor import Mode, {name}
+       >>> client = {name}("{example_model}", mode=Mode.TOOLS)
 
     2. Client-based (backward compatible): Pass an OpenAI client instance
        >>> from openai import OpenAI
-       >>> client = OpenAI(base_url="https://api.endpoints.anyscale.com/v1")
-       >>> instructor_client = from_anyscale(client, mode=Mode.TOOLS)
+       >>> client = OpenAI(base_url="{example_url}")
+       >>> instructor_client = {name}(client, mode=Mode.TOOLS)
 
     Args:
         model_or_client: Model name string (delegates to from_provider) or OpenAI client instance
@@ -254,307 +247,33 @@ def from_anyscale(
         An Instructor instance (sync or async depending on usage pattern)
 
     Raises:
-        ModeError: If mode is not registered for Anyscale
+        ModeError: If mode is not registered for {label}
         ClientError: If client is not a valid OpenAI client instance (client-based usage)
     """
-    # String-based: delegate to from_provider
-    if isinstance(model_or_client, str):
-        from instructor import from_provider
-
-        return from_provider(
-            f"anyscale/{model_or_client}",
-            mode=mode,
-            async_client=async_client,
-            **kwargs,
-        )
-
-    # Client-based: existing behavior
-    return _from_openai_compat(
-        model_or_client,
-        provider=Provider.ANYSCALE,
-        mode=mode,
-        model=model,
-        **kwargs,
-    )
+    return cast(_ModelOrClientFactory, factory)
 
 
-@overload
-def from_together(
-    model_or_client: str,
-    mode: Mode = Mode.TOOLS,
-    model: None = None,
-    async_client: Literal[False] = False,
-    **kwargs: Any,
-) -> Instructor: ...
-
-
-@overload
-def from_together(
-    model_or_client: str,
-    mode: Mode = Mode.TOOLS,
-    model: None = None,
-    async_client: Literal[True] = True,
-    **kwargs: Any,
-) -> AsyncInstructor: ...
-
-
-@overload
-def from_together(
-    model_or_client: openai.OpenAI,
-    mode: Mode = Mode.TOOLS,
-    model: str | None = None,
-    **kwargs: Any,
-) -> Instructor: ...
-
-
-@overload
-def from_together(
-    model_or_client: openai.AsyncOpenAI,
-    mode: Mode = Mode.TOOLS,
-    model: str | None = None,
-    **kwargs: Any,
-) -> AsyncInstructor: ...
-
-
-def from_together(
-    model_or_client: str | openai.OpenAI | openai.AsyncOpenAI,
-    mode: Mode = Mode.TOOLS,
-    model: str | None = None,
-    async_client: bool = False,
-    **kwargs: Any,
-) -> Instructor | AsyncInstructor:
-    """Create an Instructor instance for Together AI.
-
-    Supports two usage patterns:
-
-    1. String-based (recommended): Pass a model name string
-       >>> from instructor.v2 import from_together
-       >>> client = from_together("Mixtral-8x7B-Instruct-v0.1", mode=Mode.TOOLS)
-
-    2. Client-based (backward compatible): Pass an OpenAI client instance
-       >>> from openai import OpenAI
-       >>> client = OpenAI(base_url="https://api.together.xyz/v1")
-       >>> instructor_client = from_together(client, mode=Mode.TOOLS)
-
-    Args:
-        model_or_client: Model name string (delegates to from_provider) or OpenAI client instance
-        mode: The mode to use (defaults to Mode.TOOLS)
-        model: Optional model name (only used with client-based usage)
-        async_client: Whether to return async client (only used with string-based usage)
-        **kwargs: Additional keyword arguments passed to from_provider or Instructor constructor
-
-    Returns:
-        An Instructor instance (sync or async depending on usage pattern)
-
-    Raises:
-        ModeError: If mode is not registered for Together AI
-        ClientError: If client is not a valid OpenAI client instance (client-based usage)
-    """
-    # String-based: delegate to from_provider
-    if isinstance(model_or_client, str):
-        from instructor import from_provider
-
-        return from_provider(
-            f"together/{model_or_client}",
-            mode=mode,
-            async_client=async_client,
-            **kwargs,
-        )
-
-    # Client-based: existing behavior
-    return _from_openai_compat(
-        model_or_client,
-        provider=Provider.TOGETHER,
-        mode=mode,
-        model=model,
-        **kwargs,
-    )
-
-
-@overload
-def from_databricks(
-    model_or_client: str,
-    mode: Mode = Mode.TOOLS,
-    model: None = None,
-    async_client: Literal[False] = False,
-    **kwargs: Any,
-) -> Instructor: ...
-
-
-@overload
-def from_databricks(
-    model_or_client: str,
-    mode: Mode = Mode.TOOLS,
-    model: None = None,
-    async_client: Literal[True] = True,
-    **kwargs: Any,
-) -> AsyncInstructor: ...
-
-
-@overload
-def from_databricks(
-    model_or_client: openai.OpenAI,
-    mode: Mode = Mode.TOOLS,
-    model: str | None = None,
-    **kwargs: Any,
-) -> Instructor: ...
-
-
-@overload
-def from_databricks(
-    model_or_client: openai.AsyncOpenAI,
-    mode: Mode = Mode.TOOLS,
-    model: str | None = None,
-    **kwargs: Any,
-) -> AsyncInstructor: ...
-
-
-def from_databricks(
-    model_or_client: str | openai.OpenAI | openai.AsyncOpenAI,
-    mode: Mode = Mode.TOOLS,
-    model: str | None = None,
-    async_client: bool = False,
-    **kwargs: Any,
-) -> Instructor | AsyncInstructor:
-    """Create an Instructor instance for Databricks.
-
-    Supports two usage patterns:
-
-    1. String-based (recommended): Pass a model name string
-       >>> from instructor.v2 import from_databricks
-       >>> client = from_databricks("dbrx-instruct", mode=Mode.TOOLS)
-
-    2. Client-based (backward compatible): Pass an OpenAI client instance
-       >>> from openai import OpenAI
-       >>> client = OpenAI(base_url="https://workspace.cloud.databricks.com/serving-endpoints")
-       >>> instructor_client = from_databricks(client, mode=Mode.TOOLS)
-
-    Args:
-        model_or_client: Model name string (delegates to from_provider) or OpenAI client instance
-        mode: The mode to use (defaults to Mode.TOOLS)
-        model: Optional model name (only used with client-based usage)
-        async_client: Whether to return async client (only used with string-based usage)
-        **kwargs: Additional keyword arguments passed to from_provider or Instructor constructor
-
-    Returns:
-        An Instructor instance (sync or async depending on usage pattern)
-
-    Raises:
-        ModeError: If mode is not registered for Databricks
-        ClientError: If client is not a valid OpenAI client instance (client-based usage)
-    """
-    # String-based: delegate to from_provider
-    if isinstance(model_or_client, str):
-        from instructor import from_provider
-
-        return from_provider(
-            f"databricks/{model_or_client}",
-            mode=mode,
-            async_client=async_client,
-            **kwargs,
-        )
-
-    # Client-based: existing behavior
-    return _from_openai_compat(
-        model_or_client,
-        provider=Provider.DATABRICKS,
-        mode=mode,
-        model=model,
-        **kwargs,
-    )
-
-
-@overload
-def from_deepseek(
-    model_or_client: str,
-    mode: Mode = Mode.TOOLS,
-    model: None = None,
-    async_client: Literal[False] = False,
-    **kwargs: Any,
-) -> Instructor: ...
-
-
-@overload
-def from_deepseek(
-    model_or_client: str,
-    mode: Mode = Mode.TOOLS,
-    model: None = None,
-    async_client: Literal[True] = True,
-    **kwargs: Any,
-) -> AsyncInstructor: ...
-
-
-@overload
-def from_deepseek(
-    model_or_client: openai.OpenAI,
-    mode: Mode = Mode.TOOLS,
-    model: str | None = None,
-    **kwargs: Any,
-) -> Instructor: ...
-
-
-@overload
-def from_deepseek(
-    model_or_client: openai.AsyncOpenAI,
-    mode: Mode = Mode.TOOLS,
-    model: str | None = None,
-    **kwargs: Any,
-) -> AsyncInstructor: ...
-
-
-def from_deepseek(
-    model_or_client: str | openai.OpenAI | openai.AsyncOpenAI,
-    mode: Mode = Mode.TOOLS,
-    model: str | None = None,
-    async_client: bool = False,
-    **kwargs: Any,
-) -> Instructor | AsyncInstructor:
-    """Create an Instructor instance for DeepSeek.
-
-    Supports two usage patterns:
-
-    1. String-based (recommended): Pass a model name string
-       >>> from instructor.v2 import from_deepseek
-       >>> client = from_deepseek("deepseek-chat", mode=Mode.TOOLS)
-
-    2. Client-based (backward compatible): Pass an OpenAI client instance
-       >>> from openai import OpenAI
-       >>> client = OpenAI(base_url="https://api.deepseek.com")
-       >>> instructor_client = from_deepseek(client, mode=Mode.TOOLS)
-
-    Args:
-        model_or_client: Model name string (delegates to from_provider) or OpenAI client instance
-        mode: The mode to use (defaults to Mode.TOOLS)
-        model: Optional model name (only used with client-based usage)
-        async_client: Whether to return async client (only used with string-based usage)
-        **kwargs: Additional keyword arguments passed to from_provider or Instructor constructor
-
-    Returns:
-        An Instructor instance (sync or async depending on usage pattern)
-
-    Raises:
-        ModeError: If mode is not registered for DeepSeek
-        ClientError: If client is not a valid OpenAI client instance (client-based usage)
-    """
-    # String-based: delegate to from_provider
-    if isinstance(model_or_client, str):
-        from instructor import from_provider
-
-        return from_provider(
-            f"deepseek/{model_or_client}",
-            mode=mode,
-            async_client=async_client,
-            **kwargs,
-        )
-
-    # Client-based: existing behavior
-    return _from_openai_compat(
-        model_or_client,
-        provider=Provider.DEEPSEEK,
-        mode=mode,
-        model=model,
-        **kwargs,
-    )
+from_anyscale = _model_or_client_factory(
+    Provider.ANYSCALE,
+    "Anyscale",
+    "Mixtral-8x7B-Instruct-v0.1",
+    "https://api.endpoints.anyscale.com/v1",
+)
+from_together = _model_or_client_factory(
+    Provider.TOGETHER,
+    "Together",
+    "Mixtral-8x7B-Instruct-v0.1",
+    "https://api.together.xyz/v1",
+)
+from_databricks = _model_or_client_factory(
+    Provider.DATABRICKS,
+    "Databricks",
+    "dbrx-instruct",
+    "https://workspace.cloud.databricks.com/serving-endpoints",
+)
+from_deepseek = _model_or_client_factory(
+    Provider.DEEPSEEK, "DeepSeek", "deepseek-chat", "https://api.deepseek.com"
+)
 
 
 class _GatewayFactory(Protocol):

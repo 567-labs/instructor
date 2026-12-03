@@ -27,10 +27,20 @@ from collections.abc import Generator, Iterable, Awaitable, AsyncGenerator, Coro
 from typing_extensions import Self, TypeVar, overload
 from pydantic_core import PydanticUndefined, PydanticUndefinedType
 from instructor.v2.dsl.partial import Partial
-from instructor.v2.core.hooks import Hooks, HookName
+from instructor.v2.core.hooks import Hooks, HookNameType, HookName as HookName
 
 
 T = TypeVar("T")
+
+
+def _require_client(client: object, *types: type) -> None:
+    if not isinstance(client, types):
+        from instructor.v2.core.errors import ClientError
+
+        names = ", ".join(t.__name__ for t in types)
+        raise ClientError(
+            f"Client must be an instance of one of: {names}. Got: {type(client).__name__}"
+        )
 
 
 def _strict_kwargs(
@@ -45,6 +55,21 @@ def _strict_kwargs(
 
 
 class _ResponseBase:
+    def _forward(
+        self,
+        create: Callable[..., Any],
+        messages: Any,
+        model: Any,
+        retries: int | Retrying | AsyncRetrying,
+        kwargs: dict[str, Any],
+    ) -> Any:
+        return create(
+            messages=self._normalize_messages(messages, kwargs),
+            response_model=model,
+            max_retries=retries,
+            **kwargs,
+        )
+
     @staticmethod
     def _normalize_messages(
         messages: str | list[ChatCompletionMessageParam] | None,
@@ -144,16 +169,12 @@ class Response(_ResponseBase):
         max_retries: int | Retrying = 3,
         **kwargs,
     ) -> tuple[T, Any]:
-        messages = self._normalize_messages(messages, kwargs)
-
-        create_with_completion = cast(
-            Callable[..., tuple[T, Any]], self.client.create_with_completion
-        )
-        return create_with_completion(
-            messages=messages,
-            response_model=response_model,
-            max_retries=max_retries,
-            **kwargs,
+        return self._forward(
+            self.client.create_with_completion,
+            messages,
+            response_model,
+            max_retries,
+            kwargs,
         )
 
     @overload
@@ -181,16 +202,8 @@ class Response(_ResponseBase):
         max_retries: int | Retrying = 3,
         **kwargs,
     ) -> Generator[T, None, None]:
-        messages = self._normalize_messages(messages, kwargs)
-
-        create_iterable = cast(
-            Callable[..., Generator[T, None, None]], self.client.create_iterable
-        )
-        return create_iterable(
-            messages=messages,
-            response_model=response_model,
-            max_retries=max_retries,
-            **kwargs,
+        return self._forward(
+            self.client.create_iterable, messages, response_model, max_retries, kwargs
         )
 
     @overload
@@ -218,16 +231,8 @@ class Response(_ResponseBase):
         max_retries: int | Retrying = 3,
         **kwargs,
     ) -> Generator[T, None, None]:
-        messages = self._normalize_messages(messages, kwargs)
-
-        create_partial = cast(
-            Callable[..., Generator[T, None, None]], self.client.create_partial
-        )
-        return create_partial(
-            messages=messages,
-            response_model=response_model,
-            max_retries=max_retries,
-            **kwargs,
+        return self._forward(
+            self.client.create_partial, messages, response_model, max_retries, kwargs
         )
 
 
@@ -308,17 +313,12 @@ class AsyncResponse(_ResponseBase):
         max_retries: int | AsyncRetrying = 3,
         **kwargs,
     ) -> tuple[T, Any]:
-        messages = self._normalize_messages(messages, kwargs)
-
-        create_with_completion = cast(
-            Callable[..., Awaitable[tuple[T, Any]]],
+        return await self._forward(
             self.client.create_with_completion,
-        )
-        return await create_with_completion(
-            messages=messages,
-            response_model=response_model,
-            max_retries=max_retries,
-            **kwargs,
+            messages,
+            response_model,
+            max_retries,
+            kwargs,
         )
 
     @overload
@@ -346,16 +346,8 @@ class AsyncResponse(_ResponseBase):
         max_retries: int | AsyncRetrying = 3,
         **kwargs,
     ) -> AsyncGenerator[T, None]:
-        messages = self._normalize_messages(messages, kwargs)
-
-        create_iterable = cast(
-            Callable[..., AsyncGenerator[T, None]], self.client.create_iterable
-        )
-        return create_iterable(
-            messages=messages,
-            response_model=response_model,
-            max_retries=max_retries,
-            **kwargs,
+        return self._forward(
+            self.client.create_iterable, messages, response_model, max_retries, kwargs
         )
 
     @overload
@@ -383,16 +375,8 @@ class AsyncResponse(_ResponseBase):
         max_retries: int | AsyncRetrying = 3,
         **kwargs: Any,
     ) -> AsyncGenerator[T, None]:
-        messages = self._normalize_messages(messages, kwargs)
-
-        create_partial = cast(
-            Callable[..., AsyncGenerator[T, None]], self.client.create_partial
-        )
-        return create_partial(
-            messages=messages,
-            response_model=response_model,
-            max_retries=max_retries,
-            **kwargs,
+        return self._forward(
+            self.client.create_partial, messages, response_model, max_retries, kwargs
         )
 
 
@@ -430,7 +414,7 @@ class Instructor(Generic[_ResponseT]):
         self.client = client
         self.create_fn = create
         self.mode = mode
-        if mode == Mode.FUNCTIONS:
+        if mode == Mode.FUNCTIONS and not isinstance(self, AsyncInstructor):
             Mode.warn_mode_functions_deprecation()
 
         self.kwargs = kwargs
@@ -438,56 +422,47 @@ class Instructor(Generic[_ResponseT]):
         self.hooks = hooks or Hooks()
 
         if _uses_responses_api(client, mode):
-            self.responses: _ResponseT = cast(_ResponseT, Response(client=self))
+            self.responses: _ResponseT = cast(
+                _ResponseT,
+                AsyncResponse(client=self)
+                if isinstance(self, AsyncInstructor)
+                else Response(client=self),
+            )
+
+    @classmethod
+    def _from_sdk(
+        cls,
+        patch: Callable[..., Any],
+        client: Any,
+        create: Callable[..., Any],
+        provider: Provider,
+        mode: Mode,
+        defaults: dict[str, Any],
+        **patch_options: Any,
+    ) -> Self:
+        """Use the same provider and mode for the patch and its client wrapper."""
+        patched = patch(func=create, provider=provider, mode=mode, **patch_options)
+        return cls(
+            client=client, create=patched, provider=provider, mode=mode, **defaults
+        )
 
     def on(
         self,
-        hook_name: (
-            HookName
-            | Literal[
-                "completion:kwargs",
-                "completion:response",
-                "completion:error",
-                "completion:last_attempt",
-                "completion:usage",
-                "parse:error",
-            ]
-        ),
+        hook_name: HookNameType,
         handler: Callable[[Any], None],
     ) -> None:
         self.hooks.on(hook_name, handler)
 
     def off(
         self,
-        hook_name: (
-            HookName
-            | Literal[
-                "completion:kwargs",
-                "completion:response",
-                "completion:error",
-                "completion:last_attempt",
-                "completion:usage",
-                "parse:error",
-            ]
-        ),
+        hook_name: HookNameType,
         handler: Callable[[Any], None],
     ) -> None:
         self.hooks.off(hook_name, handler)
 
     def clear(
         self,
-        hook_name: (
-            HookName
-            | Literal[
-                "completion:kwargs",
-                "completion:response",
-                "completion:error",
-                "completion:last_attempt",
-                "completion:usage",
-                "parse:error",
-            ]
-        )
-        | None = None,
+        hook_name: HookNameType | None = None,
     ) -> None:
         self.hooks.clear(hook_name)
 
@@ -509,7 +484,7 @@ class Instructor(Generic[_ResponseT]):
         response_model: type[T],
         messages: list[ChatCompletionMessageParam],
         max_retries: int | AsyncRetrying = 3,
-        context: dict[str, Any] | None = None,  # {{ edit_1 }}
+        context: dict[str, Any] | None = None,
         strict: bool = True,
         hooks: Hooks | None = None,
         token_budget: int | None = None,
@@ -522,7 +497,7 @@ class Instructor(Generic[_ResponseT]):
         response_model: type[T],
         messages: list[ChatCompletionMessageParam],
         max_retries: int | Retrying = 3,
-        context: dict[str, Any] | None = None,  # {{ edit_1 }}
+        context: dict[str, Any] | None = None,
         strict: bool = True,
         hooks: Hooks | None = None,
         token_budget: int | None = None,
@@ -535,7 +510,7 @@ class Instructor(Generic[_ResponseT]):
         response_model: None,
         messages: list[ChatCompletionMessageParam],
         max_retries: int | AsyncRetrying = 3,
-        context: dict[str, Any] | None = None,  # {{ edit_1 }}
+        context: dict[str, Any] | None = None,
         strict: bool = True,
         hooks: Hooks | None = None,
         token_budget: None = None,
@@ -548,7 +523,7 @@ class Instructor(Generic[_ResponseT]):
         response_model: None,
         messages: list[ChatCompletionMessageParam],
         max_retries: int | Retrying = 3,
-        context: dict[str, Any] | None = None,  # {{ edit_1 }}
+        context: dict[str, Any] | None = None,
         strict: bool = True,
         hooks: Hooks | None = None,
         token_budget: None = None,
@@ -566,26 +541,15 @@ class Instructor(Generic[_ResponseT]):
         token_budget: int | None = None,
         **kwargs: Any,
     ) -> T | Any | Awaitable[T] | Awaitable[Any]:
-        from instructor.v2.validation.async_validators import reject_async_validators
-
-        reject_async_validators(response_model)
-        kwargs = self.handle_kwargs(kwargs)
-        if token_budget is not None:
-            kwargs["token_budget"] = token_budget
-
-        # Combine client hooks with per-call hooks
-        combined_hooks = self.hooks
-        if hooks is not None:
-            combined_hooks = self.hooks + hooks
-
-        return self.create_fn(
-            response_model=response_model,
-            messages=messages,
-            max_retries=max_retries,
-            context=context,
-            **_strict_kwargs(strict, self.create_fn),
-            hooks=combined_hooks,
-            **kwargs,
+        return self._request(
+            response_model,
+            messages,
+            max_retries,
+            context,
+            strict,
+            hooks,
+            kwargs,
+            token_budget=token_budget,
         )
 
     @overload
@@ -594,7 +558,7 @@ class Instructor(Generic[_ResponseT]):
         response_model: type[T],
         messages: list[ChatCompletionMessageParam],
         max_retries: int | AsyncRetrying = 3,
-        context: dict[str, Any] | None = None,  # {{ edit_1 }}
+        context: dict[str, Any] | None = None,
         strict: bool = True,
         hooks: Hooks | None = None,
         **kwargs: Any,
@@ -622,27 +586,15 @@ class Instructor(Generic[_ResponseT]):
         hooks: Hooks | None = None,
         **kwargs: Any,
     ) -> Generator[T, None, None] | AsyncGenerator[T, None]:
-        kwargs["stream"] = True
-
-        from instructor.v2.validation.async_validators import reject_async_validators
-
-        reject_async_validators(response_model)
-        kwargs = self.handle_kwargs(kwargs)
-
-        # Combine client hooks with per-call hooks
-        combined_hooks = self.hooks
-        if hooks is not None:
-            combined_hooks = self.hooks + hooks
-
-        response_model = Partial[response_model]  # type: ignore
-        return self.create_fn(
-            messages=messages,
-            response_model=response_model,
-            max_retries=max_retries,
-            context=context,
-            **_strict_kwargs(strict, self.create_fn),
-            hooks=combined_hooks,
-            **kwargs,
+        return self._request(
+            response_model,
+            messages,
+            max_retries,
+            context,
+            strict,
+            hooks,
+            kwargs,
+            stream=Partial,
         )
 
     @overload
@@ -679,26 +631,15 @@ class Instructor(Generic[_ResponseT]):
         hooks: Hooks | None = None,
         **kwargs: Any,
     ) -> Generator[T, None, None] | AsyncGenerator[T, None]:
-        kwargs["stream"] = True
-        from instructor.v2.validation.async_validators import reject_async_validators
-
-        reject_async_validators(response_model)
-        kwargs = self.handle_kwargs(kwargs)
-
-        # Combine client hooks with per-call hooks
-        combined_hooks = self.hooks
-        if hooks is not None:
-            combined_hooks = self.hooks + hooks
-
-        response_model = Iterable[response_model]  # type: ignore
-        return self.create_fn(
-            messages=messages,
-            response_model=response_model,
-            max_retries=max_retries,
-            context=context,
-            **_strict_kwargs(strict, self.create_fn),
-            hooks=combined_hooks,
-            **kwargs,
+        return self._request(
+            response_model,
+            messages,
+            max_retries,
+            context,
+            strict,
+            hooks,
+            kwargs,
+            stream=Iterable,
         )
 
     @overload
@@ -759,29 +700,44 @@ class Instructor(Generic[_ResponseT]):
         hooks: Hooks | None = None,
         **kwargs: Any,
     ) -> tuple[Any, Any] | Awaitable[tuple[Any, Any]]:
+        response = self._request(
+            response_model, messages, max_retries, context, strict, hooks, kwargs
+        )
+        return response, response if response_model is None else response._raw_response
+
+    def _request(
+        self,
+        model: Any,
+        messages: list[ChatCompletionMessageParam],
+        retries: int | Retrying | AsyncRetrying,
+        context: dict[str, Any] | None,
+        strict: bool | PydanticUndefinedType,
+        hooks: Hooks | None,
+        kwargs: dict[str, Any],
+        *,
+        token_budget: int | None = None,
+        stream: Any = None,
+    ) -> Any:
         from instructor.v2.validation.async_validators import reject_async_validators
 
-        reject_async_validators(response_model)
+        reject_async_validators(model)
+        if stream and not isinstance(self, AsyncInstructor):
+            kwargs["stream"] = True
         kwargs = self.handle_kwargs(kwargs)
-
-        # Combine client hooks with per-call hooks
-        combined_hooks = self.hooks
-        if hooks is not None:
-            combined_hooks = self.hooks + hooks
-
-        model = self.create_fn(
+        if stream and isinstance(self, AsyncInstructor):
+            kwargs["stream"] = True
+        if token_budget is not None:
+            kwargs["token_budget"] = token_budget
+        combined = self.hooks if hooks is None else self.hooks + hooks
+        return self.create_fn(
+            response_model=stream[model] if stream else model,
             messages=messages,
-            response_model=response_model,
-            max_retries=max_retries,
+            max_retries=retries,
             context=context,
             **_strict_kwargs(strict, self.create_fn),
-            hooks=combined_hooks,
+            hooks=combined,
             **kwargs,
         )
-        if response_model is None:
-            # No response model: create_fn returns the raw provider completion.
-            return model, model
-        return model, model._raw_response
 
     def handle_kwargs(self, kwargs: dict[str, Any]) -> dict[str, Any]:
         """
@@ -828,32 +784,6 @@ class Instructor(Generic[_ResponseT]):
 class AsyncInstructor(Instructor[AsyncResponse]):
     """Async client wrapper that adds structured output support."""
 
-    client: Any | None
-    create_fn: Callable[..., Any]
-    mode: Mode
-    default_model: str | None = None
-    provider: Provider
-    hooks: Hooks
-
-    def __init__(
-        self,
-        client: Any | None,
-        create: Callable[..., Any],
-        mode: Mode = Mode.TOOLS,
-        provider: Provider = Provider.OPENAI,
-        hooks: Hooks | None = None,
-        **kwargs: Any,
-    ):
-        self.client = client
-        self.create_fn = create
-        self.mode = mode
-        self.kwargs = kwargs
-        self.provider = provider
-        self.hooks = hooks or Hooks()
-
-        if _uses_responses_api(client, mode):
-            self.responses = AsyncResponse(client=self)
-
     async def create(  # type: ignore[override]  # ty: ignore[invalid-method-override]
         self,
         response_model: type[T] | None,
@@ -865,18 +795,6 @@ class AsyncInstructor(Instructor[AsyncResponse]):
         token_budget: int | None = None,
         **kwargs: Any,
     ) -> T | Any:
-        from instructor.v2.validation.async_validators import reject_async_validators
-
-        reject_async_validators(response_model)
-        kwargs = self.handle_kwargs(kwargs)
-        if token_budget is not None:
-            kwargs["token_budget"] = token_budget
-
-        # Combine client hooks with per-call hooks
-        combined_hooks = self.hooks
-        if hooks is not None:
-            combined_hooks = self.hooks + hooks
-
         # Check if the response model is an iterable type
         if (
             get_origin(response_model) in {Iterable}
@@ -884,6 +802,15 @@ class AsyncInstructor(Instructor[AsyncResponse]):
             and get_args(response_model)[0] is not None
             and self.mode not in Mode.parallel_modes()
         ):
+            from instructor.v2.validation.async_validators import (
+                reject_async_validators,
+            )
+
+            reject_async_validators(response_model)
+            kwargs = self.handle_kwargs(kwargs)
+            if token_budget is not None:
+                kwargs["token_budget"] = token_budget
+
             return self.create_iterable(
                 messages=messages,
                 response_model=get_args(response_model)[0],
@@ -894,14 +821,15 @@ class AsyncInstructor(Instructor[AsyncResponse]):
                 **kwargs,
             )
 
-        return await self.create_fn(
-            response_model=response_model,
-            context=context,
-            max_retries=max_retries,
-            messages=messages,
-            **_strict_kwargs(strict, self.create_fn),
-            hooks=combined_hooks,
-            **kwargs,
+        return await self._request(
+            response_model,
+            messages,
+            max_retries,
+            context,
+            strict,
+            hooks,
+            kwargs,
+            token_budget=token_budget,
         )
 
     async def create_partial(  # type: ignore[override]  # ty: ignore[invalid-method-override]
@@ -914,25 +842,15 @@ class AsyncInstructor(Instructor[AsyncResponse]):
         hooks: Hooks | None = None,
         **kwargs: Any,
     ) -> AsyncGenerator[T, None]:
-        from instructor.v2.validation.async_validators import reject_async_validators
-
-        reject_async_validators(response_model)
-        kwargs = self.handle_kwargs(kwargs)
-        kwargs["stream"] = True
-
-        # Combine client hooks with per-call hooks
-        combined_hooks = self.hooks
-        if hooks is not None:
-            combined_hooks = self.hooks + hooks
-
-        response = await self.create_fn(
-            response_model=Partial[response_model],  # type: ignore
-            context=context,
-            max_retries=max_retries,
-            messages=messages,
-            **_strict_kwargs(strict, self.create_fn),
-            hooks=combined_hooks,
-            **kwargs,
+        response = await self._request(
+            response_model,
+            messages,
+            max_retries,
+            context,
+            strict,
+            hooks,
+            kwargs,
+            stream=Partial,
         )
         try:
             async for item in response:
@@ -952,26 +870,15 @@ class AsyncInstructor(Instructor[AsyncResponse]):
         hooks: Hooks | None = None,
         **kwargs: Any,
     ) -> AsyncGenerator[T, None]:
-        from instructor.v2.validation.async_validators import reject_async_validators
-
-        reject_async_validators(response_model)
-        kwargs = self.handle_kwargs(kwargs)
-        kwargs["stream"] = True
-
-        # Combine client hooks with per-call hooks
-        combined_hooks = self.hooks
-        if hooks is not None:
-            combined_hooks = self.hooks + hooks
-
-        iterable_model: Any = Iterable
-        response = await self.create_fn(
-            response_model=iterable_model[response_model],
-            context=context,
-            max_retries=max_retries,
-            messages=messages,
-            **_strict_kwargs(strict, self.create_fn),
-            hooks=combined_hooks,
-            **kwargs,
+        response = await self._request(
+            response_model,
+            messages,
+            max_retries,
+            context,
+            strict,
+            hooks,
+            kwargs,
+            stream=Iterable,
         )
         try:
             async for item in response:
@@ -991,29 +898,10 @@ class AsyncInstructor(Instructor[AsyncResponse]):
         hooks: Hooks | None = None,
         **kwargs: Any,
     ) -> tuple[Any, Any]:
-        from instructor.v2.validation.async_validators import reject_async_validators
-
-        reject_async_validators(response_model)
-        kwargs = self.handle_kwargs(kwargs)
-
-        # Combine client hooks with per-call hooks
-        combined_hooks = self.hooks
-        if hooks is not None:
-            combined_hooks = self.hooks + hooks
-
-        response = await self.create_fn(
-            response_model=response_model,
-            context=context,
-            max_retries=max_retries,
-            messages=messages,
-            **_strict_kwargs(strict, self.create_fn),
-            hooks=combined_hooks,
-            **kwargs,
+        response = await self._request(
+            response_model, messages, max_retries, context, strict, hooks, kwargs
         )
-        if response_model is None:
-            # No response model: create_fn returns the raw provider completion.
-            return response, response
-        return response, response._raw_response
+        return response, response if response_model is None else response._raw_response
 
 
 @overload

@@ -279,3 +279,19 @@ def test_from_provider_ollama_api_key(
     )
 
     assert client.client.api_key == expected
+
+
+@pytest.mark.parametrize("provider", ["anyscale", "together", "databricks", "deepseek"])
+def test_model_or_client_factories_keep_positional_options(provider: str) -> None:
+    import inspect
+
+    import instructor
+
+    name = f"from_{provider}"
+    factory = getattr(instructor, name)
+    assert factory.__name__ == factory.__qualname__ == name
+    signature = inspect.signature(factory)
+    assert signature.parameters["mode"].default is Mode.TOOLS
+    bound = signature.bind("model", Mode.MD_JSON, None, True)
+    assert bound.arguments["model"] is None
+    assert bound.arguments["async_client"] is True

@@ -331,8 +331,34 @@ Respond with JSON only. Do not include code fences, markdown, or extra text.
         )
 
 
+class _CohereJSONBase(CohereHandlerBase):
+    mode: Mode
+
+    def parse_response(
+        self,
+        response: Any,
+        response_model: type[BaseModel],
+        validation_context: dict[str, Any] | None = None,
+        strict: bool | None = None,
+        stream: bool = False,
+        is_async: bool = False,  # noqa: ARG002
+    ) -> BaseModel:
+        if stream:
+            raise ConfigurationError(
+                f"Streaming is not supported for Cohere in {self.mode.name} mode."
+            )
+        text = _extract_text_from_response(response)
+        if self.mode == Mode.MD_JSON:
+            text = extract_json_from_codeblock(text)
+        return response_model.model_validate_json(
+            text,
+            context=validation_context,
+            strict=strict,
+        )
+
+
 @register_mode_handler(Provider.COHERE, Mode.JSON_SCHEMA)
-class CohereJSONSchemaHandler(CohereHandlerBase):
+class CohereJSONSchemaHandler(_CohereJSONBase):
     """Handler for Cohere JSON_SCHEMA mode.
 
     Uses Cohere's native response_format with json_object type
@@ -365,29 +391,9 @@ class CohereJSONSchemaHandler(CohereHandlerBase):
 
         return prepared_model, new_kwargs
 
-    def parse_response(
-        self,
-        response: Any,
-        response_model: type[BaseModel],
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-        stream: bool = False,
-        is_async: bool = False,  # noqa: ARG002
-    ) -> BaseModel:
-        if stream:
-            raise ConfigurationError(
-                "Streaming is not supported for Cohere in JSON_SCHEMA mode."
-            )
-        text = _extract_text_from_response(response)
-        return response_model.model_validate_json(
-            text,
-            context=validation_context,
-            strict=strict,
-        )
-
 
 @register_mode_handler(Provider.COHERE, Mode.MD_JSON)
-class CohereMDJSONHandler(CohereHandlerBase):
+class CohereMDJSONHandler(_CohereJSONBase):
     """Handler for Cohere MD_JSON mode.
 
     Extracts JSON from markdown code blocks in text responses.
@@ -431,27 +437,6 @@ class CohereMDJSONHandler(CohereHandlerBase):
             new_kwargs["message"] = f"{message}\n\n{instruction}"
 
         return prepared_model, new_kwargs
-
-    def parse_response(
-        self,
-        response: Any,
-        response_model: type[BaseModel],
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-        stream: bool = False,
-        is_async: bool = False,  # noqa: ARG002
-    ) -> BaseModel:
-        if stream:
-            raise ConfigurationError(
-                "Streaming is not supported for Cohere in MD_JSON mode."
-            )
-        text = _extract_text_from_response(response)
-        extra_text = extract_json_from_codeblock(text)
-        return response_model.model_validate_json(
-            extra_text,
-            context=validation_context,
-            strict=strict,
-        )
 
 
 __all__ = [

@@ -16,7 +16,6 @@ from collections.abc import (
     Iterable as TypingIterable,
 )
 from functools import partial
-from textwrap import dedent
 from typing import TYPE_CHECKING, Any, cast, get_origin
 
 from pydantic import BaseModel
@@ -48,10 +47,7 @@ from instructor.v2.core.json import (
     extract_json_from_stream_async,
 )
 from instructor.v2.core.messages import (
-    append_system_instruction,
-    copy_messages_for_mutation,
     dump_message,
-    merge_consecutive_messages,
 )
 from instructor.v2.providers.openai.schema import (
     generate_openai_schema,
@@ -59,7 +55,7 @@ from instructor.v2.providers.openai.schema import (
 )
 from instructor.v2.core.decorators import register_mode_handler
 from instructor.v2.core.handler import ModeHandler
-from instructor.v2.core.streaming import StreamingModelState
+from instructor.v2.core.streaming import JSONPromptHandler, StreamingModelState
 
 logger = logging.getLogger("instructor")
 
@@ -492,6 +488,53 @@ _CHAT_TEXT_MODES = (Mode.JSON, Mode.MD_JSON, Mode.JSON_SCHEMA)
 _CHAT_TOOL_MODES = (Mode.TOOLS, Mode.TOOLS_STRICT, Mode.PARALLEL_TOOLS)
 
 
+class _OpenAIStream:
+    """Decode one completion. Report truncation only after downstream JSON is flushed."""
+
+    def __init__(
+        self, mode: Mode, name: str | None, single_model: bool, require_complete: bool
+    ):
+        self.mode = mode
+        self.text = mode in _CHAT_TEXT_MODES
+        self.result = (
+            _ResponsesStreamResult(name) if mode == Mode.RESPONSES_TOOLS else None
+        )
+        self.tools = _ChatToolArguments(single_model)
+        self.require_complete = require_complete
+        self.incomplete_chunk: Any = None
+
+    def feed(self, chunk: Any) -> TypingIterable[str]:
+        if self.result is not None:
+            delta = self.result.delta(chunk)
+            return () if delta is None else (delta,)
+        choices = getattr(chunk, "choices", None)
+        if not choices:
+            return ()
+        choice = choices[0]
+        if self.require_complete and getattr(choice, "finish_reason", None) == "length":
+            self.incomplete_chunk = chunk
+        if self.text:
+            text = choice.delta.content
+            return (text,) if text else ()
+        if self.mode in _CHAT_TOOL_MODES:
+            return self.tools.feed(choice.delta.tool_calls)
+        if self.mode == Mode.FUNCTIONS:
+            Mode.warn_mode_functions_deprecation()
+            if text := choice.delta.function_call.arguments:
+                return (text,)
+        return ()
+
+    def check_complete(self) -> None:
+        response = self.result.incomplete_response if self.result is not None else None
+        if self.require_complete and response is not None:
+            raise IncompleteOutputException(
+                last_completion=response,
+                message=_responses_incomplete_message(response),
+            )
+        if self.incomplete_chunk is not None:
+            raise IncompleteOutputException(last_completion=self.incomplete_chunk)
+
+
 class OpenAIHandlerBase(StreamingModelState, ModeHandler):
     """Base class for OpenAI handlers with shared utilities."""
 
@@ -507,58 +550,17 @@ class OpenAIHandlerBase(StreamingModelState, ModeHandler):
         _group_candidates: bool = False,
     ) -> Generator[str, None, None]:
         """Extract JSON chunks from OpenAI-compatible streaming responses."""
-        # Raised only after every complete item has been flushed downstream.
-        truncated: list[IncompleteOutputException] = []
+        state = _OpenAIStream(
+            self.mode, response_tool_name, single_model, require_complete
+        )
 
         def _raw_chunks() -> Generator[str, None, None]:
-            result = _ResponsesStreamResult(response_tool_name)
-            tool_arguments = _ChatToolArguments(single_model)
-            incomplete_chunk: Any = None
             for chunk in completion:
                 try:
-                    if self.mode == Mode.RESPONSES_TOOLS:
-                        if (delta := result.delta(chunk)) is not None:
-                            yield delta
-                        continue
-
-                    if not getattr(chunk, "choices", None):
-                        continue
-
-                    if (
-                        require_complete
-                        and getattr(chunk.choices[0], "finish_reason", None) == "length"
-                    ):
-                        incomplete_chunk = chunk
-
-                    if self.mode == Mode.FUNCTIONS:
-                        Mode.warn_mode_functions_deprecation()
-                        if json_chunk := chunk.choices[0].delta.function_call.arguments:
-                            yield json_chunk
-                    elif self.mode in _CHAT_TEXT_MODES:
-                        if json_chunk := chunk.choices[0].delta.content:
-                            yield json_chunk
-                    elif self.mode in _CHAT_TOOL_MODES:
-                        for arguments in tool_arguments.feed(
-                            chunk.choices[0].delta.tool_calls
-                        ):
-                            yield arguments
+                    yield from state.feed(chunk)
                 except AttributeError:
                     continue
-            for arguments in tool_arguments.finish():
-                yield arguments
-            if require_complete and result.incomplete_response is not None:
-                truncated.append(
-                    IncompleteOutputException(
-                        last_completion=result.incomplete_response,
-                        message=_responses_incomplete_message(
-                            result.incomplete_response
-                        ),
-                    )
-                )
-            elif incomplete_chunk is not None:
-                truncated.append(
-                    IncompleteOutputException(last_completion=incomplete_chunk)
-                )
+            yield from state.tools.finish()
 
         raw_chunks = _raw_chunks()
         if self.mode == Mode.MD_JSON:
@@ -569,8 +571,7 @@ class OpenAIHandlerBase(StreamingModelState, ModeHandler):
             )
         else:
             yield from raw_chunks
-        if truncated:
-            raise truncated[0]
+        state.check_complete()
 
     async def extract_streaming_json_async(
         self,
@@ -582,57 +583,19 @@ class OpenAIHandlerBase(StreamingModelState, ModeHandler):
         _group_candidates: bool = False,
     ) -> AsyncGenerator[str, None]:
         """Extract JSON chunks from OpenAI-compatible async streams."""
-        truncated: list[IncompleteOutputException] = []
+        state = _OpenAIStream(
+            self.mode, response_tool_name, single_model, require_complete
+        )
 
         async def _raw_chunks() -> AsyncGenerator[str, None]:
-            result = _ResponsesStreamResult(response_tool_name)
-            tool_arguments = _ChatToolArguments(single_model)
-            incomplete_chunk: Any = None
             async for chunk in completion:
                 try:
-                    if self.mode == Mode.RESPONSES_TOOLS:
-                        if (delta := result.delta(chunk)) is not None:
-                            yield delta
-                        continue
-
-                    if not getattr(chunk, "choices", None):
-                        continue
-
-                    if (
-                        require_complete
-                        and getattr(chunk.choices[0], "finish_reason", None) == "length"
-                    ):
-                        incomplete_chunk = chunk
-
-                    if self.mode == Mode.FUNCTIONS:
-                        Mode.warn_mode_functions_deprecation()
-                        if json_chunk := chunk.choices[0].delta.function_call.arguments:
-                            yield json_chunk
-                    elif self.mode in _CHAT_TEXT_MODES:
-                        if json_chunk := chunk.choices[0].delta.content:
-                            yield json_chunk
-                    elif self.mode in _CHAT_TOOL_MODES:
-                        for arguments in tool_arguments.feed(
-                            chunk.choices[0].delta.tool_calls
-                        ):
-                            yield arguments
+                    for text in state.feed(chunk):
+                        yield text
                 except AttributeError:
                     continue
-            for arguments in tool_arguments.finish():
-                yield arguments
-            if require_complete and result.incomplete_response is not None:
-                truncated.append(
-                    IncompleteOutputException(
-                        last_completion=result.incomplete_response,
-                        message=_responses_incomplete_message(
-                            result.incomplete_response
-                        ),
-                    )
-                )
-            elif incomplete_chunk is not None:
-                truncated.append(
-                    IncompleteOutputException(last_completion=incomplete_chunk)
-                )
+            for text in state.tools.finish():
+                yield text
 
         raw_chunks = _raw_chunks()
         if self.mode == Mode.MD_JSON:
@@ -645,8 +608,7 @@ class OpenAIHandlerBase(StreamingModelState, ModeHandler):
         else:
             async for chunk in raw_chunks:
                 yield chunk
-        if truncated:
-            raise truncated[0]
+        state.check_complete()
 
     def convert_messages(
         self, messages: list[dict[str, Any]], autodetect_images: bool = False
@@ -805,6 +767,8 @@ class OpenAIHandlerBase(StreamingModelState, ModeHandler):
                 raise IncompleteOutputException(last_completion=response)
 
         text = self._extract_text_content(response)
+        if self.mode == Mode.MD_JSON:
+            text = extract_json_from_codeblock(text)
         parsed = response_model.model_validate_json(
             text,
             context=validation_context,
@@ -837,24 +801,15 @@ class OpenAIToolsHandler(OpenAIHandlerBase):
         if response_model is None:
             return None, new_kwargs
 
-        # Detect if this is a parallel tools request (Iterable[Union[...]])
-        # When streaming, treat Iterable[T] as streaming instead of parallel tools.
-        origin = get_origin(response_model)
-        is_parallel = origin is TypingIterable and not new_kwargs.get("stream")
-
-        # Prepare response model: wrap simple types in ModelAdapter
-        if not is_parallel:
-            from instructor.v2.core.response_model import prepare_response_model
-
-            response_model = prepare_response_model(response_model)
-
-        self._register_streaming_from_kwargs(response_model, new_kwargs)
+        response_model, is_parallel = self._prepare_tool_model(
+            response_model, new_kwargs
+        )
 
         if is_parallel:
             # Handle parallel model
             from instructor.v2.dsl.parallel import handle_parallel_model
 
-            new_kwargs["tools"] = handle_parallel_model(cast(Any, response_model))
+            new_kwargs["tools"] = handle_parallel_model(response_model)
             new_kwargs["tool_choice"] = "auto"
         else:
             schema = generate_openai_schema(response_model)
@@ -917,11 +872,35 @@ class OpenAIToolsHandler(OpenAIHandlerBase):
         return self._finalize_parsed_result(response_model, response, parsed)
 
 
+class _OpenAIJSONBase(OpenAIHandlerBase):
+    def handle_reask(
+        self,
+        kwargs: dict[str, Any],
+        response: ChatCompletion,
+        exception: Exception,
+    ) -> dict[str, Any]:
+        """Handle reask for JSON modes."""
+        return reask_md_json(kwargs, response, exception)
+
+    def parse_response(
+        self,
+        response: Any,
+        response_model: type[BaseModel],
+        validation_context: dict[str, Any] | None = None,
+        strict: bool | None = None,
+        stream: bool | None = None,
+        is_async: bool = False,  # noqa: ARG002
+    ) -> Any:
+        return self._parse_json_response(
+            response, response_model, validation_context, strict, stream
+        )
+
+
 @register_mode_handler(
     OPENAI_JSON_SCHEMA_PROVIDERS + endpoint_providers(Mode.JSON_SCHEMA),
     Mode.JSON_SCHEMA,
 )
-class OpenAIJSONSchemaHandler(OpenAIHandlerBase):
+class OpenAIJSONSchemaHandler(_OpenAIJSONBase):
     """Handler for OpenAI structured outputs (JSON_SCHEMA mode).
 
     Uses OpenAI's native structured outputs via response_format parameter.
@@ -946,182 +925,25 @@ class OpenAIJSONSchemaHandler(OpenAIHandlerBase):
         self._register_streaming_from_kwargs(model, prepared)
         return model, prepared
 
-    def handle_reask(
-        self,
-        kwargs: dict[str, Any],
-        response: ChatCompletion,
-        exception: Exception,
-    ) -> dict[str, Any]:
-        """Handle reask for JSON schema mode."""
-        return reask_md_json(kwargs, response, exception)
-
-    def parse_response(
-        self,
-        response: Any,
-        response_model: type[BaseModel],
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-        stream: bool | None = None,
-        is_async: bool = False,  # noqa: ARG002
-    ) -> Any:
-        return self._parse_json_response(
-            response, response_model, validation_context, strict, stream
-        )
-
 
 @register_mode_handler(
     OPENAI_COMPAT_PROVIDERS + endpoint_providers(Mode.JSON), Mode.JSON
 )
-class OpenAIJSONHandler(OpenAIHandlerBase):
+class OpenAIJSONHandler(JSONPromptHandler, _OpenAIJSONBase):
     """Handler for OpenAI JSON mode (response_format=json_object)."""
 
     mode = Mode.JSON
 
-    def prepare_request(
-        self,
-        response_model: type[BaseModel] | None,
-        kwargs: dict[str, Any],
-    ) -> tuple[type[BaseModel] | None, dict[str, Any]]:
-        self._register_streaming_from_kwargs(response_model, kwargs)
-
-        if response_model is None:
-            return None, kwargs
-
-        new_kwargs = kwargs.copy()
-        new_kwargs["response_format"] = {"type": "json_object"}
-        schema = response_model.model_json_schema()
-        message = dedent(
-            f"""
-            As a genius expert, your task is to understand the content and provide
-            the parsed objects in json that match the following json_schema:\n
-
-            {json.dumps(schema, indent=2, ensure_ascii=False)}
-
-            Make sure to return an instance of the JSON, not the schema itself
-            """
-        )
-        messages = copy_messages_for_mutation(new_kwargs.get("messages", []))
-        if messages and messages[0]["role"] == "system":
-            append_system_instruction(messages[0], message)
-        else:
-            messages.insert(0, {"role": "system", "content": message})
-        new_kwargs["messages"] = merge_consecutive_messages(messages)
-        return response_model, new_kwargs
-
-    def handle_reask(
-        self,
-        kwargs: dict[str, Any],
-        response: ChatCompletion,
-        exception: Exception,
-    ) -> dict[str, Any]:
-        return reask_md_json(kwargs, response, exception)
-
-    def parse_response(
-        self,
-        response: Any,
-        response_model: type[BaseModel],
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-        stream: bool | None = None,
-        is_async: bool = False,  # noqa: ARG002
-    ) -> Any:
-        return self._parse_json_response(
-            response, response_model, validation_context, strict, stream
-        )
+    _markdown = False
 
 
 @register_mode_handler(
     OPENAI_COMPAT_PROVIDERS + endpoint_providers(Mode.MD_JSON), Mode.MD_JSON
 )
-class OpenAIMDJSONHandler(OpenAIHandlerBase):
+class OpenAIMDJSONHandler(JSONPromptHandler, _OpenAIJSONBase):
     """Handler for MD_JSON mode - extract JSON from markdown code blocks."""
 
     mode = Mode.MD_JSON
-
-    def prepare_request(
-        self,
-        response_model: type[BaseModel] | None,
-        kwargs: dict[str, Any],
-    ) -> tuple[type[BaseModel] | None, dict[str, Any]]:
-        """Prepare request with JSON schema instruction in messages."""
-        self._register_streaming_from_kwargs(response_model, kwargs)
-
-        if response_model is None:
-            return None, kwargs
-
-        new_kwargs = kwargs.copy()
-        schema = response_model.model_json_schema()
-
-        message = dedent(
-            f"""
-            As a genius expert, your task is to understand the content and provide
-            the parsed objects in json that match the following json_schema:\n
-
-            {json.dumps(schema, indent=2, ensure_ascii=False)}
-
-            Make sure to return an instance of the JSON, not the schema itself
-            """
-        )
-
-        # Add system message with schema
-        messages = copy_messages_for_mutation(new_kwargs.get("messages", []))
-        if messages and messages[0]["role"] == "system":
-            append_system_instruction(messages[0], message)
-        else:
-            messages.insert(0, {"role": "system", "content": message})
-
-        # Add user message requesting JSON in code block
-        messages.append(
-            {
-                "role": "user",
-                "content": "Return the correct JSON response within a ```json codeblock. not the JSON_SCHEMA",
-            },
-        )
-        new_kwargs["messages"] = merge_consecutive_messages(messages)
-
-        return response_model, new_kwargs
-
-    def handle_reask(
-        self,
-        kwargs: dict[str, Any],
-        response: ChatCompletion,
-        exception: Exception,
-    ) -> dict[str, Any]:
-        """Handle reask for MD_JSON mode."""
-        return reask_md_json(kwargs, response, exception)
-
-    def parse_response(
-        self,
-        response: Any,
-        response_model: type[BaseModel],
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-        stream: bool | None = None,
-        is_async: bool = False,  # noqa: ARG002
-    ) -> Any:
-        """Parse JSON from markdown code block in response."""
-        # Check for streaming
-        if self._should_parse_streaming(response_model, stream):
-            return self._parse_streaming_response(
-                response_model,
-                response,
-                validation_context,
-                strict,
-            )
-
-        # Check for incomplete output
-        if hasattr(response, "choices") and response.choices:
-            if response.choices[0].finish_reason == "length":
-                raise IncompleteOutputException(last_completion=response)
-
-        text = self._extract_text_content(response)
-        json_str = extract_json_from_codeblock(text)
-        parsed = response_model.model_validate_json(
-            json_str,
-            context=validation_context,
-            strict=strict,
-        )
-        return self._finalize_parsed_result(response_model, response, parsed)
 
 
 @register_mode_handler(

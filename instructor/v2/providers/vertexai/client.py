@@ -59,7 +59,7 @@ def from_vertexai(
     use_async: bool | None = None,
     **kwargs: Any,
 ) -> Instructor | AsyncInstructor:
-    from instructor.v2.core.registry import mode_registry, normalize_mode
+    from instructor.v2.core.registry import require_mode
 
     if kwargs.pop("_async", False):
         if use_async is not None:
@@ -75,16 +75,7 @@ def from_vertexai(
         )
         use_async = True
 
-    normalized_mode = normalize_mode(Provider.VERTEXAI, mode)
-    if not mode_registry.is_registered(Provider.VERTEXAI, normalized_mode):
-        from instructor.v2.core.errors import ModeError
-
-        available_modes = mode_registry.get_modes_for_provider(Provider.VERTEXAI)
-        raise ModeError(
-            mode=str(mode.value),
-            provider=Provider.VERTEXAI.value,
-            valid_modes=[str(m.value) for m in available_modes],
-        )
+    normalized_mode = require_mode(Provider.VERTEXAI, mode)
 
     if gm is None:
         from instructor.v2.core.errors import ClientError
@@ -102,26 +93,9 @@ def from_vertexai(
         )
 
     create = client.generate_content_async if use_async else client.generate_content
-    patched_create = patch_v2(
-        func=create,
-        provider=Provider.VERTEXAI,
-        mode=normalized_mode,
-    )
-
-    if use_async:
-        return AsyncInstructor(
-            client=client,
-            create=patched_create,
-            provider=Provider.VERTEXAI,
-            mode=normalized_mode,
-            **kwargs,
-        )
-    return Instructor(
-        client=client,
-        create=patched_create,
-        provider=Provider.VERTEXAI,
-        mode=normalized_mode,
-        **kwargs,
+    wrapper = AsyncInstructor if use_async else Instructor
+    return wrapper._from_sdk(
+        patch_v2, client, create, Provider.VERTEXAI, normalized_mode, kwargs
     )
 
 

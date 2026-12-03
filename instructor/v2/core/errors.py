@@ -8,14 +8,19 @@ from jinja2 import Template
 
 
 def log_provider_initialization_error(
-    logger: Logger, provider: str, error: Exception, provider_info: dict[str, Any]
+    logger: Logger,
+    provider: str,
+    error: Exception,
+    provider_info: dict[str, Any],
+    *,
+    stacklevel: int = 2,
 ) -> None:
     logger.error(
         "Error initializing %s client (%s)",
         provider,
         type(error).__name__,
         extra={**provider_info, "status": "error"},
-        stacklevel=2,
+        stacklevel=stacklevel,
     )
 
 
