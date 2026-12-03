@@ -9,7 +9,7 @@ request preparation and response parsing.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 from pydantic import BaseModel
 
@@ -184,17 +184,12 @@ class WriterToolsHandler(WriterHandlerBase):
 
         from instructor.v2.core.response_model import prepare_response_model
 
-        response_model = prepare_response_model(response_model)
+        response_model = cast(type[BaseModel], prepare_response_model(response_model))
         self._register_streaming_from_kwargs(response_model, kwargs)
 
         new_kwargs = kwargs.copy()
         new_kwargs["messages"] = list(kwargs.get("messages", []))
-        schema = generate_openai_schema(response_model)
-
-        new_kwargs["tools"] = [{"type": "function", "function": schema}]
-        new_kwargs["tool_choice"] = "auto"
-
-        return response_model, new_kwargs
+        return handle_writer_tools(response_model, new_kwargs)
 
     def handle_reask(
         self,

@@ -271,100 +271,35 @@ class ModeRegistry:
         return handler
 
     def is_registered(self, provider: Provider, mode: Mode) -> bool:
-        """Check if a mode is registered.
+        """Check eager and lazy registrations without loading an SDK."""
+        key = (provider, normalize_mode(provider, mode))
+        return key in self._handlers or key in self._lazy_loaders
 
-        Args:
-            provider: Provider enum value
-            mode: Mode enum value (provider-specific modes will be converted)
-
-        Returns:
-            True if mode is registered (eagerly or lazily)
-        """
-        # Convert provider-specific modes to generic modes
-        normalized_mode = normalize_mode(provider, mode)
-        mode_key = (provider, normalized_mode)
-        return mode_key in self._handlers or mode_key in self._lazy_loaders
+    def _keys(self) -> set[tuple[Provider, Mode]]:
+        # A lazy registration may also be present in the loaded handler table.
+        return self._lazy_loaders.keys() | self._handlers.keys()
 
     def get_modes_for_provider(self, provider: Provider) -> list[Mode]:
-        """Get all registered modes for a provider.
-
-        Args:
-            provider: Provider enum value
-
-        Returns:
-            List of Mode values supported by this provider
-        """
-        modes = []
-        for p, mt in self._handlers.keys():
-            if p == provider:
-                modes.append(mt)
-        for p, mt in self._lazy_loaders.keys():
-            if p == provider:
-                modes.append(mt)
-        return sorted(set(modes), key=lambda m: m.value)
+        """List a provider's registered modes, sorted by value."""
+        return sorted(
+            (m for p, m in self._keys() if p == provider), key=lambda m: m.value
+        )
 
     def get_providers_for_mode(self, mode: Mode) -> list[Provider]:
-        """Get all providers that support a mode.
-
-        Args:
-            mode: Mode enum value
-
-        Returns:
-            List of Provider values that support this mode
-        """
-        providers = []
-        for p, mt in self._handlers.keys():
-            if mt == mode:
-                providers.append(p)
-        for p, mt in self._lazy_loaders.keys():
-            if mt == mode:
-                providers.append(p)
-        return sorted(set(providers), key=lambda p: p.value)
+        """List providers for a mode, sorted by value."""
+        return sorted((p for p, m in self._keys() if m == mode), key=lambda p: p.value)
 
     def list_modes(self) -> list[tuple[Provider, Mode]]:
-        """List all registered modes.
-
-        Returns:
-            List of (Provider, Mode) tuples
-        """
-        all_modes = set(self._handlers.keys()) | set(self._lazy_loaders.keys())
-        return sorted(all_modes, key=lambda m: (m[0].value, m[1].value))
+        """List registered pairs without resolving lazy handlers."""
+        return sorted(self._keys(), key=lambda m: (m[0].value, m[1].value))
 
     def get_handler_class(self, provider: Provider, mode: Mode) -> type | None:
-        """Get the handler class for a mode.
-
-        This method looks up the handler class that was registered for the given
-        provider and mode. It's useful for testing and introspection.
-
-        Args:
-            provider: Provider enum value
-            mode: Mode enum value (provider-specific modes will be converted)
-
-        Returns:
-            Handler class type if found, None otherwise
-        """
-        # Convert provider-specific modes to generic modes
-        normalized_mode = normalize_mode(provider, mode)
-        mode_key = (provider, normalized_mode)
-
-        # Check if handlers are registered
-        if mode_key not in self._handlers and mode_key not in self._lazy_loaders:
+        """Resolve the request handler's class, if registered as a bound method."""
+        if not self.is_registered(provider, mode):
             return None
-
-        # Try to get the handler class from the decorator registry
-        # The decorator stores the handler class, but we need to find it
-        # by looking at what was registered
-        handlers = self.get_handlers(provider, mode)
-
-        # The handlers are bound methods, so we need to get the class
-        # We can inspect the handler's __self__ to get the instance, then __class__
-        self_obj = getattr(handlers.request_handler, "__self__", None)
-        if self_obj is not None:
-            return self_obj.__class__
-
-        # If it's a function, we can't easily get the class
-        # Return None to indicate we couldn't determine it
-        return None
+        handler = self.get_handlers(provider, mode).request_handler
+        owner = getattr(handler, "__self__", None)
+        return owner.__class__ if owner is not None else None
 
 
 # Global registry instance

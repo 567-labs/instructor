@@ -134,3 +134,48 @@ def test_invalid_cadence_is_rejected_before_call(interval: Any) -> None:
     client = Instructor(client=None, create=events)
     with pytest.raises(ValueError, match="snapshot_interval"):
         client.create_partial(Result, [], snapshot_interval=interval)
+
+
+def test_handler_replacement_only_affects_later_requests(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A request must use the parser paired with its original request handler."""
+    from dataclasses import replace
+    from instructor.v2.core.registry import mode_registry
+
+    key = (Provider.OPENAI, Mode.JSON)
+    original = mode_registry.get_handlers(*key)
+
+    def replacement(**_: Any) -> Result:
+        return Result(value="replacement")
+
+    def prepare(**kwargs: Any) -> Any:
+        monkeypatch.setitem(
+            mode_registry._handlers,
+            key,
+            replace(original, response_parser=cast(Any, replacement)),
+        )
+        return original.request_handler(**kwargs)
+
+    def create(**_: Any) -> Any:
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    finish_reason="stop",
+                    message=SimpleNamespace(content='{"value":"original"}'),
+                )
+            ]
+        )
+
+    monkeypatch.setitem(
+        mode_registry._handlers,
+        key,
+        replace(original, request_handler=cast(Any, prepare)),
+    )
+    client = Instructor(
+        client=None,
+        create=patch_v2(func=create, mode=Mode.JSON, provider=Provider.OPENAI),
+        mode=Mode.JSON,
+    )
+    assert client.create(Result, []).value == "original"
+    assert client.create(Result, []).value == "replacement"

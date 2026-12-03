@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import inspect
 from abc import abstractmethod
-from instructor.v2.core.handler import ModeHandler
 from collections.abc import AsyncIterator, Callable, Iterable
 from functools import partial
 from typing import Any, get_origin
@@ -12,6 +11,7 @@ from weakref import WeakKeyDictionary
 
 from pydantic import BaseModel
 
+from instructor.v2.core.handler import ModeHandler
 from instructor.v2.core.json import (
     extract_json_from_stream,
     extract_json_from_stream_async,
@@ -165,7 +165,7 @@ def parse_model_stream(
     task_lists: bool = False,
     **extract_options: Any,
 ) -> Any:
-    """Route DSL streams for providers that collect synchronous partial snapshots."""
+    """Route DSL streams while preserving eager or lazy sync partial delivery."""
     asynchronous = isinstance(response, AsyncIterator)
     iterable = inspect.isclass(model) and issubclass(model, IterableBase)
     options = dict(parser_options or {})

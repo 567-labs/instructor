@@ -130,18 +130,11 @@ class Response(_ResponseBase):
         token_budget: int | None = None,
         **kwargs,
     ) -> T | Any:
-        messages = self._normalize_messages(messages, kwargs)
+        kwargs.update(_strict_kwargs(strict), context=context)
         if token_budget is not None:
             kwargs["token_budget"] = token_budget
-
-        create = cast(Callable[..., Any], self.client.create)
-        return create(
-            response_model=response_model,
-            context=context,
-            max_retries=max_retries,
-            **_strict_kwargs(strict),
-            messages=messages,
-            **kwargs,
+        return self._forward(
+            self.client.create, messages, response_model, max_retries, kwargs
         )
 
     @overload
@@ -274,18 +267,11 @@ class AsyncResponse(_ResponseBase):
         token_budget: int | None = None,
         **kwargs,
     ) -> T | Any:
-        messages = self._normalize_messages(messages, kwargs)
+        kwargs.update(_strict_kwargs(strict), context=context)
         if token_budget is not None:
             kwargs["token_budget"] = token_budget
-
-        create = cast(Callable[..., Awaitable[Any]], self.client.create)
-        return await create(
-            response_model=response_model,
-            context=context,
-            max_retries=max_retries,
-            **_strict_kwargs(strict),
-            messages=messages,
-            **kwargs,
+        return await self._forward(
+            self.client.create, messages, response_model, max_retries, kwargs
         )
 
     @overload
