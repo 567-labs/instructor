@@ -264,7 +264,7 @@ def test_provider_operations_forward_arguments_and_parse_downloaded_results(
     assert isinstance(results[0], BatchSuccess)
     assert results[0].result == Person(name="Ada", age=36)
     assert results_file.read_text() == provider.results
-    assert ("retrieve", "batch-123") in provider.calls
+    assert ("retrieve", "batch-123") not in provider.calls
     assert ("download", ("batch-123", str(results_file))) in provider.calls
 
     calls_before = len(provider.calls)
@@ -291,7 +291,6 @@ def test_provider_operations_forward_arguments_and_parse_downloaded_results(
         ("submit", ("requests.jsonl", {"team": "search"}, {})),
         ("status", "batch-123"),
         ("list", 2),
-        ("retrieve", "batch-123"),
         ("download", ("batch-123", str(results_file))),
         ("retrieve", "batch-123"),
         ("cancel", "batch-123"),

@@ -241,8 +241,8 @@ def test_completed_openai_batch_combines_output_and_error_files(
             raw_data=record,
         ),
     ]
-    assert endpoint.requests.count("/files/file-output/content") == 2
-    assert endpoint.requests.count("/files/file-errors/content") == 2
+    assert endpoint.requests.count("/files/file-output/content") == 1
+    assert endpoint.requests.count("/files/file-errors/content") == 1
 
 
 @pytest.mark.parametrize("provider", ["openai", "anthropic"])
@@ -311,7 +311,7 @@ def test_completed_all_failed_batch_retains_native_error_records(
     processor = BatchProcessor(f"{provider}/local", Person)
 
     assert assert_retrieve_download_parity(processor, tmp_path) == expected
-    assert endpoint.requests.count(result_path) == 2
+    assert endpoint.requests.count(result_path) == 1
 
 
 class BatchFileCase(NamedTuple):
@@ -356,9 +356,9 @@ def test_openai_waits_for_expected_result_files(
             raw_data=record,
         ),
     ]
-    assert endpoint.requests.count("/batches/batch-local") == 3
-    assert endpoint.requests.count("/files/file-output/content") == 2
-    assert endpoint.requests.count("/files/file-errors/content") == 2
+    assert endpoint.requests.count("/batches/batch-local") == 2
+    assert endpoint.requests.count("/files/file-output/content") == 1
+    assert endpoint.requests.count("/files/file-errors/content") == 1
 
 
 @pytest.mark.parametrize("counts", ["missing", "null"])
@@ -402,9 +402,9 @@ def test_openai_reads_available_files_when_request_counts_are_unknown(
     )
 
     assert results == expected
-    assert endpoint.requests.count("/batches/batch-local") == 2
-    assert endpoint.requests.count("/files/file-output/content") == 2 * has_output
-    assert endpoint.requests.count("/files/file-errors/content") == 2 * has_error
+    assert endpoint.requests.count("/batches/batch-local") == 1
+    assert endpoint.requests.count("/files/file-output/content") == int(has_output)
+    assert endpoint.requests.count("/files/file-errors/content") == int(has_error)
 
 
 @pytest.mark.parametrize("contents", ["empty", "no-final-newline", "trailing-newlines"])
@@ -439,7 +439,7 @@ def test_openai_shared_output_and_error_file_is_downloaded_once_per_operation(
             ),
         ]
     assert results == expected
-    assert endpoint.requests.count(path) == 2
+    assert endpoint.requests.count(path) == 1
 
 
 @pytest.mark.parametrize(

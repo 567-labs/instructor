@@ -199,14 +199,11 @@ class BatchProcessor(Generic[T]):
         Returns:
             List of BatchResult objects (BatchSuccess[T] or BatchError)
         """
-        # Retrieve results directly to memory
-        results_content = self.retrieve_results(batch_id)
+        if file_path is None:
+            return self.retrieve_results(batch_id)
 
-        # If file path is provided, save raw results to file
-        if file_path is not None:
-            self.provider.download_results(batch_id, file_path)
-
-        return results_content
+        self.provider.download_results(batch_id, file_path)
+        return self.parse_results(Path(file_path).read_text(encoding="utf-8"))
 
     def cancel_batch(self, batch_id: str) -> dict[str, Any]:
         """Cancel a batch job
