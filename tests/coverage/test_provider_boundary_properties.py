@@ -70,3 +70,24 @@ def test_ipv6_wrappers_cannot_hide_private_media_destinations(suffix: int) -> No
         host = IPv6Address(int(IPv6Address(prefix)) | bits)
         with pytest.raises(RemoteFetchError, match="non-public"):
             _validate_public_url(f"https://[{host}]/image")
+
+
+@given(st.integers(1, 1000))
+def test_async_iterable_keeps_explicit_token_budget(budget: int) -> None:
+    from collections.abc import Iterable
+    from typing import Any, cast
+
+    from instructor import AsyncInstructor
+
+    async def echo(**request: Any) -> Any:
+        assert request["stream"] is True
+        return async_items([request["token_budget"]])
+
+    async def run() -> None:
+        client = AsyncInstructor(client=None, create=echo, token_budget=budget + 1)
+        stream = await client.create(
+            response_model=cast(Any, Iterable[int]), messages=[], token_budget=budget
+        )
+        assert [item async for item in stream] == [budget]
+
+    asyncio.run(run())
