@@ -148,7 +148,8 @@ def verify_no_unions(obj: dict[str, Any]) -> bool:  # noqa: ARG001
     return True
 
 
-def map_to_gemini_function_schema(obj: dict[str, Any]) -> dict[str, Any]:
+def _resolve_gemini_schema(obj: dict[str, Any]) -> dict[str, Any]:
+    """Inline `$ref`s, mark enums, and turn `Optional[T]` into a nullable `T`."""
     try:
         import jsonref
     except ImportError as err:
@@ -156,18 +157,6 @@ def map_to_gemini_function_schema(obj: dict[str, Any]) -> dict[str, Any]:
             "The 'jsonref' package is required for Gemini structured output. "
             "Install it with: pip install 'instructor[google-genai]'"
         ) from err
-
-    class FunctionSchema(BaseModel):
-        description: str | None = None
-        enum: list[str] | None = None
-        example: Any | None = None
-        format: str | None = None
-        nullable: bool | None = None
-        items: FunctionSchema | None = None
-        required: list[str] | None = None
-        type: str | None = None
-        anyOf: list[dict[str, Any]] | None = None
-        properties: dict[str, FunctionSchema] | None = None
 
     schema: dict[str, Any] = jsonref.replace_refs(obj, lazy_load=False)
     schema.pop("$defs", None)
@@ -203,7 +192,23 @@ def map_to_gemini_function_schema(obj: dict[str, Any]) -> dict[str, Any]:
 
         return transformed
 
-    schema = transform_schema_node(schema)
+    return transform_schema_node(schema)
+
+
+def map_to_gemini_function_schema(obj: dict[str, Any]) -> dict[str, Any]:
+    class FunctionSchema(BaseModel):
+        description: str | None = None
+        enum: list[str] | None = None
+        example: Any | None = None
+        format: str | None = None
+        nullable: bool | None = None
+        items: FunctionSchema | None = None
+        required: list[str] | None = None
+        type: str | None = None
+        anyOf: list[dict[str, Any]] | None = None
+        properties: dict[str, FunctionSchema] | None = None
+
+    schema = _resolve_gemini_schema(obj)
 
     if not verify_no_unions(schema):
         raise ValueError(
@@ -217,10 +222,71 @@ if TYPE_CHECKING:
     from google.genai import types as genai_types
 
 
+# JSON schema keywords that google-genai's `Schema` accepts. Others (`title`,
+# `default`, `const`, `exclusiveMinimum`, ...) are dropped or rewritten at every
+# level, including inside `anyOf`, because `Schema` rejects unknown keys.
+_GENAI_SCHEMA_KEYS = frozenset(
+    {
+        "anyOf",
+        "description",
+        "enum",
+        "example",
+        "format",
+        "items",
+        "maxItems",
+        "maxLength",
+        "maxProperties",
+        "maximum",
+        "minItems",
+        "minLength",
+        "minProperties",
+        "minimum",
+        "nullable",
+        "pattern",
+        "properties",
+        "required",
+        "type",
+    }
+)
+
+
+def _to_genai_schema_node(node: Any) -> Any:
+    """Keep the keywords `google.genai.types.Schema` accepts, at every level."""
+    if not isinstance(node, dict):
+        return node
+
+    node = dict(node)
+    # Pydantic writes a discriminated union as `oneOf`. Its members are disjoint
+    # by the discriminator, so `anyOf` accepts the same values.
+    if "oneOf" in node and "anyOf" not in node:
+        node["anyOf"] = node.pop("oneOf")
+    # `Literal["x"]` is `const`, which Schema lacks; a one-value enum says the same.
+    const = node.get("const")
+    if isinstance(const, str) and "enum" not in node:
+        node["enum"] = [const]
+        node["format"] = "enum"
+
+    result: dict[str, Any] = {}
+    for key, value in node.items():
+        if key not in _GENAI_SCHEMA_KEYS:
+            continue
+        if key == "properties" and isinstance(value, dict):
+            result[key] = {
+                name: _to_genai_schema_node(child) for name, child in value.items()
+            }
+        elif key == "anyOf" and isinstance(value, list):
+            result[key] = [_to_genai_schema_node(child) for child in value]
+        elif key == "items":
+            result[key] = _to_genai_schema_node(value)
+        else:
+            result[key] = value
+    return result
+
+
 def map_to_genai_schema(obj: dict[str, Any]) -> genai_types.Schema:
     from google.genai import types
 
-    schema = map_to_gemini_function_schema(obj)
+    schema = _to_genai_schema_node(_resolve_gemini_schema(obj))
 
     def normalize(node: Any) -> Any:
         if isinstance(node, list):
@@ -231,8 +297,6 @@ def map_to_genai_schema(obj: dict[str, Any]) -> genai_types.Schema:
 
         key_map = {
             "anyOf": "any_of",
-            "$ref": "ref",
-            "$defs": "defs",
             "maxItems": "max_items",
             "minItems": "min_items",
             "maxLength": "max_length",
