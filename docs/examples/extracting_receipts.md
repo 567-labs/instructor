@@ -38,7 +38,7 @@ from pydantic import model_validator
 def check_total(self):
     items = self.items
     total = self.total
-    calculated_total = sum(item.price * item.quantity for item in items)
+    calculated_total = round(sum(item.price * item.quantity for item in items), 2)
     if calculated_total != total:
         raise ValueError(
             f"Total {total} does not match the sum of item prices {calculated_total}"
@@ -71,7 +71,7 @@ class Receipt(BaseModel):
     def check_total(cls, values: "Receipt"):
         items = values.items
         total = values.total
-        calculated_total = sum(item.price * item.quantity for item in items)
+        calculated_total = round(sum(item.price * item.quantity for item in items), 2)
         if calculated_total != total:
             raise ValueError(
                 f"Total {total} does not match the sum of item prices {calculated_total}"
