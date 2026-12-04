@@ -153,6 +153,40 @@ def test_create_iterable_response_model_streams_union_members(
     assert list(prepared.tasks_from_chunks(UNION_CHUNKS)) == EXPECTED_UNION_TASKS
 
 
+class Admin(BaseModel):
+    location: str
+    permissions: list[str]
+
+
+@pytest.mark.parametrize(
+    "task_type",
+    [
+        pytest.param(Union[Weather, Admin], id="typing-union"),
+        pytest.param(Weather | Admin, id="pep604-union"),
+    ],
+)
+def test_iterable_streaming_union_matches_non_streaming_member(task_type: Any) -> None:
+    """Streaming must pick the same union member as validating the full list.
+
+    `Weather` also validates an `Admin` payload (extra keys are ignored), so
+    taking the first member that validates turns every `Admin` into a
+    `Weather` and drops `permissions`.
+    """
+    iterable_model = cast(Any, IterableModel(cast(type[BaseModel], task_type)))
+    payload = (
+        '{"tasks": [{"location": "Toronto"}, '
+        '{"location": "Paris", "permissions": ["root"]}]}'
+    )
+
+    streamed = list(iterable_model.tasks_from_chunks([payload]))
+
+    assert streamed == [
+        Weather(location="Toronto"),
+        Admin(location="Paris", permissions=["root"]),
+    ]
+    assert streamed == iterable_model.model_validate_json(payload).tasks
+
+
 def test_iterable_pep604_union_reports_unmatched_payload_as_value_error() -> None:
     iterable_model = cast(
         Any, IterableModel(cast(type[BaseModel], Weather | GoogleSearch))

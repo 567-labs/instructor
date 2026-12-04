@@ -8,13 +8,19 @@ from typing import (
     get_origin,
     get_args,
 )
+import functools
 import json
 import re
 import inspect
 
-from pydantic import BaseModel, Field, create_model
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError, create_model
 
 from instructor.v2.core.utils import UNION_ORIGINS
+
+
+@functools.lru_cache(maxsize=256)
+def _union_adapter(task_type: Any) -> TypeAdapter[Any]:
+    return TypeAdapter(task_type)
 
 
 class _ToolCallStart(str):
@@ -244,21 +250,19 @@ class IterableBase:
         assert cls.task_type is not None
         # PEP 604 unions use types.UnionType rather than typing.Union as their origin.
         if get_origin(cls.task_type) in UNION_ORIGINS:
-            union_members = get_args(cls.task_type)
-            for member in union_members:
-                try:
-                    return unwrap_adapter(
-                        member.model_validate_json(task_json, **kwargs)
-                    )
-                except Exception:
-                    pass
-        else:
-            return unwrap_adapter(
-                cls.task_type.model_validate_json(task_json, **kwargs)
-            )
-        raise ValueError(
-            f"Failed to extract task type with {task_json} for {cls.task_type}"
-        )
+            # Validate the union as a whole, like the non-streaming path does for
+            # `tasks: list[Union[...]]`. Pydantic's smart mode picks the member
+            # that fits best; taking the first member that validates would let a
+            # model with fewer fields swallow a payload meant for a later one.
+            try:
+                return unwrap_adapter(
+                    _union_adapter(cls.task_type).validate_json(task_json, **kwargs)
+                )
+            except ValidationError as error:
+                raise ValueError(
+                    f"Failed to extract task type with {task_json} for {cls.task_type}"
+                ) from error
+        return unwrap_adapter(cls.task_type.model_validate_json(task_json, **kwargs))
 
     @staticmethod
     def extract_json(

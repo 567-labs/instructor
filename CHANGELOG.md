@@ -26,6 +26,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 - **Mistral**: Responses with thinking and text chunks parse in JSON_SCHEMA and MD_JSON modes, and streams skip `None` deltas.
 - **Partial**: Snapshots keep declared defaults for missing nested models, build models inside tuple fields, and async streams close the source when the consumer stops.
 - **Iterable**: Streams ignore sibling keys after a `tasks` wrapper array closes.
+- **Iterable streaming**: `Iterable[Union[A, B]]` streams choose the union member the way non-streaming responses do (Pydantic smart mode) instead of taking the first member that validates, which turned `B` items into `A` and dropped their extra fields.
 - **Errors**: Instructor exceptions survive pickling.
 - **Multimodal**: `Audio.from_path` accepts platform FLAC, M4A and AAC MIME aliases. `convert_messages` keeps legacy assistant `function_call` turns.
 - **Ollama**: `from_provider("ollama/...")` forwards a caller `api_key`.
