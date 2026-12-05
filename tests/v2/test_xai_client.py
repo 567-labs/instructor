@@ -184,6 +184,56 @@ class TestClientHelperFunctions:
         ]
 
 
+class TestXAITemplating:
+    """Tests for Jinja templating in xAI create(). Regression tests for #3139."""
+
+    def test_create_renders_jinja_context_in_messages(self, monkeypatch):
+        from instructor.v2.providers.xai import client as xai_client
+        from instructor.v2.core.mode import Mode
+
+        captured: dict[str, Any] = {}
+
+        class _StubChat:
+            def create(self, model, messages, **kwargs):
+                captured["messages"] = messages
+                captured["model"] = model
+                return SimpleNamespace(
+                    sample=lambda: SimpleNamespace(content='{"answer": 4.0}'),
+                )
+
+        class _StubClient:
+            chat = _StubChat()
+
+        monkeypatch.setattr(xai_client, "SyncClient", _StubClient)
+        monkeypatch.setattr(xai_client, "AsyncClient", _StubClient)
+        monkeypatch.setattr(
+            xai_client,
+            "_convert_messages",
+            lambda messages: [
+                SimpleNamespace(role=m["role"], content=m["content"]) for m in messages
+            ],
+        )
+
+        instructor_client = xai_client.from_xai(_StubClient(), mode=Mode.TOOLS)
+
+        try:
+            instructor_client.create(
+                model="grok-test",
+                response_model=None,
+                messages=[
+                    {"role": "user", "content": "What is {{ a }} + {{ b }}?"}
+                ],
+                context={"a": 2, "b": 2},
+            )
+        except Exception:
+            pass
+
+        sent = captured.get("messages", [])
+        assert sent, "stub client was not called"
+        rendered = sent[0].content
+        assert rendered == "What is 2 + 2?", f"templating not applied: {rendered!r}"
+
+
 # ============================================================================
 # Provider-Specific Tests
 # ============================================================================
