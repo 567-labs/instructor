@@ -40,7 +40,7 @@ class Task(BaseModel):
     task: str = Field(
         ...,
         description="""Contains the task in text form. If there are multiple tasks,
-        this task can only be executed when all dependant subtasks have been answered.""",
+        this task can only be executed when all dependent subtasks have been answered.""",
     )
     subtasks: list[int] = Field(
         default_factory=list,
@@ -148,7 +148,7 @@ def task_planner(question: str) -> TaskPlan:
     messages = [
         {
             "role": "system",
-            "content": "You are a world class task planning algorithm capable of breaking apart tasks into dependant subtasks, such that the answers can be used to enable the system completing the main task. Do not complete the user task, simply provide a correct compute graph with good specific tasks to ask and relevant subtasks. Before completing the list of tasks, think step by step to get a better understanding the problem.",
+            "content": "You are a world class task planning algorithm capable of breaking apart tasks into dependent subtasks, such that the answers can be used to enable the system completing the main task. Do not complete the user task, simply provide a correct compute graph with good specific tasks to ask and relevant subtasks. Before completing the list of tasks, think step by step to get a better understanding the problem.",
         },
         {
             "role": "user",
