@@ -1,3 +1,5 @@
+import re
+
 from pydantic import BaseModel
 
 import instructor
@@ -25,10 +27,16 @@ class PIIDataExtraction(BaseModel):
         <{data_type}_{i}>
         """
 
+        replacements = {}
         for i, data in enumerate(self.private_data):
-            content = content.replace(data.pii_value, f"<{data.data_type}_{i}>")
-
-        return content
+            if data.pii_value:
+                replacements.setdefault(data.pii_value, f"<{data.data_type}_{i}>")
+        if not replacements:
+            return content
+        pattern = "|".join(
+            re.escape(value) for value in sorted(replacements, key=len, reverse=True)
+        )
+        return re.sub(pattern, lambda match: replacements[match.group()], content)
 
 
 EXAMPLE_DOCUMENT = """
