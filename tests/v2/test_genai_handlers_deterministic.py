@@ -263,3 +263,28 @@ def test_raw_request_keeps_generation_options(mode: Mode, case: str) -> None:
     assert isinstance(config, types.GenerateContentConfig)
     assert {key: getattr(config, key) for key in expected} == expected
     assert not (set(extra) - {"config"}) & set(request)
+
+
+@pytest.mark.parametrize("mode", [Mode.TOOLS, Mode.JSON])
+def test_prepare_request_merges_system_kwarg_and_message_system_prompts(mode: Mode) -> None:
+    handler_cls = (
+        GenAIToolsHandler if mode == Mode.TOOLS else GenAIStructuredOutputsHandler
+    )
+    _, request = handler_cls(mode=mode).prepare_request(
+        None,
+        {
+            "system": "You are a travel assistant. Answer briefly, in English.",
+            "messages": [
+                {"role": "user", "content": "Is the Paris-Lyon train running today?"},
+                {"role": "model", "content": "Yes, all lines are running."},
+                {"role": "system", "content": "From now on, reply only in German."},
+                {"role": "user", "content": "Any delays expected later today?"},
+            ],
+        },
+    )
+
+    config = request["config"]
+    assert config.system_instruction == (
+        "You are a travel assistant. Answer briefly, in English.\n\n"
+        "From now on, reply only in German.\n\n"
+    )
