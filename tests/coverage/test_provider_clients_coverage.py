@@ -571,6 +571,31 @@ def test_writer_handler_modes_prepare_parse_and_reask(
 
 
 @pytest.mark.parametrize(
+    "handler",
+    [
+        pytest.param(WriterMDJSONHandler(), id="md-json"),
+        pytest.param(WriterJSONSchemaHandler(), id="json-schema"),
+    ],
+)
+def test_writer_json_modes_raise_retryable_error_on_empty_choices(
+    handler: WriterMDJSONHandler | WriterJSONSchemaHandler,
+) -> None:
+    empty = ChatCompletion.model_validate(
+        {
+            "id": "chatcmpl-coverage",
+            "object": "chat.completion",
+            "created": 1,
+            "model": "writer-test",
+            "choices": [],
+        }
+    )
+    assert empty.choices == []
+
+    with pytest.raises(ResponseParsingError, match="No choices in Writer response"):
+        handler.parse_response(empty, User)
+
+
+@pytest.mark.parametrize(
     ("handler", "delta"),
     [
         pytest.param(
