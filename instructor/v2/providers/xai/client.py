@@ -21,6 +21,7 @@ from instructor.v2.dsl.parallel import get_types_array
 from instructor.v2.dsl.partial import PartialBase
 from instructor.v2.dsl.simple_type import AdapterBase
 from instructor.v2.core.response_model import prepare_response_model
+from instructor.v2.core.templating import handle_templating
 
 # Ensure handlers are registered (decorators auto-register on import)
 from instructor.v2.providers.xai import handlers
@@ -260,6 +261,14 @@ def from_xai(
             if mode == Mode.MD_JSON:
                 messages = _add_md_json_instructions(messages, prepared_model)
 
+        templated = handle_templating(
+            {"messages": messages},
+            mode=mode,
+            provider=Provider.XAI,
+            context=validation_context,
+        )
+        messages = templated["messages"]
+
         x_messages = _convert_messages(messages)
         chat = cast(
             Any, client.chat.create(model=model, messages=x_messages, **call_kwargs)
@@ -427,6 +436,14 @@ def from_xai(
             prepared_model = prepare_response_model(response_model)
             if mode == Mode.MD_JSON:
                 messages = _add_md_json_instructions(messages, prepared_model)
+
+        templated = handle_templating(
+            {"messages": messages},
+            mode=mode,
+            provider=Provider.XAI,
+            context=validation_context,
+        )
+        messages = templated["messages"]
 
         x_messages = _convert_messages(messages)
         chat = cast(
