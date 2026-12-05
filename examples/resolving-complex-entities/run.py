@@ -1,3 +1,4 @@
+from html import escape
 from graphviz import Digraph
 from pydantic import BaseModel, Field
 
@@ -64,13 +65,13 @@ def ask_ai(content) -> DocumentExtraction:
 
 def generate_html_label(entity: Entity) -> str:
     rows = [
-        f"<tr><td>{prop.key}</td><td>{prop.resolved_absolute_value}</td></tr>"
+        f"<tr><td>{escape(prop.key)}</td><td>{escape(prop.resolved_absolute_value)}</td></tr>"
         for prop in entity.properties
     ]
     table_rows = "".join(rows)
     return f"""<
     <table border="0" cellborder="1" cellspacing="0">
-    <tr><td colspan="2"><b>{entity.entity_title}</b></td></tr>
+    <tr><td colspan="2"><b>{escape(entity.entity_title)}</b></td></tr>
     {table_rows}
     </table>>"""
 
