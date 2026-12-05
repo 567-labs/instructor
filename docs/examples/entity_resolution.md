@@ -131,6 +131,7 @@ def ask_ai(content) -> DocumentExtraction:
 **`generate_graph`** takes the extracted entities and visualizes them using Graphviz. It creates nodes for each entity and edges for their dependencies.
 
 ```python
+from html import escape
 from graphviz import Digraph
 
 # <%hide%>
@@ -173,11 +174,11 @@ class DocumentExtraction(BaseModel):
 # <%hide%>
 def generate_html_label(entity: Entity) -> str:
     rows = [
-        f"<tr><td>{prop.key}</td><td>{prop.resolved_absolute_value}</td></tr>"
+        f"<tr><td>{escape(prop.key)}</td><td>{escape(prop.resolved_absolute_value)}</td></tr>"
         for prop in entity.properties
     ]
     table_rows = "".join(rows)
-    return f"<<table border='0' cellborder='1' cellspacing='0'><tr><td colspan='2'><b>{entity.entity_title}</b></td></tr>{table_rows}</table>>"
+    return f"<<table border='0' cellborder='1' cellspacing='0'><tr><td colspan='2'><b>{escape(entity.entity_title)}</b></td></tr>{table_rows}</table>>"
 
 
 def generate_graph(data: DocumentExtraction):
@@ -202,6 +203,7 @@ Finally, execute the code to visualize the entity graph for the sample legal con
 # <%hide%>
 from pydantic import BaseModel, Field
 from typing import List
+from html import escape
 from graphviz import Digraph
 import instructor
 
@@ -261,11 +263,11 @@ def ask_ai(content) -> DocumentExtraction:
 
 def generate_html_label(entity: Entity) -> str:
     rows = [
-        f"<tr><td>{prop.key}</td><td>{prop.resolved_absolute_value}</td></tr>"
+        f"<tr><td>{escape(prop.key)}</td><td>{escape(prop.resolved_absolute_value)}</td></tr>"
         for prop in entity.properties
     ]
     table_rows = "".join(rows)
-    return f"<<table border='0' cellborder='1' cellspacing='0'><tr><td colspan='2'><b>{entity.entity_title}</b></td></tr>{table_rows}</table>>"
+    return f"<<table border='0' cellborder='1' cellspacing='0'><tr><td colspan='2'><b>{escape(entity.entity_title)}</b></td></tr>{table_rows}</table>>"
 
 
 def generate_graph(data: DocumentExtraction):
