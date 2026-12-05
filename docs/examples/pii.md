@@ -14,6 +14,7 @@ This example demonstrates the usage of OpenAI's ChatCompletion model for the ext
 First, Pydantic models are defined to represent the PII data and the overall structure for PII data extraction.
 
 ```python
+import re
 from typing import List
 from pydantic import BaseModel
 
@@ -37,9 +38,16 @@ class PIIDataExtraction(BaseModel):
         Iterates over the private data and replaces the value with a placeholder in the form of
         <{data_type}_{i}>
         """
+        replacements = {}
         for i, data in enumerate(self.private_data):
-            content = content.replace(data.pii_value, f"<{data.data_type}_{i}>")
-        return content
+            if data.pii_value:
+                replacements.setdefault(data.pii_value, f"<{data.data_type}_{i}>")
+        if not replacements:
+            return content
+        pattern = "|".join(
+            re.escape(value) for value in sorted(replacements, key=len, reverse=True)
+        )
+        return re.sub(pattern, lambda match: replacements[match.group()], content)
 ```
 
 ## Extracting PII Data
@@ -50,6 +58,7 @@ The OpenAI API is utilized to extract PII information from a given document.
 import instructor
 
 # <%hide%>
+import re
 from typing import List
 from pydantic import BaseModel
 
@@ -73,9 +82,16 @@ class PIIDataExtraction(BaseModel):
         Iterates over the private data and replaces the value with a placeholder in the form of
         <{data_type}_{i}>
         """
+        replacements = {}
         for i, data in enumerate(self.private_data):
-            content = content.replace(data.pii_value, f"<{data.data_type}_{i}>")
-        return content
+            if data.pii_value:
+                replacements.setdefault(data.pii_value, f"<{data.data_type}_{i}>")
+        if not replacements:
+            return content
+        pattern = "|".join(
+            re.escape(value) for value in sorted(replacements, key=len, reverse=True)
+        )
+        return re.sub(pattern, lambda match: replacements[match.group()], content)
 
 
 # <%hide%>
@@ -146,10 +162,11 @@ print(pii_data.model_dump_json())
 
 ## Scrubbing PII Data
 
-After extracting the PII data, the `scrub_data` method is used to sanitize the document.
+After extracting the PII data, the `scrub_data` method replaces the extracted values in one pass. Longer values are matched first, so a shorter name does not leave part of a longer extracted name behind. Replacement placeholders are not processed again. This only replaces values present in `private_data`; it does not detect additional PII.
 
 ```python
 # <%hide%>
+import re
 from typing import List
 from pydantic import BaseModel
 
@@ -173,9 +190,16 @@ class PIIDataExtraction(BaseModel):
         Iterates over the private data and replaces the value with a placeholder in the form of
         <{data_type}_{i}>
         """
+        replacements = {}
         for i, data in enumerate(self.private_data):
-            content = content.replace(data.pii_value, f"<{data.data_type}_{i}>")
-        return content
+            if data.pii_value:
+                replacements.setdefault(data.pii_value, f"<{data.data_type}_{i}>")
+        if not replacements:
+            return content
+        pattern = "|".join(
+            re.escape(value) for value in sorted(replacements, key=len, reverse=True)
+        )
+        return re.sub(pattern, lambda match: replacements[match.group()], content)
 
 
 pii_data = PIIDataExtraction(
