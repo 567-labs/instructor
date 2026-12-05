@@ -31,7 +31,7 @@ from typing import List
 class Section(BaseModel):
     title: str = Field(description="main topic of this section of the document")
     start_index: int = Field(description="line number where the section begins")
-    end_index: int = Field(description="line number where the section ends")
+    end_index: int = Field(description="inclusive line number where the section ends")
 
 
 class StructuredDocument(BaseModel):
@@ -68,7 +68,7 @@ from typing import List
 class Section(BaseModel):
     title: str = Field(description="main topic of this section of the document")
     start_index: int = Field(description="line number where the section begins")
-    end_index: int = Field(description="line number where the section ends")
+    end_index: int = Field(description="inclusive line number where the section ends")
 
 
 class StructuredDocument(BaseModel):
@@ -89,7 +89,7 @@ client = instructor.from_provider("cohere/command-r-plus")
 system_prompt = f"""\
 You are a world class educator working on organizing your lecture notes.
 Read the document below and extract a StructuredDocument object from it where each section of the document is centered around a single concept/topic that can be taught in one lesson.
-Each line of the document is marked with its line number in square brackets (e.g. [1], [2], [3], etc). Use the line numbers to indicate section start and end.
+Each line of the document is marked with its line number in square brackets (e.g. [1], [2], [3], etc). Use the line numbers to indicate section start and end, both inclusive.
 """
 
 
@@ -110,14 +110,14 @@ def get_structured_document(document_with_line_numbers) -> StructuredDocument:
     )  # type: ignore
 ```
 
-Next, we need to get back the section text based on the start/end indices and our `line2text` dict from the preprocessing step.
+Next, we need to get back the section text based on the start/end indices and our `line2text` dict from the preprocessing step. Both indices are inclusive, so a section whose start and end are the same contains one line.
 
 ```python
 def get_sections_text(structured_doc, line2text):
     segments = []
     for s in structured_doc.sections:
         contents = []
-        for line_id in range(s.start_index, s.end_index):
+        for line_id in range(s.start_index, s.end_index + 1):
             contents.append(line2text.get(line_id, ''))
         segments.append(
             {
@@ -159,14 +159,14 @@ client = instructor.from_provider("cohere/command-r-plus")
 system_prompt = f"""\
 You are a world class educator working on organizing your lecture notes.
 Read the document below and extract a StructuredDocument object from it where each section of the document is centered around a single concept/topic that can be taught in one lesson.
-Each line of the document is marked with its line number in square brackets (e.g. [1], [2], [3], etc). Use the line numbers to indicate section start and end.
+Each line of the document is marked with its line number in square brackets (e.g. [1], [2], [3], etc). Use the line numbers to indicate section start and end, both inclusive.
 """
 
 
 class Section(BaseModel):
     title: str = Field(description="main topic of this section of the document")
     start_index: int = Field(description="line number where the section begins")
-    end_index: int = Field(description="line number where the section ends")
+    end_index: int = Field(description="inclusive line number where the section ends")
 
 
 class StructuredDocument(BaseModel):
@@ -196,7 +196,7 @@ def get_sections_text(structured_doc, line2text):
     segments = []
     for s in structured_doc.sections:
         contents = []
-        for line_id in range(s.start_index, s.end_index):
+        for line_id in range(s.start_index, s.end_index + 1):
             contents.append(line2text.get(line_id, ''))
         segments.append(
             {
