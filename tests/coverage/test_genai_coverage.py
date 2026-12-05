@@ -438,6 +438,49 @@ class StreamIterable(BaseModel, IterableBase):
     task_type: ClassVar[type[BaseModel] | None] = Answer
 
 
+def test_extract_system_instruction_merges_kwarg_and_history() -> None:
+    """Regression test for #3154 — history system messages must not be dropped."""
+    base = handlers.GenAIHandlerBase(mode=Mode.JSON)
+
+    # system= only
+    assert (
+        base._extract_system_instruction({"system": "You are a travel assistant."})
+        == "You are a travel assistant."
+    )
+
+    # history only
+    history_only = {
+        "messages": [
+            {"role": "system", "content": "Reply only in German."},
+            {"role": "user", "content": "hi"},
+        ]
+    }
+    result = base._extract_system_instruction(history_only)
+    assert result is not None and "Reply only in German." in result
+
+    # system= AND history system message: both must appear, system= first
+    merged_kwargs = {
+        "system": "You are a travel assistant.",
+        "messages": [
+            {"role": "user", "content": "First question"},
+            {"role": "model", "content": "First answer"},
+            {"role": "system", "content": "From now on, reply only in German."},
+            {"role": "user", "content": "Second question"},
+        ],
+    }
+    result = base._extract_system_instruction(merged_kwargs)
+    assert result is not None
+    assert "You are a travel assistant." in result
+    assert "From now on, reply only in German." in result
+    assert result.index("You are a travel assistant.") < result.index(
+        "From now on, reply only in German."
+    )
+
+    # system= was popped, history messages were not mutated
+    assert "system" not in merged_kwargs
+    assert any(m.get("role") == "system" for m in merged_kwargs["messages"])
+
+
 def test_handler_base_request_and_response_paths(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
