@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from pydantic import BaseModel
+import pytest
 
 from instructor import Mode, Provider
+from instructor.core import ResponseParsingError
 from instructor.v2.core.registry import mode_registry
 from tests.coverage._openai import chat_completion, tool_call
 
@@ -49,3 +51,28 @@ def test_md_json_parses_nested_codeblock() -> None:
     )
 
     assert result == User(name="Bob", age=25)
+
+
+def test_md_json_empty_choices_raises_response_parsing_error() -> None:
+    response = chat_completion(content="dummy")
+    response.choices = []
+
+    with pytest.raises(ResponseParsingError, match="No choices in Writer response") as exc_info:
+        mode_registry.get_handlers(Provider.WRITER, Mode.MD_JSON).response_parser(
+            response,
+            User,
+        )
+    assert exc_info.value.mode == Mode.MD_JSON.value
+
+
+def test_json_schema_empty_choices_raises_response_parsing_error() -> None:
+    response = chat_completion(content='{"name": "Bob", "age": 25}')
+    response.choices = []
+
+    with pytest.raises(ResponseParsingError, match="No choices in Writer response") as exc_info:
+        mode_registry.get_handlers(Provider.WRITER, Mode.JSON_SCHEMA).response_parser(
+            response,
+            User,
+        )
+    assert exc_info.value.mode == Mode.JSON_SCHEMA.value
+
