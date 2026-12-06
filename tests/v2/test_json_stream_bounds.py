@@ -3,10 +3,12 @@ from __future__ import annotations
 import json
 import sys
 from collections.abc import AsyncGenerator, Iterable
+from typing import Any, cast
 
 import pytest
 from openai.types.chat import ChatCompletionChunk
 from openai.types.chat.chat_completion_chunk import Choice, ChoiceDelta
+from pydantic import BaseModel
 
 from instructor.v2.core.json import (
     MAX_JSON_DEPTH,
@@ -15,6 +17,7 @@ from instructor.v2.core.json import (
     extract_json_from_stream,
     extract_json_from_stream_async,
 )
+from instructor.v2.dsl.partial import Partial
 from instructor.v2.providers.openai.handlers import OpenAIMDJSONHandler
 
 
@@ -269,3 +272,65 @@ async def test_bounds_propagate_through_raw_openai_sdk_chunks(
         message = "1 MiB character limit" if case == "size" else "128 level limit"
         with pytest.raises(ValueError, match=message):
             await collect()
+
+
+class _PartialPayload(BaseModel):
+    text: str
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize("extra_char", [False, True], ids=["at-limit", "over-limit"])
+async def test_partial_model_from_chunks_enforces_size_limit(
+    is_async: bool, extra_char: bool
+) -> None:
+    prefix = '{"text":"'
+    suffix = '"}'
+    padding = "a" * (
+        MAX_JSON_EXTRACTION_CHARS + int(extra_char) - len(prefix) - len(suffix)
+    )
+    payload = prefix + padding + suffix
+    midpoint = len(payload) // 2
+    chunks = [payload[:midpoint], payload[midpoint:]]
+    partial_cls: Any = cast(Any, Partial)[_PartialPayload]
+
+    async def collect() -> list[_PartialPayload]:
+        if is_async:
+            raw = _async_chunks(chunks)
+            stream = partial_cls.model_from_chunks_async(raw)
+            try:
+                return [item async for item in stream]
+            finally:
+                await stream.aclose()
+                await raw.aclose()
+        return list(partial_cls.model_from_chunks(chunks))
+
+    if extra_char:
+        with pytest.raises(ValueError, match="1 MiB character limit"):
+            await collect()
+    else:
+        items = await collect()
+        assert items[-1].text == padding
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+async def test_partial_model_from_chunks_counts_control_chars_toward_limit(
+    is_async: bool,
+) -> None:
+    chunks = ["\x00" * MAX_JSON_EXTRACTION_CHARS, "\x00"]
+    partial_cls: Any = cast(Any, Partial)[_PartialPayload]
+
+    async def collect() -> list[_PartialPayload]:
+        if is_async:
+            raw = _async_chunks(chunks)
+            stream = partial_cls.model_from_chunks_async(raw)
+            try:
+                return [item async for item in stream]
+            finally:
+                await stream.aclose()
+                await raw.aclose()
+        return list(partial_cls.model_from_chunks(chunks))
+
+    with pytest.raises(ValueError, match="1 MiB character limit"):
+        await collect()
