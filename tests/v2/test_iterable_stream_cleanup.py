@@ -381,3 +381,40 @@ def test_closed_iterable_releases_single_connection_pool(
         for completion in raw:
             completion.close()
         client.client.close()
+
+
+@pytest.mark.parametrize("mode", [Mode.TOOLS])
+@pytest.mark.parametrize("outcome", ["reuse"])
+def test_closed_unstarted_iterable_releases_single_connection_pool(
+    stream_endpoint: tuple[str, list[dict[str, Any]]],
+) -> None:
+    url, calls = stream_endpoint
+    transport = httpx.Client(
+        limits=httpx.Limits(max_connections=1),
+        timeout=httpx.Timeout(5, pool=0.1),
+        trust_env=False,
+    )
+    client = instructor.from_provider(
+        "openai/local-contract",
+        base_url=url,
+        api_key="local-only",
+        http_client=transport,
+        max_retries=0,
+    )
+    assert client.client is not None
+    raw: list[Any] = []
+    client.on("completion:response", raw.append)
+    try:
+        for _ in range(2):
+            items = client.create_iterable(
+                messages=[{"role": "user", "content": "extract"}],
+                response_model=Item,
+                max_retries=0,
+            )
+            items.close()
+        assert len(calls) == 2
+        assert all(completion.response.is_closed for completion in raw)
+    finally:
+        for completion in raw:
+            completion.close()
+        client.client.close()
