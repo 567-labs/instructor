@@ -16,7 +16,7 @@ the first slash.
 | Google | `google/gemini-3.8-flash` | [Model](https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash) |
 | Cohere | `cohere/command-a-03-2025` | [Models](https://docs.cohere.com/v1/docs/models) |
 | Groq | `groq/llama-3.3-70b-versatile` | [Model](https://console.groq.com/docs/model/llama-3.3-70b-versatile) |
-| Mistral | `mistral/mistral-small-latest` | [Vision example](https://docs.mistral.ai/studio/conversations/vision) |
+| Mistral | `mistral/mistral-small-latest` | [Vision example](https://docs.mistral.ai/inference/conversations/vision) |
 | Fireworks | `fireworks/accounts/fireworks/models/kimi-k2p5` | [Model example](https://docs.fireworks.ai/guides/querying-vision-language-models) |
 | Cerebras | `cerebras/gpt-oss-120b` | [Models](https://inference-docs.cerebras.ai/api-reference/models/public-models) |
 | Writer | `writer/palmyra-x5` | [Models](https://dev.writer.com/home/models) |
