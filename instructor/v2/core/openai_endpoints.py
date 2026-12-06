@@ -76,6 +76,17 @@ OPENAI_ENDPOINTS = {
         key_variables=("MANIFEST_API_KEY",),
         modes=(Mode.TOOLS, Mode.JSON, Mode.MD_JSON),
     ),
+    Provider.INFERENCE_NET: OpenAIEndpoint(
+        base_url="https://api.inference.net/v1",
+        key_variables=("INFERENCE_API_KEY",),
+        modes=(
+            Mode.TOOLS,
+            Mode.JSON,
+            Mode.JSON_SCHEMA,
+            Mode.MD_JSON,
+            Mode.PARALLEL_TOOLS,
+        ),
+    ),
 }
 
 ENDPOINT_HOSTS = {
