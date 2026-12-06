@@ -25,6 +25,7 @@ class Provider(Enum):
     ORCAROUTER = "orcarouter"
     MINIMAX = "minimax"
     MANIFEST = "manifest"
+    INFERENCE_NET = "inference_net"
     ANYSCALE = "anyscale"
     TOGETHER = "together"
     GROQ = "groq"
