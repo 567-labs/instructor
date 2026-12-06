@@ -188,6 +188,7 @@ class GenAIHandlerBase(ModeHandler):
 
     def _extract_system_instruction(self, kwargs: dict[str, Any]) -> str | None:
         parts: list[str] = []
+        # Merge kwarg-level base prompt before message-level system turns so later instructions take precedence.
         if (system := kwargs.pop("system", None)) is not None:
             parts.append(cast(str, system))
         if "messages" in kwargs:
