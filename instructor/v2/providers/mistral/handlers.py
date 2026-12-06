@@ -173,12 +173,13 @@ class MistralHandlerBase(StreamingModelState, ModeHandler):
         self, messages: list[dict[str, Any]], autodetect_images: bool = False
     ) -> list[dict[str, Any]]:
         """Convert messages for Mistral-compatible multimodal payloads."""
+        # convert_contents only routes PDFs to Mistral's document_url encoder
+        # for the Mistral modes. MD_JSON sends the same chat content, so it
+        # must not fall back to the OpenAI file encoder.
         if self.mode == Mode.TOOLS:
             target_mode = Mode.MISTRAL_TOOLS
-        elif self.mode == Mode.JSON_SCHEMA:
-            target_mode = Mode.MISTRAL_STRUCTURED_OUTPUTS
         else:
-            target_mode = Mode.MD_JSON
+            target_mode = Mode.MISTRAL_STRUCTURED_OUTPUTS
         return convert_messages_v1(
             messages, target_mode, autodetect_images=autodetect_images
         )

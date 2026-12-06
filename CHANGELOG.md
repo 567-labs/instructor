@@ -24,6 +24,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 - **GenAI**: Requests without a response model keep generation options, `thinking_config` and `safety_settings`. Tool streams skip thought parts and empty chunks. `gs://` images decode base64 data, and PDF uploads stop polling when processing fails.
 - **OpenAI Responses**: Structured streams ignore commentary-phase message text.
 - **Mistral**: Responses with thinking and text chunks parse in JSON_SCHEMA and MD_JSON modes, and streams skip `None` deltas.
+- **Mistral MD_JSON**: PDF URLs are sent as `document_url` chunks, as in TOOLS and JSON_SCHEMA, instead of being downloaded into an OpenAI `file` chunk that Mistral does not accept. Inline PDF data raises the same "document URLs only" error as the other modes.
 - **Partial**: Snapshots keep declared defaults for missing nested models, build models inside tuple fields, and async streams close the source when the consumer stops.
 - **Iterable**: Streams ignore sibling keys after a `tasks` wrapper array closes.
 - **Errors**: Instructor exceptions survive pickling.
