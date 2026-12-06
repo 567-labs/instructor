@@ -756,3 +756,28 @@ def test_mistral_message_conversion_and_pdf_rules() -> None:
         pdf_to_mistral(PDF(source="/tmp/report.pdf", data="cGRm"))
     with pytest.raises(ValueError, match="only supports document URLs"):
         pdf_to_mistral(PDF(source="https://example.test/report.pdf", data="cGRm"))
+
+
+def test_mistral_md_json_uses_mistral_pdf_encoder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail_fetch(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("MD_JSON must not download a PDF for Mistral")
+
+    monkeypatch.setattr(
+        "instructor.v2.providers.openai.multimodal.fetch_remote_content", fail_fetch
+    )
+    remote_pdf = PDF(source="https://example.test/report.pdf", data=None)
+
+    converted = MistralMDJSONHandler().convert_messages(
+        [{"role": "user", "content": ["Summarize", remote_pdf]}]
+    )
+
+    assert converted[0]["content"] == [
+        {"type": "text", "text": "Summarize"},
+        {"type": "document_url", "document_url": "https://example.test/report.pdf"},
+    ]
+    with pytest.raises(ValueError, match="only supports document URLs"):
+        MistralMDJSONHandler().convert_messages(
+            [{"role": "user", "content": [PDF(source="report.pdf", data="cGRm")]}]
+        )
