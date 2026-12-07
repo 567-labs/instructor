@@ -156,17 +156,20 @@ def test_vertexai_parallel_model_validates_registered_calls() -> None:
         list(model.from_response(response, mode=Mode.VERTEXAI_TOOLS))
 
 
-def test_vertexai_parallel_model_skips_empty_candidates() -> None:
+def test_vertexai_parallel_model_rejects_responses_without_calls() -> None:
     model = VertexAIParallelModel(Iterable[Weather])  # type: ignore[arg-type]
-    assert list(model.from_response(None, mode=Mode.VERTEXAI_TOOLS)) == []
-    assert (
-        list(
-            model.from_response(
-                SimpleNamespace(candidates=[]), mode=Mode.VERTEXAI_TOOLS
+    text_only = SimpleNamespace(
+        candidates=[
+            SimpleNamespace(
+                content=SimpleNamespace(
+                    parts=[SimpleNamespace(text="no calls", function_call=None)]
+                )
             )
-        )
-        == []
+        ]
     )
+    for response in (None, SimpleNamespace(candidates=[]), text_only):
+        with pytest.raises(ResponseParsingError, match="No tool calls"):
+            model.from_response(response, mode=Mode.VERTEXAI_TOOLS)
 
 
 def test_vertexai_message_parsers_and_reask_helpers(

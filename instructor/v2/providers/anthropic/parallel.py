@@ -14,6 +14,7 @@ from instructor.v2.dsl.parallel import (
     ParallelBase,
     get_types_array,
     model_for_tool_name,
+    raise_if_no_tool_calls,
 )
 
 T = TypeVar("T", bound=BaseModel)
@@ -35,11 +36,8 @@ class AnthropicParallelBase(ParallelBase[T]):
         validation_context: Any | None = None,
         strict: bool | None = None,
     ) -> Generator[T, None, None]:
-        if not response or not hasattr(response, "content"):
-            return (result for result in ())
-
-        results = []
-        for content in response.content:
+        results: list[T] = []
+        for content in getattr(response, "content", None) or []:
             if getattr(content, "type", None) == "tool_use":
                 name = content.name
                 arguments = content.input
@@ -52,6 +50,7 @@ class AnthropicParallelBase(ParallelBase[T]):
                         json_str, context=validation_context, strict=strict
                     )
                 )
+        raise_if_no_tool_calls(results, mode=mode, raw_response=response)
         return (result for result in results)
 
 

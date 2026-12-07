@@ -37,6 +37,7 @@ from instructor.v2.dsl.parallel import (
     ParallelBase as ParallelBase,
     ParallelModel,
     model_for_tool_name,
+    raise_if_no_tool_calls,
 )
 from instructor.v2.dsl.simple_type import AdapterBase as AdapterBase
 from instructor.v2.core.multimodal import convert_messages as convert_messages_v1
@@ -410,6 +411,7 @@ class MistralToolsHandler(MistralHandlerBase):
                         args, context=validation_context, strict=strict
                     )
                 )
+            raise_if_no_tool_calls(results, mode=self.mode, raw_response=response)
             return iter(results)
 
         # Standard tool call parsing

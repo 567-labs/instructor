@@ -15,7 +15,7 @@ pytest.importorskip("xai_sdk")
 from pydantic import BaseModel, ValidationError
 
 import instructor.v2.core.decorators as decorators
-from instructor.v2.core.errors import ConfigurationError
+from instructor.v2.core.errors import ConfigurationError, ResponseParsingError
 from instructor.v2.dsl.iterable import IterableBase, IterableModel
 from instructor.v2.dsl.parallel import ParallelBase
 from instructor.v2.dsl.partial import Partial
@@ -498,7 +498,8 @@ def test_parallel_tools_build_schemas_and_parse_known_calls() -> None:
             strict=True,
         )
     )
-    empty = list(handler.parse_response(SimpleNamespace(tool_calls=None), model))
+    with pytest.raises(ResponseParsingError, match="No tool calls"):
+        handler.parse_response(SimpleNamespace(tool_calls=None), model)
 
     assert no_model is None
     assert unchanged is request
@@ -510,7 +511,6 @@ def test_parallel_tools_build_schemas_and_parse_known_calls() -> None:
     assert [type(item) for item in parsed] == [Answer, User]
     assert parsed[0].answer == 4.0
     assert (parsed[1].name, parsed[1].age) == ("Ada", 31)
-    assert empty == []
 
 
 def test_parallel_tools_reject_streaming_and_reask_with_the_failed_response() -> None:

@@ -227,9 +227,11 @@ class TestMistralToolsHandler:
         assert "Validation Error" in correction["content"]
         assert "Validation failed" in correction["content"]
 
-    def test_parallel_parse_response_without_tool_calls_yields_nothing(self, handler):
-        """Test the parallel generator tolerates tool_calls=None without crashing."""
+    def test_parallel_parse_response_without_tool_calls_is_retryable(self, handler):
+        """A prose reply with tool_calls=None must reask, not return []."""
         from collections.abc import Iterable
+
+        from instructor.v2.core.errors import ResponseParsingError
         from typing import Union
 
         class Other(BaseModel):
@@ -237,9 +239,8 @@ class TestMistralToolsHandler:
 
         response = MockResponse(content="No tools were called.")
 
-        result = handler.response_parser(response, Iterable[Union[Answer, Other]])
-
-        assert list(result) == []
+        with pytest.raises(ResponseParsingError, match="No tool calls"):
+            handler.response_parser(response, Iterable[Union[Answer, Other]])
 
     def test_tools_handler_preserves_extra_kwargs(self, handler):
         """Test TOOLS handler preserves extra kwargs."""

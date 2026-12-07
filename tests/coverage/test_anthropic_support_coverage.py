@@ -372,8 +372,9 @@ def test_anthropic_parallel_schema_and_response_filtering() -> None:
                 strict=True,
             )
         )
-    assert list(parser.from_response(None, Mode.PARALLEL_TOOLS)) == []
-    assert list(parser.from_response(object(), Mode.PARALLEL_TOOLS)) == []
+    for empty in (None, object()):
+        with pytest.raises(ResponseParsingError, match="No tool calls"):
+            parser.from_response(empty, Mode.PARALLEL_TOOLS)
 
 
 def test_anthropic_templating_renders_only_text_blocks() -> None:
