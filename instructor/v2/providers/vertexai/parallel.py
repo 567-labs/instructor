@@ -13,6 +13,7 @@ from instructor.v2.dsl.parallel import (
     ParallelBase,
     get_types_array,
     model_for_tool_name,
+    raise_if_no_tool_calls,
 )
 
 T = TypeVar("T", bound=BaseModel)
@@ -30,11 +31,8 @@ class VertexAIParallelBase(ParallelBase[T]):
         validation_context: Any | None = None,
         strict: bool | None = None,
     ) -> Generator[T, None, None]:
-        if not response or not response.candidates:
-            return (result for result in ())
-
-        results = []
-        for candidate in response.candidates:
+        results: list[T] = []
+        for candidate in getattr(response, "candidates", None) or []:
             if not candidate.content or not candidate.content.parts:
                 continue
             for part in candidate.content.parts:
@@ -50,6 +48,7 @@ class VertexAIParallelBase(ParallelBase[T]):
                             json_str, context=validation_context, strict=strict
                         )
                     )
+        raise_if_no_tool_calls(results, mode=mode, raw_response=response)
         return (result for result in results)
 
 

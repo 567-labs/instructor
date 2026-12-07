@@ -106,6 +106,24 @@ def model_for_tool_name(
     )
 
 
+def raise_if_no_tool_calls(results: list[Any], *, mode: Any, raw_response: Any) -> None:
+    """Reject a parallel response that made no tool calls.
+
+    An empty result list would otherwise reach the caller as a successful
+    extraction, so ``max_retries`` never gets a chance to reask.
+    """
+    if results:
+        return
+    from instructor.v2.core.errors import ResponseParsingError
+
+    mode_value = getattr(mode, "value", mode)
+    raise ResponseParsingError(
+        "No tool calls in response",
+        mode=None if mode_value is None else str(mode_value),
+        raw_response=raw_response,
+    )
+
+
 def get_types_array(typehint: object) -> tuple[type[Any], ...]:
     should_be_iterable = get_origin(typehint)
 

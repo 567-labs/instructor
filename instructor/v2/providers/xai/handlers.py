@@ -42,6 +42,7 @@ from instructor.v2.dsl.parallel import (
     ParallelModel,
     handle_parallel_model,
     model_for_tool_name,
+    raise_if_no_tool_calls,
 )
 from instructor.v2.dsl.simple_type import AdapterBase as AdapterBase
 from instructor.v2.core.json import (
@@ -522,6 +523,7 @@ class XAIParallelToolsHandler(XAIHandlerBase):
                     ),
                 )
             )
+        raise_if_no_tool_calls(results, mode=self.mode, raw_response=response)
         return iter(results)
 
 

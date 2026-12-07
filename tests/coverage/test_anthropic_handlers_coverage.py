@@ -614,8 +614,9 @@ def test_parallel_tools_prepare_reask_and_parse_real_tool_blocks() -> None:
     )
     with pytest.raises(ResponseParsingError, match="Unknown"):
         list(handler.parse_response(response, parallel_type, strict=True))
-    assert list(handler.parse_response(None, parallel_type)) == []
-    assert list(handler.parse_response(object(), parallel_type)) == []
+    for empty in (None, object(), message(TextBlock(type="text", text="none"))):
+        with pytest.raises(ResponseParsingError, match="No tool calls"):
+            handler.parse_response(empty, parallel_type)
     reask = handler.handle_reask({"messages": []}, response, ValueError("bad job"))
     # Anthropic requires a tool_result for *every* tool_use block (#2485).
     reask_results = reask["messages"][-1]["content"]

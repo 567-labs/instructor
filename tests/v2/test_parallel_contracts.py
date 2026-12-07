@@ -226,6 +226,48 @@ def test_openai_tools_parallel_missing_choices_is_retryable() -> None:
     assert error.value.raw_response is response
 
 
+def no_call_payload(provider: Provider) -> dict[str, Any]:
+    """A prose reply that makes no tool calls."""
+    payload = response_payload(provider, [])
+    if provider == Provider.ANTHROPIC:
+        payload["stop_reason"] = "end_turn"
+        payload["content"] = [{"type": "text", "text": "Nothing to extract."}]
+    else:
+        choice = payload["choices"][0]
+        choice["finish_reason"] = "stop"
+        choice["message"].update(content="Nothing to extract.", tool_calls=None)
+    return payload
+
+
+def no_call_response(provider: Provider) -> Any:
+    if provider in {Provider.OPENAI, Provider.ANTHROPIC, Provider.MISTRAL}:
+        payload = no_call_payload(provider)
+        if provider == Provider.ANTHROPIC:
+            message = pytest.importorskip("anthropic.types").Message
+            return message.model_validate(payload)
+        if provider == Provider.MISTRAL:
+            pytest.importorskip("mistralai")
+            try:
+                models = importlib.import_module("mistralai.client.models")
+            except ImportError:
+                models = importlib.import_module("mistralai.models")
+            return models.ChatCompletionResponse.model_validate(payload)
+        completion = pytest.importorskip("openai.types.chat").ChatCompletion
+        return completion.model_validate(payload)
+    return sdk_response(provider, [])
+
+
+@pytest.mark.parametrize("provider,mode", CASES)
+def test_parallel_response_without_tool_calls_is_retryable(
+    provider: Provider, mode: Mode
+) -> None:
+    # An empty list would look like a successful extraction and skip reask.
+    response = no_call_response(provider)
+    with pytest.raises(ResponseParsingError, match="No tool calls") as error:
+        parse(provider, mode, response, Contract, True)
+    assert error.value.raw_response is response
+
+
 @pytest.fixture
 def local_http() -> Iterator[tuple[str, deque[dict[str, Any]], list[dict[str, Any]]]]:
     replies: deque[dict[str, Any]] = deque()
@@ -298,11 +340,21 @@ def http_client(
 @pytest.mark.parametrize("provider,mode", HTTP_CASES)
 @pytest.mark.parametrize("asynchronous", [False, True])
 @pytest.mark.parametrize("exhaust", [False, True])
+@pytest.mark.parametrize("bad_reply", ["unknown_call", "no_calls"])
 def test_unknown_call_retries_inside_sdk_http_boundary(
-    local_http: Any, provider: Provider, mode: Mode, asynchronous: bool, exhaust: bool
+    local_http: Any,
+    provider: Provider,
+    mode: Mode,
+    asynchronous: bool,
+    exhaust: bool,
+    bad_reply: str,
 ) -> None:
     url, replies, requests = local_http
-    bad = response_payload(provider, [("extract_contract", True), ("Unknown", True)])
+    bad = (
+        response_payload(provider, [("extract_contract", True), ("Unknown", True)])
+        if bad_reply == "unknown_call"
+        else no_call_payload(provider)
+    )
     replies.extend(
         [
             bad,
