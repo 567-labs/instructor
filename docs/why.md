@@ -104,7 +104,7 @@ client = instructor.from_provider("openai/gpt-6-luna")
 # or
 client = instructor.from_provider("anthropic/claude-haiku-5-5")
 # or
-client = instructor.from_provider("google/gemini-pro")
+client = instructor.from_provider("google/gemini-2.5-flash")
 
 # Same code for all providers
 user = client.create(

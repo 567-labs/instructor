@@ -123,7 +123,7 @@ client = from_genai(genai.Client(), model="gemini-pro")
 user = client.generate_content(...)
 
 # After
-client = instructor.from_provider("google/gemini-pro")
+client = instructor.from_provider("google/gemini-2.5-flash")
 user = client.create(messages=[...])
 ```
 

@@ -55,10 +55,10 @@ user = client.create(
 
 - OpenAI: `"openai/gpt-6-luna"`
 - Anthropic: `"anthropic/claude-haiku-5-5"`
-- Google: `"google/gemini-2.5-flash"`, `"google/gemini-pro"`
+- Google: `"google/gemini-2.5-flash"`
 - Azure OpenAI: `"azure_openai/gpt-4o"`
 - AWS Bedrock: `"bedrock/global.anthropic.claude-haiku-5-5"`
-- Vertex AI: `"vertexai/gemini-pro"` (or use `"google/gemini-pro"` with `vertexai=True`)
+- Vertex AI: `"vertexai/gemini-2.5-flash"` (or use `"google/gemini-2.5-flash"` with `vertexai=True`)
 
 ### Fast Inference Providers
 
@@ -202,7 +202,7 @@ client = instructor.from_provider("anthropic/claude-haiku-5-5", max_tokens=4096)
 google_api_key = os.environ.pop("GOOGLE_API_KEY", None)
 
 client = instructor.from_provider(
-    "google/gemini-pro",
+    "google/gemini-2.5-flash",
     vertexai=True,
     project="your-project-id",
     location="us-central1",
