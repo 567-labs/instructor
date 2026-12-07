@@ -58,9 +58,8 @@ python run_batch_test.py list-models
 - `anthropic/claude-haiku-5-5`
 
 **Google Models:**
+- `google/gemini-2.5-flash`
 - `google/gemini-2.0-flash-001`
-- `google/gemini-pro`
-- `google/gemini-pro-vision`
 
 ### What the Script Does
 

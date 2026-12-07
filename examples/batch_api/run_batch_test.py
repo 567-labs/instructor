@@ -7,7 +7,7 @@ Creates a batch job to extract User(name: str, age: int) data from text examples
 Supports:
 - OpenAI: openai/gpt-6-luna
 - Anthropic: anthropic/claude-haiku-5-5
-- Google: google/gemini-2.5-flash, google/gemini-pro, etc.
+- Google: google/gemini-2.5-flash, etc.
 
 Usage:
     # Default (Google Gemini 2.5 Flash)
@@ -836,7 +836,6 @@ def list_models():
     typer.echo("Google:")
     typer.echo("  • google/gemini-2.5-flash")
     typer.echo("  • google/gemini-2.0-flash-001")
-    typer.echo("  • google/gemini-pro")
     typer.echo()
 
     typer.echo("Usage: python run_batch_test.py create --model 'provider/model-name'")
