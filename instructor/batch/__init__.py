@@ -126,10 +126,11 @@ class BatchJob:
                         return None
                     message = choices[0].get("message", {})
 
-                    # JSON schema response
+                    # JSON schema response. Blank content is not a payload;
+                    # tool-call results often arrive with content="".
                     if "content" in message:
                         content = message["content"]
-                        if isinstance(content, str):
+                        if isinstance(content, str) and content.strip():
                             return json.loads(content)
 
                     # Tool calls (legacy)
