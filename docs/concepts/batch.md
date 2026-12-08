@@ -14,10 +14,10 @@ Batch processing lets you send multiple requests in a single operation, saving u
 | OpenAI | `gpt-6-luna` | 50% |
 | Anthropic | `claude-haiku-5-5` | 50% |
 | Mistral | mistral-small-latest, mistral-medium-latest, mistral-large-latest | 50% |
+| Google (Gemini API, Vertex AI) | Gemini models with batch support, e.g. `gemini-3.5-flash-lite` | 50% |
 
-`BatchProcessor` supports OpenAI, Anthropic, and Mistral. Other providers supported
-by `instructor.from_provider`, including Google GenAI, are not available through
-`BatchProcessor`.
+`BatchProcessor` supports OpenAI, Anthropic, Mistral, and Google. Other providers
+supported by `instructor.from_provider` are not available through `BatchProcessor`.
 
 ## Basic Usage
 
@@ -172,6 +172,99 @@ while status["status"] not in ["SUCCESS", "FAILED", "CANCELLED", "TIMEOUT_EXCEED
 results = processor.retrieve_results(batch_id)
 ```
 
+### Google (Gemini API and Vertex AI)
+
+```bash
+pip install "instructor[google-genai]"
+```
+
+```python
+processor = BatchProcessor("google/gemini-3.5-flash-lite", User)
+```
+
+The Google provider uses the `google-genai` SDK. `genai.Client()` picks the
+backend from your environment, the same way it does outside of batch jobs:
+
+- **Gemini API**: set `GEMINI_API_KEY` (or `GOOGLE_API_KEY`). The batch file is
+  uploaded through the Files API. Batch jobs need a paid tier.
+- **Vertex AI** (Google Cloud now calls it the "Gemini platform"): set
+  `GOOGLE_GENAI_USE_VERTEXAI=true` (newer SDKs also read
+  `GOOGLE_GENAI_USE_ENTERPRISE=true`), `GOOGLE_CLOUD_PROJECT`, and
+  `GOOGLE_CLOUD_LOCATION`. Credentials come from Application Default Credentials.
+
+Vertex AI reads batch input from Cloud Storage and writes results there, so it
+also needs a `gs://` location and the `google-cloud-storage` package:
+
+```bash
+pip install "instructor[google-genai,vertexai]"
+export INSTRUCTOR_BATCH_GCS_URI="gs://your-bucket/instructor-batches"
+```
+
+You can also pass the location per job:
+
+```python
+batch_id = processor.submit_batch(buffer, gcs_uri="gs://your-bucket/instructor-batches")
+```
+
+Each job writes `input.jsonl` and an `output/` folder under a new subfolder of
+that location. The files stay there after the job ends. Your credentials need
+to write to the bucket, and the Vertex AI service agent needs to read and write
+it. Using a bucket in the same region as the job avoids those IAM issues.
+
+To pick the backend or project in code, pass your own client to the provider:
+
+```python
+from google import genai
+from instructor.batch.providers.google import GoogleProvider
+
+processor = BatchProcessor("google/gemini-3.5-flash-lite", User)
+processor.provider = GoogleProvider(
+    client=genai.Client(vertexai=True, project="my-project", location="us-central1")
+)
+```
+
+Google sets the model on the batch job, so the model you pass to
+`BatchProcessor` is used for every request. Requests use Gemini's native JSON
+output (`responseJsonSchema`), not tool calls. Google batch jobs have no
+metadata field: `metadata["description"]` becomes the job's display name, and
+other keys are ignored. Thought parts from thinking models are skipped when
+results are parsed.
+
+`get_batch_status` returns Google's job state names. Poll until the job reaches
+a final state:
+
+```python
+import time
+
+batch_id = processor.submit_batch("batch_requests.jsonl")
+
+final_states = {
+    "JOB_STATE_SUCCEEDED",
+    "JOB_STATE_PARTIALLY_SUCCEEDED",
+    "JOB_STATE_FAILED",
+    "JOB_STATE_CANCELLED",
+    "JOB_STATE_EXPIRED",
+}
+status = processor.get_batch_status(batch_id)
+while status["status"] not in final_states:
+    time.sleep(30)
+    status = processor.get_batch_status(batch_id)
+
+results = processor.retrieve_results(batch_id)
+```
+
+Results are available for `JOB_STATE_SUCCEEDED` and
+`JOB_STATE_PARTIALLY_SUCCEEDED`. Failed requests come back as `BatchError`
+records with `error_type="google_error"`, and blocked responses use the block
+reason, for example `google_safety`.
+
+Vertex AI loads batch input through BigQuery, so every JSON key in a request
+must be a valid BigQuery column name. Instructor inlines `$defs` references in
+the schema for you, which means recursive models are not supported. Field names
+in your models must also be valid column names. Vertex AI accepts up to 200,000
+requests per job and input files up to 1 GB. Gemini API jobs expire after 48
+hours, and Vertex AI jobs can wait in the queue for up to 72 hours.
+
 ## Processing Results
 
 OpenAI batch requests use strict JSON schemas. All named fields are required in
@@ -233,7 +326,7 @@ processor.create_batch_from_messages(
 )
 ```
 
-IDs must be unique and match the length of `messages_list`. Anthropic also requires IDs to match `^[a-zA-Z0-9_-]{1,64}$`. Invalid IDs raise a `ValueError` before any request is written.
+IDs must be unique and match the length of `messages_list`. Anthropic also requires IDs to match `^[a-zA-Z0-9_-]{1,64}$`. Invalid IDs raise a `ValueError` before any request is written. Google results return the order requests finish in, not the input order, so use the IDs to match them.
 
 ## API Reference
 
@@ -272,7 +365,10 @@ For OpenAI request failures, `BatchError.error_type` contains the provider type 
 
 | Issue | Solution |
 |-------|----------|
-| Unsupported provider: google | `BatchProcessor` supports only OpenAI, Anthropic, and Mistral |
+| Unsupported provider | `BatchProcessor` supports OpenAI, Anthropic, Mistral, and Google |
+| `FAILED_PRECONDITION` when submitting to the Gemini API | Batch jobs need a paid tier; turn on billing for the API key's project |
+| Vertex AI asks for a Cloud Storage location | Pass `gcs_uri=` or set `INSTRUCTOR_BATCH_GCS_URI` |
+| Vertex AI job fails with `Invalid field name` | A JSON key in the request is not a valid BigQuery column name; rename the model field |
 | Invalid Model Name | Use format `provider/model-name` |
 | Authentication Error | Verify API keys are set correctly |
 | Delete not supported (Mistral) | Upgrade to `mistralai>=2.0.0` |
