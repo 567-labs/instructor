@@ -20,6 +20,55 @@ from .providers import get_provider
 from instructor.v2.core.errors import IncompleteOutputException
 
 _ANTHROPIC_CUSTOM_ID = re.compile(r"[a-zA-Z0-9_-]{1,64}")
+_GOOGLE_OK_FINISH_REASONS = {None, "STOP", "FINISH_REASON_UNSPECIFIED"}
+
+
+def _google_candidate(data: dict[str, Any]) -> dict[str, Any] | None:
+    """Return the first candidate of a Google result line, if any"""
+    response = data.get("response")
+    if not isinstance(response, dict):
+        return None
+    candidates = response.get("candidates")
+    if not isinstance(candidates, list) or not candidates:
+        return None
+    candidate = candidates[0]
+    return candidate if isinstance(candidate, dict) else None
+
+
+def _google_error(data: dict[str, Any]) -> tuple[str, str]:
+    """Describe why a Google result line has no usable answer"""
+    # Request-level failures: an error object, or on Vertex AI a non-empty
+    # status string that holds a JSON-encoded google.rpc.Status
+    for field in ("error", "status"):
+        error = data.get(field)
+        if isinstance(error, str) and error:
+            try:
+                parsed = json.loads(error)
+            except json.JSONDecodeError:
+                parsed = None
+            if not isinstance(parsed, dict):
+                return "google_error", error
+            error = parsed
+        if isinstance(error, dict) and error:
+            return "google_error", str(
+                error.get("message") or error.get("status") or error
+            )
+
+    response = data.get("response")
+    feedback = response.get("promptFeedback") if isinstance(response, dict) else None
+    if isinstance(feedback, dict) and feedback.get("blockReason"):
+        reason = str(feedback["blockReason"])
+        message = feedback.get("blockReasonMessage") or f"Prompt blocked: {reason}"
+        return f"google_{reason.lower()}", str(message)
+
+    candidate = _google_candidate(data)
+    if candidate is None:
+        return "google_error", "Response has no candidates"
+    reason = candidate.get("finishReason")
+    if reason not in _GOOGLE_OK_FINISH_REASONS:
+        message = candidate.get("finishMessage") or f"Generation stopped: {reason}"
+        return f"google_{str(reason).lower()}", str(message)
+    return "extraction_error", "Response text is not valid JSON"
 
 
 class BatchProcessor(Generic[T]):
@@ -158,7 +207,8 @@ class BatchProcessor(Generic[T]):
         if metadata is None:
             metadata = {"description": "Instructor batch job"}
 
-        if self.provider_name == "mistral":
+        # Mistral and Google set the model on the job rather than per request
+        if self.provider_name in {"mistral", "google"}:
             kwargs.setdefault("model", self.model_name)
 
         return self.provider.submit_batch(
@@ -241,7 +291,7 @@ class BatchProcessor(Generic[T]):
 
             try:
                 data = json.loads(line)
-                custom_id = data.get("custom_id", "unknown")
+                custom_id = self._custom_id(data)
                 extracted_data = self._extract_from_response(data)
 
                 if extracted_data is not None:
@@ -326,6 +376,9 @@ class BatchProcessor(Generic[T]):
                         else:
                             error_message = str(mistral_error)
 
+                    if self.provider_name == "google":
+                        error_type, error_message = _google_error(data)
+
                     error_result = BatchError(
                         custom_id=custom_id,
                         error_type=error_type,
@@ -354,9 +407,33 @@ class BatchProcessor(Generic[T]):
 
         return results
 
+    def _custom_id(self, data: dict[str, Any]) -> str:
+        """Read the request ID from one provider result line"""
+        if self.provider_name == "google":
+            key = data.get("key")
+            return "unknown" if key is None else str(key)
+        return data.get("custom_id", "unknown")
+
     def _extract_from_response(self, data: dict[str, Any]) -> dict[str, Any] | None:
         """Extract structured data from provider-specific response format"""
         try:
+            if self.provider_name == "google":
+                candidate = _google_candidate(data)
+                if candidate is None:
+                    return None
+                finish_reason = candidate.get("finishReason")
+                if finish_reason == "MAX_TOKENS":
+                    raise IncompleteOutputException(last_completion=data)
+                if finish_reason not in _GOOGLE_OK_FINISH_REASONS:
+                    return None
+                content = candidate.get("content") or {}
+                text = "".join(
+                    part["text"]
+                    for part in content.get("parts") or []
+                    if isinstance(part.get("text"), str) and not part.get("thought")
+                )
+                return json.loads(text)
+
             if self.provider_name in {"openai", "mistral"}:
                 # OpenAI JSON schema response
                 choice = data["response"]["body"]["choices"][0]

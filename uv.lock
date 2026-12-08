@@ -2200,6 +2200,8 @@ trafilatura = [
 ]
 vertexai = [
     { name = "google-cloud-aiplatform" },
+    { name = "google-cloud-storage", version = "2.19.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.13'" },
+    { name = "google-cloud-storage", version = "3.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.13'" },
     { name = "jsonref" },
 ]
 writer = [
@@ -2237,7 +2239,8 @@ requires-dist = [
     { name = "fastapi", marker = "extra == 'test-docs'", specifier = ">=0.109.2,<0.163.0" },
     { name = "fireworks-ai", marker = "extra == 'fireworks-ai'", specifier = ">=0.15.4,<2.0.0" },
     { name = "google-cloud-aiplatform", marker = "extra == 'vertexai'", specifier = ">=1.53.0,<3.0.0" },
-    { name = "google-genai", marker = "extra == 'google-genai'", specifier = ">=1.5.0" },
+    { name = "google-cloud-storage", marker = "extra == 'vertexai'", specifier = ">=2.10.0,<4.0.0" },
+    { name = "google-genai", marker = "extra == 'google-genai'", specifier = ">=1.24.0" },
     { name = "graphviz", marker = "extra == 'graphviz'", specifier = ">=0.20.3,<1.0.0" },
     { name = "groq", marker = "extra == 'groq'", specifier = ">=0.4.2,<1.8.0" },
     { name = "httpx", specifier = ">=0.23.0,<1.0.0" },

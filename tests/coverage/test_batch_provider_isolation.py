@@ -38,9 +38,26 @@ def reload_without(monkeypatch: pytest.MonkeyPatch, missing: str) -> Any:
 @pytest.mark.parametrize(
     "missing, disabled, still_available",
     [
-        ("mistralai", "MistralProvider", ("OpenAIProvider", "AnthropicProvider")),
-        ("anthropic", "AnthropicProvider", ("OpenAIProvider", "MistralProvider")),
-        ("openai", "OpenAIProvider", ("AnthropicProvider", "MistralProvider")),
+        (
+            "mistralai",
+            "MistralProvider",
+            ("OpenAIProvider", "AnthropicProvider", "GoogleProvider"),
+        ),
+        (
+            "anthropic",
+            "AnthropicProvider",
+            ("OpenAIProvider", "MistralProvider", "GoogleProvider"),
+        ),
+        (
+            "openai",
+            "OpenAIProvider",
+            ("AnthropicProvider", "MistralProvider", "GoogleProvider"),
+        ),
+        (
+            "google.genai",
+            "GoogleProvider",
+            ("OpenAIProvider", "AnthropicProvider", "MistralProvider"),
+        ),
     ],
 )
 def test_missing_sdk_disables_only_its_own_provider(
@@ -62,6 +79,7 @@ def test_missing_sdk_disables_only_its_own_provider(
         ("mistralai", "mistral", "Mistral is not installed"),
         ("anthropic", "anthropic", "Anthropic is not installed"),
         ("openai", "openai", "OpenAI is not installed"),
+        ("google.genai", "google", "google-genai is not installed"),
     ],
 )
 def test_get_provider_reports_only_the_missing_sdk(
@@ -72,7 +90,7 @@ def test_get_provider_reports_only_the_missing_sdk(
     with pytest.raises(ValueError, match=message):
         module.get_provider(unavailable)
 
-    for provider_name in {"openai", "anthropic", "mistral"} - {unavailable}:
+    for provider_name in {"openai", "anthropic", "mistral", "google"} - {unavailable}:
         assert isinstance(module.get_provider(provider_name), module.BatchProvider)
 
 
@@ -84,3 +102,24 @@ def test_unsupported_provider_name_raises() -> None:
 def test_mistral_provider_is_exported() -> None:
     assert "MistralProvider" in batch_providers.__all__
     assert batch_providers.MistralProvider is not None
+
+
+def test_google_provider_is_exported() -> None:
+    assert "GoogleProvider" in batch_providers.__all__
+    assert batch_providers.GoogleProvider is not None
+
+
+def test_google_registry_survives_a_missing_google_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_find_spec = importlib.util.find_spec
+
+    def fake_find_spec(name: str, *args: Any, **kwargs: Any) -> Any:
+        if name == "google.genai":
+            raise ModuleNotFoundError("No module named 'google'")
+        return real_find_spec(name, *args, **kwargs)
+
+    monkeypatch.setattr(importlib.util, "find_spec", fake_find_spec)
+    module = importlib.reload(batch_providers)
+
+    assert module.GoogleProvider is None
