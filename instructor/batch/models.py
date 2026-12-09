@@ -379,6 +379,78 @@ class BatchJobInfo(BaseModel):
             endpoint=batch_data.get("endpoint"),
         )
 
+    @classmethod
+    def from_google(cls, batch_data: dict[str, Any]) -> BatchJobInfo:
+        """Create from a google-genai ``BatchJob`` dumped with ``mode="json"``"""
+        status_map = {
+            "JOB_STATE_QUEUED": BatchStatus.PENDING,
+            "JOB_STATE_PENDING": BatchStatus.PENDING,
+            "JOB_STATE_UPDATING": BatchStatus.PENDING,
+            "JOB_STATE_PAUSED": BatchStatus.PENDING,
+            "JOB_STATE_RUNNING": BatchStatus.PROCESSING,
+            "JOB_STATE_SUCCEEDED": BatchStatus.COMPLETED,
+            "JOB_STATE_PARTIALLY_SUCCEEDED": BatchStatus.COMPLETED,
+            "JOB_STATE_FAILED": BatchStatus.FAILED,
+            "JOB_STATE_CANCELLING": BatchStatus.CANCELLED,
+            "JOB_STATE_CANCELLED": BatchStatus.CANCELLED,
+            "JOB_STATE_EXPIRED": BatchStatus.EXPIRED,
+        }
+
+        # Pydantic parses the ISO 8601 strings of a mode="json" dump
+        timestamps = BatchTimestamps(
+            created_at=batch_data.get("create_time"),
+            started_at=batch_data.get("start_time"),
+            completed_at=batch_data.get("end_time"),
+        )
+
+        stats = batch_data.get("completion_stats") or {}
+        succeeded = stats.get("successful_count")
+        failed = stats.get("failed_count")
+        incomplete = stats.get("incomplete_count")
+        counts = [c for c in (succeeded, failed, incomplete) if c is not None]
+        request_counts = BatchRequestCounts(
+            total=sum(counts) if counts else None,
+            succeeded=succeeded,
+            failed=failed,
+            processing=incomplete,
+        )
+
+        src = batch_data.get("src") or {}
+        dest = batch_data.get("dest") or {}
+        files = BatchFiles(
+            # Vertex AI reports input as a list of gs:// URIs
+            input_file_id=src.get("file_name") or (src.get("gcs_uri") or [None])[0],
+            output_file_id=dest.get("file_name") or dest.get("gcs_uri"),
+        )
+
+        job_error = batch_data.get("error") or {}
+        error = None
+        if job_error.get("message") or job_error.get("code") is not None:
+            error = BatchErrorInfo(
+                error_type="google_error",
+                error_message=job_error.get("message"),
+                error_code=str(job_error.get("code")),
+            )
+
+        raw_status = batch_data.get("state") or "JOB_STATE_UNSPECIFIED"
+        return cls(
+            id=batch_data["name"],
+            provider="google",
+            status=status_map.get(raw_status, BatchStatus.PENDING),
+            raw_status=raw_status,
+            timestamps=timestamps,
+            request_counts=request_counts,
+            files=files,
+            error=error,
+            metadata=(
+                {"display_name": batch_data["display_name"]}
+                if batch_data.get("display_name")
+                else {}
+            ),
+            raw_data=batch_data,
+            model=batch_data.get("model"),
+        )
+
 
 # Union type for batch results - like a Maybe/Result type
 BatchResult: TypeAlias = Union[BatchSuccess[Any], BatchError]
