@@ -19,7 +19,7 @@ from pydantic import BaseModel
 from instructor.batch import BatchError, BatchProcessor, BatchSuccess
 from instructor.batch.models import BatchJobInfo, BatchStatus
 from instructor.batch.providers.google import GoogleProvider
-from instructor.batch.request import BatchRequest
+from instructor.batch.request import BatchRequest, _inline_schema_refs
 
 types = pytest.importorskip("google.genai.types")
 
@@ -280,6 +280,13 @@ def test_request_format_rejects_recursive_models() -> None:
         request.to_google_format()
 
 
+def test_request_format_rejects_unresolvable_schema_references() -> None:
+    schema = {"properties": {"a": {"$ref": "#/definitions/A"}}}
+
+    with pytest.raises(ValueError, match="Cannot resolve schema reference"):
+        _inline_schema_refs(schema)
+
+
 def test_request_format_sends_data_uri_images_inline() -> None:
     line = google_line(
         BatchRequest[Person](
@@ -289,6 +296,7 @@ def test_request_format_sends_data_uri_images_inline() -> None:
                     "role": "user",
                     "content": [
                         {"type": "text", "text": "Who is this?"},
+                        "Answer briefly.",
                         {
                             "type": "image_url",
                             "image_url": {"url": "data:image/png;base64,aGVsbG8="},
@@ -303,6 +311,7 @@ def test_request_format_sends_data_uri_images_inline() -> None:
 
     assert line["request"]["contents"][0]["parts"] == [
         {"text": "Who is this?"},
+        {"text": "Answer briefly."},
         {"inlineData": {"mimeType": "image/png", "data": "aGVsbG8="}},
     ]
 
@@ -323,6 +332,10 @@ def test_request_format_sends_data_uri_images_inline() -> None:
                 }
             ],
             "base64 data URIs",
+        ),
+        (
+            [{"role": "user", "content": [{"type": "input_audio"}]}],
+            "Unsupported content part",
         ),
         ([{"role": "tool", "content": "x"}], "Unsupported role"),
         ([{"role": "system", "content": "x"}], "at least one user message"),
@@ -381,6 +394,32 @@ def test_missing_storage_sdk_raises_install_hint(
         provider.submit_batch(
             io.BytesIO(b"{}\n"), model="gemini", gcs_uri="gs://bucket/prefix"
         )
+
+
+def test_storage_client_reuses_the_genai_project_and_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    storage_module = pytest.importorskip("google.cloud.storage")
+    created: dict[str, Any] = {}
+    fake_storage = FakeStorage()
+
+    def make_storage(**kwargs: Any) -> FakeStorage:
+        created.update(kwargs)
+        return fake_storage
+
+    monkeypatch.setattr(storage_module, "Client", make_storage)
+    client = FakeClient(vertexai=True)
+    credentials = object()
+    client._api_client = type(  # type: ignore[attr-defined]
+        "ApiClient", (), {"project": "my-project", "_credentials": credentials}
+    )()
+
+    GoogleProvider(client=client).submit_batch(
+        io.BytesIO(b"{}\n"), model="gemini", gcs_uri="gs://bucket/prefix"
+    )
+
+    assert created == {"project": "my-project", "credentials": credentials}
+    assert fake_storage.blobs
 
 
 # --- submit ----------------------------------------------------------------
@@ -467,7 +506,9 @@ def test_submit_on_vertex_requires_a_cloud_storage_location(
     assert client.batches.created is None
 
 
-@pytest.mark.parametrize("gcs_uri", ["bucket/prefix", "gs://", "s3://bucket"])
+@pytest.mark.parametrize(
+    "gcs_uri", ["bucket/prefix", "gs://", "gs:///prefix", "s3://bucket"]
+)
 def test_submit_rejects_invalid_cloud_storage_uris(gcs_uri: str) -> None:
     provider, _, _ = vertex_provider()
 
@@ -576,11 +617,20 @@ def test_job_operations_wrap_sdk_failures() -> None:
         raise ConnectionError("network down")
 
     client.batches.get = fail  # type: ignore[method-assign]
+    client.batches.delete = fail  # type: ignore[method-assign]
+    client.batches.list = fail  # type: ignore[method-assign]
     provider = GoogleProvider(client=client)
 
-    for call in (provider.get_status, provider.cancel_batch, provider.retrieve_results):
+    for call in (
+        provider.get_status,
+        provider.cancel_batch,
+        provider.retrieve_results,
+        provider.delete_batch,
+    ):
         with pytest.raises(RuntimeError, match="network down"):
             call(JOB_NAME)
+    with pytest.raises(RuntimeError, match="network down"):
+        provider.list_batches()
 
 
 # --- results ---------------------------------------------------------------
