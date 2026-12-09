@@ -247,6 +247,7 @@ nav:
     - "Tracing with Langfuse": 'examples/tracing_with_langfuse.md'
     - "Tracing with LangSmith": 'examples/batch_classification_langsmith.md'
     - "Tracing with Arize": 'examples/tracing_with_arize.md'
+    - "Tracing with cetra": 'examples/tracing_with_cetra.md'
     - "Multiple Classification Tasks": 'examples/multiple_classification.md'
     - "Pandas DataFrame Integration": 'examples/pandas_df.md'
     - "Partial Response Streaming": 'examples/partial_streaming.md'
