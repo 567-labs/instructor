@@ -112,10 +112,27 @@ def get_provider(base_url: str) -> Provider:
     normalized = str(base_url).lower()
     try:
         hostname = urlsplit(normalized).hostname
+        if hostname is None and normalized and not normalized.startswith("/"):
+            # Accept scheme-less inputs such as "api.openai.com/v1"; parsing with a
+            # synthetic "//" authority ends the host at a path, query or fragment.
+            hostname = urlsplit("//" + normalized).hostname
     except ValueError:
         hostname = None
+    if hostname is not None and hostname.endswith("."):
+        # A trailing dot marks a fully-qualified DNS name.
+        hostname = hostname[:-1]
+    valid_host = bool(hostname) and all(hostname.split("."))
     if hostname in ENDPOINT_HOSTS:
         return ENDPOINT_HOSTS[hostname]
+    # Azure Databricks workspaces use *.azuredatabricks.net and AWS workspaces use
+    # *.databricks.com. Match the host so a deployment name or query value that
+    # happens to contain "databricks" cannot override another provider.
+    if valid_host and (
+        hostname == "databricks.com"
+        or hostname.endswith(".databricks.com")
+        or hostname.endswith(".azuredatabricks.net")
+    ):
+        return Provider.DATABRICKS
     providers = (
         ("azure", Provider.AZURE_OPENAI),
         ("anyscale", Provider.ANYSCALE),
@@ -132,7 +149,6 @@ def get_provider(base_url: str) -> Provider:
         ("gemini", Provider.GEMINI),
         ("genai", Provider.GENAI),
         ("google", Provider.GOOGLE),
-        ("databricks", Provider.DATABRICKS),
         ("deepseek", Provider.DEEPSEEK),
         ("bedrock", Provider.BEDROCK),
         ("writer", Provider.WRITER),
