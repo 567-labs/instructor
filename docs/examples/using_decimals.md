@@ -16,20 +16,13 @@ Extract precise decimal values for financial calculations using Python's `Decima
 
 ```python
 from decimal import Decimal
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel
 import instructor
 
 
 class Receipt(BaseModel):
     item: str
     price: Decimal
-
-    @field_validator('price', mode='before')
-    @classmethod
-    def parse_price(cls, v):
-        if isinstance(v, str):
-            return Decimal(v)
-        return v
 
 
 client = instructor.from_provider("openai/gpt-6-luna")
@@ -40,8 +33,8 @@ receipt = client.create(
 )
 
 print(f"Item: {receipt.item}")
-print(f"Price: {receipt.price}")  # Decimal('4.99')
+print(f"Price: {receipt.price}")  # Price: 4.99
 print(f"Type: {type(receipt.price)}")  # <class 'decimal.Decimal'>
 ```
 
-The `field_validator` ensures string values from LLM responses are properly converted to Decimal objects for precise financial calculations.
+Pydantic converts numeric strings such as `"4.99"` to `Decimal` without a custom validator. Invalid strings such as `"$4.99"` raise a `ValidationError`, which Instructor can use to [retry the extraction](../concepts/retrying.md). Calling `Decimal()` directly in a validator would instead raise `decimal.InvalidOperation` for these inputs, bypassing validation retries.
