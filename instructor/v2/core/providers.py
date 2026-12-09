@@ -117,6 +117,9 @@ def get_provider(base_url: str) -> Provider:
     if hostname in ENDPOINT_HOSTS:
         return ENDPOINT_HOSTS[hostname]
     providers = (
+        # Azure Databricks workspaces live under ``*.azuredatabricks.net``, which also
+        # contains "azure"; match the more specific token first so it wins.
+        ("databricks", Provider.DATABRICKS),
         ("azure", Provider.AZURE_OPENAI),
         ("anyscale", Provider.ANYSCALE),
         ("together", Provider.TOGETHER),
@@ -132,7 +135,6 @@ def get_provider(base_url: str) -> Provider:
         ("gemini", Provider.GEMINI),
         ("genai", Provider.GENAI),
         ("google", Provider.GOOGLE),
-        ("databricks", Provider.DATABRICKS),
         ("deepseek", Provider.DEEPSEEK),
         ("bedrock", Provider.BEDROCK),
         ("writer", Provider.WRITER),

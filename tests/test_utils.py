@@ -501,3 +501,13 @@ def test_get_provider_matches_supported_providers():
 
     for provider_name, base_url in provider_urls.items():
         assert get_provider(base_url) == provider_mapping[provider_name]
+
+
+def test_get_provider_prefers_databricks_over_azure_for_azure_workspaces():
+    # Azure Databricks workspace hosts contain both "azure" and "databricks".
+    assert (
+        get_provider("https://adb-1234567890.12.azuredatabricks.net/serving-endpoints")
+        == Provider.DATABRICKS
+    )
+    # Plain Azure OpenAI endpoints still resolve to Azure OpenAI.
+    assert get_provider("https://example.openai.azure.com") == Provider.AZURE_OPENAI
