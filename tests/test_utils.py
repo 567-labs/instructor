@@ -470,7 +470,7 @@ def test_get_provider_matches_supported_providers():
         "azure": "https://example.openai.azure.com",
         "azure_openai": "https://example.openai.azure.com",
         "anyscale": "https://api.endpoints.anyscale.com/v1",
-        "databricks": "https://dbc-databricks.com",
+        "databricks": "https://dbc-abc123.cloud.databricks.com",
         "anthropic": "https://api.anthropic.com",
         "google": "https://generativelanguage.googleapis.com",
         "gemini": "https://gemini.googleapis.com",
@@ -501,3 +501,47 @@ def test_get_provider_matches_supported_providers():
 
     for provider_name, base_url in provider_urls.items():
         assert get_provider(base_url) == provider_mapping[provider_name]
+
+
+def test_get_provider_prefers_databricks_over_azure_for_azure_workspaces():
+    # Azure Databricks workspace hosts contain both "azure" and "databricks".
+    assert (
+        get_provider("https://adb-1234567890.12.azuredatabricks.net/serving-endpoints")
+        == Provider.DATABRICKS
+    )
+    assert (
+        get_provider("https://dbc-abc123.cloud.databricks.com") == Provider.DATABRICKS
+    )
+    assert (
+        get_provider("dbc-abc123.cloud.databricks.com/serving-endpoints")
+        == Provider.DATABRICKS
+    )
+    assert get_provider("x.databricks.com?api-version=1") == Provider.DATABRICKS
+    assert get_provider("x.databricks.com#frag") == Provider.DATABRICKS
+    assert get_provider("https://dbc-123.cloud.databricks.com./") == Provider.DATABRICKS
+    assert (
+        get_provider("https://adb-123.12.azuredatabricks.net./") == Provider.DATABRICKS
+    )
+    assert get_provider("https://notdatabricks.com./") == Provider.UNKNOWN
+    # Malformed hosts with empty DNS labels are not real Databricks hosts.
+    assert get_provider("https://x..databricks.com./") == Provider.UNKNOWN
+    assert get_provider("https://x..azuredatabricks.net./") != Provider.DATABRICKS
+    assert (
+        get_provider("example.openai.azure.com?endpoint=x.databricks.com")
+        == Provider.AZURE_OPENAI
+    )
+    # Only a real Databricks host matches; the token alone does not.
+    assert get_provider("https://notdatabricks.com") == Provider.UNKNOWN
+    assert get_provider("https://databricks.example.com") == Provider.UNKNOWN
+    # Plain Azure OpenAI endpoints still resolve to Azure OpenAI.
+    assert get_provider("https://example.openai.azure.com") == Provider.AZURE_OPENAI
+    # A "databricks" host label, deployment or query value must not override Azure OpenAI.
+    assert (
+        get_provider("https://my-databricks.openai.azure.com") == Provider.AZURE_OPENAI
+    )
+    assert (
+        get_provider(
+            "https://example.openai.azure.com/openai/deployments/databricks-assistant"
+        )
+        == Provider.AZURE_OPENAI
+    )
