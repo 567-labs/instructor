@@ -7,11 +7,17 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from inspect import isawaitable
 import threading
-from typing import Any
+from typing import Any, Literal
 
 from tests import openai_http as httpx
 import openai
-from openai.types.responses import Response, ResponseFunctionToolCall
+from openai.types.responses import (
+    Response,
+    ResponseFunctionToolCall,
+    ResponseOutputItem,
+    ResponseOutputMessage,
+    ResponseOutputText,
+)
 from openai.types.responses.response import IncompleteDetails
 from pydantic import BaseModel
 import pytest
@@ -22,6 +28,7 @@ from instructor import Mode
 from instructor.core.exceptions import (
     IncompleteOutputException,
     InstructorRetryException,
+    ResponseParsingError,
 )
 from instructor.cache import AutoCache
 
@@ -32,8 +39,21 @@ class Answer(BaseModel):
 
 
 @pytest.fixture
+def response_output() -> list[ResponseOutputItem]:
+    return [
+        ResponseFunctionToolCall(
+            type="function_call",
+            call_id="call_local",
+            name="Answer",
+            arguments='{"value":42}',
+        )
+    ]
+
+
+@pytest.fixture
 def responses_endpoint(
     request: pytest.FixtureRequest,
+    response_output: list[ResponseOutputItem],
 ) -> Iterator[tuple[str, list[dict[str, Any]]]]:
     calls: list[dict[str, Any]] = []
     status, reason = getattr(request, "param", ("completed", None))
@@ -47,14 +67,7 @@ def responses_endpoint(
         if status == "incomplete"
         else None,
         metadata={"trace": "local-contract"},
-        output=[
-            ResponseFunctionToolCall(
-                type="function_call",
-                call_id="call_local",
-                name="Answer",
-                arguments='{"value":42}',
-            )
-        ],
+        output=response_output,
         parallel_tool_calls=False,
         tool_choice="auto",
         tools=[],
@@ -368,3 +381,106 @@ async def test_async_completed_responses_keep_defaults_and_cache(
     for result in results:
         assert isinstance(result, Answer)
         assert result.model_dump() == {"value": 42, "label": "default-label"}
+
+
+def _response_message(
+    phase: Literal["commentary", "final_answer"] | None, *parts: str
+) -> ResponseOutputMessage:
+    return ResponseOutputMessage(
+        id=f"msg_{phase or 'legacy'}",
+        content=[
+            ResponseOutputText(type="output_text", text=text, annotations=[])
+            for text in parts
+        ],
+        phase=phase,
+        role="assistant",
+        status="completed",
+        type="message",
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("async_client", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize(
+    "response_output, expected",
+    [
+        pytest.param(
+            [
+                _response_message("commentary", "Checking references."),
+                _response_message("final_answer", '{"value":', "42}"),
+            ],
+            42,
+            id="commentary-before-final",
+        ),
+        pytest.param(
+            [
+                _response_message("commentary", '{"value":13}'),
+                _response_message(None, '{"value":42}'),
+            ],
+            42,
+            id="commentary-before-unphased",
+        ),
+        pytest.param(
+            [_response_message("commentary", '{"value":13}')],
+            None,
+            id="commentary-only",
+        ),
+        pytest.param(
+            [_response_message(None, '{"value":42}')],
+            42,
+            id="unphased-only",
+        ),
+    ],
+)
+async def test_responses_structured_text_ignores_commentary(
+    responses_endpoint: tuple[str, list[dict[str, Any]]],
+    async_client: bool,
+    expected: int | None,
+) -> None:
+    url, calls = responses_endpoint
+    create_kwargs: dict[str, Any] = {
+        "messages": [{"role": "user", "content": "answer"}],
+        "response_model": Answer,
+        "tools": [{"type": "web_search_preview"}],
+        "max_retries": 1,
+    }
+
+    async def create() -> Answer:
+        if async_client:
+            async with httpx.AsyncClient(trust_env=False) as transport:
+                client = instructor.from_provider(
+                    "openai/local-contract",
+                    mode=Mode.RESPONSES_TOOLS,
+                    async_client=True,
+                    api_key="local-only",
+                    base_url=url,
+                    http_client=transport,
+                    max_retries=0,
+                )
+                return await client.create(**create_kwargs)
+        with httpx.Client(trust_env=False) as transport:
+            sync_client = instructor.from_provider(
+                "openai/local-contract",
+                mode=Mode.RESPONSES_TOOLS,
+                api_key="local-only",
+                base_url=url,
+                http_client=transport,
+                max_retries=0,
+            )
+            return sync_client.create(**create_kwargs)
+
+    if expected is None:
+        with pytest.raises(InstructorRetryException) as caught:
+            await create()
+        assert isinstance(caught.value.__cause__, ResponseParsingError)
+        assert len(calls) == caught.value.n_attempts == 2
+        assert (
+            "Recall the function correctly" in calls[1]["body"]["input"][-1]["content"]
+        )
+    else:
+        result = await create()
+        assert result.model_dump() == Answer(value=expected).model_dump()
+        assert len(calls) == 1
+
+    assert calls[0]["path"] == "/v1/responses"
+    assert calls[0]["body"]["text"]["format"]["name"] == "Answer"
