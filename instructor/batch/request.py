@@ -118,6 +118,7 @@ class BatchRequest(BaseModel, Generic[T]):
         from instructor.v2.providers.anthropic.handlers import (
             combine_system_messages,
         )
+        from instructor.v2.providers.claude import requires_auto_tool_choice
 
         schema = self.get_json_schema()
 
@@ -153,7 +154,13 @@ class BatchRequest(BaseModel, Generic[T]):
             "tool_choice": {"type": "tool", "name": "extract_data"},
         }
 
-        if self.temperature is not None and self.model != "claude-haiku-5-5":
+        if requires_auto_tool_choice(self.model, None):
+            params["tool_choice"] = {"type": "auto", "disable_parallel_tool_use": True}
+            system_message = combine_system_messages(
+                system_message,
+                [{"type": "text", "text": "Return only the extract_data tool call."}],
+            )
+        elif self.temperature is not None and self.model != "claude-haiku-5-5":
             params["temperature"] = self.temperature
 
         # Add system parameter if system message exists

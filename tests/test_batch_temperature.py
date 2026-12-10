@@ -75,3 +75,35 @@ def test_public_anthropic_batch_omits_none_temperature(
 
 def test_openai_temperature_serialization_is_unchanged() -> None:
     assert request(None).to_openai_format()["body"]["temperature"] is None
+
+
+@pytest.mark.parametrize(
+    "model",
+    ["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-1", "claude-fable-5-2"],
+)
+def test_anthropic_batch_requests_support_models_without_forced_tools(
+    model: str,
+) -> None:
+    processor = BatchProcessor(f"anthropic/{model}", Person)
+    messages = [
+        {"role": "system", "content": "Extract names from the supplied text."},
+        {"role": "user", "content": "Ada arrived today."},
+    ]
+
+    output = processor.create_batch_from_messages([messages])
+
+    assert isinstance(output, io.BytesIO)
+    params = json.loads(output.getvalue())["params"]
+    assert params["tool_choice"] == {"type": "auto", "disable_parallel_tool_use": True}
+    assert "temperature" not in params
+    assert params["tools"][0]["name"] == "extract_data"
+    assert params["system"][0] == {"type": "text", "text": messages[0]["content"]}
+    assert "extract_data" in params["system"][1]["text"]
+    assert params["messages"] == [messages[1]]
+
+
+def test_anthropic_batch_requests_keep_forced_tools_on_older_models() -> None:
+    params = request(0.0).to_anthropic_format()["params"]
+    assert params["tool_choice"] == {"type": "tool", "name": "extract_data"}
+    assert params["temperature"] == 0.0
+    assert "system" not in params
