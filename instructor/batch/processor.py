@@ -301,7 +301,8 @@ class BatchProcessor(Generic[T]):
 
                     if self.provider_name == "anthropic" and "result" in data:
                         result = data["result"]
-                        if result.get("type") in {"errored", "error"}:
+                        outcome = result.get("type")
+                        if outcome in {"errored", "error"}:
                             error_info = result.get("error", {})
                             if isinstance(error_info, dict) and "error" in error_info:
                                 error_details = error_info["error"]
@@ -314,6 +315,11 @@ class BatchProcessor(Generic[T]):
                             else:
                                 error_message = str(error_info)
                                 error_type = "anthropic_error"
+                        elif outcome in {"canceled", "expired"}:
+                            error_type = outcome
+                            error_message = (
+                                f"Anthropic batch request {outcome} before processing"
+                            )
 
                     if self.provider_name == "mistral" and data.get("error"):
                         mistral_error = data["error"]

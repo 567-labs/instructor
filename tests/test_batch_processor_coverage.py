@@ -514,6 +514,23 @@ def test_anthropic_error_and_empty_results_keep_provider_details(
     assert parsed[0].error_message == expected_message
 
 
+@pytest.mark.parametrize("outcome", ["canceled", "expired"])
+def test_anthropic_unprocessed_results_preserve_provider_outcome(outcome: str) -> None:
+    processor = BatchProcessor("anthropic/claude-sonnet", Person)
+    record = {"custom_id": "request-3", "result": {"type": outcome}}
+
+    results = processor.parse_results(json.dumps(record))
+
+    assert results == [
+        BatchError(
+            custom_id="request-3",
+            error_type=outcome,
+            error_message=f"Anthropic batch request {outcome} before processing",
+            raw_data=record,
+        )
+    ]
+
+
 @pytest.mark.parametrize(
     ("record", "expected_type", "expected_message"),
     [
