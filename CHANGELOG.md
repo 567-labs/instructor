@@ -23,6 +23,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 - **Templating**: Anthropic and Bedrock string `system` prompts render with context.
 - **GenAI**: Requests without a response model keep generation options, `thinking_config` and `safety_settings`. Tool streams skip thought parts and empty chunks. `gs://` images decode base64 data, and PDF uploads stop polling when processing fails.
 - **OpenAI Responses**: Structured streams ignore commentary-phase message text.
+- **OpenAI Responses**: Non-streaming structured text parsing skips commentary-phase messages when extracting the answer.
 - **Mistral**: Responses with thinking and text chunks parse in JSON_SCHEMA and MD_JSON modes, and streams skip `None` deltas.
 - **Partial**: Snapshots keep declared defaults for missing nested models, build models inside tuple fields, and async streams close the source when the consumer stops.
 - **Iterable**: Streams ignore sibling keys after a `tasks` wrapper array closes.
