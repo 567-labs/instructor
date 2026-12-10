@@ -13,7 +13,7 @@ def requires_auto_tool_choice(
     return (
         isinstance(model, str)
         and re.search(
-            r"(?:^|[./:])claude-(?:(?:opus|sonnet)-5[.-]5|(?:fable|mythos)-5[.-]1)(?:$|[-:@])",
+            r"(?:^|[./:])claude-(?:(?:opus|sonnet)-5[.-]5|(?:fable|mythos)-5[.-][12])(?:$|[-:@])",
             model,
             flags=re.IGNORECASE,
         )
