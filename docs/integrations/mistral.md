@@ -130,7 +130,6 @@ You can also work with nested models:
 
 ```python
 from pydantic import BaseModel
-from typing import List
 import instructor
 from instructor import Mode
 
@@ -144,7 +143,7 @@ class Address(BaseModel):
 class User(BaseModel):
     name: str
     age: int
-    addresses: List[Address]
+    addresses: list[Address]
 
 
 # Initialize the client

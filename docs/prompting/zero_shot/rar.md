@@ -20,9 +20,10 @@ To help the model better infer human intention from ambiguous prompts, we can as
 
 ## Implementation
 
-```python hl_lines="19"
+```python hl_lines="20"
 from pydantic import BaseModel
 import instructor
+
 client = instructor.from_provider("openai/gpt-6-luna")
 
 

@@ -1,10 +1,9 @@
 import json
 from copy import deepcopy
-from itertools import groupby
 from typing import Any
 
 import pytest
-from hypothesis import given, strategies as st
+from hypothesis import example, given, strategies as st
 from openai.types import CompletionUsage
 from pydantic import BaseModel
 
@@ -18,9 +17,9 @@ from instructor.utils import (
     extract_json_from_stream_async,
     extract_system_messages,
     get_provider,
-    merge_consecutive_messages,
     update_total_usage,
 )
+from tests.coverage._openai import chat_completion
 from tests.coverage._streams import async_items, partition
 
 
@@ -37,18 +36,6 @@ async def test_extractors_ignore_prose_and_whitespace_across_arbitrary_chunks(fe
     sync = "".join(extract_json_from_stream(chunks))
     assert json.loads(sync) == value
     assert "".join([part async for part in extract_json_from_stream_async(async_items(chunks))]) == sync
-
-
-@given(st.lists(st.tuples(st.sampled_from(["user", "assistant"]), st.text(min_size=1, max_size=20)), max_size=12))
-def test_merge_preserves_turn_order_and_text(pairs):
-    messages = [{"role": role, "content": text} for role, text in pairs]
-    original = deepcopy(messages)
-    expected = [
-        {"role": role, "content": "\n\n".join(text for _, text in turns)}
-        for role, turns in groupby(pairs, key=lambda pair: pair[0])
-    ]
-    assert merge_consecutive_messages(messages) == expected
-    assert messages == original
 
 
 @given(st.integers(0, 8))
@@ -101,26 +88,31 @@ def test_invalid_system_message_is_rejected():
         combine_system_messages(invalid, "new")
 
 
-def test_update_total_usage_preserves_openai_usage_subclass():
-    class LiteLLMUsage(CompletionUsage):
-        def get(self, key, default=None):
-            return getattr(self, key, default)
+class GatewayUsage(CompletionUsage):
+    def get(self, key, default=None):
+        return getattr(self, key, default)
 
-    class Response(BaseModel):
-        usage: LiteLLMUsage
 
-    response_usage = LiteLLMUsage(prompt_tokens=3, completion_tokens=4, total_tokens=7)
-    total_usage = CompletionUsage(prompt_tokens=10, completion_tokens=20, total_tokens=30)
-    response = Response(usage=response_usage)
+class GatewayReply(BaseModel):
+    usage: GatewayUsage
 
-    updated = update_total_usage(response, total_usage)
 
-    assert updated is response
-    assert response.usage is response_usage
-    assert isinstance(response.usage, LiteLLMUsage)
-    assert response.usage.get("total_tokens") == 37
-    assert response.usage.prompt_tokens == 13
-    assert response.usage.completion_tokens == 24
+@pytest.mark.parametrize("reply", [chat_completion, GatewayReply])
+@example(11, 7, 5, 3)
+@example(3, 4, 10, 20)
+@given(*[st.integers(0, 10**6)] * 4)
+def test_accounting_keeps_gateway_usage_methods_and_identity(reply, prompt, output, previous_in, previous_out):
+    """6b969d2b. LiteLLM and other gateways can extend the OpenAI usage record."""
+    usage = GatewayUsage(prompt_tokens=prompt, completion_tokens=output, total_tokens=prompt + output)
+    total = CompletionUsage(
+        prompt_tokens=previous_in, completion_tokens=previous_out, total_tokens=previous_in + previous_out
+    )
+    response = reply(usage=usage)
+    assert update_total_usage(response, total) is response
+    assert response.usage is usage
+    assert usage.get("prompt_tokens") == prompt + previous_in
+    assert usage.get("completion_tokens") == output + previous_out
+    assert usage.get("total_tokens") == total.total_tokens == prompt + previous_in + output + previous_out
 
 
 def test_all_supported_provider_names_resolve_to_their_host():

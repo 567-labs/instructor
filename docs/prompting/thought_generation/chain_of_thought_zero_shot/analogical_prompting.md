@@ -18,10 +18,11 @@ This takes advantage of the various forms of knowledge that the LLM has acquired
 
 We can implement this using `instructor` as seen below with some slight modifications.
 
-```python hl_lines="33-36"
+```python hl_lines="33-35"
 from pydantic import BaseModel, Field
 import instructor
 from textwrap import dedent
+
 client = instructor.from_provider("openai/gpt-6-luna")
 
 
@@ -43,8 +44,7 @@ def analogical_prompting(query: str):
         messages=[
             {
                 "role": "user",
-                "content": dedent(
-                    f"""
+                "content": dedent(f"""
                 <problem>
                 {query}
                 </problem>
@@ -53,8 +53,7 @@ def analogical_prompting(query: str):
                 distinct problems. For each problem, describe
                 it and explain the solution before solving
                 the problem
-                """
-                ),
+                """),
             }
         ],
         model="gpt-6-luna",

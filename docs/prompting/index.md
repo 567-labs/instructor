@@ -210,6 +210,8 @@ All these prompting techniques can be implemented with Instructor by:
 ```python
 import instructor
 from pydantic import BaseModel, Field
+
+
 # Example implementing Chain of Thought with a field
 class ReasonedAnswer(BaseModel):
     """Answer the following question with detailed reasoning."""
@@ -217,18 +219,15 @@ class ReasonedAnswer(BaseModel):
     chain_of_thought: str = Field(
         description="Step-by-step reasoning process to solve the problem"
     )
-    final_answer: str = Field(
-        description="The final conclusion after reasoning"
-    )
+    final_answer: str = Field(description="The final conclusion after reasoning")
+
 
 client = instructor.from_provider("openai/gpt-6-luna")
 
 response = client.create(
     model="gpt-6-luna",
     response_model=ReasonedAnswer,
-    messages=[
-        {"role": "user", "content": "What is the cube root of 27?"}
-    ]
+    messages=[{"role": "user", "content": "What is the cube root of 27?"}],
 )
 
 print(f"Reasoning: {response.chain_of_thought}")

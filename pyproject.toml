@@ -19,7 +19,7 @@ dependencies = [
     "tenacity>=8.2.3,<10",
 ]
 name = "instructor"
-version = "2.0.0.dev0"
+version = "2.0.0.dev1"
 description = "Extract, validate, and stream structured LLM outputs in Python with Pydantic."
 readme = "README.md"
 

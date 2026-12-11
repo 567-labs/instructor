@@ -50,18 +50,23 @@ client = OpenAI(
 # Patch the client with Instructor
 instructor_client = instructor.from_openai(client)
 
+
 # Define your Pydantic model for structured output
 class User(BaseModel):
     name: str
     age: int
     email: str
 
+
 # Extract structured data
 user_info = instructor_client.create(
     model="openai-main/gpt-4o",  # Your TrueFoundry model ID
     response_model=User,
     messages=[
-        {"role": "user", "content": "Extract user information: John Doe is 30 years old and his email is john@example.com"}
+        {
+            "role": "user",
+            "content": "Extract user information: John Doe is 30 years old and his email is john@example.com",
+        }
     ],
 )
 
@@ -86,6 +91,7 @@ client = OpenAI(
 )
 instructor_client = instructor.from_openai(client)
 
+
 # Define response structure
 class ProductInfo(BaseModel):
     name: str
@@ -93,12 +99,16 @@ class ProductInfo(BaseModel):
     category: str
     in_stock: bool
 
+
 # Extract product information
 product = instructor_client.create(
     model="openai-main/gpt-4o",
     response_model=ProductInfo,
     messages=[
-        {"role": "user", "content": "Extract product details: The iPhone 15 Pro costs $999, it's in the Electronics category and is currently available in stock."}
+        {
+            "role": "user",
+            "content": "Extract product details: The iPhone 15 Pro costs $999, it's in the Electronics category and is currently available in stock.",
+        }
     ],
 )
 
@@ -113,7 +123,6 @@ print(f"In Stock: {product.in_stock}")
 ```python
 import instructor
 from pydantic import BaseModel
-from typing import List
 from openai import OpenAI
 
 # Configure TrueFoundry Gateway
@@ -123,32 +132,38 @@ client = OpenAI(
 )
 instructor_client = instructor.from_openai(client)
 
+
 class Task(BaseModel):
     title: str
     description: str
     priority: str
     estimated_hours: int
 
+
 class ProjectPlan(BaseModel):
     project_name: str
     total_duration_weeks: int
-    tasks: List[Task]
+    tasks: list[Task]
+
 
 # Extract complex project structure
 project = instructor_client.create(
     model="openai-main/gpt-4o",
     response_model=ProjectPlan,
     messages=[
-        {"role": "user", "content": """
+        {
+            "role": "user",
+            "content": """
         Create a project plan for building a mobile app:
-        
+
         Project: Food Delivery App (8 weeks total)
         Tasks:
         1. UI/UX Design - Create user interface mockups and wireframes - High priority - 2 weeks
         2. Backend Development - Build API and database - High priority - 3 weeks  
         3. Frontend Development - Build mobile app frontend - Medium priority - 2 weeks
         4. Testing & QA - Test all features and fix bugs - Medium priority - 1 week
-        """}
+        """,
+        }
     ],
 )
 
@@ -156,7 +171,9 @@ print(f"Project: {project.project_name}")
 print(f"Duration: {project.total_duration_weeks} weeks")
 print("\nTasks:")
 for task in project.tasks:
-    print(f"- {task.title}: {task.description} ({task.priority} priority, {task.estimated_hours} weeks)")
+    print(
+        f"- {task.title}: {task.description} ({task.priority} priority, {task.estimated_hours} weeks)"
+    )
 ```
 
 

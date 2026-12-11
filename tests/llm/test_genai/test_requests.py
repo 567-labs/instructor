@@ -148,3 +148,33 @@ async def test_validation_retry_preserves_model_content(ask):
     with pytest.raises(InstructorRetryException) as error:
         await ask(Impossible, "Return any integer value", mode=Mode.GENAI_TOOLS, max_retries=2)
     assert error.value.n_attempts == 3
+
+
+@pytest.mark.parametrize("name, age", [("Jason", 10), ("Alice", 25), ("Bob", 35)])
+async def test_extract_user(ask, name, age):
+    user = await ask(User, f"{name} is {age}")
+    assert (user.name, user.age) == (name, age)
+
+
+async def test_template_loop(ask):
+    people = {"Jason": 25, "Elizabeth": 12, "Chris": 27}
+    prompt = "Extract users. {% for name, age in people.items() %}{{ name }} is {{ age }}. {% endfor %}"
+    result = await ask(Users, prompt, context={"people": people}, asynchronous=True)
+    assert sorted((user.name, user.age) for user in result.users) == sorted(people.items())
+
+
+async def test_audio(ask, tmp_path):
+    import wave
+
+    from instructor import Audio
+
+    class Description(BaseModel):
+        summary: str
+
+    # Generate one second of silence. Never send a person's recording.
+    path = tmp_path / "silence.wav"
+    with wave.open(str(path), "wb") as stream:
+        stream.setparams((1, 2, 16000, 0, "NONE", "NONE"))
+        stream.writeframes(bytes(32000))
+    result = await ask(Description, ["Describe this audio in one sentence.", Audio.from_path(path)])
+    assert result.summary.strip()

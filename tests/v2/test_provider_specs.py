@@ -2,15 +2,24 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
+import pytest
+
 from instructor import Mode, Provider
 from instructor.v2.auto_client import _PROVIDER_BUILDERS, supported_providers
 from instructor.v2.core.mode import DEPRECATED_TO_CORE
 from instructor.v2.core.openai_endpoints import OPENAI_ENDPOINTS, endpoint_providers
 from instructor.v2.core.provider_specs import ALIAS_TO_PROVIDER, PROVIDER_SPECS
+from instructor.v2.core.registry import mode_registry, normalize_mode
 
 
 def test_manifest_and_compatibility_queries_agree() -> None:
     assert set(supported_providers) == set(ALIAS_TO_PROVIDER) == set(_PROVIDER_BUILDERS)
+    declared = {(p, m) for p, spec in PROVIDER_SPECS.items() for m in spec.supported_modes}
+    assert set(mode_registry.list_modes()) == declared
+    with pytest.raises(ValueError, match="Invalid handler_type"):
+        mode_registry.get_handler(Provider.OPENAI, Mode.TOOLS, "invalid_type")
     aliases = {
         Provider.GENERATIVE_AI: Provider.GENAI,
         Provider.AZURE_OPENAI: Provider.OPENAI,
@@ -22,6 +31,23 @@ def test_manifest_and_compatibility_queries_agree() -> None:
         assert set(endpoint_providers(mode)) == {
             p for p in OPENAI_ENDPOINTS if mode in PROVIDER_SPECS[p].supported_modes
         }
+
+
+@pytest.mark.parametrize(
+    "spec", [s for s in PROVIDER_SPECS.values() if s.supported_modes], ids=lambda s: s.provider.value
+)
+def test_supported_and_rejected_modes(spec):
+    provider = spec.provider
+    supported = set(spec.supported_modes)
+    assert set(mode_registry.get_modes_for_provider(provider)) == supported
+    for old, current in spec.legacy_modes.items():
+        assert old is not current and normalize_mode(provider, old) is current
+        assert mode_registry.is_registered(provider, old)
+        assert mode_registry.get_handlers(provider, old) is mode_registry.get_handlers(provider, current)
+    for mode in set(spec.unsupported_modes) | ({Mode.PARALLEL_TOOLS, Mode.RESPONSES_TOOLS} - supported):
+        assert not mode_registry.is_registered(provider, mode)
+        with pytest.raises(KeyError, match="not registered"):
+            mode_registry.get_handlers(provider, mode)
 
 
 def test_deprecated_modes_keep_canonical_mode_classification() -> None:
@@ -50,3 +76,11 @@ for p in (Provider.GROQ, Provider.FIREWORKS, Provider.CEREBRAS, Provider.OPENROU
 assert registry.list_modes() == before
 """
     subprocess.run([sys.executable, "-c", script], check=True, timeout=30)
+
+
+@pytest.mark.parametrize("models", [Literal["anthropic/other"], Literal["openai/"], Literal["openai/conflict"]])
+def test_model_rules_reject_misassigned_or_ambiguous_routes(models):
+    from instructor.models import _policies
+
+    with pytest.raises(ValueError, match="model rule"):
+        _policies("openai", {"tools": Literal["openai/conflict"], "text": models})

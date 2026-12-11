@@ -1,6 +1,5 @@
 """A caller can reuse the same history after both preparation and correction."""
 
-from collections.abc import Iterable
 from copy import deepcopy
 from unittest.mock import Mock
 
@@ -8,11 +7,9 @@ import pytest
 from hypothesis import given, strategies as st
 from pydantic import BaseModel
 
-from instructor.v2.core.provider_specs import PROVIDER_SPECS
 from instructor.v2.core.providers import Mode, Provider
 from instructor.v2.core.registry import mode_registry
 from instructor.v2.core.retry import retry_sync_v2
-from instructor.v2.providers.openai.handlers import OPENAI_COMPAT_PROVIDERS
 from tests.coverage._openai import chat_completion, tool_call
 
 
@@ -21,24 +18,8 @@ class Answer(BaseModel):
     age: int
 
 
-PROVIDERS = (*OPENAI_COMPAT_PROVIDERS, Provider.MISTRAL, Provider.COHERE, Provider.WRITER, Provider.XAI)
-PAIRS = [(provider, mode) for provider in PROVIDERS for mode in PROVIDER_SPECS[provider].supported_modes]
-
-
 def reply(**fields):
     return chat_completion(content="stub", tool_calls=[tool_call("Answer", fields)], usage=True)
-
-
-@pytest.mark.parametrize(("provider", "mode"), PAIRS)
-def test_chat_handlers_preserve_input_before_and_after_reask(provider, mode):
-    turns = [{"role": "user", "content": "hi"}]
-    original = deepcopy(turns)
-    model = Iterable[Answer] if mode is Mode.PARALLEL_TOOLS else Answer
-    handlers = mode_registry.get_handlers(provider, mode)
-    _, request = handlers.request_handler(model, {"model": "test", "messages": turns})
-    assert request["messages"] is not turns and turns == original
-    handlers.reask_handler(request, reply(name="Ada"), ValueError("age is required"))
-    assert turns == original
 
 
 @given(st.text(max_size=32), st.integers(0, 130))

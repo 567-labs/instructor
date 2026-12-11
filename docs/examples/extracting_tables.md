@@ -111,7 +111,7 @@ The `extract_table` function uses OpenAI's vision model to process an image URL 
 
 ```python
 import instructor
-from typing import Iterable
+from collections.abc import Iterable
 
 # <%hide%>
 from pydantic import BaseModel
@@ -185,7 +185,7 @@ In this example, we apply the method to extract data from an image showing the t
 ```python
 # <%hide%>
 import instructor
-from typing import Iterable
+from collections.abc import Iterable
 from pydantic import BaseModel
 from io import StringIO
 from typing import Annotated, Any

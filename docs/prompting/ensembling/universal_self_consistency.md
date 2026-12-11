@@ -10,11 +10,12 @@ This enables us to support a greater variety of different response formats and a
 
 We can implement this in `instructor` as seen below.
 
-```python hl_lines="71-73"
+```python hl_lines="69-70"
 from pydantic import BaseModel, Field, ValidationInfo, field_validator
 import instructor
 from textwrap import dedent
 import asyncio
+
 client = instructor.from_provider("openai/gpt-6-luna", async_client=True)
 
 
@@ -36,11 +37,9 @@ class SelectedResponse(BaseModel):
         number_responses = context.get("number_responses", float("inf"))
 
         if v > number_responses:
-            raise ValueError(
-                f"""Most consistent response ID {v} is greater than the
+            raise ValueError(f"""Most consistent response ID {v} is greater than the
                 number of responses {number_responses}. Please return a
-                valid id between 0 and {number_responses-1}"""
-            )
+                valid id between 0 and {number_responses-1}""")
         return v
 
 
@@ -71,8 +70,7 @@ async def select_consistent_response(responses: list[Response], query: str):
         messages=[
             {
                 "role": "user",
-                "content": dedent(
-                    f"""
+                "content": dedent(f"""
                 <user query>
                 {query}
                 </user query>
@@ -82,8 +80,7 @@ async def select_consistent_response(responses: list[Response], query: str):
                 Evaluate these responses.
                 Select the most consistent response based on majority
                 consensus
-                """
-                ),
+                """),
             }
         ],
         context={"number_responses": len(responses)},

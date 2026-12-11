@@ -34,9 +34,12 @@ client = instructor.from_provider(
     "anyscale/Mixtral-8x7B-Instruct-v0.1",
     mode=instructor.Mode.JSON_SCHEMA,
 )
+
+
 class UserExtract(BaseModel):
     name: str
     age: int
+
 
 # Extract structured data
 user = client.create(
@@ -63,15 +66,18 @@ async_client = instructor.from_provider(
     mode=instructor.Mode.JSON_SCHEMA,
 )
 
+
 class UserExtract(BaseModel):
     name: str
     age: int
+
 
 async def fetch_user():
     return await async_client.create(
         messages=[{"role": "user", "content": "Extract jason is 25 years old"}],
         response_model=UserExtract,
     )
+
 
 user = asyncio.run(fetch_user())
 print(user)

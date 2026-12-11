@@ -10,7 +10,6 @@ Pass `response_model=Iterable[User]` to `client.create` to extract several users
 If the collection needs a named field or other metadata, you can define the outer model yourself.
 
 ```python
-from typing import List
 from pydantic import BaseModel
 
 
@@ -20,7 +19,7 @@ class User(BaseModel):
 
 
 class Users(BaseModel):
-    users: List[User]
+    users: list[User]
 
 
 print(Users.model_json_schema())
@@ -53,7 +52,7 @@ For a collection of users alone, Instructor builds the wrapper schema for you.
 
 ```python
 import instructor
-from typing import Iterable
+from collections.abc import Iterable
 from pydantic import BaseModel
 
 
@@ -93,7 +92,7 @@ Set `stream=True` to process each user as soon as their record is complete. See 
 
 ```python
 import instructor
-from typing import Iterable
+from collections.abc import Iterable
 from pydantic import BaseModel
 
 
@@ -129,7 +128,7 @@ With the async client, await `create` and consume the resulting stream with `asy
 
 ```python
 import instructor
-from typing import Iterable
+from collections.abc import Iterable
 from pydantic import BaseModel
 
 

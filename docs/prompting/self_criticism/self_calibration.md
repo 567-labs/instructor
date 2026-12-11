@@ -10,9 +10,10 @@ We can ask language models to evaluate their outputs by using the following temp
 
 We can implement this using `instructor` as seen below
 
-```python hl_lines="23-27"
+```python hl_lines="24-28"
 import instructor
 from pydantic import BaseModel, Field
+
 client = instructor.from_provider("openai/gpt-6-luna")
 
 

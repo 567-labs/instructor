@@ -22,11 +22,10 @@ This is implemented in two steps. Given an entity:
 
 ## Implementation
 
-```python hl_lines="24-25"
-import openai
+```python hl_lines="23-24"
 import instructor
 from pydantic import BaseModel, Field
-from typing import Iterable
+from collections.abc import Iterable
 
 client = instructor.from_provider("openai/gpt-6-luna")
 

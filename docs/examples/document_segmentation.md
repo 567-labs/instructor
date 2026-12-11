@@ -25,7 +25,6 @@ Note that in order to avoid LLM regenerating the content of each section, we can
 
 ```python
 from pydantic import BaseModel, Field
-from typing import List
 
 
 class Section(BaseModel):
@@ -37,7 +36,7 @@ class Section(BaseModel):
 class StructuredDocument(BaseModel):
     """obtains meaningful sections, each centered around a single concept/topic"""
 
-    sections: List[Section] = Field(description="a list of sections of the document")
+    sections: list[Section] = Field(description="a list of sections of the document")
 ```
 
 ## Document Preprocessing
@@ -62,7 +61,6 @@ Next use a Cohere client to extract `StructuredDocument` from the preprocessed d
 ```python
 # <%hide%>
 from pydantic import BaseModel, Field
-from typing import List
 
 
 class Section(BaseModel):
@@ -74,7 +72,7 @@ class Section(BaseModel):
 class StructuredDocument(BaseModel):
     """obtains meaningful sections, each centered around a single concept/topic"""
 
-    sections: List[Section] = Field(description="a list of sections of the document")
+    sections: list[Section] = Field(description="a list of sections of the document")
 
 
 # <%hide%>
@@ -140,7 +138,6 @@ from trafilatura import fetch_url, extract
 # <%hide%>
 import instructor
 from pydantic import BaseModel, Field
-from typing import List
 
 
 def doc_with_lines(document):
@@ -172,7 +169,7 @@ class Section(BaseModel):
 class StructuredDocument(BaseModel):
     """obtains meaningful sections, each centered around a single concept/topic"""
 
-    sections: List[Section] = Field(description="a list of sections of the document")
+    sections: list[Section] = Field(description="a list of sections of the document")
 
 
 def get_structured_document(document_with_line_numbers) -> StructuredDocument:

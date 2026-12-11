@@ -38,14 +38,13 @@ flowchart TD
 Define models with type hints and field constraints:
 
 ```python
-from typing import List
 from pydantic import BaseModel, Field, field_validator
 
 
 class User(BaseModel):
     name: str = Field(..., min_length=2, description="User's full name")
     age: int = Field(..., ge=0, le=150, description="User's age")
-    emails: List[str] = Field(description="List of email addresses")
+    emails: list[str] = Field(description="List of email addresses")
 
     @field_validator('emails')
     @classmethod

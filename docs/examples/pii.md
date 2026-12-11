@@ -14,7 +14,6 @@ This example demonstrates the usage of OpenAI's ChatCompletion model for the ext
 First, Pydantic models are defined to represent the PII data and the overall structure for PII data extraction.
 
 ```python
-from typing import List
 from pydantic import BaseModel
 
 
@@ -30,7 +29,7 @@ class PIIDataExtraction(BaseModel):
     Extracted PII data from a document, all data_types should try to have consistent property names
     """
 
-    private_data: List[Data]
+    private_data: list[Data]
 
     def scrub_data(self, content: str) -> str:
         """
@@ -50,7 +49,6 @@ The OpenAI API is utilized to extract PII information from a given document.
 import instructor
 
 # <%hide%>
-from typing import List
 from pydantic import BaseModel
 
 
@@ -66,7 +64,7 @@ class PIIDataExtraction(BaseModel):
     Extracted PII data from a document, all data_types should try to have consistent property names
     """
 
-    private_data: List[Data]
+    private_data: list[Data]
 
     def scrub_data(self, content: str) -> str:
         """
@@ -150,7 +148,6 @@ After extracting the PII data, the `scrub_data` method is used to sanitize the d
 
 ```python
 # <%hide%>
-from typing import List
 from pydantic import BaseModel
 
 
@@ -166,7 +163,7 @@ class PIIDataExtraction(BaseModel):
     Extracted PII data from a document, all data_types should try to have consistent property names
     """
 
-    private_data: List[Data]
+    private_data: list[Data]
 
     def scrub_data(self, content: str) -> str:
         """

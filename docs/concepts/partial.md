@@ -59,7 +59,6 @@ This example redraws the meeting details in a terminal as they arrive.
 ```python
 import instructor
 from pydantic import BaseModel
-from typing import List
 from rich.console import Console
 
 client = instructor.from_provider("openai/gpt-6-luna")
@@ -86,7 +85,7 @@ class User(BaseModel):
 
 
 class MeetingInfo(BaseModel):
-    users: List[User]
+    users: list[User]
     date: str
     location: str
     budget: int

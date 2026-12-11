@@ -18,6 +18,7 @@ import instructor
 # Initialize the client
 client = instructor.from_provider("openai/gpt-6-luna")
 
+
 class Person(BaseModel):
     name: str
     age: int
@@ -29,13 +30,17 @@ class Person(BaseModel):
             raise ValueError("Age must be between 0 and 120")
         return value
 
+
 # Extract data with validation
 response = client.create(
     model="gpt-6-luna",
     messages=[
-        {"role": "user", "content": "The person's name is John and they are 150 years old."}
+        {
+            "role": "user",
+            "content": "The person's name is John and they are 150 years old.",
+        }
     ],
-    response_model=Person
+    response_model=Person,
 )
 ```
 
@@ -50,15 +55,16 @@ You can create more complex validators that check multiple fields or have condit
 ```python
 from pydantic import BaseModel, field_validator, model_validator
 import instructor
-from typing import List, Optional
 from datetime import date
+
 client = instructor.from_provider("openai/gpt-6-luna")
+
 
 class Employee(BaseModel):
     name: str
     hire_date: date
-    termination_date: Optional[date] = None
-    skills: List[str]
+    termination_date: date | None = None
+    skills: list[str]
 
     @field_validator('skills')
     @classmethod
@@ -84,7 +90,9 @@ Custom validators can also process more complex data types and perform transform
 from pydantic import BaseModel, field_validator
 import instructor
 import re
+
 client = instructor.from_provider("openai/gpt-6-luna")
+
 
 class Contact(BaseModel):
     name: str
@@ -118,8 +126,9 @@ You can also use external services or APIs for validation:
 ```python
 from pydantic import BaseModel, field_validator
 import instructor
-import requests
+
 client = instructor.from_provider("openai/gpt-6-luna")
+
 
 class Address(BaseModel):
     street: str
@@ -149,6 +158,7 @@ from instructor import llm_validator
 
 client = instructor.from_provider("openai/gpt-6-luna")
 
+
 class ProductDescription(BaseModel):
     product_name: str
     description: Annotated[
@@ -157,19 +167,22 @@ class ProductDescription(BaseModel):
             llm_validator(
                 "The description must be professional, accurate, and free of hyperbole. "
                 "It should not make unsubstantiated claims or use superlatives excessively.",
-                client=client
+                client=client,
             )
-        )
+        ),
     ]
+
 
 # This would fail validation because it uses excessive hyperbole
 try:
     product = ProductDescription(
         product_name="SuperClean 3000",
-        description="The absolute BEST cleaning product in the world! Will change your life FOREVER! Makes every other cleaning product completely OBSOLETE!"
+        description="The absolute BEST cleaning product in the world! Will change your life FOREVER! Makes every other cleaning product completely OBSOLETE!",
     )
 except ValueError as e:
-    print(e)  # The validation error would explain the issue with the hyperbolic language
+    print(
+        e
+    )  # The validation error would explain the issue with the hyperbolic language
 ```
 
 Semantic validation is particularly useful for validating against criteria that are:

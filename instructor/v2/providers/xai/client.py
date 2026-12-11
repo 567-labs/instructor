@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
 from functools import partial
-from inspect import isawaitable
 from typing import TYPE_CHECKING, Any, overload
 
 import instructor as api
@@ -96,6 +94,7 @@ def from_xai(
 ) -> api.Instructor | api.AsyncInstructor:
     """Wrap the native xAI chat API for tools, JSON schema, and Markdown."""
     from instructor.v2.core.errors import ClientError
+    from instructor.v2.core.patch import _bind_create, patch_v2
     from instructor.v2.core.registry import require_mode
     from instructor.v2.providers.xai import handlers
 
@@ -109,7 +108,6 @@ def from_xai(
 
     wrapper = api.AsyncInstructor if asynchronous else api.Instructor
     if mode is Mode.PARALLEL_TOOLS:
-        from instructor.v2.core.patch import patch_v2
 
         def sample(messages: list[Payload], _xai_tools: list[Payload] | None = None, **options: Any) -> Any:
             if _xai_tools:
@@ -120,19 +118,7 @@ def from_xai(
 
     submit = partial(_submit, chat_api, xchat, handlers._HANDLERS[mode]())
 
-    def create(*args: Any, **options: Any) -> Any:
-        response, parse = submit(*args, **options)
-        return parse(response) if parse else response
-
-    async def acreate(*args: Any, **options: Any) -> Any:
-        response, parse = submit(*args, **options)
-        if isawaitable(response):
-            response = await response
-        return parse(response) if parse else response
-
-    return wrapper(
-        client=client, create=acreate if asynchronous else create, provider=Provider.XAI, mode=mode, **kwargs
-    )
+    return wrapper(client=client, create=_bind_create(submit, asynchronous), provider=Provider.XAI, mode=mode, **kwargs)
 
 
 def _submit(
@@ -142,11 +128,12 @@ def _submit(
     /,
     response_model: Model | None,
     messages: list[Payload],
-    strict: bool = True,
+    strict: bool | None = None,
     **options: Any,
-) -> tuple[Any, Callable[[Any], Any] | None]:
+) -> Any:
     from instructor.v2.core.response_model import prepare_response_model
     from instructor.v2.core.streaming import supports_stream
+    from instructor.v2.core.utils import _map_result, is_model
     from instructor.v2.providers.xai import handlers
 
     mode = handler.mode
@@ -154,32 +141,39 @@ def _submit(
     context = options.pop("validation_context", options.pop("context", None))
     stream = options.pop("stream", False)
     options.pop("max_retries", None)
+    options.pop("_raw_completion", None)
     hooks = options.pop("hooks", None)
     if options.pop("validation_feedback", "full") != "full":
         raise ValueError("Native xAI validation feedback requires PARALLEL_TOOLS mode")
     if options.pop("token_budget", None) is not None:
         raise ValueError("token_budget is not supported for xAI requests")
 
-    prepared = prepare_response_model(response_model) if stream or mode != Mode.JSON_SCHEMA else response_model
+    prepared = prepare_response_model(response_model)
     if mode is Mode.MD_JSON and prepared is not None:
         messages = _add_md_json_instructions(messages, prepared)
     chat = chat_api.create(messages=handlers._convert_messages_with_chat(messages, xchat), **options)
     if prepared is None:
-        return chat.sample(), None
+        return chat.sample()
 
     def decode(response: Any) -> Any:
         if hooks:
-            hooks.emit_completion_response(response[0] if mode is Mode.JSON_SCHEMA else response)
-        return handler.parse_response(response, prepared, context, strict, stream=False)
+            hooks.emit_completion_response(response[0] if isinstance(response, tuple) else response)
+        policy = strict if mode is Mode.JSON_SCHEMA else strict is not False
+        return handler.parse_response(response, prepared, context, policy, stream=False)
 
-    if mode is Mode.JSON_SCHEMA and not stream:
-        return chat.parse(prepared), decode
+    if mode is Mode.JSON_SCHEMA and not stream and strict is None and context is None:
+        # The SDK's parse() does not accept validation options. Use its native
+        # path only when none were supplied, and give aliases a concrete schema.
+        shape = response_model if is_model(response_model) else prepared
+        return _map_result(chat.parse(shape), decode)
     _configure(chat, xchat, mode, prepared)
     if stream and supports_stream(prepared):
-        return handler._parse_streaming_response(prepared, chat.stream(), context, strict, lazy_partial=True), None
+        return handler._parse_streaming_response(
+            prepared, chat.stream(), context, strict is not False, lazy_partial=True
+        )
     if stream and mode is not Mode.MD_JSON:
         raise ValueError(f"Unsupported response model type for streaming: {_get_model_name(response_model)}")
-    return chat.sample(), decode
+    return _map_result(chat.sample(), decode)
 
 
 def _configure(chat: Any, xchat: Any, mode: Mode, prepared: Model) -> None:
@@ -189,7 +183,8 @@ def _configure(chat: Any, xchat: Any, mode: Mode, prepared: Model) -> None:
     if mode is Mode.TOOLS:
         tool = xchat.tool(**_tool(prepared))
         chat.proto.tools.append(tool)
-        chat.proto.tool_choice.CopyFrom(xchat.required_tool(tool.function.name))
+        if not chat.proto.HasField("tool_choice"):
+            chat.proto.tool_choice.CopyFrom(xchat.required_tool(tool.function.name))
     elif mode is Mode.JSON_SCHEMA:
         fmt = xchat.chat_pb2.ResponseFormat(
             format_type="FORMAT_TYPE_JSON_SCHEMA", schema=json.dumps(wire_schema(prepared))

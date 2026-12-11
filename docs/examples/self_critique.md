@@ -59,7 +59,7 @@ Lets integrate `llm_validator` into the model and see the error message. Its imp
 
 ```python
 from pydantic import BaseModel, BeforeValidator
-from typing_extensions import Annotated
+from typing import Annotated
 from instructor import llm_validator
 import instructor
 
@@ -115,7 +115,7 @@ By adding the `max_retries` parameter, we can retry the request with corrections
 # <%hide%>
 import instructor
 from pydantic import BaseModel, BeforeValidator
-from typing_extensions import Annotated
+from typing import Annotated
 from instructor import llm_validator
 
 question = "What is the meaning of life?"

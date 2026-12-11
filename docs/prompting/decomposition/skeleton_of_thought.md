@@ -13,6 +13,7 @@ Below is an example of an implementation using parallel API calls with `instruct
 import instructor
 from pydantic import BaseModel
 import asyncio
+
 client = instructor.from_provider("openai/gpt-6-luna", async_client=True)
 
 

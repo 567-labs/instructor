@@ -157,12 +157,11 @@ print(resp)
 
 ```python
 import instructor
-from typing import List
 
 client = instructor.from_provider("openai/gpt-6-luna")
 
 resp = client.create(
-    response_model=List[int],
+    response_model=list[int],
     messages=[
         {
             "role": "user",
@@ -183,7 +182,6 @@ Union is a great way to handle multiple types of responses, similar to multiple 
 ```python
 import instructor
 from pydantic import BaseModel
-from typing import Union
 
 client = instructor.from_provider("openai/gpt-6-luna")
 
@@ -198,7 +196,7 @@ class Weather(BaseModel):
 
 
 resp = client.create(
-    response_model=Union[Add, Weather],
+    response_model=Add | Weather,
     messages=[
         {
             "role": "user",
@@ -300,7 +298,6 @@ Just like Unions we can use List of Unions to represent multiple types of respon
 ```python
 import instructor
 from pydantic import BaseModel
-from typing import Union, List
 
 client = instructor.from_provider("openai/gpt-6-luna")
 
@@ -315,7 +312,7 @@ class Add(BaseModel, frozen=True):
 
 
 resp = client.create(
-    response_model=List[Union[Add, Weather]],
+    response_model=list[Add | Weather],
     messages=[
         {
             "role": "user",

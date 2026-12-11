@@ -65,7 +65,7 @@ Now that we understand what COSP is, let's see how we can implement it in instru
 ```python
 import instructor
 from pydantic import BaseModel
-from openai import AsyncOpenAI, OpenAI
+from openai import OpenAI
 from collections import defaultdict, Counter
 import asyncio
 from textwrap import dedent
@@ -85,16 +85,14 @@ class ResponseScore(BaseModel):
     score: float
 
     def format_response(self):
-        return dedent(
-            f"""
+        return dedent(f"""
             Q: {self.query}
             A: {''.join(self.response.chain_of_thought)}. Therefore the answer is {self.response.answer}.
-            """
-        )
+            """)
 
 
 def cosine_similarity(vec1: list[float], vec2: list[float]):
-    dot_product = sum(a * b for a, b in zip(vec1, vec2))
+    dot_product = sum(a * b for a, b in zip(vec1, vec2, strict=False))
     magnitude1 = math.sqrt(sum(a * a for a in vec1))
     magnitude2 = math.sqrt(sum(b * b for b in vec2))
 
@@ -191,8 +189,7 @@ async def generate_answer_with_examples(query: str, examples: list[ResponseScore
         messages=[
             {
                 "role": "system",
-                "content": dedent(
-                    f"""
+                "content": dedent(f"""
                 You are a world class AI system that excels at answering user queries
 
                 <query>
@@ -202,8 +199,7 @@ async def generate_answer_with_examples(query: str, examples: list[ResponseScore
                 <examples>
                 {formatted_examples}
                 </examples>
-                """
-                ),
+                """),
             }
         ],
         response_model=Response,

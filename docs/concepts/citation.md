@@ -127,7 +127,6 @@ The matching allows up to 5 character errors by default, which helps handle case
 Use CitationMixin to build question-answering systems that cite sources:
 
 ```python
-from typing import List
 from pydantic import BaseModel, Field
 from instructor import CitationMixin
 import instructor
@@ -139,7 +138,7 @@ class Fact(CitationMixin, BaseModel):
 
 class Answer(CitationMixin, BaseModel):
     question: str
-    facts: List[Fact] = Field(description="List of facts that answer the question")
+    facts: list[Fact] = Field(description="List of facts that answer the question")
 
 
 client = instructor.from_provider("openai/gpt-6-luna")

@@ -9,10 +9,10 @@ from typing import Any, cast
 
 from instructor.v2.core.decorators import _publish
 from instructor.v2.core.errors import malformed
-from instructor.v2.core.handler import Context, Model, Payload, Request
 from instructor.v2.core.messages import convert_messages as convert_messages_v1
 from instructor.v2.core.messages import reask_tools, replay_chat, tool_correction, with_messages
 from instructor.v2.core.openai_endpoints import OPENAI_ENDPOINTS, _protocol
+from instructor.v2.core.protocols import Model, Payload, Request, Validation
 from instructor.v2.core.provider_specs import PROVIDER_SPECS
 from instructor.v2.core.providers import Mode, Provider
 from instructor.v2.core.registry import ModeHandlers
@@ -162,10 +162,10 @@ class OpenAIToolsHandler(OpenAIHandlerBase):
 
     handle_reask = staticmethod(reask_tools)
 
-    def _parse_completion(self, response: Any, model: Model, context: Context, strict: bool | None) -> Any:
+    def _parse_completion(self, response: Any, model: Model, validate: Validation) -> Any:
         if self.mode is Mode.PARALLEL_TOOLS or self._parallel(model):
-            return ParallelBase._resolve(model).from_response(response, self.mode, context, strict)
-        return model.model_validate_json(self._extract_tool_call_json(response), context=context, strict=strict)
+            return ParallelBase._resolve(model).from_response(response, self.mode, *validate)
+        return validate.json(model, self._extract_tool_call_json(response))
 
 
 class OpenAIJSONSchemaHandler(OpenAIHandlerBase):
@@ -249,13 +249,13 @@ class _ResponsesSchema(OpenAIHandlerBase):
 
     handle_reask = staticmethod(_reask_response_text)
 
-    def _parse_completion(self, response: Any, model: Model, context: Context, strict: bool | None) -> Any:
+    def _parse_completion(self, response: Any, model: Model, validate: Validation) -> Any:
         args = response_json(response, None if self._text_only else model.__name__)
         if not args:
             if self._text_only:
                 raise malformed(response, self.mode.value, "No structured text in the Responses answer")
             args = self._extract_tool_call_json(response)
-        return model.model_validate_json(args, context=context, strict=strict)
+        return validate.json(model, args)
 
 
 class OpenAIResponsesToolsHandler(_ResponsesSchema):

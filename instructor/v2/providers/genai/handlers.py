@@ -6,9 +6,9 @@ from pydantic import BaseModel
 
 from instructor.v2.core.decorators import _publish
 from instructor.v2.core.errors import ResponseParsingError
-from instructor.v2.core.handler import Context, Model, Payload, Request
 from instructor.v2.core.messages import tool_correction
 from instructor.v2.core.multimodal import extract_genai_multimodal_content
+from instructor.v2.core.protocols import Context, Model, Payload, Request, Validation
 from instructor.v2.core.providers import Mode
 from instructor.v2.core.response_model import _ensure_schema
 from instructor.v2.dsl.simple_type import AdapterBase
@@ -69,7 +69,7 @@ def parse_genai_tools(
         parts = [p for p in getattr(content, "parts", None) or () if not getattr(p, "thought", False)]
         call = getattr(parts[0], "function_call", None) if len(parts) == 1 else None
         if call is not None and call.name == name:
-            return response_model.model_validate(call.args, context=validation_context, strict=strict)
+            return Validation(validation_context, strict).python(response_model, call.args)
     raise _InvalidTool(f"Expected one call to {name}", mode="GENAI_TOOLS", raw_response=completion)
 
 

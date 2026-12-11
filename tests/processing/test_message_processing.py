@@ -26,7 +26,7 @@ def block(value: str) -> SystemMessage:
 
 
 @example([])
-@given(st.lists(st.tuples(roles, text, st.booleans()), max_size=20))
+@given(st.one_of(*(st.lists(st.tuples(roles, text, typed), max_size=20) for typed in (st.just(False), st.booleans()))))
 def test_merge_preserves_the_order_of_plain_and_mixed_runs(turns):
     messages = [{"role": r, "content": [block(v)] if typed else v} for r, v, typed in turns]
     before = deepcopy(messages)

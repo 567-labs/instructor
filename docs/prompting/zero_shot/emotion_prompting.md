@@ -15,11 +15,10 @@ Adding phrases with emotional significance to humans can help enhance the perfor
     For more examples of emotional stimuli to use in prompts, look into [EmotionPrompt](https://arxiv.org/abs/2307.11760) -- a set of prompts inspired by well-established human psychological phenomena.
 
 ## Implementation
-```python hl_lines="34"
-import openai
+```python hl_lines="33"
 import instructor
 from pydantic import BaseModel
-from typing import Iterable
+from collections.abc import Iterable
 
 
 class Album(BaseModel):

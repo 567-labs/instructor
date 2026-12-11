@@ -21,15 +21,16 @@ Optional fields are useful when:
 To make a field optional, use Python's `Optional` type and provide a default value:
 
 ```python
-from typing import Optional
 from pydantic import BaseModel
 import instructor
+
 client = instructor.from_provider("openai/gpt-6-luna")
+
 
 class Person(BaseModel):
     name: str  # Required field
-    age: Optional[int] = None  # Optional field with None default
-    occupation: Optional[str] = None  # Optional field with None default
+    age: int | None = None  # Optional field with None default
+    occupation: str | None = None  # Optional field with None default
 ```
 
 Here, `name` is required, while `age` and `occupation` are optional and will default to `None` if not found.
@@ -39,17 +40,18 @@ Here, `name` is required, while `age` and `occupation` are optional and will def
 You can provide meaningful default values for optional fields:
 
 ```python
-from typing import List
 from pydantic import BaseModel
 import instructor
+
 client = instructor.from_provider("openai/gpt-6-luna")
+
 
 class Product(BaseModel):
     name: str
     price: float
     currency: str = "USD"  # Default value
     in_stock: bool = True  # Default value
-    tags: List[str] = []  # Default empty list
+    tags: list[str] = []  # Default empty list
 ```
 
 ## Optional Fields with Validation
@@ -57,18 +59,19 @@ class Product(BaseModel):
 You can add the `Field` class for more control and validation:
 
 ```python
-from typing import Optional
 from pydantic import BaseModel, Field
 import instructor
+
 client = instructor.from_provider("openai/gpt-6-luna")
+
 
 class UserProfile(BaseModel):
     username: str
     email: str
-    bio: Optional[str] = Field(
+    bio: str | None = Field(
         None,  # Default value
         max_length=200,  # Validation applies if present
-        description="User's biography, limited to 200 characters"
+        description="User's biography, limited to 200 characters",
     )
 ```
 
@@ -77,10 +80,11 @@ class UserProfile(BaseModel):
 Entire nested structures can be optional:
 
 ```python
-from typing import Optional
 from pydantic import BaseModel
 import instructor
+
 client = instructor.from_provider("openai/gpt-6-luna")
+
 
 class Address(BaseModel):
     street: str
@@ -88,10 +92,12 @@ class Address(BaseModel):
     state: str
     zip_code: str
 
+
 class Contact(BaseModel):
     email: str
-    phone: Optional[str] = None
-    address: Optional[Address] = None  # Optional nested structure
+    phone: str | None = None
+    address: Address | None = None  # Optional nested structure
+
 
 class Person(BaseModel):
     name: str
@@ -113,15 +119,13 @@ else:
 Instructor provides a `Maybe` model factory for extractions that might not produce a result. Use `Optional` for individual nullable fields. To represent a potentially missing extraction, pass a Pydantic model to `Maybe`:
 
 ```python
-from typing import Optional
-
 from instructor import Maybe
 from pydantic import BaseModel
 
 
 class PersonInfo(BaseModel):
     name: str
-    age: Optional[int] = None
+    age: int | None = None
 
 
 MaybePerson = Maybe(PersonInfo)
@@ -166,7 +170,9 @@ else:
     drinking_age = "Unknown"
 
 # Use conditional expressions
-price_display = f"${product.price}" if product.price is not None else "Price unavailable"
+price_display = (
+    f"${product.price}" if product.price is not None else "Price unavailable"
+)
 
 # Provide defaults with 'or'
 display_name = user.nickname or user.username
@@ -177,15 +183,16 @@ display_name = user.nickname or user.username
 Optional fields can still have validation when they're present:
 
 ```python
-from typing import Optional
 from pydantic import BaseModel, field_validator
 import instructor
 import re
+
 client = instructor.from_provider("openai/gpt-6-luna")
+
 
 class ContactInfo(BaseModel):
     email: str
-    phone: Optional[str] = None
+    phone: str | None = None
 
     @field_validator('phone')
     @classmethod

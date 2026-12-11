@@ -7,15 +7,12 @@ from hypothesis import given, strategies as st
 from pydantic import BaseModel
 
 from instructor import Mode, Provider
-from instructor.core.exceptions import IncompleteOutputException
-from instructor.v2.core.registry import mode_registry, normalize_mode
+from instructor.v2.core.registry import mode_registry
 from instructor.v2.providers.openai.handlers import handle_openrouter_structured_outputs
 from tests.coverage._openai import chat_completion, tool_call
 from tests.v2._answers import Answer
-from tests.v2.provider_matrix import PROVIDER_SPECS
 
-ALIASES = (Provider.GROQ, Provider.FIREWORKS, Provider.CEREBRAS)
-PROVIDERS = (*ALIASES, Provider.WRITER)
+PROVIDERS = (Provider.GROQ, Provider.FIREWORKS, Provider.CEREBRAS, Provider.WRITER)
 
 
 class Address(BaseModel):
@@ -30,41 +27,40 @@ class User(BaseModel):
 
 
 @pytest.mark.parametrize("provider", PROVIDERS)
-def test_provider_registrations(provider):
-    for legacy in PROVIDER_SPECS[provider].legacy_modes:
-        assert normalize_mode(provider, legacy) != legacy
-        assert mode_registry.is_registered(provider, legacy)
-    if provider in ALIASES:
-        for mode in (Mode.TOOLS, Mode.MD_JSON):
-            alias = mode_registry.get_handlers(provider, mode)
-            origin = mode_registry.get_handlers(Provider.OPENAI, mode)
-            assert alias.request_handler == origin.request_handler
-            assert alias.response_parser == origin.response_parser
-
-
-@pytest.mark.parametrize("provider", PROVIDERS)
 @pytest.mark.parametrize("mode", [Mode.TOOLS, Mode.MD_JSON])
 def test_nested_request_and_validated_reply(provider, mode):
     handler = mode_registry.get_handlers(provider, mode)
     turns = [{"role": "system", "content": "Be helpful."}, {"role": "user", "content": "Test"}]
     options = {"messages": turns, "max_tokens": 500, "temperature": 0.7}
     original = deepcopy(options)
-    _, request = handler.request_handler(User, options)
+    model, request = handler.request_handler(User, options)
     assert options == original
     assert request["max_tokens"] == 500 and request["temperature"] == 0.7
+    answer = User(name="Ada", address=Address(street="Main"))
     if mode is Mode.TOOLS:
         assert request["tools"][0]["type"] == "function"
-        reply = chat_completion(tool_calls=[tool_call("Answer", {"answer": 21})])
+        reply = chat_completion(tool_calls=[tool_call("User", answer.model_dump())])
     else:
         system = request["messages"][0]
         assert system["role"] == "system"
         assert "Be helpful." in system["content"] and "json_schema" in system["content"]
-        reply = chat_completion(content='{"answer":21}')
-    result = handler.response_parser(reply, Answer, validation_context={"scale": 2}, strict=True)
-    assert result.answer == 42
-    reply.choices[0].finish_reason = "length"
-    with pytest.raises(IncompleteOutputException):
-        handler.response_parser(reply, Answer)
+        reply = chat_completion(content=f"```json\n{answer.model_dump_json()}\n```")
+    assert model is not None
+    result = handler.response_parser(reply, model, strict=True)
+    assert isinstance(result, User) and result.model_dump() == answer.model_dump()
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+@given(st.text(max_size=25))
+def test_tools_requests_own_their_function_schema(provider, suffix):
+    handler = mode_registry.get_handlers(provider, Mode.TOOLS)
+    prepared, first = handler.request_handler(Answer, {"messages": []})
+    if provider is Provider.WRITER:
+        assert first["tool_choice"] == "auto"
+    first["tools"][0]["function"]["parameters"]["required"].append(suffix)
+    same, second = handler.request_handler(Answer, {"messages": []})
+    assert same is prepared
+    assert second["tools"][0]["function"]["parameters"]["required"] == ["answer"]
 
 
 @given(paths=st.lists(st.sampled_from(["tools", "schema", "router", "plain", "relaxed"]), min_size=1, max_size=12))

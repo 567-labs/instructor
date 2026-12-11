@@ -307,7 +307,6 @@ Here's what building with Instructor actually looks like:
 
 ```python
 from enum import Enum
-from typing import List
 
 import instructor
 from pydantic import BaseModel
@@ -328,7 +327,7 @@ class Ticket(BaseModel):
 
 
 # Your business logic (not ours)
-def prioritize_tickets(tickets: List[Ticket]) -> List[Ticket]:
+def prioritize_tickets(tickets: list[Ticket]) -> list[Ticket]:
     return sorted(tickets, key=lambda t: (t.priority.value, -t.estimated_hours))
 
 
@@ -337,7 +336,7 @@ client = instructor.from_provider("openai/gpt-6-luna")
 
 # Extract structured data (simple function call)
 tickets = client.create(
-    response_model=List[Ticket],
+    response_model=list[Ticket],
     messages=[{"role": "user", "content": "Parse these support tickets: ..."}],
 )
 

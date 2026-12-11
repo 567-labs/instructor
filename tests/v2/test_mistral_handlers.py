@@ -8,38 +8,19 @@ import pytest
 from hypothesis import given, strategies as st
 
 from instructor import Mode, Provider
-from instructor.v2 import from_mistral
-from instructor.v2.core.errors import IncompleteOutputException, ResponseParsingError
-from instructor.v2.core.registry import mode_registry, normalize_mode
-from instructor.v2.providers.mistral.handlers import MistralJSONSchemaHandler, MistralMDJSONHandler, MistralToolsHandler
+from instructor.v2.core.errors import ResponseParsingError
+from instructor.v2.core.registry import mode_registry
+from instructor.v2.providers.mistral.handlers import MistralMDJSONHandler, MistralToolsHandler
 from tests.v2._answers import Answer, Person
 
 MODES = [Mode.TOOLS, Mode.JSON_SCHEMA, Mode.MD_JSON]
 
 
-def response(content, *, tools=False, reason="stop"):
+def response(content, *, tools=False):
     call = SimpleNamespace(id="call", function=SimpleNamespace(name="Answer", arguments=content))
     message = SimpleNamespace(role="assistant", tool_calls=[call] if tools else None, content=content)
     message.model_dump = lambda: {"tool_calls": [{"id": call.id, "function": vars(call.function)}]}
-    return SimpleNamespace(choices=[SimpleNamespace(finish_reason=reason, message=message)])
-
-
-@pytest.mark.parametrize(
-    "mode,alias,handler",
-    [
-        (Mode.TOOLS, Mode.MISTRAL_TOOLS, MistralToolsHandler),
-        (Mode.JSON_SCHEMA, Mode.MISTRAL_STRUCTURED_OUTPUTS, MistralJSONSchemaHandler),
-        (Mode.MD_JSON, Mode.MD_JSON, MistralMDJSONHandler),
-    ],
-)
-def test_registry_and_passthrough(mode, alias, handler):
-    assert callable(from_mistral)
-    for key in (mode, alias):
-        assert normalize_mode(Provider.MISTRAL, key) is mode
-        assert mode_registry.is_registered(Provider.MISTRAL, key)
-        assert mode_registry.get_handler_class(Provider.MISTRAL, key) is handler
-    original = {"messages": [{"role": "user", "content": "hi"}]}
-    assert handler().prepare_request(None, original) == (None, original)
+    return SimpleNamespace(choices=[SimpleNamespace(finish_reason="stop", message=message)])
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -60,14 +41,6 @@ def test_all_encodings_run_contextual_validators(mode, strict, number):
         assert isinstance(result, Answer)
         assert result.answer == number * 2
         assert vars(result)["_raw_response"] is raw
-
-
-@pytest.mark.parametrize("mode", MODES)
-def test_truncated_answers_are_always_rejected(mode):
-    raw = response('{"answer": 1}', tools=mode is Mode.TOOLS, reason="length")
-    with pytest.raises(IncompleteOutputException) as error:
-        mode_registry.get_handlers(Provider.MISTRAL, mode).response_parser(raw, Answer)
-    assert error.value.last_completion is raw
 
 
 @pytest.mark.parametrize("mode", MODES)

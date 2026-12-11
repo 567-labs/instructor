@@ -9,7 +9,7 @@ In the event that no examples are available, we can sample multiple responses an
 
 We can implement Complexity Based Consistency using `instructor` as seen below.
 
-```python hl_lines="40-42"
+```python hl_lines="39-41"
 import instructor
 from pydantic import BaseModel, Field
 from textwrap import dedent
@@ -45,8 +45,7 @@ async def generate_single_response(query: str, context: str) -> Response:
         messages=[
             {
                 "role": "system",
-                "content": dedent(
-                    f"""
+                "content": dedent(f"""
                 You are an expert Question Answering system. Make sure
                 to output your reasoning in structured reasoning steps
                 before generating a response to the user's query.
@@ -57,8 +56,7 @@ async def generate_single_response(query: str, context: str) -> Response:
 
                 Query:
                 {query}
-                """
-                ),
+                """),
             },
         ],
     )

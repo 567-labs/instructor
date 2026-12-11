@@ -28,9 +28,9 @@ from pydantic import BaseModel, Field, field_validator
 
 # Initialize the client with max_retries
 client = instructor.from_provider(
-    "openai/gpt-6-luna",
-    max_retries=2  # Will try up to 3 times (initial + 2 retries)
+    "openai/gpt-6-luna", max_retries=2  # Will try up to 3 times (initial + 2 retries)
 )
+
 
 class Product(BaseModel):
     name: str
@@ -43,13 +43,12 @@ class Product(BaseModel):
             raise ValueError("Product name must be at least 3 characters")
         return v
 
+
 # This will automatically retry if validation fails
 response = client.create(
     model="gpt-6-luna",
-    messages=[
-        {"role": "user", "content": "Product: Pen, Price: -5"}
-    ],
-    response_model=Product
+    messages=[{"role": "user", "content": "Product: Pen, Price: -5"}],
+    response_model=Product,
 )
 ```
 
@@ -69,9 +68,9 @@ import instructor
 # Customize retry behavior
 client = instructor.from_provider(
     "openai/gpt-6-luna",
-    max_retries=3,                   # Maximum number of retries
-    retry_if_parsing_fails=True,     # Retry on JSON parsing failures
-    throw_error=True                 # Throw an error if all retries fail
+    max_retries=3,  # Maximum number of retries
+    retry_if_parsing_fails=True,  # Retry on JSON parsing failures
+    throw_error=True,  # Throw an error if all retries fail
 )
 ```
 
@@ -95,12 +94,12 @@ try:
         model="gpt-6-luna",
         messages=[{"role": "user", "content": "Product: Invalid data"}],
         response_model=Product,
-        max_retries=3
+        max_retries=3,
     )
 except InstructorRetryException as e:
     print(f"Failed after {e.n_attempts} attempts")
     print(f"Total usage: {e.total_usage}")
-    
+
     # New: Access detailed information about each failed attempt
     for attempt in e.failed_attempts:
         print(f"Attempt {attempt.attempt_number}: {attempt.exception}")
@@ -157,15 +156,14 @@ import instructor
 from pydantic import BaseModel, Field
 
 # Initialize with moderate retries
-client = instructor.from_provider(
-    "openai/gpt-6-luna",
-    max_retries=2
-)
+client = instructor.from_provider("openai/gpt-6-luna", max_retries=2)
+
 
 # Basic validation first
 class BasicProduct(BaseModel):
     name: str
     price: float = Field(..., gt=0)
+
 
 # Advanced validation second
 class DetailedProduct(BasicProduct):
@@ -173,24 +171,26 @@ class DetailedProduct(BasicProduct):
     category: str
     in_stock: bool
 
+
 # Two-step extraction with validation
 try:
     # First get basic fields
     basic = client.create(
         model="gpt-6-luna",
-        messages=[
-            {"role": "user", "content": "Product: Mini Pen, Price: $2.50"}
-        ],
-        response_model=BasicProduct
+        messages=[{"role": "user", "content": "Product: Mini Pen, Price: $2.50"}],
+        response_model=BasicProduct,
     )
 
     # Then get full details with context from the first step
     detailed = client.create(
         model="gpt-6-luna",
         messages=[
-            {"role": "user", "content": f"Provide more details about {basic.name} which costs ${basic.price}"}
+            {
+                "role": "user",
+                "content": f"Provide more details about {basic.name} which costs ${basic.price}",
+            }
         ],
-        response_model=DetailedProduct
+        response_model=DetailedProduct,
     )
 except Exception as e:
     # Handle validation failures

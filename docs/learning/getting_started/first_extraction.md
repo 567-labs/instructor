@@ -14,20 +14,21 @@ This LLM tutorial shows you how to extract structured information from natural l
 ```python
 from pydantic import BaseModel
 import instructor
+
+
 # 1. Define your data model for LLM extraction
 class Person(BaseModel):
     name: str
     age: int
+
 
 # 2. Initialize Instructor with your LLM provider
 client = instructor.from_provider("openai/gpt-6-luna")
 
 # 3. Extract structured data from LLM
 person = client.create(
-    response_model=Person,   # Type-safe extraction
-    messages=[
-        {"role": "user", "content": "John Doe is 30 years old"}
-    ]
+    response_model=Person,  # Type-safe extraction
+    messages=[{"role": "user", "content": "John Doe is 30 years old"}],
 )
 
 # 4. Use validated, structured data from LLM
@@ -71,9 +72,7 @@ Instructor enhances your LLM client with structured output capabilities. Works w
 ```python
 person = client.create(
     response_model=Person,
-    messages=[
-        {"role": "user", "content": "John Doe is 30 years old"}
-    ]
+    messages=[{"role": "user", "content": "John Doe is 30 years old"}],
 )
 ```
 
@@ -98,6 +97,7 @@ Improve LLM accuracy by providing clear field descriptions:
 ```python
 from pydantic import BaseModel, Field
 
+
 class Person(BaseModel):
     name: str = Field(description="Person's full name")
     age: int = Field(description="Person's age in years")
@@ -110,11 +110,9 @@ Field descriptions act as prompts, guiding the LLM to extract exactly what you n
 Real-world LLM extractions often have missing data. Handle it gracefully:
 
 ```python
-from typing import Optional
-
 class Person(BaseModel):
     name: str
-    age: Optional[int] = None  # Now age is optional
+    age: int | None = None  # Now age is optional
 ```
 
 ## Continue Your LLM Tutorial Journey

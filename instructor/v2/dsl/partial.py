@@ -15,7 +15,7 @@ from collections.abc import AsyncGenerator, AsyncIterable, Callable, Generator, 
 from contextlib import suppress
 from contextvars import ContextVar
 from copy import deepcopy
-from functools import partial, reduce
+from functools import lru_cache, partial, reduce
 from inspect import Parameter, signature
 from io import StringIO
 from itertools import repeat
@@ -297,6 +297,11 @@ def _snapshot_interval(value: int) -> int:
     return value
 
 
+def _escape(fragment: str) -> str:
+    """One character can finish a pending escape or extend it, never both."""
+    return from_json(('"' + fragment).encode(), partial_mode="trailing-strings")
+
+
 class _PartialStream(Generic[T_Model]):
     """Own the lexical state and validate each complete snapshot once."""
 
@@ -304,6 +309,7 @@ class _PartialStream(Generic[T_Model]):
         self.original: type[T_Model] | None = getattr(model, "_original_model", None)
         self.model = self.original or model
         self.build = _scalar_constructor(self.model)
+        self.escape = lru_cache(64)(_escape)  # Bound split escapes to this response only.
         self.empty = dict.fromkeys(self.model.model_fields)
         self.tail: tuple[str, Payload, str] | None = None
         self.interval = _snapshot_interval(
@@ -345,26 +351,22 @@ class _PartialStream(Generic[T_Model]):
                 self.buffer.write(chunk)
                 fields[key] += chunk
                 return self.build(fields)
-            clean = self.sanitize(chunk)
-            self.buffer.write(clean)
-            if self.sanitize._in_string:
-                fragment = pending + clean
+            # While the value is open, a successful decode proves the fragment
+            # contains no unescaped quote or raw control. Keep the original wire text.
+            if (pending or "\\" in chunk) and chunk.isprintable():
+                fragment = pending + chunk
                 try:
-                    # With one new character a pending escape is either still
-                    # incomplete (empty suffix) or complete with no remainder.
-                    if len(clean) <= 1:
-                        suffix = from_json(('"' + fragment).encode(), partial_mode="trailing-strings")
-                    else:
-                        suffix = from_json(f'"{fragment}"'.encode())
+                    suffix = self.escape(fragment) if len(chunk) == 1 else from_json(f'"{fragment}"'.encode())
                 except ValueError:
-                    pass  # Older parsers drop a field on a split escape. Reparse its original bytes.
+                    pass  # The chunk spans a field boundary or this parser drops split escapes.
                 else:
+                    self.buffer.write(chunk)
                     fields[key] += suffix
                     self.tail = key, fields, "" if suffix else fragment
                     return self.build(fields)
+            self.sanitize._escaped = pending.endswith("\\")
             self.tail = None
-        else:
-            self.buffer.write(self.sanitize(chunk))
+        self.buffer.write(self.sanitize(chunk))
         text = self.buffer.getvalue()
         if self.build and self.sanitize._in_string and '"' in chunk:
             # Only a top-level string value can end an object this way. Reject

@@ -96,7 +96,6 @@ print(user)
 
 ```python
 from pydantic import BaseModel
-from typing import List
 import instructor
 
 
@@ -109,7 +108,7 @@ class Address(BaseModel):
 class User(BaseModel):
     name: str
     age: int
-    addresses: List[Address]
+    addresses: list[Address]
 
 
 # Auto-configure xAI client

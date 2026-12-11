@@ -16,9 +16,10 @@ Self-Ask is a technique which use a single prompt to:
 
 ## Implementation
 
-```python hl_lines="26-29"
+```python hl_lines="27-30"
 import instructor
 from pydantic import BaseModel, Field
+
 client = instructor.from_provider("openai/gpt-6-luna")
 
 

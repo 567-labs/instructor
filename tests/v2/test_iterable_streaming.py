@@ -6,7 +6,7 @@ from typing import Annotated, Any, Union, cast
 
 import pytest
 from hypothesis import example, given, strategies as st
-from pydantic import AfterValidator, BaseModel, JsonValue, ValidationInfo, field_validator
+from pydantic import AfterValidator, BaseModel, JsonValue, RootModel, ValidationError, ValidationInfo, field_validator
 
 from instructor.v2.core.errors import IncompleteOutputException
 from instructor.v2.core.response_model import prepare_response_model
@@ -36,8 +36,6 @@ def test_get_object_preserves_the_suffix(first, second):
 
 def test_iterable_scan_object_resumes_like_a_full_rescan() -> None:
     payload = '{"bio": "quote \\" } {"}, {"bio": "ends \\\\"}, {"x": {"y": "}"}, "z": [1, {"w": 2}]}, {"tail": "cut'
-    from instructor.v2.dsl.iterable import _TaskObjects
-
     scanner = _TaskObjects(unwrap_tasks=False)
     buffer = ""
     objects = []
@@ -186,3 +184,56 @@ async def test_annotated_model_streams_apply_outer_validators_and_context(asynch
             else schema.tasks_from_chunks(data, context=context)
         )
         assert await collect_items(items, asynchronous) == [Weather(location=city[:cutoff])]
+
+
+@given(names=st.lists(st.text(max_size=32), max_size=25), wrapped=st.booleans(), fail=st.booleans())
+def test_complete_frame_matches_individual_items(names, wrapped, fail):
+    records = [{"name": name, "bio": ""} for name in names]
+    if fail:
+        records.append({"name": "missing bio"})
+    chunk = json.dumps({"tasks": records} if wrapped else records)
+    stream = USERS.tasks_from_chunks([chunk], strict=True)
+    for name in names:
+        assert next(stream) == User(name=name, bio="")
+    if fail:
+        with pytest.raises(ValidationError) as error:
+            next(stream)
+        assert error.value.title == "User" and error.value.errors()[0]["loc"] == ("bio",)
+    else:
+        assert list(stream) == []
+
+
+def test_complete_frames_still_defer_user_validation_and_context_reads():
+    class Task(BaseModel):
+        text: str
+
+        @field_validator("text")
+        @classmethod
+        def decorate(cls, value: str, info: ValidationInfo) -> str:
+            return value + str(info.context)
+
+    context = []
+    items = IterableModel(Task).tasks_from_chunks(['[{"text":"a"},{"text":"b"}]'], context=context)
+    assert next(items).text == "a[]"
+    context.append(1)
+    assert next(items).text == "b[1]"
+
+
+def test_complete_frames_honor_construction_and_json_overrides(monkeypatch):
+    class Task(BaseModel):
+        x: int
+
+        def model_post_init(self, context):
+            context.append(self.x)
+
+    frame = '[{"x":1},{"x":2}]'
+    seen = []
+    model = IterableModel(Task)
+    items = model.tasks_from_chunks([frame], context=seen)
+    assert next(items).x == 1 and seen == [1]
+    items.close()
+    monkeypatch.setattr(
+        Task, "model_validate_json", lambda raw: Task.model_validate({"x": json.loads(raw)["x"] * 2}, context=seen)
+    )
+    assert [item.x for item in model.tasks_from_chunks([frame])] == [2, 4]
+    assert [item.root for item in IterableModel(RootModel[int]).tasks_from_chunks(["[1,2]"])] == [1, 2]

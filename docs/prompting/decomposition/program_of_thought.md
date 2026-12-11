@@ -8,11 +8,12 @@ Program of Thought aims to leverage an external python interpreter in order to g
 
 We can implement it in `instructor` as seen below
 
-```python hl_lines="120-125"
+```python hl_lines="112-117"
 from pydantic import BaseModel, Field, field_validator
 import instructor
 from textwrap import dedent
 from typing import Literal
+
 client = instructor.from_provider("openai/gpt-6-luna")
 
 prefix = """
@@ -61,26 +62,20 @@ class Prediction(BaseModel):
 
 
 class ProgramExecution(BaseModel):
-    program_code: str = Field(
-        description="""Program Code that
-    once executed contains the final answer"""
-    )
+    program_code: str = Field(description="""Program Code that
+    once executed contains the final answer""")
 
     @field_validator("program_code")
     @classmethod
     def ensure_valid_code(cls, v: str) -> str:
         if not v.startswith(prefix):
-            raise ValueError(
-                f"""Program Code must begin with the desired
-                prefix of {prefix}"""
-            )
+            raise ValueError(f"""Program Code must begin with the desired
+                prefix of {prefix}""")
 
         answer = execute_program(v)
         if not answer:
-            raise ValueError(
-                f"""Make sure to return the answer to the
-                question within the solver function"""
-            )
+            raise ValueError(f"""Make sure to return the answer to the
+                question within the solver function""")
 
         return str(answer)
 
@@ -91,8 +86,7 @@ def generate_intermediate_reasoning(query: str):
         messages=[
             {
                 "role": "system",
-                "content": dedent(
-                    f"""
+                "content": dedent(f"""
                 You are a world class AI system that excels
                 at answering user queries in a systematic
                 and detailed manner. You are about to be
@@ -104,8 +98,7 @@ def generate_intermediate_reasoning(query: str):
                 with the following prefix
 
                 {prefix}
-                """
-                ),
+                """),
             },
             {
                 "role": "user",
@@ -126,16 +119,14 @@ def generate_prediction(
         messages=[
             {
                 "role": "system",
-                "content": dedent(
-                    f"""
+                "content": dedent(f"""
                 Find the closest options based on the
                 question and prediction.
 
                 Question: {query}
                 Prediction: {predicted_answer}
                 Options: [{formatted_options}]
-                """
-                ),
+                """),
             }
         ],
     )

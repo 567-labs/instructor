@@ -82,7 +82,7 @@ Install `instructor` and set the credential for your gateway. The following exam
 import os
 
 import instructor
-from openai import AsyncOpenAI, OpenAI
+from openai import OpenAI
 from pydantic import BaseModel
 
 
@@ -113,12 +113,15 @@ For asynchronous code, reuse `Contact`, `sdk_options`, and `request` from the ex
 
 ```python
 import asyncio
+from openai import AsyncOpenAI
 
 
 async def main() -> None:
     async with AsyncOpenAI(**sdk_options) as sdk:
         client = instructor.from_openai(sdk, mode=instructor.Mode.TOOLS)
-        contact = await client.chat.completions.create(response_model=Contact, **request)
+        contact = await client.chat.completions.create(
+            response_model=Contact, **request
+        )
         print(contact.name, contact.team)
 
 

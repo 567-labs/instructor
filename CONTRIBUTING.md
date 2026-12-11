@@ -167,6 +167,12 @@ uv run --no-sync mkdocs build
 for the installed Python version and the supported range boundaries.
 The [runtime test map](https://github.com/567-labs/instructor/blob/main/tests/v2/README.md)
 lists focused checks for individual changes.
+
+Python blocks in the guides and both READMEs are discovered automatically.
+To format one page, run
+`uv run --no-sync pytest tests/docs/test_examples.py -k getting-started --update-examples`.
+This does not call providers. Live execution of selected concepts examples
+requires the separate `--run-doc-examples` flag and provider credentials.
 <!-- --8<-- [end:checks] -->
 
 ## Branch and release process

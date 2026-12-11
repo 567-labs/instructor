@@ -19,12 +19,11 @@ Our data model will have `Industry` which will be a list of `Competitor`'s for a
 
 ```python
 from pydantic import BaseModel, Field
-from typing import Optional, List
 
 
 class Competitor(BaseModel):
     name: str
-    features: Optional[List[str]]
+    features: list[str] | None
 
 
 # Define models
@@ -34,7 +33,7 @@ class Industry(BaseModel):
     """
 
     name: str = Field(description="The name of the industry")
-    competitor_list: List[Competitor] = Field(
+    competitor_list: list[Competitor] = Field(
         description="A list of competitors for this industry"
     )
 
@@ -45,7 +44,7 @@ class Competition(BaseModel):
     competitors and their qualities.
     """
 
-    industry_list: List[Industry] = Field(
+    industry_list: list[Industry] = Field(
         description="A list of industries and their competitors"
     )
 ```
@@ -62,12 +61,11 @@ import instructor
 client = instructor.from_provider("openai/gpt-6-luna")
 # <%hide%>
 from pydantic import BaseModel, Field
-from typing import Optional, List
 
 
 class Competitor(BaseModel):
     name: str
-    features: Optional[List[str]]
+    features: list[str] | None
 
 
 # Define models
@@ -77,7 +75,7 @@ class Industry(BaseModel):
     """
 
     name: str = Field(description="The name of the industry")
-    competitor_list: List[Competitor] = Field(
+    competitor_list: list[Competitor] = Field(
         description="A list of competitors for this industry"
     )
 
@@ -88,7 +86,7 @@ class Competition(BaseModel):
     competitors and their qualities.
     """
 
-    industry_list: List[Industry] = Field(
+    industry_list: list[Industry] = Field(
         description="A list of industries and their competitors"
     )
 
@@ -97,7 +95,7 @@ class Competition(BaseModel):
 
 
 # Define functions
-def read_images(image_urls: List[str]) -> Competition:
+def read_images(image_urls: list[str]) -> Competition:
     """
     Given a list of image URLs, identify the competitors in the images.
     """
@@ -138,12 +136,11 @@ import instructor
 # enables response_model keyword
 client = instructor.from_provider("openai/gpt-6-luna")
 from pydantic import BaseModel, Field
-from typing import Optional, List
 
 
 class Competitor(BaseModel):
     name: str
-    features: Optional[List[str]]
+    features: list[str] | None
 
 
 # Define models
@@ -153,7 +150,7 @@ class Industry(BaseModel):
     """
 
     name: str = Field(description="The name of the industry")
-    competitor_list: List[Competitor] = Field(
+    competitor_list: list[Competitor] = Field(
         description="A list of competitors for this industry"
     )
 
@@ -164,13 +161,13 @@ class Competition(BaseModel):
     competitors and their qualities.
     """
 
-    industry_list: List[Industry] = Field(
+    industry_list: list[Industry] = Field(
         description="A list of industries and their competitors"
     )
 
 
 # Define functions
-def read_images(image_urls: List[str]) -> Competition:
+def read_images(image_urls: list[str]) -> Competition:
     """
     Given a list of image URLs, identify the competitors in the images.
     """

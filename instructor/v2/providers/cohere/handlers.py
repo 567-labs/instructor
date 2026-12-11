@@ -7,7 +7,6 @@ from typing import Any, TypeGuard
 
 from instructor.v2.core.decorators import _publish
 from instructor.v2.core.errors import ConfigurationError, ResponseParsingError, malformed
-from instructor.v2.core.handler import Context, Model, Payload, Request
 from instructor.v2.core.json import extract_json_from_codeblock
 from instructor.v2.core.messages import (
     append_system_instruction,
@@ -15,6 +14,7 @@ from instructor.v2.core.messages import (
     text_from_content_blocks,
     with_messages,
 )
+from instructor.v2.core.protocols import Model, Payload, Request, Validation
 from instructor.v2.core.providers import Mode
 from instructor.v2.core.response_model import _ensure_schema
 from instructor.v2.core.streaming import TextStream, supports_stream
@@ -157,7 +157,7 @@ class CohereHandlerBase(TextStream):
             )
         return True
 
-    def _parse_completion(self, response: Any, model: Model, context: Context, strict: bool | None) -> Any:
+    def _parse_completion(self, response: Any, model: Model, validate: Validation) -> Any:
         calls = getattr(response, "tool_calls", None)
         if self.mode == Mode.TOOLS and calls and hasattr(calls[0], "parameters"):
             text = json.dumps(calls[0].parameters)
@@ -165,7 +165,7 @@ class CohereHandlerBase(TextStream):
             text = _extract_text_from_response(response)
             if self.mode != Mode.JSON_SCHEMA:
                 text = extract_json_from_codeblock(text)
-        return model.model_validate_json(text, context=context, strict=strict)
+        return validate.json(model, text)
 
 
 class CohereToolsHandler(CohereHandlerBase):

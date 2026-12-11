@@ -12,8 +12,7 @@ The S2A (System 2 Attention) technique auto-refines a prompt by asking the model
 
 ## Implementation
 
-```python hl_lines="25-28"
-import openai
+```python hl_lines="24-27"
 import instructor
 from pydantic import BaseModel, Field
 

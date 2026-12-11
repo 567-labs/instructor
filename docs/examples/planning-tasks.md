@@ -25,7 +25,7 @@ With the OpenAI Function Call model, you can customize the planning process and 
 Let's define the necessary Pydantic models to represent the query plan and the queries.
 
 ```python
-from typing import List, Literal
+from typing import Literal
 from pydantic import Field, BaseModel
 
 
@@ -37,7 +37,7 @@ class Query(BaseModel):
         ...,
         description="Question asked using a question answering system",
     )
-    dependencies: List[int] = Field(
+    dependencies: list[int] = Field(
         default_factory=list,
         description="List of sub questions that need to be answered before asking this question",
     )
@@ -50,11 +50,11 @@ class Query(BaseModel):
 class QueryPlan(BaseModel):
     """Container class representing a tree of questions to ask a question answering system."""
 
-    query_graph: List[Query] = Field(
+    query_graph: list[Query] = Field(
         ..., description="The query graph representing the plan"
     )
 
-    def _dependencies(self, ids: List[int]) -> List[Query]:
+    def _dependencies(self, ids: list[int]) -> list[Query]:
         """Returns the dependencies of a query given their ids."""
         return [q for q in self.query_graph if q.id in ids]
 ```
@@ -71,7 +71,7 @@ Now, let's demonstrate how to plan and execute a query plan using the defined mo
 import instructor
 
 # <%hide%>
-from typing import List, Literal
+from typing import Literal
 from pydantic import Field, BaseModel
 
 
@@ -83,7 +83,7 @@ class Query(BaseModel):
         ...,
         description="Question asked using a question answering system",
     )
-    dependencies: List[int] = Field(
+    dependencies: list[int] = Field(
         default_factory=list,
         description="List of sub questions that need to be answered before asking this question",
     )
@@ -96,11 +96,11 @@ class Query(BaseModel):
 class QueryPlan(BaseModel):
     """Container class representing a tree of questions to ask a question answering system."""
 
-    query_graph: List[Query] = Field(
+    query_graph: list[Query] = Field(
         ..., description="The query graph representing the plan"
     )
 
-    def _dependencies(self, ids: List[int]) -> List[Query]:
+    def _dependencies(self, ids: list[int]) -> list[Query]:
         """Returns the dependencies of a query given their ids."""
         return [q for q in self.query_graph if q.id in ids]
 

@@ -17,7 +17,8 @@ These subproblems are solved sequentially, allowing the answers from earlier (si
 ```python
 import instructor
 from pydantic import BaseModel
-from typing import Iterable
+from collections.abc import Iterable
+
 
 class Subquestion(BaseModel):
     question: str

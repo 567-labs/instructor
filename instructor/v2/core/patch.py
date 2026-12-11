@@ -7,7 +7,6 @@ import warnings
 from collections import deque
 from collections.abc import Awaitable, Callable
 from functools import partial, wraps
-from inspect import iscoroutine
 from typing import TYPE_CHECKING, Any, Protocol, Union, cast, overload
 from uuid import uuid4
 
@@ -167,7 +166,6 @@ def _create_wrapper(
     asynchronous = is_async(func)
     retry = partial(retry_async_v2 if asynchronous else retry_sync_v2, func)
 
-    @wraps(func)
     def create(
         response_model: Model | None = None,
         context: Context = None,
@@ -212,12 +210,13 @@ def _create_wrapper(
         send = partial(retry, *call, token_budget=token_budget, _handlers=handlers)
         return _cached_call(call, send, func, response_model, hooks, _raw_completion, cache, cache_namespace, cache_ttl)
 
-    @wraps(func)
-    async def create_async(*args: Any, **kwargs: Any) -> Any:
-        # A hit is already validated. Every miss returns a native coroutine.
-        value = create(*args, **kwargs)
-        return await value if iscoroutine(value) else value
+    return wraps(func)(_bind_create(create, asynchronous))
 
-    wrapped = create_async if asynchronous else create
+
+def _bind_create(create: Callable[..., Any], asynchronous: bool) -> Callable[..., Any]:
+    """Preserve omitted strictness and the SDK's sync or async calling convention."""
+    from instructor.v2.providers._clients import as_async
+
+    wrapped = as_async(create) if asynchronous else create
     cast(Any, wrapped)._instructor_patched_create = True
     return wrapped

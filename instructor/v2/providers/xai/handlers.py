@@ -10,9 +10,9 @@ from pydantic import BaseModel
 
 from instructor.v2.core.decorators import _publish
 from instructor.v2.core.function_calls import _validate_model_from_json
-from instructor.v2.core.handler import Context, Model, Payload, Request
 from instructor.v2.core.json import extract_json_from_codeblock
 from instructor.v2.core.messages import json_correction, tool_correction, with_messages
+from instructor.v2.core.protocols import Model, Payload, Request, Validation
 from instructor.v2.core.providers import Mode
 from instructor.v2.core.response_model import _ensure_schema
 from instructor.v2.core.streaming import JSONPromptHandler
@@ -159,14 +159,14 @@ class XAIHandlerBase(ChatHandler):
 
     handle_reask = staticmethod(reask_xai_json)
 
-    def _parse_completion(self, response: Any, model: Model, context: Context, strict: bool | None) -> Any:
+    def _parse_completion(self, response: Any, model: Model, validate: Validation) -> Any:
         if self.mode is Mode.JSON_SCHEMA and isinstance(response, tuple) and len(response) == 2:
             if isinstance(response[1], BaseModel):
                 return response[1]
         text = _payload(response, self.mode)
-        if strict is None:
-            return model.model_validate_json(text, context=context)
-        return _validate_model_from_json(model, text, context, strict)
+        if validate.strict is None:
+            return validate.json(model, text)
+        return _validate_model_from_json(model, text, *validate)
 
 
 def _payload(response: Any, mode: Mode) -> str:
@@ -209,9 +209,9 @@ class XAIParallelToolsHandler(XAIToolsHandler):
         request["_xai_tools"] = [{"type": "function", "function": _tool(m, parallel=True)} for m in parallel.models]
         return cast(Model, parallel), request
 
-    def _parse_completion(self, response: Any, model: Model, context: Context, strict: bool | None) -> Any:
+    def _parse_completion(self, response: Any, model: Model, validate: Validation) -> Any:
         calls = function_arguments(getattr(response, "tool_calls", None) or ())
-        results = ParallelBase._resolve(model).validate_calls(calls, response, self.mode, context, strict)
+        results = ParallelBase._resolve(model).validate_calls(calls, response, self.mode, *validate)
         return iter([self._finalize_parsed_result(type(item), response, item) for item in results])
 
 

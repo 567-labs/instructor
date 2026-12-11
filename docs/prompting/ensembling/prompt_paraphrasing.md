@@ -8,10 +8,11 @@ Prompt paraphrasing <sup><a href="https://direct.mit.edu/tacl/article/doi/10.116
 
 We can implement this using `instructor` as seen below.
 
-```python hl_lines="20-25"
+```python hl_lines="21-26"
 import instructor
 from pydantic import BaseModel
 import random
+
 client = instructor.from_provider("openai/gpt-6-luna", async_client=True)
 
 

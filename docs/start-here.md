@@ -33,11 +33,13 @@ If the LLM leaves out `city`, Pydantic reports the missing field. Instructor can
 import instructor
 from pydantic import BaseModel
 
+
 # Define the structure you want
 class Person(BaseModel):
     name: str
     age: int
     city: str
+
 
 # Connect to the LLM with Instructor
 client = instructor.from_provider("openai/gpt-6-luna")
@@ -46,13 +48,16 @@ client = instructor.from_provider("openai/gpt-6-luna")
 person = client.create(
     response_model=Person,
     messages=[
-        {"role": "user", "content": "Extract: John is 30 years old and lives in New York."}
-    ]
+        {
+            "role": "user",
+            "content": "Extract: John is 30 years old and lives in New York.",
+        }
+    ],
 )
 
 # Now you have a structured object
 print(f"Name: {person.name}")  # Name: John
-print(f"Age: {person.age}")    # Age: 30
+print(f"Age: {person.age}")  # Age: 30
 print(f"City: {person.city}")  # City: New York
 ```
 
@@ -68,6 +73,7 @@ Response models define the structure you want the LLM to return. They are built 
 
 ```python
 from pydantic import BaseModel, Field
+
 
 class User(BaseModel):
     name: str = Field(description="The user's full name")

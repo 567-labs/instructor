@@ -1,8 +1,23 @@
 """Model suggestions. An unlisted provider/model string remains a valid input."""
 
-from typing import Literal, get_args
+from typing import Literal, TypeVar, get_args
 
 from typing_extensions import TypeAliasType
+
+_Policy = TypeVar("_Policy", bound=str)
+
+
+def _policies(provider: str, groups: dict[_Policy, object]) -> dict[str, _Policy]:
+    """Build routing rules from the same Literal types used for editor suggestions."""
+    rules = {}
+    for policy, models in groups.items():
+        for name in get_args(models):
+            prefix, _, family = name.partition("/")
+            if prefix != provider or not family or family in rules:
+                raise ValueError(f"Invalid or duplicate {provider} model rule for {name!r}")
+            rules[family] = policy
+    return rules
+
 
 _Luna = Literal["openai/gpt-6-luna"]
 _Haiku = Literal["anthropic/claude-haiku-5-5"]

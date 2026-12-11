@@ -21,14 +21,17 @@ Good prompts are essential for effective structured data extraction. Prompt temp
 The simplest form of a prompt template is a string with placeholders for variables:
 
 ```python
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 import instructor
+
 client = instructor.from_provider("openai/gpt-6-luna")
+
 
 class Person(BaseModel):
     name: str
     age: int
     occupation: str
+
 
 # Define a template with parameters
 prompt_template = """
@@ -43,18 +46,13 @@ Please provide their name, age, and occupation.
 document_type = "email"
 content = "Hi team, I'm introducing our new project manager, Sarah Johnson. She's 34 and has been in project management for 8 years."
 
-prompt = prompt_template.format(
-    document_type=document_type,
-    content=content
-)
+prompt = prompt_template.format(document_type=document_type, content=content)
 
 # Extract structured data using the formatted prompt
 response = client.create(
     model="gpt-6-luna",
-    messages=[
-        {"role": "user", "content": prompt}
-    ],
-    response_model=Person
+    messages=[{"role": "user", "content": prompt}],
+    response_model=Person,
 )
 ```
 
@@ -74,16 +72,15 @@ def extract_person(content, document_type="text"):
 
     return client.create(
         model="gpt-6-luna",
-        messages=[
-            {"role": "user", "content": prompt}
-        ],
-        response_model=Person
+        messages=[{"role": "user", "content": prompt}],
+        response_model=Person,
     )
+
 
 # Use the function
 person = extract_person(
     "According to his resume, John Smith (42) works as a software developer.",
-    document_type="resume"
+    document_type="resume",
 )
 ```
 
@@ -92,26 +89,30 @@ person = extract_person(
 For more complex templates, create dedicated template functions:
 
 ```python
-from typing import List, Optional
 from pydantic import BaseModel
 import instructor
+
 client = instructor.from_provider("openai/gpt-6-luna")
+
 
 class ProductReview(BaseModel):
     product_name: str
     rating: int
-    pros: List[str]
-    cons: List[str]
+    pros: list[str]
+    cons: list[str]
     summary: str
 
+
 def create_review_extraction_prompt(
-    review_text: str,
-    product_category: str,
-    include_sentiment: bool = False
+    review_text: str, product_category: str, include_sentiment: bool = False
 ) -> str:
-    sentiment_instruction = """
+    sentiment_instruction = (
+        """
     Also include a brief sentiment analysis of the review.
-    """ if include_sentiment else ""
+    """
+        if include_sentiment
+        else ""
+    )
 
     return f"""
     Extract product review information from the following {product_category} review:
@@ -127,6 +128,7 @@ def create_review_extraction_prompt(
     {sentiment_instruction}
     """
 
+
 # Use the template function
 review_text = """
 I recently purchased the UltraSound X300 headphones, and I'm mostly satisfied.
@@ -136,17 +138,13 @@ the Bluetooth occasionally disconnects. Overall, I'd give them 4 out of 5 stars.
 """
 
 prompt = create_review_extraction_prompt(
-    review_text=review_text,
-    product_category="headphone",
-    include_sentiment=True
+    review_text=review_text, product_category="headphone", include_sentiment=True
 )
 
 review = client.create(
     model="gpt-6-luna",
-    messages=[
-        {"role": "user", "content": prompt}
-    ],
-    response_model=ProductReview
+    messages=[{"role": "user", "content": prompt}],
+    response_model=ProductReview,
 )
 ```
 

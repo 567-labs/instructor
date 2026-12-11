@@ -12,12 +12,13 @@ By first generating potential steps and separating out each portions of the reas
 
 We can implement this using `instructor` as seen below
 
-```python hl_lines="46-61 94-100 138-148"
+```python hl_lines="46-60 91-97 135-145"
 import instructor
 from pydantic import BaseModel, Field
 from textwrap import dedent
 from typing import Literal
 import asyncio
+
 client = instructor.from_provider("openai/gpt-6-luna", async_client=True)
 
 
@@ -54,8 +55,7 @@ async def generate_propositions(premises: list[str], hypothesis: str) -> Propose
         messages=[
             {
                 "role": "system",
-                "content": dedent(
-                    """
+                "content": dedent("""
                 Suppose you are one of the greatest AI
                 scientists, logicians, and mathematicians.
 
@@ -72,13 +72,11 @@ async def generate_propositions(premises: list[str], hypothesis: str) -> Propose
                 introducing unsourced common knowledge
                 and unsourced information by common
                 sense reasoning.
-                """
-                ),
+                """),
             },
             {
                 "role": "user",
-                "content": dedent(
-                    f"""
+                "content": dedent(f"""
                 Premises:
                 {formatted_premises}
 
@@ -86,8 +84,7 @@ async def generate_propositions(premises: list[str], hypothesis: str) -> Propose
                 determine the correctness of the following
                 Hypothesis:
                 Hypothesis: {hypothesis}
-                """
-                ),
+                """),
             },
         ],
         response_model=ProposerOutput,

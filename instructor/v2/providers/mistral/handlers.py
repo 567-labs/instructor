@@ -7,10 +7,10 @@ from typing import Any
 
 from instructor.v2.core.decorators import _publish
 from instructor.v2.core.errors import malformed
-from instructor.v2.core.handler import Context, Model, Payload, Request
 from instructor.v2.core.messages import convert_messages as convert_messages_v1
 from instructor.v2.core.messages import optional_message as _first_choice_message
 from instructor.v2.core.messages import reask_tools, tool_correction, with_messages
+from instructor.v2.core.protocols import Model, Payload, Request, Validation
 from instructor.v2.core.providers import Mode
 from instructor.v2.core.streaming import JSONPromptHandler
 from instructor.v2.dsl.parallel import ParallelBase as ParallelBase
@@ -55,20 +55,18 @@ class MistralToolsHandler(MistralHandlerBase):
 
     handle_reask = staticmethod(reask_tools)
 
-    def _parse_completion(self, response: Any, model: Model, context: Context, strict: bool | None) -> Any:
+    def _parse_completion(self, response: Any, model: Model, validate: Validation) -> Any:
         message = self._require_choice_message(response)
         calls = getattr(message, "tool_calls", None) or []
         if self._parallel(model):
             values = ParallelBase._resolve(model).validate_calls(
-                function_arguments(calls), response, self.mode, context, strict
+                function_arguments(calls), response, self.mode, *validate
             )
             return iter(values)
         if not calls:
             raise malformed(response, self.mode.name, "No tool calls found in Mistral response")
         args = calls[0].function.arguments
-        return model.model_validate_json(
-            json.dumps(args) if isinstance(args, dict) else args, context=context, strict=strict
-        )
+        return validate.json(model, json.dumps(args) if isinstance(args, dict) else args)
 
 
 class MistralJSONSchemaHandler(MistralHandlerBase):

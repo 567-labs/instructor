@@ -27,7 +27,7 @@ To showcase the `parse_lead_from_message` function we can provide sample user me
 import instructor
 from pydantic import BaseModel, Field
 from pydantic_extra_types.phone_numbers import PhoneNumber
-from typing import Iterable
+from collections.abc import Iterable
 
 
 class Lead(BaseModel):

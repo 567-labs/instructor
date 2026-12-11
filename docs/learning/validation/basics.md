@@ -37,10 +37,13 @@ See how Instructor validates LLM outputs automatically:
 ```python
 from pydantic import BaseModel, Field
 import instructor
+
+
 # Define validation rules for LLM extraction
 class UserProfile(BaseModel):
     name: str
     age: int = Field(ge=13, description="User's age in years")
+
 
 # Extract and validate LLM output
 client = instructor.from_provider("openai/gpt-6-luna")
@@ -49,7 +52,7 @@ response = client.create(
     messages=[
         {"role": "user", "content": "My name is Jane Smith and I'm 25 years old."}
     ],
-    response_model=UserProfile  # Automatic validation
+    response_model=UserProfile,  # Automatic validation
 )
 
 print(f"User: {response.name}, Age: {response.age}")
@@ -90,12 +93,13 @@ Guide LLMs with specific error messages for better corrections:
 ```python
 from pydantic import BaseModel, Field
 
+
 class Product(BaseModel):
     name: str
     price: float = Field(
         gt=0,
         description="Product price in USD",
-        json_schema_extra={"error_msg": "Price must be greater than zero"}
+        json_schema_extra={"error_msg": "Price must be greater than zero"},
     )
 ```
 

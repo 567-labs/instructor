@@ -27,7 +27,6 @@ This guide demonstrates how to work with recursive schemas in Instructor using P
 Here's an example of how to define a recursive Pydantic model:
 
 ```python
-from typing import List, Optional
 from pydantic import BaseModel, Field
 
 
@@ -35,10 +34,10 @@ class RecursiveNode(BaseModel):
     """A node that can contain child nodes of the same type."""
 
     name: str = Field(..., description="Name of the node")
-    value: Optional[str] = Field(
+    value: str | None = Field(
         None, description="Optional value associated with the node"
     )
-    children: List["RecursiveNode"] = Field(
+    children: list["RecursiveNode"] = Field(
         default_factory=list, description="List of child nodes"
     )
 

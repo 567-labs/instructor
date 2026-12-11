@@ -220,9 +220,6 @@ for partial_user in client.chat.completions.create(
 Extract complex, nested data structures:
 
 ```python
-from typing import List
-
-
 class Address(BaseModel):
     street: str
     city: str
@@ -232,7 +229,7 @@ class Address(BaseModel):
 class User(BaseModel):
     name: str
     age: int
-    addresses: List[Address]
+    addresses: list[Address]
 
 
 # Instructor handles nested objects automatically

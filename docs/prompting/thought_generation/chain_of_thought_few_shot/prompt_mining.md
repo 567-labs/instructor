@@ -18,21 +18,20 @@ Here are some examples of mined completions that were provided in the paper.
 
 We can implement Prompt Mining using `instructor` as seen below.
 
-```python hl_lines="29-33"
+```python hl_lines="28-32"
 from pydantic import BaseModel, Field
 import instructor
 
+
 class PromptTemplate(BaseModel):
     prompt_template: str = Field(
-        description=(
-            """
+        description=("""
             A template that has the subject and object that we
             want to extract from the prompt replaced with a
             single placeholder of {subject} and {object}.
             Rephrase the prompt if necessary to make it more
             concise and easier to understand
-            """
-        ),
+            """),
     )
 
 

@@ -17,7 +17,6 @@ Let's model a knowledge graph with **`Node`** and **`Edge`** objects. **`Node`**
 
 ```python
 from pydantic import BaseModel, Field
-from typing import List
 
 
 class Node(BaseModel, frozen=True):
@@ -34,20 +33,19 @@ class Edge(BaseModel, frozen=True):
 
 
 class KnowledgeGraph(BaseModel):
-    nodes: List[Node] = Field(..., default_factory=list)
-    edges: List[Edge] = Field(..., default_factory=list)
+    nodes: list[Node] = Field(..., default_factory=list)
+    edges: list[Edge] = Field(..., default_factory=list)
 ```
 
 ## Generating Knowledge Graphs
 
 The **`generate_graph`** function leverages OpenAI's API to generate a knowledge graph based on the input query.
 
-```python hl_lines="8"
+```python hl_lines="7"
 import instructor
 
 # <%hide%>
 from pydantic import BaseModel, Field
-from typing import List
 
 
 class Node(BaseModel, frozen=True):
@@ -64,8 +62,8 @@ class Edge(BaseModel, frozen=True):
 
 
 class KnowledgeGraph(BaseModel):
-    nodes: List[Node] = Field(..., default_factory=list)
-    edges: List[Edge] = Field(..., default_factory=list)
+    nodes: list[Node] = Field(..., default_factory=list)
+    edges: list[Edge] = Field(..., default_factory=list)
 
 
 # <%hide%>
@@ -97,7 +95,6 @@ from graphviz import Digraph
 
 # <%hide%>
 from pydantic import BaseModel, Field
-from typing import List
 import instructor
 
 
@@ -115,8 +112,8 @@ class Edge(BaseModel, frozen=True):
 
 
 class KnowledgeGraph(BaseModel):
-    nodes: List[Node] = Field(..., default_factory=list)
-    edges: List[Edge] = Field(..., default_factory=list)
+    nodes: list[Node] = Field(..., default_factory=list)
+    edges: list[Edge] = Field(..., default_factory=list)
 
 
 client = instructor.from_provider("openai/gpt-6-luna")
@@ -184,7 +181,6 @@ In the `KnowledgeGraph` class, we have migrated the code from the `visualize_kno
 
 ```python
 from pydantic import BaseModel, Field
-from typing import List, Optional
 
 
 class Node(BaseModel, frozen=True):
@@ -201,8 +197,8 @@ class Edge(BaseModel, frozen=True):
 
 
 class KnowledgeGraph(BaseModel):
-    nodes: Optional[List[Node]] = Field(..., default_factory=list)
-    edges: Optional[List[Edge]] = Field(..., default_factory=list)
+    nodes: list[Node] | None = Field(..., default_factory=list)
+    edges: list[Edge] | None = Field(..., default_factory=list)
 
     def update(self, other: "KnowledgeGraph") -> "KnowledgeGraph":
         """Updates the current graph with the other graph, deduplicating nodes and edges."""
@@ -229,12 +225,9 @@ class KnowledgeGraph(BaseModel):
 
 We can modify our `generate_graph` function to now take in a list of strings. At each step, it'll extract out the key insights from the sentences in the form of edges and nodes like we've seen before. We can then combine these new edges and nodes with our existing knowledge graph through iterative updates to our graph before arriving at our final result.
 
-```python hl_lines="2 21-25 31-32"
-from typing import List
-
+```python hl_lines="18-22 28-29"
 # <%hide%>
 from pydantic import BaseModel, Field
-from typing import List, Optional
 
 
 class Node(BaseModel, frozen=True):
@@ -251,8 +244,8 @@ class Edge(BaseModel, frozen=True):
 
 
 class KnowledgeGraph(BaseModel):
-    nodes: Optional[List[Node]] = Field(..., default_factory=list)
-    edges: Optional[List[Edge]] = Field(..., default_factory=list)
+    nodes: list[Node] | None = Field(..., default_factory=list)
+    edges: list[Edge] | None = Field(..., default_factory=list)
 
     def update(self, other: "KnowledgeGraph") -> "KnowledgeGraph":
         """Updates the current graph with the other graph, deduplicating nodes and edges."""
@@ -277,7 +270,7 @@ class KnowledgeGraph(BaseModel):
 # <%hide%>
 
 
-def generate_graph(input: List[str]) -> KnowledgeGraph:
+def generate_graph(input: list[str]) -> KnowledgeGraph:
     cur_state = KnowledgeGraph()  # (1)!
     num_iterations = len(input)
     for i, inp in enumerate(input):
@@ -323,7 +316,6 @@ Once we've done this, we can now run this new `generate_graph` function with the
 ```python
 # <%hide%>
 from pydantic import BaseModel, Field
-from typing import List, Optional
 import instructor
 from graphviz import Digraph
 
@@ -342,8 +334,8 @@ class Edge(BaseModel, frozen=True):
 
 
 class KnowledgeGraph(BaseModel):
-    nodes: Optional[List[Node]] = Field(..., default_factory=list)
-    edges: Optional[List[Edge]] = Field(..., default_factory=list)
+    nodes: list[Node] | None = Field(..., default_factory=list)
+    edges: list[Edge] | None = Field(..., default_factory=list)
 
     def update(self, other: "KnowledgeGraph") -> "KnowledgeGraph":
         """Updates the current graph with the other graph, deduplicating nodes and edges."""
@@ -368,7 +360,7 @@ class KnowledgeGraph(BaseModel):
 client = instructor.from_provider("openai/gpt-6-luna")
 
 
-def generate_graph(input: List[str]) -> KnowledgeGraph:
+def generate_graph(input: list[str]) -> KnowledgeGraph:
     cur_state = KnowledgeGraph()  # (1)!
     num_iterations = len(input)
     for i, inp in enumerate(input):

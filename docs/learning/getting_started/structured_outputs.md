@@ -52,10 +52,13 @@ Instructor solves this problem by using Pydantic models to define the expected s
 ```python
 import instructor
 from pydantic import BaseModel, Field, EmailStr
+
+
 class Customer(BaseModel):
     name: str = Field(description="Customer's full name")
     age: int = Field(description="Customer's age in years", ge=0, le=120)
     email: EmailStr = Field(description="Customer's email address")
+
 
 client = instructor.from_provider("openai/gpt-6-luna")
 customer = client.create(
@@ -85,10 +88,11 @@ The benefits of this approach include:
 Instructor shines with complex data structures:
 
 ```python
-from typing import List, Optional
 from pydantic import BaseModel, Field
 import instructor
+
 client = instructor.from_provider("openai/gpt-6-luna")
+
 
 class Address(BaseModel):
     street: str
@@ -96,9 +100,11 @@ class Address(BaseModel):
     state: str
     zip_code: str
 
+
 class Contact(BaseModel):
-    email: Optional[str] = None
-    phone: Optional[str] = None
+    email: str | None = None
+    phone: str | None = None
+
 
 class Person(BaseModel):
     name: str
@@ -106,7 +112,8 @@ class Person(BaseModel):
     occupation: str
     address: Address
     contact: Contact
-    skills: List[str] = Field(description="List of professional skills")
+    skills: list[str] = Field(description="List of professional skills")
+
 
 person = client.create(
     model="gpt-6-luna",

@@ -6,8 +6,8 @@ from typing import Any
 
 from instructor.v2.core.decorators import _publish
 from instructor.v2.core.errors import malformed
-from instructor.v2.core.handler import Context, Model, Payload, Request
 from instructor.v2.core.messages import dump_message, optional_message, with_messages
+from instructor.v2.core.protocols import Model, Payload, Request, Validation
 from instructor.v2.core.providers import Mode
 from instructor.v2.core.response_model import _ensure_schema
 from instructor.v2.core.streaming import JSONPromptHandler
@@ -69,10 +69,10 @@ class WriterToolsHandler(WriterHandlerBase):
     handle_reask = staticmethod(reask_writer_tools)
     mode = Mode.TOOLS
 
-    def _parse_completion(self, response: Any, model: Model, context: Context, strict: bool | None) -> Any:
+    def _parse_completion(self, response: Any, model: Model, validate: Validation) -> Any:
         if not (calls := self._message(response).tool_calls):
             raise malformed(response, self.mode.value, "No tool calls in Writer response")
-        return model.model_validate_json(calls[0].function.arguments, context=context, strict=strict)
+        return validate.json(model, calls[0].function.arguments)
 
 
 class WriterMDJSONHandler(JSONPromptHandler, WriterHandlerBase):

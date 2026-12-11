@@ -23,9 +23,10 @@ This is a two step process which guides the LLM to pay more attention to calcula
 
 We can implement this using `instructor` as seen below.
 
-```python hl_lines="26-34 67"
+```python hl_lines="27-35 68"
 import instructor
 from pydantic import BaseModel
+
 client = instructor.from_provider("openai/gpt-6-luna")
 
 

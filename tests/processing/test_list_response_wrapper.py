@@ -1,7 +1,6 @@
-from __future__ import annotations
+"""Legacy iterable models can supply their own sync and async stream parsers."""
 
-from collections.abc import AsyncGenerator, Generator
-
+import pytest
 from pydantic import BaseModel
 
 from instructor.dsl.iterable import IterableBase
@@ -9,78 +8,40 @@ from instructor.dsl.response_list import ListResponse
 from instructor.mode import Mode
 from instructor.processing.response import process_response, process_response_async
 from instructor.utils.core import prepare_response_model
+from tests.coverage._streams import async_items, collect_items, resolve
+from tests.v2._answers import User
 
 
-class DummyIterableModel(BaseModel, IterableBase):
+class Custom(BaseModel, IterableBase[int]):
     tasks: list[int]
 
     @classmethod
-    def from_response(cls, completion, **kwargs):  # noqa: ARG003
+    def from_response(cls, _completion, **_kwargs):
         return cls(tasks=[1, 2])
 
     @classmethod
-    def from_streaming_response(  # ty: ignore[invalid-method-override]
-        cls, _completion, mode: Mode, **_kwargs
-    ) -> Generator[int, None, None]:
-        del mode
-        yield 1
-        yield 2
+    def from_streaming_response(cls, *_args, mode=None, **_kwargs):
+        assert mode is Mode.TOOLS
+        yield from [1, 2]
 
     @classmethod
-    def from_streaming_response_async(  # ty: ignore[invalid-method-override]
-        cls, _completion: AsyncGenerator[object, None], mode: Mode, **_kwargs
-    ) -> AsyncGenerator[int, None]:
-        del mode
-
-        async def gen() -> AsyncGenerator[int, None]:
-            yield 1
-            yield 2
-
-        return gen()
+    def from_streaming_response_async(cls, *_args, mode=None, **_kwargs):
+        assert mode is Mode.TOOLS
+        return async_items([1, 2])
 
 
-class DummyCompletion(BaseModel):
-    """Minimal stand-in for a provider completion object."""
-
-
-def test_process_response_returns_list_response_for_iterable_model():
-    raw = DummyCompletion()
-
-    result = process_response(raw, response_model=DummyIterableModel, stream=False, mode=Mode.TOOLS)
-
-    assert isinstance(result, ListResponse)
-    assert list(result) == [1, 2]
-    assert result._raw_response == raw
-
-
-def test_process_response_streaming_returns_list_response_for_iterable_model():
-    raw = DummyCompletion()
-
-    result = process_response(raw, response_model=DummyIterableModel, stream=True, mode=Mode.TOOLS)
-
-    # Streaming IterableBase should preserve generator behavior (used by create_iterable()).
-    assert list(result) == [1, 2]
-
-
-async def test_process_response_async_streaming_returns_list_response_for_iterable_model():
-    async def completion_stream() -> AsyncGenerator[object, None]:
-        yield object()
-
-    raw = completion_stream()
-
-    result = await process_response_async(raw, response_model=DummyIterableModel, stream=True, mode=Mode.TOOLS)
-
-    # Streaming IterableBase should preserve async generator behavior (used by create_iterable()).
-    collected: list[int] = []
-    async for item in result:
-        collected.append(item)
-    assert collected == [1, 2]
+@pytest.mark.parametrize("stream", [False, True])
+async def test_custom_model_returns_lazy_stream_or_list_with_raw_response(asynchronous, stream):
+    raw = async_items([object()]) if asynchronous and stream else object()
+    parse = process_response_async if asynchronous else process_response
+    result = await resolve(parse(raw, response_model=Custom, stream=stream), asynchronous)
+    if stream:
+        assert await collect_items(result, asynchronous) == [1, 2]
+    else:
+        assert isinstance(result, ListResponse) and result == [1, 2]
+        assert result._raw_response is raw
 
 
 def test_prepare_response_model_treats_list_as_iterable_model():
-    class User(BaseModel):
-        name: str
-
     prepared = prepare_response_model(list[User])
-    assert prepared is not None
-    assert issubclass(prepared, IterableBase)
+    assert prepared is not None and issubclass(prepared, IterableBase)

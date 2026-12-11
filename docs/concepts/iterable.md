@@ -47,7 +47,7 @@ Both examples below stream one `User` per person mentioned in the sentence.
     ```python
     import instructor
     from pydantic import BaseModel
-    from typing import Iterable
+    from collections.abc import Iterable
 
     client = instructor.from_provider("openai/gpt-6-luna")
 
@@ -92,7 +92,8 @@ The next example accepts weather requests and search queries in the same respons
 
     ```python
     import instructor
-    from typing import Iterable, Union, Literal
+    from typing import Literal
+    from collections.abc import Iterable
     from pydantic import BaseModel
 
 
@@ -115,7 +116,7 @@ The next example accepts weather requests and search queries in the same respons
                 "content": "What is the weather in toronto and dallas and who won the super bowl?",
             },
         ],
-        response_model=Iterable[Union[Weather, GoogleSearch]],
+        response_model=Iterable[Weather | GoogleSearch],
         stream=True,
     )
 
@@ -130,7 +131,7 @@ The next example accepts weather requests and search queries in the same respons
 
     ```python
     import instructor
-    from typing import Union, Literal
+    from typing import Literal
     from pydantic import BaseModel
 
 
@@ -153,7 +154,7 @@ The next example accepts weather requests and search queries in the same respons
                 "content": "What is the weather in toronto and dallas and who won the super bowl?",
             },
         ],
-        response_model=Union[Weather, GoogleSearch],
+        response_model=Weather | GoogleSearch,
     )
 
     for item in results:
@@ -193,7 +194,8 @@ own iterable parsers.
 
     ```python
     import instructor
-    from typing import Iterable, Union, Literal
+    from typing import Literal
+    from collections.abc import Iterable
     from pydantic import BaseModel
     import asyncio
 
@@ -221,7 +223,7 @@ own iterable parsers.
                     "content": "What is the weather in toronto and dallas and who won the super bowl?",
                 },
             ],
-            response_model=Iterable[Union[Weather, GoogleSearch]],
+            response_model=Iterable[Weather | GoogleSearch],
             stream=True,
         )
         async for item in results:
@@ -238,7 +240,7 @@ own iterable parsers.
 
     ```python
     import asyncio
-    from typing import Literal, Union
+    from typing import Literal
 
     import instructor
     from pydantic import BaseModel
@@ -267,7 +269,7 @@ own iterable parsers.
                     "content": "What is the weather in toronto and dallas and who won the super bowl?",
                 },
             ],
-            response_model=Union[Weather, GoogleSearch],
+            response_model=Weather | GoogleSearch,
         ):
             yield item
 

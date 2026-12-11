@@ -7,20 +7,19 @@ description: Learn how to use Union types to handle multiple possible response t
 
 This guide explains how to work with union types in Instructor, allowing you to handle multiple possible response types from language models. Union types are particularly useful when you need the LLM to choose between different response formats or action types.
 
-!!! note "Union vs. union"
-    The content from the original `union.md` page has been consolidated into this more comprehensive guide. That page showed a basic example of using Union types for multiple action types.
+On Python 3.10 and later, write `A | B`. Existing annotations using
+`typing.Union[A, B]` continue to work.
 
 ## Basic Union Types
 
 Union types let you specify that a field can be one of several types:
 
 ```python
-from typing import Union
 from pydantic import BaseModel
 
 
 class Response(BaseModel):
-    value: Union[str, int]  # Can be either string or integer
+    value: str | int  # Can be either string or integer
 ```
 
 ## Discriminated Unions
@@ -28,7 +27,7 @@ class Response(BaseModel):
 Use discriminated unions to handle different response types:
 
 ```python
-from typing import Literal, Union
+from typing import Literal
 from pydantic import BaseModel
 import instructor
 
@@ -43,7 +42,7 @@ class SystemQuery(BaseModel):
     command: str
 
 
-Query = Union[UserQuery, SystemQuery]
+Query = UserQuery | SystemQuery
 
 # Usage with Instructor
 client = instructor.from_provider("openai/gpt-6-luna")
@@ -59,13 +58,12 @@ response = client.create(
 Combine Union with Optional for nullable fields:
 
 ```python
-from typing import Optional
 from pydantic import BaseModel
 
 
 class User(BaseModel):
     name: str
-    email: Optional[str] = None  # Same as Union[str, None]
+    email: str | None = None  # Same as Union[str, None]
 ```
 
 ## Best Practices
@@ -81,7 +79,7 @@ class User(BaseModel):
 
 ### Multiple Response Types
 ```python
-from typing import Union, Literal
+from typing import Literal
 from pydantic import BaseModel
 
 
@@ -95,12 +93,12 @@ class ErrorResponse(BaseModel):
     message: str
 
 
-Response = Union[SuccessResponse, ErrorResponse]
+Response = SuccessResponse | ErrorResponse
 ```
 
 ### Nested Unions
 ```python
-from typing import Literal, Union, List
+from typing import Literal
 from pydantic import BaseModel
 
 
@@ -115,7 +113,7 @@ class ImageContent(BaseModel):
 
 
 class Message(BaseModel):
-    content: List[Union[TextContent, ImageContent]]
+    content: list[TextContent | ImageContent]
 ```
 
 ## Dynamic Action Selection with Unions
@@ -124,7 +122,6 @@ You can use Union types to write "agents" that dynamically choose actions by sel
 
 ```python
 from pydantic import BaseModel
-from typing import Union
 
 
 class Search(BaseModel):
@@ -144,7 +141,7 @@ class Lookup(BaseModel):
 
 
 class Action(BaseModel):
-    action: Union[Search, Lookup]
+    action: Search | Lookup
 
     def execute(self):
         return self.action.execute()
@@ -155,7 +152,6 @@ With this pattern, the LLM can decide whether to perform a search or a lookup ba
 ```python
 import instructor
 from pydantic import BaseModel
-from typing import Union
 
 
 class Search(BaseModel):
@@ -175,7 +171,7 @@ class Lookup(BaseModel):
 
 
 class Action(BaseModel):
-    action: Union[Search, Lookup]
+    action: Search | Lookup
 
     def execute(self):
         return self.action.execute()
@@ -204,7 +200,7 @@ print(result.execute())  # Likely outputs: "Searching for: climate change"
 
 ```python
 import instructor
-from typing import Union, Literal
+from typing import Literal
 from pydantic import BaseModel
 
 
@@ -218,7 +214,7 @@ class ErrorResponse(BaseModel):
     message: str
 
 
-Response = Union[SuccessResponse, ErrorResponse]
+Response = SuccessResponse | ErrorResponse
 
 client = instructor.from_provider("openai/gpt-6-luna")
 
@@ -268,7 +264,7 @@ def stream_content():
 
 ```python
 from pydantic import ValidationError, BaseModel
-from typing import Union, Literal
+from typing import Literal
 
 
 class SuccessResponse(BaseModel):
@@ -281,7 +277,7 @@ class ErrorResponse(BaseModel):
     message: str
 
 
-Response = Union[SuccessResponse, ErrorResponse]
+Response = SuccessResponse | ErrorResponse
 
 try:
     # This will fail because "invalid" is not a valid status
@@ -300,7 +296,7 @@ except ValidationError as e:
 Use isinstance() for runtime type checking:
 
 ```python
-from typing import Union, Literal
+from typing import Literal
 from pydantic import BaseModel
 
 
@@ -314,7 +310,7 @@ class ErrorResponse(BaseModel):
     message: str
 
 
-Response = Union[SuccessResponse, ErrorResponse]
+Response = SuccessResponse | ErrorResponse
 
 
 def process_response(response: Response):
@@ -329,7 +325,7 @@ def process_response(response: Response):
 For more information about union types, check out the [Pydantic documentation on unions](https://docs.pydantic.dev/latest/concepts/types/#unions).
 
 ```python
-from typing import Literal, Union
+from typing import Literal
 from pydantic import BaseModel
 import instructor
 
@@ -352,7 +348,7 @@ class MakePayment(BaseModel):
     recipient: str
 
 
-Action = Union[SendMessage, MakePayment]
+Action = SendMessage | MakePayment
 
 # Usage with Instructor
 client = instructor.from_provider("openai/gpt-6-luna")
@@ -363,7 +359,7 @@ response = client.create(
 ```
 
 ```python
-from typing import Literal, Union
+from typing import Literal
 from pydantic import BaseModel
 import instructor
 
@@ -380,7 +376,7 @@ class EmailAction(BaseModel):
     body: str
 
 
-Action = Union[SearchAction, EmailAction]
+Action = SearchAction | EmailAction
 
 # The model can choose which action to take
 client = instructor.from_provider("openai/gpt-6-luna")
@@ -391,7 +387,7 @@ response = client.create(
 ```
 
 ```python
-from typing import Literal, Union
+from typing import Literal
 from pydantic import BaseModel
 import instructor
 
@@ -407,7 +403,7 @@ class ImageResponse(BaseModel):
     caption: str
 
 
-Response = Union[TextResponse, ImageResponse]
+Response = TextResponse | ImageResponse
 
 # Patched client
 client = instructor.from_provider("openai/gpt-6-luna")
@@ -418,25 +414,24 @@ response = client.create(
 ```
 
 ```python
-from typing import Union
 from pydantic import BaseModel
 
 
 class Response(BaseModel):
     """A more complex example showing nested Union fields."""
 
-    result: Union[str, int, float, bool]
+    result: str | int | float | bool
 ```
 
 ```python
-from typing import Dict, List, Union, Any
+from typing import Any
 from pydantic import BaseModel
 
 
 class Response(BaseModel):
     """A more complex example showing nested Union fields."""
 
-    data: Dict[str, Union[str, int, List[Any]]]
+    data: dict[str, str | int | list[Any]]
 ```
 
 ## See Also

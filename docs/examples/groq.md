@@ -25,13 +25,12 @@ export GROQ_API_KEY=<your-api-key>
 An example:
 ```python
 from pydantic import BaseModel, Field
-from typing import List
 import instructor
 
 
 class Character(BaseModel):
     name: str
-    fact: List[str] = Field(..., description="A list of facts about the subject")
+    fact: list[str] = Field(..., description="A list of facts about the subject")
 
 
 # Use from_provider for simplified setup

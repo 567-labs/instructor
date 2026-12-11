@@ -10,22 +10,11 @@ from pydantic import BaseModel
 from typing_extensions import assert_type
 
 from instructor import patch
-from instructor.v2.auto_client import from_provider
 from instructor.v2.core.client import AsyncInstructor, AsyncResponse, Instructor, Response
-from instructor.v2.core.function_calls import response_schema
 from instructor.v2.core.mode import Mode
 from instructor.v2.core.protocols import AsyncStreamExtractor
-from instructor.v2.dsl.maybe import Maybe, MaybeBase
 from instructor.v2.dsl.parallel import ParallelBase
-from instructor.v2.dsl.partial import Partial
-from instructor.v2.providers.openai.client import (
-    from_anyscale,
-    from_databricks,
-    from_deepseek,
-    from_openai,
-    from_together,
-    from_zai,
-)
+from instructor.v2.providers.openai.client import from_together, from_zai
 
 if TYPE_CHECKING:
     import anthropic
@@ -103,37 +92,6 @@ def check_client_stream_helpers(sync_client: Instructor, async_client: AsyncInst
     assert_type(async_client.create_partial(response_model=User, messages=[]), AsyncGenerator[User, None])
 
 
-def check_openai_compatible_factories(sync_client: openai.OpenAI, async_client: openai.AsyncOpenAI) -> None:
-    assert_type(from_anyscale("model"), Instructor)
-    assert_type(from_anyscale("model", async_client=True), AsyncInstructor)
-    assert_type(from_anyscale(sync_client), Instructor)
-    assert_type(from_anyscale(async_client), AsyncInstructor)
-
-    assert_type(from_litellm(_sync_completion, async_client=True), AsyncInstructor)
-    assert_type(from_litellm(_async_completion), AsyncInstructor)
-    assert_type(from_together("model"), Instructor)
-    assert_type(from_together("model", async_client=True), AsyncInstructor)
-    assert_type(from_together(sync_client), Instructor)
-    assert_type(from_together(async_client), AsyncInstructor)
-
-    assert_type(from_databricks("model"), Instructor)
-    assert_type(from_databricks("model", async_client=True), AsyncInstructor)
-    assert_type(from_databricks(sync_client), Instructor)
-    assert_type(from_databricks(async_client), AsyncInstructor)
-
-    assert_type(from_deepseek("model"), Instructor)
-    assert_type(from_deepseek("model", async_client=True), AsyncInstructor)
-    assert_type(from_deepseek(sync_client), Instructor)
-    assert_type(from_deepseek(async_client), AsyncInstructor)
-    assert_type(from_openai(sync_client), Instructor)
-    assert_type(from_openai(async_client), AsyncInstructor)
-
-
-def check_auto_client_factory() -> None:
-    assert_type(from_provider("openai/gpt-4o-mini"), Instructor)
-    assert_type(from_provider("openai/gpt-4o-mini", async_client=True), AsyncInstructor)
-
-
 def check_genai_factory(client: Any) -> None:
     assert_type(from_genai(client), Instructor)
     assert_type(from_genai(client, use_async=True), AsyncInstructor)
@@ -162,6 +120,8 @@ def check_stream_contract(extract: AsyncStreamExtractor, chunks: AsyncGenerator[
 
 
 def check_litellm_factory() -> None:
+    assert_type(from_litellm(_sync_completion, async_client=True), AsyncInstructor)
+    assert_type(from_litellm(_async_completion), AsyncInstructor)
     assert_type(from_litellm(_sync_completion), Instructor)
     assert_type(from_litellm(_async_completion, async_client=True), AsyncInstructor)
 
@@ -220,12 +180,6 @@ def check_provider_factories(
     assert_type(from_writer(writer_sync), Instructor)
     assert_type(from_writer(writer_async), AsyncInstructor)
     assert_type(from_xai(xai_sync), Instructor)
-
-
-def check_base_model_helpers() -> None:
-    assert_type(response_schema(User), type[User])
-    assert_type(Maybe(User), type[MaybeBase[User]])
-    assert_type(Partial[User], type[User])
 
 
 def check_parallel_wrapper(parallel: ParallelBase[User]) -> None:

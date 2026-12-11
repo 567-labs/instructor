@@ -12,23 +12,24 @@ This guide explains how to stream lists of structured data with Instructor. Stre
 Here's how to stream a list of structured objects:
 
 ```python
-from typing import Iterable
+from collections.abc import Iterable
 import instructor
 from pydantic import BaseModel, Field
+
 # Initialize the client
 client = instructor.from_provider("openai/gpt-6-luna")
+
 
 class Book(BaseModel):
     title: str = Field(..., description="Book title")
     author: str = Field(..., description="Book author")
     year: int = Field(..., description="Publication year")
 
+
 # Stream a list of books
 for book in client.create(
     model="gpt-6-luna",
-    messages=[
-        {"role": "user", "content": "List 5 classic science fiction books"}
-    ],
+    messages=[{"role": "user", "content": "List 5 classic science fiction books"}],
     response_model=Iterable[Book],
 ):
     print(f"Received: {book.title} by {book.author} ({book.year})")
@@ -44,10 +45,11 @@ This example shows how to:
 Here's a practical example of streaming a list of tasks with progress tracking:
 
 ```python
-from typing import Iterable
+from collections.abc import Iterable
 import instructor
 from pydantic import BaseModel, Field
 import time
+
 client = instructor.from_provider("openai/gpt-6-luna")
 
 
@@ -84,7 +86,6 @@ for task in client.create(
 
 elapsed_time = time.time() - start_time
 print(f"\nAll {received_tasks} tasks generated in {elapsed_time:.2f} seconds")
-
 ```
 
 ## Related Resources

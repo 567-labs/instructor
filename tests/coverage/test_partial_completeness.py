@@ -95,6 +95,17 @@ async def test_partial_stream_preserves_each_snapshot(model, chunks, expected, a
 @pytest.mark.parametrize(
     ("document", "expected", "absent"),
     [
+        ("}", set(), {""}),
+        (
+            '{"done":true,"items":[{"name":"A"},{"name":"B","unfinished":"hel',
+            {"done", "items[0]", "items[0].name", "items[1].name"},
+            {"items", "items[1]", "items[1].unfinished"},
+        ),
+        (
+            '{"user":{"name":"Ada"},"items":[{"id":1},2]}',
+            {"", "user", "user.name", "items", "items[0]", "items[0].id", "items[1]"},
+            {"missing"},
+        ),
         (
             '{"done":{"values":[{"x":1},false]},"open":{"next":[0,',
             {"done", "done.values", "done.values[0]", "done.values[0].x", "done.values[1]"},
@@ -127,6 +138,9 @@ async def test_partial_stream_preserves_each_snapshot(model, chunks, expected, a
 def test_tracker_keeps_exact_flattened_paths(document: str, expected: set[str], absent: set[str]) -> None:
     tracker = JsonCompleteness()
     tracker.analyze(document)
+    from instructor.v2.dsl.json_tracker import is_json_complete
+
+    assert is_json_complete(document) == tracker.document_complete
     assert tracker.is_root_complete() == ("" in expected)
     assert all(tracker.is_path_complete(path) for path in expected)
     assert not any(tracker.is_path_complete(path) for path in absent)
@@ -136,6 +150,7 @@ def test_tracker_keeps_exact_flattened_paths(document: str, expected: set[str], 
     assert tracker.get_complete_paths() == expected
 
     tracker.analyze(" ")
+    assert not is_json_complete("") and not is_json_complete(" ")
     assert not tracker.is_root_complete()
     assert tracker.get_complete_paths() == set()
 

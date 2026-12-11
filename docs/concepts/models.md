@@ -48,14 +48,13 @@ Use `Optional` and `default` to make fields optional when sent to the language m
 
 ```python
 from pydantic import BaseModel, Field
-from typing import Optional
 import instructor
 
 
 class User(BaseModel):
     name: str = Field(description="The name of the user.")
     age: int = Field(description="The age of the user.")
-    email: Optional[str] = Field(description="The email of the user.", default=None)
+    email: str | None = Field(description="The email of the user.", default=None)
 
 
 client = instructor.from_provider("openai/gpt-6-luna")
@@ -108,14 +107,13 @@ print(BarModel.model_fields.keys())
 
     ```python
     from pydantic import BaseModel, create_model, Field
-    from typing import List
 
     types = {
         'string': str,
         'integer': int,
         'boolean': bool,
         'number': float,
-        'List[str]': List[str],
+        'List[str]': list[str],
     }
 
     # Mocked cursor.fetchall()

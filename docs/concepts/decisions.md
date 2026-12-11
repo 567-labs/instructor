@@ -62,7 +62,7 @@ It combines a reusable choice enum, an inline choice, a yes/no probability,
 and a score mapped to 0–10. The comments show illustrative values.
 
 ```python
-from typing import Annotated, Literal, Union
+from typing import Annotated, Literal
 
 import instructor
 from instructor.decisions import Choice, Choices, Level, Noul, Score
@@ -119,20 +119,17 @@ class ModerationDecision(BaseModel):
         description="What kind of content is being reviewed?"
     )
 
-    target: Union[
+    target: (
         Annotated[
-            Literal["individual"],
-            Choice(description="Directed at an individual"),
-        ],
-        Annotated[
-            Literal["group"],
-            Choice(description="Directed at a group of people"),
-        ],
-        Annotated[
-            Literal["none"],
-            Choice(description="No person or group is targeted"),
-        ],
-    ] = Field(description="Who is the post directed at?")
+            Literal["individual"], Choice(description="Directed at an individual")
+        ]
+        | Annotated[
+            Literal["group"], Choice(description="Directed at a group of people")
+        ]
+        | Annotated[
+            Literal["none"], Choice(description="No person or group is targeted")
+        ]
+    ) = Field(description="Who is the post directed at?")
 
 
 # Set OPENROUTER_API_KEY in your environment.

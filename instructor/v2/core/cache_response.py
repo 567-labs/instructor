@@ -17,7 +17,7 @@ from pydantic import BaseModel, ValidationError
 from pydantic_core import SchemaValidator
 
 from instructor.v2.core.hooks import Hooks, _capture_raw
-from instructor.v2.core.utils import _per_revision, reject_async_validators
+from instructor.v2.core.utils import _map_result, _per_revision, reject_async_validators
 
 if TYPE_CHECKING:
     from instructor.cache import BaseCache
@@ -221,11 +221,4 @@ def _cached_call(
     if adapter is not None and raw is None:
         hooks, raw = _capture_raw(hooks)
     store = partial(_store_cached_result, cache, key, requested, ttl if isinstance(ttl, int) else None, adapter, raw)
-    result = send(hooks)
-    if inspect.iscoroutine(result):
-
-        async def complete():
-            return store(await result)
-
-        return complete()
-    return store(result)
+    return _map_result(send(hooks), store)

@@ -9,7 +9,7 @@ To enhance the clarity and usability of your model and prompt, incorporating exa
 
 ```python
 import instructor
-from typing import Iterable
+from collections.abc import Iterable
 from pydantic import BaseModel, ConfigDict
 
 client = instructor.from_provider("openai/gpt-6-luna")

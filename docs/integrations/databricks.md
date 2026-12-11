@@ -38,10 +38,12 @@ client = instructor.from_provider(
     mode=instructor.Mode.TOOLS,
 )
 
+
 # Define your data structure
 class UserExtract(BaseModel):
     name: str
     age: int
+
 
 # Extract structured data
 user = client.create(

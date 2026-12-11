@@ -62,7 +62,6 @@ This is very helpful because once we use something like FastAPI to create endpoi
 4. Schema and Response Model for the language model.
 
 ```python
-from typing import List
 from pydantic import BaseModel, ValidationInfo, model_validator
 
 
@@ -74,7 +73,7 @@ class Tag(BaseModel):
     def validate_ids(self, info: ValidationInfo):
         context = info.context
         if context:
-            tags: List[Tag] = context.get("tags")
+            tags: list[Tag] = context.get("tags")
             assert self.id in {
                 tag.id for tag in tags
             }, f"Tag ID {self.id} not found in context"
@@ -89,13 +88,13 @@ class TagWithInstructions(Tag):
 
 
 class TagRequest(BaseModel):
-    texts: List[str]
-    tags: List[TagWithInstructions]
+    texts: list[str]
+    tags: list[TagWithInstructions]
 
 
 class TagResponse(BaseModel):
-    texts: List[str]
-    predictions: List[Tag]
+    texts: list[str]
+    predictions: list[Tag]
 ```
 
 Let's delve deeper into what the `validate_ids` function does. Notice that its purpose is to extract tags from the context and ensure that each ID and name exists in the set of tags. This approach helps minimize hallucinations. If we mistakenly identify either the ID or the tag, an error will be thrown, and the instructor will prompt the language model to retry until the correct item is successfully extracted.
@@ -108,7 +107,7 @@ from pydantic import model_validator, ValidationInfo
 def validate_ids(self, info: ValidationInfo):
     context = info.context
     if context:
-        tags: List[Tag] = context.get("tags")
+        tags: list[Tag] = context.get("tags")
         assert self.id in {
             tag.id for tag in tags
         }, f"Tag ID {self.id} not found in context"
@@ -122,7 +121,6 @@ Now, let's implement the function to do the classification. This function will t
 
 ```python
 # <%hide%>
-from typing import List
 from pydantic import BaseModel, ValidationInfo, model_validator
 
 
@@ -134,7 +132,7 @@ class Tag(BaseModel):
     def validate_ids(self, info: ValidationInfo):
         context = info.context
         if context:
-            tags: List[Tag] = context.get("tags")
+            tags: list[Tag] = context.get("tags")
             assert self.id in {
                 tag.id for tag in tags
             }, f"Tag ID {self.id} not found in context"
@@ -149,17 +147,17 @@ class TagWithInstructions(Tag):
 
 
 class TagRequest(BaseModel):
-    texts: List[str]
-    tags: List[TagWithInstructions]
+    texts: list[str]
+    tags: list[TagWithInstructions]
 
 
 class TagResponse(BaseModel):
-    texts: List[str]
-    predictions: List[Tag]
+    texts: list[str]
+    predictions: list[Tag]
 
 
 # <%hide%>
-async def tag_single_request(text: str, tags: List[Tag]) -> Tag:
+async def tag_single_request(text: str, tags: list[Tag]) -> Tag:
     allowed_tags = [(tag.id, tag.name) for tag in tags]
     allowed_tags_str = ", ".join([f"`{tag}`" for tag in allowed_tags])
 
@@ -199,7 +197,6 @@ Finally, we'll implement the main function to run the classification using the `
 import asyncio
 
 # <%hide%>
-from typing import List
 from pydantic import BaseModel, ValidationInfo, model_validator
 import instructor
 import asyncio
@@ -215,7 +212,7 @@ class Tag(BaseModel):
     def validate_ids(self, info: ValidationInfo):
         context = info.context
         if context:
-            tags: List[Tag] = context.get("tags")
+            tags: list[Tag] = context.get("tags")
             assert self.id in {
                 tag.id for tag in tags
             }, f"Tag ID {self.id} not found in context"
@@ -230,16 +227,16 @@ class TagWithInstructions(Tag):
 
 
 class TagRequest(BaseModel):
-    texts: List[str]
-    tags: List[TagWithInstructions]
+    texts: list[str]
+    tags: list[TagWithInstructions]
 
 
 class TagResponse(BaseModel):
-    texts: List[str]
-    predictions: List[Tag]
+    texts: list[str]
+    predictions: list[Tag]
 
 
-async def tag_single_request(text: str, tags: List[Tag]) -> Tag:
+async def tag_single_request(text: str, tags: list[Tag]) -> Tag:
     allowed_tags = [(tag.id, tag.name) for tag in tags]
     allowed_tags_str = ", ".join([f"`{tag}`" for tag in allowed_tags])
 
@@ -366,7 +363,6 @@ from fastapi import FastAPI
 app = FastAPI()
 
 # <%hide%>
-from typing import List
 from pydantic import BaseModel, ValidationInfo, model_validator
 
 
@@ -378,7 +374,7 @@ class Tag(BaseModel):
     def validate_ids(self, info: ValidationInfo):
         context = info.context
         if context:
-            tags: List[Tag] = context.get("tags")
+            tags: list[Tag] = context.get("tags")
             assert self.id in {
                 tag.id for tag in tags
             }, f"Tag ID {self.id} not found in context"
@@ -393,13 +389,13 @@ class TagWithInstructions(Tag):
 
 
 class TagRequest(BaseModel):
-    texts: List[str]
-    tags: List[TagWithInstructions]
+    texts: list[str]
+    tags: list[TagWithInstructions]
 
 
 class TagResponse(BaseModel):
-    texts: List[str]
-    predictions: List[Tag]
+    texts: list[str]
+    predictions: list[Tag]
 
 
 # <%hide%>
@@ -422,7 +418,6 @@ There's a couple things we could do to make this system a little bit more robust
 
 ```python
 # <%hide%>
-from typing import List
 from pydantic import BaseModel, ValidationInfo, model_validator, Field
 
 
@@ -434,7 +429,7 @@ class Tag(BaseModel):
     def validate_ids(self, info: ValidationInfo):
         context = info.context
         if context:
-            tags: List[Tag] = context.get("tags")
+            tags: list[Tag] = context.get("tags")
             assert self.id in {
                 tag.id for tag in tags
             }, f"Tag ID {self.id} not found in context"
@@ -481,7 +476,7 @@ class Tag(BaseModel):
     def validate_ids(self, info: ValidationInfo):
         context = info.context
         if context:
-            tags: List[Tag] = context.get("tags")
+            tags: list[Tag] = context.get("tags")
             assert self.id in {
                 tag.id for tag in tags
             }, f"Tag ID {self.id} not found in context"
@@ -505,7 +500,7 @@ tags = [
 text = "What is your phone number?"
 
 
-async def get_tags(text: List[str], tags: List[Tag]) -> List[Tag]:
+async def get_tags(text: list[str], tags: list[Tag]) -> list[Tag]:
     allowed_tags = [(tag.id, tag.name) for tag in tags]
     allowed_tags_str = ", ".join([f"`{tag}`" for tag in allowed_tags])
 

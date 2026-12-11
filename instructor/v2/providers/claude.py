@@ -4,16 +4,12 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator, Mapping
-from typing import Any, Literal, TypedDict, get_args
+from typing import Any, Literal, TypedDict
 
-from instructor.models import _ClaudeAuto, _Haiku
+from instructor.models import _ClaudeAuto, _Haiku, _policies
 
 _Choice = Literal["auto", "tool"]
-_CHOICES: dict[str, _Choice] = {
-    name.removeprefix("anthropic/"): choice
-    for choice, models in (("auto", _ClaudeAuto), ("tool", _Haiku))
-    for name in get_args(models)
-}
+_CHOICES: dict[str, _Choice] = _policies("anthropic", {"auto": _ClaudeAuto, "tool": _Haiku})
 _FAMILY = re.compile(r"(?:^|[./:])(claude-[a-z]+-\d+[.-]\d+)(?:$|[-:@])", re.IGNORECASE)
 
 

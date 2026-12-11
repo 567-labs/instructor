@@ -294,7 +294,6 @@ This complex validator assesses factual accuracy:
 
 ```python
 import instructor
-from typing import List
 from pydantic import BaseModel, Field
 
 client = instructor.from_provider("openai/gpt-6-luna")
@@ -305,7 +304,7 @@ class FactCheckedClaim(BaseModel):
 
     claim: str
     is_accurate: bool = Field(description="Whether the claim is factually accurate")
-    supporting_evidence: List[str] = Field(
+    supporting_evidence: list[str] = Field(
         default_factory=list,
         description="Evidence supporting or refuting the claim",
     )
@@ -334,7 +333,6 @@ For validation that needs to compare multiple fields, you can use model validato
 
 ```python
 import instructor
-from typing import List
 from pydantic import BaseModel, model_validator
 from instructor.validation import Validator  # For response type
 
@@ -346,7 +344,7 @@ class Report(BaseModel):
 
     title: str
     summary: str
-    key_findings: List[str]
+    key_findings: list[str]
 
     @model_validator(mode="after")
     def validate_consistency(self):

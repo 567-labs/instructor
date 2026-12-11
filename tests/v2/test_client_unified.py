@@ -12,11 +12,13 @@ import pytest
 
 import instructor.v2
 from instructor import Mode, Provider
+from instructor.v2.core.provider_specs import PROVIDER_SPECS
 from tests.coverage.client_cleanup import clear_proxy_environment
-from tests.v2.provider_matrix import TEST_PROVIDER_SPECS
 
 
-@pytest.mark.parametrize("spec", TEST_PROVIDER_SPECS.values(), ids=lambda spec: spec.provider.value)
+@pytest.mark.parametrize(
+    "spec", [s for s in PROVIDER_SPECS.values() if s.handler_module], ids=lambda spec: spec.provider.value
+)
 def test_provider_factory_and_handlers_are_importable(spec):
     assert importlib.util.find_spec(spec.handler_module)
     assert callable(getattr(instructor.v2, spec.from_function))
@@ -44,7 +46,7 @@ compat = pytest.mark.parametrize(
 
 
 def _factory(provider: Provider):
-    name = TEST_PROVIDER_SPECS[provider].from_function
+    name = PROVIDER_SPECS[provider].from_function
     assert name is not None
     return getattr(instructor.v2, name)
 

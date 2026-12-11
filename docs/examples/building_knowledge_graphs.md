@@ -15,7 +15,6 @@ description: Learn to construct knowledge graphs from textual data using OpenAI'
 In this tutorial, we will explore the process of constructing knowledge graphs from textual data using OpenAI's API and Pydantic. This approach is crucial for efficiently automating the extraction of structured information from unstructured text.
 
 ```python
-from typing import List
 from pydantic import BaseModel, Field
 import instructor
 
@@ -34,8 +33,8 @@ class Edge(BaseModel):
 
 
 class KnowledgeGraph(BaseModel):
-    nodes: List[Node] = Field(default_factory=list)
-    edges: List[Edge] = Field(default_factory=list)
+    nodes: list[Node] = Field(default_factory=list)
+    edges: list[Edge] = Field(default_factory=list)
 
 
 # Patch the OpenAI client to add response_model support

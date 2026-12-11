@@ -1,5 +1,1 @@
-"""Compatibility facade for ``instructor.providers.openai.utils``."""
-
-from . import _helpers
-
-__getattr__ = _helpers
+from . import _helpers as __getattr__  # noqa: F401

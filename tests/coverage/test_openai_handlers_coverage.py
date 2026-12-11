@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable
 from types import SimpleNamespace
-from typing import Any, Union
+from typing import Union
 
 import pytest
 from hypothesis import given, strategies as st
@@ -16,7 +16,7 @@ from openai.types.responses import (
 )
 from pydantic import BaseModel
 
-from instructor.v2.core.errors import ConfigurationError, IncompleteOutputException, ResponseParsingError
+from instructor.v2.core.errors import ConfigurationError, ResponseParsingError
 from instructor.v2.core.mode import Mode
 from instructor.v2.dsl.iterable import IterableModel
 from instructor.v2.dsl.parallel import ParallelBase
@@ -264,12 +264,8 @@ def test_union_tools_accept_multiple_calls_and_reject_unknown_names(handler):
         OpenAIMDJSONHandler(),
     ],
 )
-def test_empty_or_truncated_completion_preserves_error_details(handler):
+def test_empty_completion_preserves_error_details(handler):
     model = Iterable[Union[User, Search]] if handler.mode == Mode.PARALLEL_TOOLS else User
-    reply = chat_completion(tool_calls=[tool_call("User", {"name": "Ada"})], finish_reason="length")
-    with pytest.raises(IncompleteOutputException) as limit:
-        handler.parse_response(reply, model)
-    assert limit.value.last_completion is reply
     for choices, missing in [([], "choices"), ([SimpleNamespace(message=None)], "message")]:
         raw = SimpleNamespace(choices=choices)
         with pytest.raises(ResponseParsingError, match=f"No {missing} in OpenAI response") as error:
@@ -366,46 +362,48 @@ def test_responses_tools_selects_only_the_response_model_function(kinds, name):
         handler.parse_response(SimpleNamespace(output=foreign), User)
 
 
+def added(index, item):
+    return ResponseOutputItemAddedEvent(
+        type="response.output_item.added", output_index=index, sequence_number=index * 2, item=item
+    )
+
+
+def text_events(index, phase, value):
+    message = ResponseOutputMessage(
+        id=f"msg-{index}", type="message", role="assistant", status="in_progress", content=[], phase=phase
+    )
+    yield added(index, message)
+    yield ResponseTextDeltaEvent(
+        type="response.output_text.delta",
+        item_id=message.id,
+        output_index=index,
+        content_index=0,
+        sequence_number=index * 2 + 1,
+        delta=value,
+        logprobs=[],
+    )
+
+
 @pytest.mark.parametrize("text_result", [False, True])
-async def test_responses_streams_only_the_structured_result(text_result: bool, asynchronous: bool) -> None:
+async def test_responses_streams_only_the_structured_result(text_result, asynchronous):
     model = Partial[User]
-    events: list[Any] = [
-        ResponseOutputItemAddedEvent(
-            type="response.output_item.added",
-            output_index=0,
-            sequence_number=0,
-            item=ResponseFunctionToolCall(type="function_call", name="search", call_id="foreign", arguments=""),
-        ),
-        *response_deltas("foreign", '{"name":"wrong"}'),
+
+    def call(index, name, args):
+        item = ResponseFunctionToolCall(type="function_call", name=name, call_id=name, arguments="")
+        yield added(index, item)
+        yield response_deltas(name, args)[0].model_copy(
+            update={"output_index": index, "sequence_number": 2 * index + 1}
+        )
+
+    answer = '{"name":"Ada"}'
+    events = [
+        *call(0, "search", '{"name":"wrong"}'),
+        *text_events(1, "commentary", 'Checking {"name":"draft"} first.'),
+        *(text_events(2, "final_answer", answer) if text_result else call(2, model.__name__, answer)),
+        *call(3, model.__name__, '{"name":"ignored"}'),
     ]
-    if text_result:
-        events.append(
-            ResponseTextDeltaEvent(
-                type="response.output_text.delta",
-                content_index=0,
-                delta='{"name":"Ada"}',
-                item_id="message",
-                logprobs=[],
-                output_index=1,
-                sequence_number=2,
-            )
-        )
-    else:
-        events.append(
-            ResponseOutputItemAddedEvent(
-                type="response.output_item.added",
-                output_index=1,
-                sequence_number=2,
-                item=ResponseFunctionToolCall(
-                    type="function_call", name=model.__name__, call_id="target", arguments=""
-                ),
-            )
-        )
-        events.append(response_deltas("target", '{"name":"Ada"}')[0].model_copy(update={"output_index": 1}))
-    # A later output item must not be concatenated to the selected JSON.
-    events.append(response_deltas("other", '{"name":"ignored"}')[0].model_copy(update={"output_index": 2}))
-    handler = OpenAIResponsesToolsHandler()
-    assert await parse_stream(handler, model, events, asynchronous, stream=True) == [User(name="Ada")]
+    result = await parse_stream(OpenAIResponsesToolsHandler(), model, events, asynchronous, stream=True)
+    assert result == [User(name="Ada")]
 
 
 async def test_responses_tools_streams_iterable_and_partial_models(asynchronous):

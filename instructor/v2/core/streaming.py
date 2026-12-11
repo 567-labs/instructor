@@ -17,6 +17,7 @@ from instructor.v2.core.handler import Context, ModeHandler, Model, Payload, Req
 from instructor.v2.core.json import extract_json_from_stream, extract_json_from_stream_async
 from instructor.v2.core.messages import with_instruction
 from instructor.v2.core.mode import Mode
+from instructor.v2.core.protocols import Validation
 from instructor.v2.core.response_model import _ensure_schema
 from instructor.v2.core.wire_schema import schema_instruction
 from instructor.v2.dsl._stream import AsyncExtractor, Extract, Extractor
@@ -83,7 +84,12 @@ class StreamPlan(NamedTuple):
 _DSL_PARSERS = (Extract.from_streaming_response.__func__, Extract.from_streaming_response_async.__func__)
 
 
-class ModelStream:
+class StreamingResponseHandler(StreamingModelState, ModeHandler):
+    """Dispatch request-local streams and finalize provider-parsed completions."""
+
+    _bare_streams = False
+    _unwrap = True
+
     @abstractmethod
     def _stream_plan(self, model: Model, many: bool, asynchronous: bool) -> StreamPlan: ...
 
@@ -101,11 +107,7 @@ class ModelStream:
         asynchronous = isinstance(response, AsyncIterable)
         plan = self._stream_plan(model, many, asynchronous)
         parse = model.from_streaming_response_async if asynchronous else model.from_streaming_response
-        options: Payload = {}
-        if validation_context is not None:
-            options["context"] = validation_context
-        if strict is not None:
-            options["strict"] = strict
+        options: Payload = {k: v for k, v in (("context", validation_context), ("strict", strict)) if v is not None}
         if plan.task_lists and many:
             options["task_parser"] = (
                 model.tasks_from_task_list_chunks_async if asynchronous else model.tasks_from_task_list_chunks
@@ -117,20 +119,13 @@ class ModelStream:
         result = parse(response, stream_extractor=plan.extract, **options)
         return result if asynchronous or many or lazy_partial or plan.lazy else list(result)
 
-
-class StreamingResponseHandler(ModelStream, StreamingModelState, ModeHandler):
-    """Dispatch request-local streams and finalize provider-parsed completions."""
-
-    _bare_streams = False
-    _unwrap = True
-
     @staticmethod
     def _truncated(_event: Any, /) -> bool:
         """Native adapters override this for both samples and streams. Chat checks the selected choice."""
         return False
 
     @abstractmethod
-    def _parse_completion(self, response: Any, model: Any, context: Context, strict: bool | None, /) -> Any: ...
+    def _parse_completion(self, response: Any, model: Any, validate: Validation, /) -> Any: ...
 
     def parse_response(
         self,
@@ -150,7 +145,7 @@ class StreamingResponseHandler(ModelStream, StreamingModelState, ModeHandler):
             return self._parse_streaming_response(response_model, response, validation_context, strict)
         if self._truncated(response):
             raise IncompleteOutputException(last_completion=response)
-        parsed = self._parse_completion(response, response_model, validation_context, strict)
+        parsed = self._parse_completion(response, response_model, Validation(validation_context, strict))
         return self._finalize_parsed_result(response_model, response, parsed) if self._unwrap else parsed
 
 
@@ -204,18 +199,13 @@ class TextStream(StreamingResponseHandler):
     _markdown = False
 
     def _stream_plan(self, model: Model, many: bool, asynchronous: bool) -> StreamPlan:  # noqa: ARG002
+        sync, async_ = self.extract_streaming_json, self.extract_streaming_json_async
         if self._markdown and not many:
             if asynchronous:
-                return StreamPlan(
-                    lambda events: extract_json_from_stream_async(
-                        self.extract_streaming_json_async(events), single_model=True
-                    )
-                )
-            return StreamPlan(
-                lambda events: extract_json_from_stream(self.extract_streaming_json(events), single_model=True)
-            )
-        read = self.extract_streaming_json_async if asynchronous else self.extract_streaming_json
-        return StreamPlan(partial(read, require_complete=many), task_lists=self._task_lists, lazy=self._lazy)
+                return StreamPlan(lambda events: extract_json_from_stream_async(async_(events), single_model=True))
+            return StreamPlan(lambda events: extract_json_from_stream(sync(events), single_model=True))
+        read = partial(async_ if asynchronous else sync, require_complete=many)
+        return StreamPlan(read, task_lists=self._task_lists, lazy=self._lazy)
 
     def extract_streaming_json(self, completion: Iterable[Any], *, require_complete: bool = False) -> Generator[str]:
         with self._decoder(require_complete) as read:

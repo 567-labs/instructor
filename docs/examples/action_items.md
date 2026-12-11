@@ -27,7 +27,7 @@ To test the **`generate`** function, we provide it with a sample transcript, and
 
 ```python
 import instructor
-from typing import Iterable, List, Optional
+from collections.abc import Iterable
 from enum import Enum
 from pydantic import BaseModel
 
@@ -52,9 +52,9 @@ class Ticket(BaseModel):
     name: str
     description: str
     priority: PriorityEnum
-    assignees: List[str]
-    subtasks: Optional[List[Subtask]]
-    dependencies: Optional[List[int]]
+    assignees: list[str]
+    subtasks: list[Subtask] | None
+    dependencies: list[int] | None
 
 
 # Apply the patch to the OpenAI client

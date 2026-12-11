@@ -6,7 +6,7 @@ import inspect
 import re
 import sys
 import typing
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Awaitable, Callable, Iterable, Iterator
 from dataclasses import is_dataclass
 from functools import partial
 from types import UnionType
@@ -56,6 +56,17 @@ def reject_async_validators(response_model: Any) -> None:
 
 
 V = TypeVar("V")
+
+
+def _map_result(value: Any, parse: Callable[[Any], V]) -> V | Awaitable[V]:
+    """Apply a synchronous transformation once the SDK result is available."""
+    if inspect.isawaitable(value):
+
+        async def finish() -> V:
+            return parse(await value)
+
+        return finish()
+    return parse(value)
 
 
 def _per_revision(model: type[sdk.pydantic.BaseModel], build: Callable[[type[sdk.pydantic.BaseModel]], V]) -> V:

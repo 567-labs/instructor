@@ -57,7 +57,7 @@ resp = client.create(
 )
 
 print(resp)
-# > name='Ivan', age=27
+#> name='Ivan', age=27
 ```
 
 ## Simple User Example (Async)
@@ -75,9 +75,11 @@ client = instructor.from_provider(
     api_key="this is a fake api key that doesn't matter",
 )
 
+
 class User(BaseModel):
     name: str
     age: int
+
 
 async def extract_user():
     user = await client.create(
@@ -87,6 +89,7 @@ async def extract_user():
         response_model=User,
     )
     return user
+
 
 # Run async function
 user = asyncio.run(extract_user())

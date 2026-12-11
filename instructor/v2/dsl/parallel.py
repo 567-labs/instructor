@@ -10,6 +10,7 @@ from typing_extensions import Self
 from instructor.v2.core.errors import ResponseParsingError, malformed
 from instructor.v2.core.messages import first_message
 from instructor.v2.core.mode import Mode
+from instructor.v2.core.protocols import Validation
 from instructor.v2.core.utils import UNION_ORIGINS
 from instructor.v2.core.wire_schema import wire_schema
 
@@ -59,10 +60,11 @@ class ParallelBase(Generic[T]):
         self, calls: Iterable[_ToolInput], response: Any, mode: Mode, context: Any, strict: bool | None
     ) -> list[T]:
         """Validate all calls before leaving the retry loop or exposing any result."""
+        validate = Validation(context, strict)
         results = []
         for name, args in calls:
             model = model_for_tool_name(self.registry, name, mode=mode, raw_response=response)
-            results.append(model.model_validate_json(args, context=context, strict=strict))
+            results.append(validate.json(model, args))
         return results
 
     def from_response(

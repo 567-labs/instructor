@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable
+from functools import partial
 from types import SimpleNamespace
 from typing import Any, Union, cast
 from unittest.mock import AsyncMock, Mock
@@ -59,9 +60,9 @@ class ChatFactory:
 
     def create(self, **kwargs: Any) -> ChatFactory:
         self.calls.append(kwargs)
-        self.proto = xchat.chat_pb2.GetCompletionsRequest(
-            model=kwargs["model"], messages=kwargs["messages"], tools=kwargs.get("tools", [])
-        )
+        from xai_sdk.sync.chat import Client
+
+        self.proto = Client(Mock()).create(**kwargs).proto
         return self
 
 
@@ -129,6 +130,29 @@ async def test_json_schema_parse_attaches_raw_response(asynchronous: bool) -> No
     factory.parse.return_value = raw, prepare_response_model(optional).model_validate({"content": None})
     answer, completion = await resolve(wrapped.create_with_completion(MESSAGES, optional, model="grok"), asynchronous)
     assert answer is None and completion is raw
+    assert issubclass(factory.parse.call_args.args[0], BaseModel)
+
+
+@pytest.mark.parametrize("choice", ["auto", "none", "required"])
+async def test_native_tool_policy_reaches_the_wire(asynchronous, choice):
+    raw = SimpleNamespace(content='{"answer": 2}')
+    wrapped, factory = make_client(asynchronous, Mode.TOOLS, sampled=raw)
+    await resolve(wrapped.create(Answer, MESSAGES, model="grok", tool_choice=choice), asynchronous)
+    assert factory.proto.tool_choice.mode == getattr(xchat.chat_pb2, f"TOOL_MODE_{choice.upper()}")
+
+
+async def test_native_schema_validates_once_with_caller_options(asynchronous):
+    from tests.v2._answers import Answer as Scaled
+
+    raw = SimpleNamespace(content='{"answer": "4"}')
+    wrapped, factory = make_client(asynchronous, Mode.JSON_SCHEMA, sampled=raw)
+    create = partial(wrapped.create_with_completion, MESSAGES, Scaled, model="grok", context={"scale": 3})
+    with pytest.raises(ValidationError):
+        await resolve(create(strict=True), asynchronous)
+    for call in (create, partial(create, strict=False)):
+        answer, original = await resolve(call(), asynchronous)
+        assert answer.answer == 12 and original is raw
+    assert factory.proto.response_format.schema and not factory.parse.called
 
 
 def stream_chunks(mode: Mode, name: str, first: str, second: str) -> list[tuple[Any, Any]]:

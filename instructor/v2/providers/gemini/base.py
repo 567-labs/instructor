@@ -12,6 +12,7 @@ from pydantic import BaseModel
 from instructor.v2.core.errors import malformed
 from instructor.v2.core.handler import Context, ModeHandler, Model, Payload, Request
 from instructor.v2.core.mode import Mode
+from instructor.v2.core.protocols import Validation
 from instructor.v2.core.streaming import TextStream
 from instructor.v2.dsl.parallel import ParallelBase
 
@@ -26,7 +27,7 @@ def append_turns(kwargs: Payload, *turns: Any) -> Payload:
 def parse_json_text(
     response_model: Model, completion: Any, validation_context: Context = None, strict: bool | None = None
 ) -> BaseModel:
-    return response_model.model_validate_json(completion.text, context=validation_context, strict=strict)
+    return Validation(validation_context, strict).json(response_model, completion.text)
 
 
 def _response_text(response: Any) -> str | None:
@@ -81,17 +82,17 @@ class GoogleResponse(TextStream):
         return json.dumps(args) if args is not None else None
 
     @abstractmethod
-    def _read(self, model: Model, response: Any, context: Context, strict: bool | None) -> Any: ...
+    def _read(self, model: Model, response: Any, context: Context, strict: bool | None, /) -> Any: ...
 
     _parse_streaming = TextStream._parse_streaming_response
     _finalize = staticmethod(ModeHandler._finalize_parsed_result)
 
-    def _parse_completion(
-        self, response: Any, model: Model | ParallelBase, context: Context, strict: bool | None
-    ) -> Any:
+    def _parse_completion(self, response: Any, model: Model | ParallelBase, validate: Validation) -> Any:
         if isinstance(model, ParallelBase) and self._parallel_mode is not None:
-            return model.from_response(response, mode=self._parallel_mode, validation_context=context, strict=strict)
-        return self._read(cast(Model, model), response, context, strict)
+            return model.from_response(
+                response, mode=self._parallel_mode, validation_context=validate.context, strict=validate.strict
+            )
+        return self._read(cast(Model, model), response, *validate)
 
 
 class GoogleHandler(GoogleResponse):

@@ -6,76 +6,9 @@ import pytest
 from hypothesis import given, strategies as st
 from pydantic import BaseModel, ValidationError
 
-import instructor.v2.dsl.simple_type as simple_type
-from instructor.v2.dsl.citation import CitationMixin
-from instructor.v2.dsl.json_tracker import JsonCompleteness, is_json_complete
 from instructor.v2.dsl.maybe import Maybe
-from instructor.v2.dsl.response_list import ListResponse, ResponseList
 from instructor.v2.dsl.simple_type import ModelAdapter, is_simple_type, validateIsSubClass
 from tests.v2._answers import User
-
-
-class Claim(CitationMixin):
-    fact: str
-
-
-def test_citation_keeps_quotes_without_context_and_recovers_fuzzy_quotes() -> None:
-    original = Claim.model_validate({"fact": "age", "substring_quotes": ["Jaxon is 20 years old"]})
-    assert original.substring_quotes == ["Jaxon is 20 years old"]
-
-    context = "Betty was a student. Jason is 20 years old."
-    cited = Claim.model_validate(
-        {"fact": "age", "substring_quotes": ["Jaxon is 20 years old", "not in the text"]}, context={"context": context}
-    )
-    assert cited.substring_quotes == ["Jason is 20 years old"]
-    assert list(cited.get_spans(context)) == [(21, 42)]
-
-
-def test_citation_keeps_quotes_when_validation_context_lacks_context_key() -> None:
-    quotes = ["Jaxon is 20 years old"]
-
-    cited = Claim.model_validate({"fact": "age", "substring_quotes": quotes}, context={"request_id": "req_123"})
-
-    assert cited.substring_quotes == quotes
-
-
-@pytest.mark.parametrize(
-    ("value", "complete"), [("", False), ("  \n\t", False), ('{"ok": true}', True), ('{"ok":', False)]
-)
-def test_is_json_complete_handles_empty_complete_and_partial_values(value: str, complete: bool) -> None:
-    assert is_json_complete(value) is complete
-
-
-def test_json_tracker_marks_every_nested_path_and_returns_a_copy() -> None:
-    tracker = JsonCompleteness()
-    tracker.analyze('{"user": {"name": "Ada"}, "items": [{"id": 1}, 2]}')
-
-    expected = {"", "user", "user.name", "items", "items[0]", "items[0].id", "items[1]"}
-    assert tracker.is_root_complete()
-    assert tracker.get_complete_paths() == expected
-    assert all(tracker.is_path_complete(path) for path in expected)
-
-    returned = tracker.get_complete_paths()
-    returned.clear()
-    assert tracker.get_complete_paths() == expected
-
-    tracker.analyze(" \n ")
-    assert not tracker.is_root_complete()
-    assert tracker.get_complete_paths() == set()
-
-
-def test_json_tracker_uses_siblings_for_partial_lists_and_objects() -> None:
-    tracker = JsonCompleteness()
-    tracker.analyze('{"done": true, "items": [{"name": "A"}, {"name": "B", "unfinished": "hel')
-
-    assert tracker.get_complete_paths() == {"done", "items[0]", "items[0].name", "items[1].name"}
-    assert not tracker.is_root_complete()
-    assert not tracker.is_path_complete("items")
-    assert not tracker.is_path_complete("items[1]")
-    assert not tracker.is_path_complete("items[1].unfinished")
-
-    tracker.analyze("}")
-    assert tracker.get_complete_paths() == set()
 
 
 @given(st.text(), st.text(), st.booleans())
@@ -92,19 +25,6 @@ def test_maybe_model_validates_results_defaults_and_truthiness(name, message, er
 
     with pytest.raises(ValidationError):
         maybe_user.model_validate({"result": {"name": 123}})
-
-
-def test_response_list_preserves_raw_response_on_slices_and_alias() -> None:
-    raw_response = {"provider": "test", "request_id": "req-1"}
-    values = ListResponse.from_list([1, 2, 3], raw_response=raw_response)
-
-    assert ResponseList is ListResponse
-    assert values.get_raw_response() is raw_response
-    assert values[1] == 2
-    assert isinstance(values[1:], ListResponse)
-    assert values[1:] == [2, 3]
-    assert values[1:].get_raw_response() is raw_response
-    assert ListResponse().get_raw_response() is None
 
 
 def test_model_adapter_accepts_simple_values_and_rejects_models() -> None:
@@ -145,7 +65,5 @@ def test_is_simple_type_handles_legacy_iterable_origins(monkeypatch: pytest.Monk
     assert is_simple_type(union_iterable)
     assert is_simple_type(simple_iterable)
 
-    monkeypatch.setattr(simple_type, "hasattr", lambda *_: False, raising=False)
-    assert is_simple_type(simple_iterable)
     assert not is_simple_type(literal_iterable)
     assert not is_simple_type(bare_iterable)

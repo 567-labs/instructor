@@ -20,10 +20,10 @@ Note that the step-back question is also generated using an LLM query.
 Step-back prompting has been shown to improve scores on reasoning benchmarks for PaLM-2L and GPT-4.<sup><a href="https://arxiv.org/abs/2406.06608">\*</a></sup>
 
 ```python
-import openai
 import instructor
 from pydantic import BaseModel
-from typing import Iterable, Literal
+from typing import Literal
+from collections.abc import Iterable
 
 client = instructor.from_provider("openai/gpt-6-luna")
 

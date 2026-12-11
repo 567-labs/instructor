@@ -26,7 +26,6 @@ Here's a simple example to get you started:
 
 ```python
 import instructor
-from typing import Optional
 from uuid import UUID, uuid4
 from pydantic.json_schema import SkipJsonSchema
 from sqlmodel import Field, SQLModel, create_engine, Session
@@ -39,8 +38,8 @@ class Hero(SQLModel, instructor.OpenAISchema, table=True):
     id: SkipJsonSchema[UUID] = Field(default_factory=lambda: uuid4(), primary_key=True)
     name: str
     secret_name: str
-    age: Optional[int] = None
-    power_level: Optional[int] = Field(default=None, ge=1, le=100)
+    age: int | None = None
+    power_level: int | None = Field(default=None, ge=1, le=100)
 
 
 # Generate AI-powered data
@@ -102,18 +101,17 @@ class Product(SQLModel, instructor.OpenAISchema, table=True):
 SQLModel supports Pydantic's validation features, ensuring data quality:
 
 ```python
-from typing import Optional
 from sqlmodel import Field, SQLModel
 import instructor
 from pydantic import validator
 
 
 class Customer(SQLModel, instructor.OpenAISchema, table=True):
-    id: Optional[int] = Field(default=None, primary_key=True)
+    id: int | None = Field(default=None, primary_key=True)
     name: str = Field(min_length=2, max_length=100)
     email: str = Field(regex=r'^[\w\.-]+@[\w\.-]+\.\w+$')
-    age: Optional[int] = Field(default=None, ge=18, le=120)
-    credit_score: Optional[int] = Field(default=None, ge=300, le=850)
+    age: int | None = Field(default=None, ge=18, le=120)
+    credit_score: int | None = Field(default=None, ge=300, le=850)
 
     @validator('email')
     def validate_email_domain(cls, v):
@@ -131,7 +129,6 @@ class Customer(SQLModel, instructor.OpenAISchema, table=True):
 SQLModel supports relationships between tables, which can be populated using AI:
 
 ```python
-from typing import List, Optional
 from sqlmodel import Field, SQLModel, Relationship
 import instructor
 
@@ -139,23 +136,23 @@ client = instructor.from_provider("openai/gpt-6-luna")
 
 
 class Team(SQLModel, table=True):
-    id: Optional[int] = Field(default=None, primary_key=True)
+    id: int | None = Field(default=None, primary_key=True)
     name: str
     city: str
 
     # Relationship to heroes
-    heroes: List["Hero"] = Relationship(back_populates="team")
+    heroes: list["Hero"] = Relationship(back_populates="team")
 
 
 class Hero(SQLModel, instructor.OpenAISchema, table=True):
-    id: Optional[int] = Field(default=None, primary_key=True)
+    id: int | None = Field(default=None, primary_key=True)
     name: str
     secret_name: str
-    age: Optional[int] = None
+    age: int | None = None
 
     # Foreign key to team
-    team_id: Optional[int] = Field(default=None, foreign_key="team.id")
-    team: Optional[Team] = Relationship(back_populates="heroes")
+    team_id: int | None = Field(default=None, foreign_key="team.id")
+    team: Team | None = Relationship(back_populates="heroes")
 
 
 def create_hero_for_team(team_name: str) -> Hero:
@@ -173,17 +170,16 @@ def create_hero_for_team(team_name: str) -> Hero:
 Generate multiple records efficiently:
 
 ```python
-from typing import List
 import instructor
 from sqlmodel import Session
 
 client = instructor.from_provider("openai/gpt-6-luna")
 
 
-def create_hero_team(team_size: int = 5) -> List[Hero]:
+def create_hero_team(team_size: int = 5) -> list[Hero]:
     return client.create(
         model="gpt-6-luna",
-        response_model=List[Hero],
+        response_model=list[Hero],
         messages=[
             {
                 "role": "user",
@@ -211,7 +207,6 @@ SQLModel's tight integration with FastAPI makes it perfect for building producti
 ```python
 from fastapi import FastAPI, HTTPException, Depends
 from sqlmodel import Session, select
-from typing import List
 import instructor
 
 app = FastAPI(title="Hero Management API")
@@ -243,7 +238,7 @@ async def create_hero_endpoint(prompt: str, session: Session = session_dep):
 
 
 # List heroes endpoint
-@app.get("/heroes/", response_model=List[Hero])
+@app.get("/heroes/", response_model=list[Hero])
 def list_heroes(limit: int = 10, offset: int = 0, session: Session = session_dep):
     statement = select(Hero).offset(offset).limit(limit)
     heroes = session.exec(statement).all()
@@ -265,19 +260,18 @@ Create specialized models for different API operations:
 
 ```python
 from sqlmodel import SQLModel
-from typing import Optional
 
 
 # Base model for database
 class HeroBase(SQLModel):
     name: str
     secret_name: str
-    age: Optional[int] = None
+    age: int | None = None
 
 
 # Database model
 class Hero(HeroBase, table=True):
-    id: Optional[int] = Field(default=None, primary_key=True)
+    id: int | None = Field(default=None, primary_key=True)
 
 
 # API models
@@ -290,9 +284,9 @@ class HeroRead(HeroBase):
 
 
 class HeroUpdate(SQLModel):
-    name: Optional[str] = None
-    secret_name: Optional[str] = None
-    age: Optional[int] = None
+    name: str | None = None
+    secret_name: str | None = None
+    age: int | None = None
 ```
 
 # Performance Optimization
@@ -322,13 +316,12 @@ Optimize AI calls for better performance:
 
 ```python
 import asyncio
-from typing import List
 import instructor
 
 client = instructor.from_provider("openai/gpt-6-luna", async_client=True)
 
 
-async def create_heroes_batch(prompts: List[str]) -> List[Hero]:
+async def create_heroes_batch(prompts: list[str]) -> list[Hero]:
     """Generate multiple heroes concurrently"""
     tasks = []
     for prompt in prompts:
@@ -536,7 +529,7 @@ client = instructor.from_provider("openai/gpt-6-luna", async_client=True)
 
 
 @app.post("/heroes/stream")
-async def stream_hero_creation(prompts: List[str]):
+async def stream_hero_creation(prompts: list[str]):
     async def generate_heroes():
         for prompt in prompts:
             try:

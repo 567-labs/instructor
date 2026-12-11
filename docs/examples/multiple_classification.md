@@ -8,7 +8,7 @@ For multi-label classification, we introduce a new enum class and a different Py
 ```python
 import instructor
 
-from typing import List, Literal
+from typing import Literal
 from pydantic import BaseModel, Field
 
 # Apply the patch to the OpenAI client
@@ -29,7 +29,7 @@ class MultiClassPrediction(BaseModel):
     - "I have a question about the product features.": GENERAL_QUERY
     """
 
-    labels: List[LABELS] = Field(
+    labels: list[LABELS] = Field(
         ...,
         description="Only select the labels that apply to the support ticket.",
     )

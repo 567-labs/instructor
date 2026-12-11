@@ -59,7 +59,7 @@ async def endpoint_function(data: UserData) -> UserDetail:
 ```python hl_lines="6-7"
 from fastapi import FastAPI
 from fastapi.responses import StreamingResponse
-from typing import Iterable
+from collections.abc import Iterable
 from pydantic import BaseModel
 
 app = FastAPI()

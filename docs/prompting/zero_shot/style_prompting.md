@@ -16,10 +16,9 @@ Stylistic constraints can include:
 
 ## Implementation
 
-```python hl_lines="22"
+```python hl_lines="21"
 import instructor
 from pydantic import BaseModel
-import openai
 
 
 class Email(BaseModel):

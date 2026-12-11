@@ -24,12 +24,13 @@ Parallel Function Calling helps you to significantly reduce the latency of your 
 
 === "OpenAI"
 
-    ```python hl_lines="20 32"
+    ```python hl_lines="21 33"
     from __future__ import annotations
 
     import instructor
 
-    from typing import Iterable, Literal
+    from typing import Literal
+    from collections.abc import Iterable
     from pydantic import BaseModel
 
 
@@ -67,7 +68,8 @@ Parallel Function Calling helps you to significantly reduce the latency of your 
 === "Vertex AI"
 
     ```python
-    from typing import Iterable, Literal
+    from typing import Literal
+    from collections.abc import Iterable
 
     import instructor
     from pydantic import BaseModel
@@ -116,9 +118,10 @@ Parallel Function Calling helps you to significantly reduce the latency of your 
 
 === "Anthropic"
 
-    ```python hl_lines="20 32"
+    ```python hl_lines="21 33"
     import instructor
-    from typing import Iterable, Literal
+    from typing import Literal
+    from collections.abc import Iterable
     from pydantic import BaseModel
 
 

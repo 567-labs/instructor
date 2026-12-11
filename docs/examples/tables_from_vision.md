@@ -15,7 +15,7 @@ This requires additional dependencies `pip install pandas tabulate`.
 
 ```python
 from io import StringIO
-from typing import Annotated, Any, List
+from typing import Annotated, Any
 from pydantic import (
     BaseModel,
     BeforeValidator,
@@ -68,7 +68,7 @@ class Table(BaseModel):
 
 
 class MultipleTables(BaseModel):
-    tables: List[Table]
+    tables: list[Table]
 
 
 example = MultipleTables(

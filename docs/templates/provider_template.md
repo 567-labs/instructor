@@ -29,7 +29,6 @@ Here's how to extract structured data using [Provider Name]:
 ```python
 # Standard library imports
 import os
-from typing import Optional
 
 # Third-party imports
 import instructor
@@ -48,11 +47,14 @@ client = instructor.from_provider(
     mode=instructor.Mode.PROVIDER_SPECIFIC_MODE,
 )
 
+
 # Define your data structure with proper annotations
 class UserExtract(BaseModel):
     """Model for extracting user information from text."""
+
     name: str = Field(description="The user's full name")
     age: int = Field(description="The user's age in years")
+
 
 # Extract structured data
 try:
@@ -60,7 +62,10 @@ try:
         model="provider-model-name",  # Use latest stable model version
         response_model=UserExtract,
         messages=[
-            {"role": "system", "content": "Extract structured user information from the text."},
+            {
+                "role": "system",
+                "content": "Extract structured user information from the text.",
+            },
             {"role": "user", "content": "Extract jason is 25 years old"},
         ],
     )
@@ -83,7 +88,6 @@ For asynchronous use cases:
 # Standard library imports
 import os
 import asyncio
-from typing import Optional
 
 # Third-party imports
 import instructor
@@ -93,11 +97,14 @@ from pydantic import BaseModel, Field
 # Set up environment (typically handled before script execution)
 # os.environ["PROVIDER_API_KEY"] = "your-api-key"  # Uncomment and replace with your API key if not set
 
+
 # Define your data structure with proper annotations
 class UserExtract(BaseModel):
     """Model for extracting user information from text."""
+
     name: str = Field(description="The user's full name")
     age: int = Field(description="The user's age in years")
+
 
 # Initialize the async client with explicit mode
 client = instructor.from_provider(
@@ -106,6 +113,7 @@ client = instructor.from_provider(
     ),
     mode=instructor.Mode.PROVIDER_SPECIFIC_MODE,
 )
+
 
 async def extract_data(text: str) -> UserExtract:
     """
@@ -122,7 +130,10 @@ async def extract_data(text: str) -> UserExtract:
             model="provider-model-name",  # Use latest stable model version
             response_model=UserExtract,
             messages=[
-                {"role": "system", "content": "Extract structured user information from the text."},
+                {
+                    "role": "system",
+                    "content": "Extract structured user information from the text.",
+                },
                 {"role": "user", "content": text},
             ],
         )
@@ -131,10 +142,12 @@ async def extract_data(text: str) -> UserExtract:
         print(f"Error during extraction: {e}")
         raise
 
+
 # Example usage
 async def main():
     result = await extract_data("Extract jason is 25 years old")
     print(result.model_dump_json(indent=2))
+
 
 # Run the async function
 if __name__ == "__main__":

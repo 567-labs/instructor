@@ -79,7 +79,6 @@ Instructor excels at extracting complex, nested data structures with custom vali
 ```python
 import instructor
 from pydantic import BaseModel, Field, field_validator
-from typing import List, Optional
 from enum import Enum
 
 
@@ -93,7 +92,7 @@ class Priority(str, Enum):
 class Ticket(BaseModel):
     title: str = Field(..., min_length=5, max_length=100)
     priority: Priority
-    estimated_hours: Optional[float] = Field(None, gt=0, le=100)
+    estimated_hours: float | None = Field(None, gt=0, le=100)
 
     @field_validator('estimated_hours')
     @classmethod
@@ -105,7 +104,7 @@ class Ticket(BaseModel):
 
 class CustomerSupport(BaseModel):
     customer_name: str
-    tickets: List[Ticket] = Field(..., min_items=1)
+    tickets: list[Ticket] = Field(..., min_items=1)
 
 
 client = instructor.from_provider("openai/gpt-6-luna")
@@ -421,7 +420,7 @@ You can also use Pydantic to validate your outputs and get the llm to retry on f
 ```python
 import instructor
 from pydantic import BaseModel, ValidationError, BeforeValidator
-from typing_extensions import Annotated
+from typing import Annotated
 from instructor import llm_validator
 
 # Create instructor client

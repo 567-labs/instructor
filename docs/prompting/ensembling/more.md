@@ -24,6 +24,7 @@ We can implement a simplified version of MoRE with `instructor` with a few modif
 from pydantic import BaseModel, Field
 import instructor
 from textwrap import dedent
+
 client = instructor.from_provider("openai/gpt-6-luna")
 
 
@@ -48,8 +49,7 @@ def query_factual_expert(query: str, evidence: list[str]):
         messages=[
             {
                 "role": "system",
-                "content": dedent(
-                    f"""
+                "content": dedent(f"""
                 <query>
                 {query}
                 </query>
@@ -57,8 +57,7 @@ def query_factual_expert(query: str, evidence: list[str]):
                 <evidences>
                 {formatted_evidence}
                 </evidences>
-                """
-                ),
+                """),
             }
         ],
     )
@@ -71,13 +70,11 @@ def query_multihop_expert(query: str):
         messages=[
             {
                 "role": "system",
-                "content": dedent(
-                    f"""
+                "content": dedent(f"""
                 <query>
                 {query}
                 </query>
-                """
-                ),
+                """),
             }
         ],
     )
@@ -113,11 +110,9 @@ def score_answer(query: str, answer: str):
 if __name__ == "__main__":
     query = """Who's the original singer of Help Me Make It
     Through The Night?"""
-    evidences = [
-        """Help Me Make It Through The Night is a country
+    evidences = ["""Help Me Make It Through The Night is a country
         music ballad written and composed by Kris Kristofferson
-        and released on his 1970 album 'Kristofferson'"""
-    ]
+        and released on his 1970 album 'Kristofferson'"""]
 
     threshold = 0.8
 

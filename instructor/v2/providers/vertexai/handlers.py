@@ -8,8 +8,8 @@ from pydantic import BaseModel
 
 from instructor._optional import sdk_attribute
 from instructor.v2.core.decorators import _publish
-from instructor.v2.core.handler import Context, Model, Payload
 from instructor.v2.core.messages import json_correction, tool_correction
+from instructor.v2.core.protocols import Context, Model, Payload, Validation
 from instructor.v2.core.providers import Mode
 from instructor.v2.core.wire_schema import wire_schema
 from instructor.v2.dsl.parallel import get_types_array
@@ -78,10 +78,12 @@ def reask_vertexai_json(kwargs: Payload, response: Any, exception: Exception) ->
     return append_turns(kwargs, _candidate(response), correction)
 
 
-def parse_vertexai_tools(response_model: Model, completion: Any, validation_context: Context = None) -> BaseModel:
+def parse_vertexai_tools(
+    response_model: Model, completion: Any, validation_context: Context = None, strict: bool | None = False
+) -> BaseModel:
     """Parse VertexAI function-call responses."""
     tool_call = _arguments(completion, required="VertexAI")
-    return response_model.model_validate(dict(tool_call), context=validation_context, strict=False)
+    return Validation(validation_context, strict).python(response_model, dict(tool_call))
 
 
 def _vertex_schema(model: Model) -> Payload:
@@ -130,10 +132,7 @@ def vertexai_process_json_response(call_kwargs: Payload, model: Model) -> tuple[
 class VertexAIHandlerBase(GoogleHandler):
     _chunk_text = staticmethod(_candidate_text)
 
-    def _read(self, model: Model, response: Any, context: Context, strict: bool | None) -> Any:
-        if self.mode == Mode.MD_JSON:
-            return parse_vertexai_json(model, response, context, strict)
-        return parse_vertexai_tools(model, response, context)
+    _read = staticmethod(parse_vertexai_tools)
 
 
 class VertexAIToolsHandler(VertexAIHandlerBase):
@@ -145,6 +144,7 @@ class VertexAIToolsHandler(VertexAIHandlerBase):
 
 class VertexAIJSONHandler(VertexAIHandlerBase):
     mode = Mode.MD_JSON
+    _read = staticmethod(parse_vertexai_json)
     _request = staticmethod(handle_vertexai_json)
     handle_reask = staticmethod(reask_vertexai_json)
 

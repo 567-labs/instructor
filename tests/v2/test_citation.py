@@ -43,7 +43,8 @@ def test_fuzzy_span_matches_original_search(quote: str, context: str, budget: in
 def test_citations_stay_in_their_source(chunks, quotes):
     """01469b69. Neither concatenating nor splitting documents may invent quotations."""
     data = {"substring_quotes": quotes}
-    assert Answer.model_validate(data).substring_quotes == quotes
+    for context in (None, {"request_id": "id"}):
+        assert Answer.model_validate(data, context=context).substring_quotes == quotes
 
     def extract(source):
         return Answer.model_validate(data, context={"context": source}).substring_quotes
@@ -64,3 +65,11 @@ def test_edit_budget_and_literal_metacharacters():
     sources = ["50% (approx)", "0123456789", "cut", "ax", "", "Revenue grew in 2021."]
     answer = Answer.model_validate({"substring_quotes": quotes}, context={"context": sources})
     assert answer.substring_quotes == ["50% (approx)", "0123456789", "cut"]
+
+
+def test_corrected_quote_retains_the_original_source_offsets():
+    text = "Betty was a student. Jason is 20 years old."
+    data = {"substring_quotes": ["Jaxon is 20 years old", "not in the text"]}
+    result = Answer.model_validate(data, context={"context": text})
+    assert result.substring_quotes == ["Jason is 20 years old"]
+    assert list(result.get_spans(text)) == [(21, 42)]

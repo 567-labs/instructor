@@ -39,12 +39,11 @@ CMAKE_ARGS="-DGGML_CUDA=on" pip install llama-cpp-python
 
 Here's an example of how to implement a system for handling confidential document queries using local models:
 
-```python hl_lines="7-12 14-16 43-52"
+```python hl_lines="6-11 13-15 42-51"
 from llama_cpp import Llama  # type: ignore
 import instructor
 from pydantic import BaseModel
 from enum import Enum
-from typing import Optional
 
 llm = Llama.from_pretrained(  # type: ignore
     repo_id="TheBloke/Mistral-7B-Instruct-v0.2-GGUF",  # (1)!
@@ -70,7 +69,7 @@ class QueryType(str, Enum):
 class QueryResponse(BaseModel):
     query_type: QueryType
     response: str
-    additional_info: Optional[str] = None
+    additional_info: str | None = None
 
 
 def process_confidential_query(query: str) -> QueryResponse:

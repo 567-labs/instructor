@@ -24,7 +24,7 @@ import instructor
 
 from instructor import openai_moderation
 
-from typing_extensions import Annotated
+from typing import Annotated
 from pydantic import BaseModel, AfterValidator
 
 client = instructor.from_provider("openai/gpt-6-luna")

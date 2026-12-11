@@ -179,12 +179,18 @@ def warm(iterations):
 
     schema = instructor.IterableModel(Item)
     blob = json.dumps({"tasks": [{"number": i} for i in range(60)]})
-    items = measure(
-        "iterable_stream_60",
-        lambda: list(schema.tasks_from_chunks([blob])),
-        max(1, iterations // 10),
-    )
-    assert [row.number for row in items] == list(range(60))
+    for label, width in (
+        ("iterable_stream_60", len(blob)),
+        ("iterable_8_chars", 8),
+        ("iterable_1_char", 1),
+    ):
+        chunks = [blob[i : i + width] for i in range(0, len(blob), width)]
+        items = measure(
+            label,
+            lambda chunks=chunks: list(schema.tasks_from_chunks(chunks)),
+            max(1, iterations // 10),
+        )
+        assert [row.number for row in items] == list(range(60))
     batch = instructor.BatchProcessor("openai/local", Answer)
     rows = [messages] * 200
     with redirect_stdout(io.StringIO()):

@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable
 from copy import deepcopy
-from types import SimpleNamespace
+from importlib import import_module
+from types import GenericAlias, SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -13,28 +14,46 @@ from pydantic import ValidationError
 
 from instructor import Mode, Provider
 from instructor.processing import handle_reask_kwargs
-from instructor.processing.function_calls import ResponseSchema
+from instructor.processing.function_calls import response_schema
 from instructor.v2.core.errors import ConfigurationError
-from instructor.v2.core.registry import mode_registry
+from instructor.v2.core.provider_specs import PROVIDER_SPECS
+from instructor.v2.core.registry import mode_registry, normalize_mode
 from tests.coverage._bedrock import text_response, tool_response
-from tests.coverage._openai import chat_completion, tool_call
-from tests.v2.provider_matrix import PROVIDER_HANDLER_MODES
+from tests.coverage._openai import chat_completion, function_response, tool_call
+from tests.v2._answers import Answer as DefaultAnswer
 
 pytestmark = pytest.mark.parametrize(
     "provider,mode",
     [
         pytest.param(provider, mode, id=f"{provider.value}-{mode.value}")
-        for provider, modes in PROVIDER_HANDLER_MODES.items()
-        for mode in modes
+        for provider, spec in PROVIDER_SPECS.items()
+        for mode in spec.supported_modes
     ],
 )
 
 
-class Answer(ResponseSchema):
-    """Simple answer model for handler tests."""
+def test_registered_handlers(provider, mode):
+    assert normalize_mode(provider, mode) is mode
+    assert mode_registry.is_registered(provider, mode)
+    assert provider in mode_registry.get_providers_for_mode(mode)
+    owner = mode_registry.get_handler_class(provider, mode)
+    assert getattr(owner, "mode", None) is mode
+    if provider in (Provider.COHERE, Provider.MISTRAL, Provider.WRITER):
+        # These named classes are also public imports.
+        suffix = {Mode.TOOLS: "Tools", Mode.JSON_SCHEMA: "JSONSchema", Mode.MD_JSON: "MDJSON"}[mode]
+        module = import_module(f"instructor.v2.providers.{provider.value}.handlers")
+        assert getattr(module, f"{provider.value.title()}{suffix}Handler") is owner
+    handlers = mode_registry.get_handlers(provider, mode)
+    assert all(map(callable, (handlers.request_handler, handlers.reask_handler, handlers.response_parser)))
+    if provider in (Provider.GROQ, Provider.FIREWORKS, Provider.CEREBRAS, Provider.AZURE_OPENAI):
+        assert handlers == mode_registry.get_handlers(Provider.OPENAI, mode)
 
-    answer: float
 
+class Answer(DefaultAnswer, strict=True):
+    """Same wire name, opposite validation default."""
+
+
+_SCHEMA = response_schema(DefaultAnswer)
 
 GOOGLE = {
     Provider.GENAI: ("google.genai",),
@@ -50,8 +69,8 @@ def require_request_sdk(provider, mode):
         pytest.importorskip("mistralai")
 
 
-def _response_model(mode: Mode) -> Any:
-    return Iterable[Answer] if mode == Mode.PARALLEL_TOOLS else Answer
+def _response_model(mode: Mode, target: type[DefaultAnswer] = _SCHEMA) -> Any:
+    return GenericAlias(Iterable, target) if mode == Mode.PARALLEL_TOOLS else target
 
 
 def _google_call(payload, text, finish):
@@ -65,8 +84,7 @@ def _response(provider: Provider, mode: Mode, payload: dict[str, Any], *, limite
     is_tool = mode in {Mode.TOOLS, Mode.TOOLS_STRICT, Mode.PARALLEL_TOOLS}
     text = json.dumps(payload)
     if mode == Mode.RESPONSES_TOOLS:
-        item = SimpleNamespace(type="function_call", name="Answer", call_id="call", arguments=text)
-        return SimpleNamespace(output=[item], status="incomplete" if limited else "completed")
+        return function_response("test", "Answer", text, status="incomplete" if limited else "completed")
     if mode == Mode.MD_JSON and provider != Provider.VERTEXAI:
         text = f"```json\n{text}\n```"
     if provider == Provider.ANTHROPIC:
@@ -107,8 +125,11 @@ def _response(provider: Provider, mode: Mode, payload: dict[str, Any], *, limite
 @pytest.mark.parametrize("typed", [False, True])
 def test_prepare_request(provider, mode, typed):
     require_request_sdk(provider, mode)
-    prepare = mode_registry.get_handlers(provider, mode).request_handler
+    handlers = mode_registry.get_handlers(provider, mode)
+    prepare = handlers.request_handler
     messages = [{"role": "user", "content": "What is 2+2?"}]
+    if provider is Provider.COHERE:
+        messages.clear()
     kwargs: dict[str, Any] = {"messages": messages}
     if typed and mode in (Mode.TOOLS, Mode.PARALLEL_TOOLS) and provider not in (*GOOGLE, Provider.BEDROCK):
         kwargs["tool_choice"] = {"type": "any"} if provider is Provider.ANTHROPIC else "none"
@@ -120,17 +141,24 @@ def test_prepare_request(provider, mode, typed):
     model, result = prepare(_response_model(mode) if typed else None, kwargs)
     assert (model is not None) == typed
     assert kwargs == original
+    if not typed and provider in (Provider.MISTRAL, Provider.COHERE):
+        assert result == original
     if "tool_choice" in original:
         assert result["tool_choice"] == original["tool_choice"]
+    if typed:
+        if provider not in (*GOOGLE, Provider.BEDROCK, Provider.ANTHROPIC, Provider.PERPLEXITY):
+            assert result["messages"] is not messages
+        handlers.reask_handler(result, _response(provider, mode, {}), ValueError("answer is required"))
+        assert kwargs == original
 
 
-def parse(provider, mode, reply):
-    model = _response_model(mode)
+def parse(provider, mode, reply, target=_SCHEMA, **options):
+    model = _response_model(mode, target)
     if provider == Provider.VERTEXAI and mode == Mode.PARALLEL_TOOLS:
         from instructor.v2.providers.vertexai.parallel import VertexAIParallelModel
 
         model = cast(Any, VertexAIParallelModel(model))
-    result = mode_registry.get_handlers(provider, mode).response_parser(reply, model)
+    result = mode_registry.get_handlers(provider, mode).response_parser(reply, model, **options)
     if mode == Mode.PARALLEL_TOOLS:
         (result,) = result
     return result
@@ -138,8 +166,13 @@ def parse(provider, mode, reply):
 
 def test_parse_response(provider, mode):
     reply = _response(provider, mode, {"answer": 4.0})
-    result = parse(provider, mode, reply)
-    assert isinstance(result, Answer) and result.answer == 4.0
+    result = parse(provider, mode, reply, validation_context={"scale": 3}, strict=True)
+    assert isinstance(result, DefaultAnswer) and result.answer == 12.0
+    # A provider parser must carry both settings through to Pydantic.
+    text = _response(provider, mode, {"answer": "4"})
+    with pytest.raises(ValidationError):
+        parse(provider, mode, text, strict=True)
+    assert parse(provider, mode, text, target=Answer, strict=False).answer == 4.0
 
 
 def test_reask_after_actual_validation_error(provider, mode):

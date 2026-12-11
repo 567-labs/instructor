@@ -12,7 +12,6 @@ Instructor supports this pattern by making use of `Partial[T]`. This lets us dyn
 ```python
 import instructor
 from pydantic import BaseModel
-from typing import List
 
 client = instructor.from_provider("openai/gpt-6-luna")
 
@@ -34,7 +33,7 @@ class User(BaseModel):
 
 
 class MeetingInfo(BaseModel):
-    users: List[User]
+    users: list[User]
     date: str
     location: str
     budget: int

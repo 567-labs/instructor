@@ -1,240 +1,62 @@
 ---
-description: Discover why Instructor is the simplest, most reliable way to get structured outputs from LLMs.
+title: Why use Instructor?
+description: Turn model output into typed Python records, validate them and decide when to retry.
 ---
 
 # Why use Instructor?
 
-You've built something with an LLM, but 15% of the time it returns garbage. Parsing JSON is a nightmare. Different providers have different APIs. There has to be a better way.
+Use Instructor when your next step depends on the shape or validity of a
+model's answer. A valid JSON object can still be missing a name or contain
+an impossible age. You can state those rules in a Pydantic model and use it
+for both the provider request and local validation.
 
-## The pain of unstructured outputs
+## Extract a typed record
 
-Let's be honest about what working with LLMs is really like:
-
-```python
-# What you want:
-user_info = extract_user("John is 25 years old")
-print(user_info.name)  # "John"
-print(user_info.age)   # 25
-
-# What you actually get:
-response = llm.complete("Extract: John is 25 years old")
-# "I'd be happy to help! Based on the text, the user's name is John
-# and their age is 25. Is there anything else you'd like me to extract?"
-
-# Now you need to:
-# 1. Parse this text somehow
-# 2. Handle when it returns JSON with syntax errors
-# 3. Validate the data matches what you expect
-# 4. Retry when it fails (which it will)
-# 5. Do this differently for each LLM provider
-```
-
-## The Instructor difference
-
-Here's the same task with Instructor:
+[Install the OpenAI extra](installation.md) and set `OPENAI_API_KEY` to
+run this example.
 
 ```python
 import instructor
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
 
 class User(BaseModel):
     name: str
-    age: int
+    age: int | None = Field(default=None, ge=0)
+
 
 client = instructor.from_provider("openai/gpt-6-luna")
 user = client.create(
     response_model=User,
-    messages=[{"role": "user", "content": "John is 25 years old"}],
+    messages=[{"role": "user", "content": "My name is Priya and I'm 31."}],
+    max_retries=2,
 )
 
-print(user.name)  # "John"
-print(user.age)   # 25
+print(user.name, user.age)
 ```
 
-**That's it.** No parsing. No retries. No provider-specific code.
+Your editor knows the return type is `User`. An omitted age becomes
+`None`. A negative age fails validation. Instructor can send the error
+back to the model and try again. With `max_retries=2` on this call,
+there can be up to three extraction attempts. The SDK has its own
+[transport retry policy](concepts/retrying.md).
 
-## Real problems Instructor solves
+To use Claude or Gemini, choose the [corresponding SDK and model](integrations/model-selection.md).
+The response model and `create()` call stay the same.
 
-### 1. "It works 90% of the time"
+## Choose what to validate
 
-Without Instructor, your LLM returns perfect JSON most of the time. But that 10% will ruin your weekend.
+- Use [nested models and collections](concepts/models.md) for a record with
+  several addresses or an invoice with multiple line items.
+- Use [validators](concepts/validation.md) to check a value against the
+  source text or enforce an application rule.
+- Use [iterable streaming](concepts/iterable.md) to process completed
+  records as they arrive. [Partial streaming](concepts/partial.md) can
+  show provisional values while a record is still being generated.
 
-```python
-# Without Instructor: Brittle code that breaks randomly
-try:
-    data = json.loads(llm_response)
-    user = User(**data)  # KeyError: 'name'
-except:
-    # Now what? Retry? Parse the text? Give up?
-    pass
+Schema validation alone cannot establish that an answer is true. A plausible
+age can satisfy the schema even if the source never supplied it. Validate
+against your source when that distinction matters. If your application
+only displays free-form text, a native SDK call may be sufficient.
 
-# With Instructor: Automatic retries with validation errors
-user = client.create(
-    response_model=User,
-    messages=[{"role": "user", "content": "..."}],
-    max_retries=3,  # Retries with validation errors
-)
-# Always returns valid User object or raises clear exception
-```
-
-### 2. "Each provider is different"
-
-Every LLM provider has its own API. Your code becomes a mess of conditionals.
-
-```python
-# Without Instructor: Provider-specific spaghetti
-if provider == "openai":
-    response = openai.chat.completions.create(
-        model="gpt-6-luna",
-        reasoning_effort="none",
-        tools=[{"type": "function", "function": {...}}]
-    )
-    data = json.loads(response.choices[0].message.tool_calls[0].function.arguments)
-elif provider == "anthropic":
-    response = anthropic.messages.create(
-        model="claude-haiku-5-5",
-        tools=[{"name": "extract", "input_schema": {...}}]
-    )
-    data = response.content[0].input
-elif provider == "google":
-    # ... different API again
-
-# With Instructor: One API for all providers
-client = instructor.from_provider("openai/gpt-6-luna")
-# or
-client = instructor.from_provider("anthropic/claude-haiku-5-5")
-# or
-client = instructor.from_provider("google/gemini-pro")
-
-# Same code for all providers
-user = client.create(
-    response_model=User,
-    messages=[{"role": "user", "content": "..."}],
-)
-```
-
-### 3. "Complex data structures are impossible"
-
-Nested objects, lists, enums - LLMs struggle with complex schemas.
-
-```python
-# Without Instructor: Good luck with this
-schema = {
-    "type": "object",
-    "properties": {
-        "users": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "name": {"type": "string"},
-                    "addresses": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "street": {"type": "string"},
-                                "city": {"type": "string"}
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-# With Instructor: Just use Python
-from typing import List
-
-class Address(BaseModel):
-    street: str
-    city: str
-
-class User(BaseModel):
-    name: str
-    addresses: List[Address]
-
-class UserList(BaseModel):
-    users: List[User]
-
-# Works perfectly
-result = client.create(
-    response_model=UserList,
-    messages=[{"role": "user", "content": "..."}],
-)
-```
-
-## The cost of not using Instructor
-
-Let's talk real numbers:
-
-**Time wasted:**
-- 2-3 hours implementing JSON parsing and validation
-- 4-6 hours debugging edge cases
-- 2-3 hours for each new provider you add
-- Ongoing maintenance as APIs change
-
-**Bugs in production:**
-- Malformed JSON crashes your app
-- Missing fields cause silent failures
-- Type mismatches corrupt your database
-- Customer complaints about reliability
-
-**Developer frustration:**
-- "It worked in testing!"
-- "Why is the JSON different this time?"
-- "How do I handle when it returns a string instead of a number?"
-
-## What developers are saying
-
-Based on our GitHub issues and Discord:
-
-- **"Reduced our LLM code by 80%"** - Common feedback
-- **"Finally, LLM outputs I can trust"** - From production users
-- **"The retries alone are worth it"** - Saves hours of edge-case handling
-- **"Works exactly the same with every provider"** - No more provider lock-in
-
-## Start now, thank yourself later
-
-Every day without Instructor is another day of:
-- Debugging malformed JSON
-- Writing provider-specific code
-- Handling validation manually
-- Explaining to your PM why the LLM integration is flaky
-
-Install Instructor:
-```bash
-pip install "instructor[openai]"
-```
-
-Try it in 30 seconds:
-```python
-import instructor
-from pydantic import BaseModel
-
-client = instructor.from_provider("openai/gpt-6-luna")
-
-class User(BaseModel):
-    name: str
-    age: int
-
-user = client.create(
-    response_model=User,
-    messages=[{"role": "user", "content": "John is 25 years old"}],
-)
-
-print(user)  # User(name='John', age=25)
-```
-
-## When NOT to use Instructor
-
-Let's be clear - you might not need Instructor if:
-
-- You only need raw text responses (chatbots, creative writing)
-- You're building a one-off script with no error handling
-- You enjoy debugging JSON parsing errors at 3am
-
-For everyone else building production LLM applications, Instructor is the obvious choice.
-
-[Get Started →](index.md#quick-start){ .md-button .md-button--primary }
+[Get started](getting-started.md){ .md-button .md-button--primary }

@@ -134,11 +134,14 @@ def test_parallel_batches_are_atomic_and_replies_match_every_id(values: list[int
         updated = handler.handle_reask(original, chat, failure.value)
         assert [msg["tool_call_id"] for msg in updated["messages"][2:]] == ids
 
-    claude = message(*(tool("Count", data, ref) for ref, data in zip(ids, records, strict=True)))
+    calls = [tool("Count", data, ref) for ref, data in zip(ids, records, strict=True)]
+    # Bedrock sends an explicit null caller, which Anthropic rejects on replay (#2277).
+    calls[-1] = calls[-1].model_copy(update={"caller": None})
+    claude = message(*calls, stop_reason="tool_use")
     updated = AnthropicToolsHandler().handle_reask(original, claude, failure.value)
     assert [msg["tool_use_id"] for msg in updated["messages"][-1]["content"]] == ids
     for block in updated["messages"][-2]["content"]:
-        assert None not in block.values()
+        assert "caller" not in block and None not in block.values()
     assert original == {"messages": [{"role": "user", "content": "Count"}]}
 
 

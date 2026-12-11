@@ -185,7 +185,6 @@ if __name__ == "__main__":
 For multi-label classification, we'll update our approach to use Literals instead of enums, and include few-shot examples in the model's docstring.
 
 ```python
-from typing import List
 from pydantic import BaseModel, Field
 from typing import Literal
 
@@ -206,7 +205,7 @@ class MultiClassPrediction(BaseModel):
         description="The chain of thought that led to the prediction.",
     )
 
-    class_labels: List[Literal["TECH_ISSUE", "BILLING", "GENERAL_QUERY"]] = Field(
+    class_labels: list[Literal["TECH_ISSUE", "BILLING", "GENERAL_QUERY"]] = Field(
         ...,
         description="The predicted class labels for the support ticket.",
     )
@@ -218,7 +217,6 @@ The function **`multi_classify`** is responsible for multi-label classification.
 
 ```python
 # <%hide%>
-from typing import List
 from pydantic import BaseModel, Field
 from typing import Literal
 
@@ -239,7 +237,7 @@ class MultiClassPrediction(BaseModel):
         description="The chain of thought that led to the prediction.",
     )
 
-    class_labels: List[Literal["TECH_ISSUE", "BILLING", "GENERAL_QUERY"]] = Field(
+    class_labels: list[Literal["TECH_ISSUE", "BILLING", "GENERAL_QUERY"]] = Field(
         ...,
         description="The predicted class labels for the support ticket.",
     )
@@ -271,7 +269,6 @@ Finally, we test the multi-label classification function using a sample support 
 
 ```python
 # <%hide%>
-from typing import List
 from pydantic import BaseModel, Field
 from typing import Literal
 import instructor
@@ -293,7 +290,7 @@ class MultiClassPrediction(BaseModel):
         description="The chain of thought that led to the prediction.",
     )
 
-    class_labels: List[Literal["TECH_ISSUE", "BILLING", "GENERAL_QUERY"]] = Field(
+    class_labels: list[Literal["TECH_ISSUE", "BILLING", "GENERAL_QUERY"]] = Field(
         ...,
         description="The predicted class labels for the support ticket.",
     )

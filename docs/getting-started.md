@@ -39,10 +39,12 @@ Let's start with a simple example using OpenAI:
 import instructor
 from pydantic import BaseModel
 
+
 # Define your output structure
 class UserInfo(BaseModel):
     name: str
     age: int
+
 
 # Create an instructor client with from_provider
 client = instructor.from_provider("openai/gpt-6-luna")
@@ -50,9 +52,7 @@ client = instructor.from_provider("openai/gpt-6-luna")
 # Extract structured data
 user_info = client.create(
     response_model=UserInfo,
-    messages=[
-        {"role": "user", "content": "John Doe is 30 years old."}
-    ],
+    messages=[{"role": "user", "content": "John Doe is 30 years old."}],
 )
 
 print(f"Name: {user_info.name}, Age: {user_info.age}")
@@ -71,6 +71,7 @@ Reuse the client above. A field constraint checks the age, and a custom validato
 ```python
 from pydantic import BaseModel, Field, field_validator
 
+
 class User(BaseModel):
     name: str
     age: int = Field(gt=0, lt=120)  # Age must be between 0 and 120
@@ -81,12 +82,11 @@ class User(BaseModel):
             raise ValueError('Name must include first and last name')
         return v
 
+
 user = client.create(
     response_model=User,
     max_retries=2,
-    messages=[
-        {"role": "user", "content": "Tom Smith is 25 years old."}
-    ],
+    messages=[{"role": "user", "content": "Tom Smith is 25 years old."}],
 )
 ```
 
@@ -98,7 +98,7 @@ Instructor works seamlessly with nested Pydantic models:
 
 ```python
 from pydantic import BaseModel
-from typing import List
+
 
 class Address(BaseModel):
     street: str
@@ -106,19 +106,24 @@ class Address(BaseModel):
     state: str
     zip_code: str
 
+
 class Person(BaseModel):
     name: str
     age: int
-    addresses: List[Address]
+    addresses: list[Address]
+
 
 person = client.create(
     response_model=Person,
     messages=[
-        {"role": "user", "content": """
+        {
+            "role": "user",
+            "content": """
         Extract: John Smith is 35 years old.
         He has homes at 123 Main St, Springfield, IL 62704 and
         456 Oak Ave, Chicago, IL 60601.
-        """}
+        """,
+        }
     ],
 )
 ```
@@ -152,18 +157,18 @@ Instructor supports multiple LLM providers. Here's how to use Anthropic:
 import instructor
 from pydantic import BaseModel
 
+
 class UserInfo(BaseModel):
     name: str
     age: int
+
 
 # Create an instructor client with from_provider
 client = instructor.from_provider("anthropic/claude-haiku-5-5")
 
 user_info = client.create(
     response_model=UserInfo,
-    messages=[
-        {"role": "user", "content": "John Doe is 30 years old."}
-    ],
+    messages=[{"role": "user", "content": "John Doe is 30 years old."}],
 )
 
 print(f"Name: {user_info.name}, Age: {user_info.age}")

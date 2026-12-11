@@ -34,11 +34,14 @@ Here's how to stream a structured response:
 ```python
 import instructor
 from pydantic import BaseModel
+
+
 # Define your data structure
 class UserProfile(BaseModel):
     name: str
     bio: str
     interests: list[str]
+
 
 # Set up client
 client = instructor.from_provider("openai/gpt-6-luna")
@@ -46,11 +49,9 @@ client = instructor.from_provider("openai/gpt-6-luna")
 # Enable streaming
 for partial in client.create(
     model="gpt-6-luna",
-    messages=[
-        {"role": "user", "content": "Generate a profile for Alex Chen"}
-    ],
+    messages=[{"role": "user", "content": "Generate a profile for Alex Chen"}],
     response_model=UserProfile,
-    stream=True  # This enables streaming
+    stream=True,  # This enables streaming
 ):
     # Print each update as it arrives
     print("\nUpdate received:")
@@ -81,12 +82,15 @@ Here's a simple way to track progress:
 ```python
 import instructor
 from pydantic import BaseModel
+
 client = instructor.from_provider("openai/gpt-6-luna")
+
 
 class Report(BaseModel):
     title: str
     summary: str
     conclusion: str
+
 
 # Track completed fields
 completed = set()
@@ -94,15 +98,17 @@ total_fields = 3  # Number of fields in our model
 
 for partial in client.create(
     model="gpt-6-luna",
-    messages=[
-        {"role": "user", "content": "Generate a report on climate change"}
-    ],
+    messages=[{"role": "user", "content": "Generate a report on climate change"}],
     response_model=Report,
-    stream=True
+    stream=True,
 ):
     # Check which fields are complete
     for field in ["title", "summary", "conclusion"]:
-        if hasattr(partial, field) and getattr(partial, field) and field not in completed:
+        if (
+            hasattr(partial, field)
+            and getattr(partial, field)
+            and field not in completed
+        ):
             completed.add(field)
             percent = (len(completed) / total_fields) * 100
             print(f"Received: {field} - {percent:.0f}% complete")

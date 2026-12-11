@@ -41,9 +41,11 @@ Ollama integration now properly supports timeout parameters to ensure reliable r
 from pydantic import BaseModel
 import instructor
 
+
 class Character(BaseModel):
     name: str
     age: int
+
 
 client = instructor.from_provider(
     "ollama/llama2",
@@ -98,9 +100,11 @@ You can use Ollama with Instructor's auto client for a simple setup:
 import instructor
 from pydantic import BaseModel
 
+
 class Character(BaseModel):
     name: str
     age: int
+
 
 # Simple setup - automatically configured for Ollama
 client = instructor.from_provider("ollama/llama2")
@@ -123,15 +127,18 @@ async_client = instructor.from_provider(
     async_client=True,
 )
 
+
 class Character(BaseModel):
     name: str
     age: int
+
 
 async def get_character():
     return await async_client.create(
         messages=[{"role": "user", "content": "Tell me about Harry Potter"}],
         response_model=Character,
     )
+
 
 print(asyncio.run(get_character()))
 ```
@@ -167,9 +174,7 @@ client = instructor.from_provider("ollama/llama2", mode=instructor.Mode.TOOLS)
 ## Manual Setup
 
 ```python
-from openai import OpenAI
 from pydantic import BaseModel, Field
-from typing import List
 
 import instructor
 
@@ -177,7 +182,7 @@ import instructor
 class Character(BaseModel):
     name: str
     age: int
-    fact: List[str] = Field(..., description="A list of facts about the character")
+    fact: list[str] = Field(..., description="A list of facts about the character")
 
 
 # enables `response_model` in create call

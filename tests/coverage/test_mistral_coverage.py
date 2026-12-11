@@ -282,3 +282,20 @@ def test_mistral_message_conversion_and_pdf_rules() -> None:
         pdf_to_mistral(PDF(source="/tmp/report.pdf", data="cGRm"))
     with pytest.raises(ValueError, match="only supports document URLs"):
         pdf_to_mistral(PDF(source="https://example.test/report.pdf", data="cGRm"))
+
+
+@pytest.mark.parametrize("kind", [MistralJSONSchemaHandler, MistralMDJSONHandler])
+async def test_reasoning_is_excluded_from_completions_and_streams(kind, asynchronous):
+    sdk = pytest.importorskip("mistralai.client.models")
+    thinking = sdk.ThinkChunk(thinking=[sdk.TextChunk(text='draft: {"answer": 1}')])
+    handler = kind()
+    body = '{"answer": 4}'
+    text = body if handler.mode is Mode.JSON_SCHEMA else f"```json\n{body}\n```"
+    assert handler.parse_response(response(content=[thinking, sdk.TextChunk(text=text)]), Answer) == Answer(answer=4)
+    events = [
+        event(content=[thinking]),
+        event(content=[sdk.TextChunk(text='{"tasks": [')]),
+        event(content=None),
+        event(content=body + "]}"),
+    ]
+    assert await parse_stream(handler, IterableModel(Answer), events, asynchronous, stream=True) == [Answer(answer=4)]

@@ -101,7 +101,7 @@ from tenacity import stop_after_attempt
 result = client.create(
     response_model=MyModel,
     max_retries=stop_after_attempt(5),  # Retry up to 5 times
-    messages=[...]
+    messages=[...],
 )
 ```
 
@@ -111,8 +111,7 @@ Yes, use `create_with_completion`:
 
 ```python
 result, completion = client.create_with_completion(
-    response_model=MyModel,
-    messages=[...]
+    response_model=MyModel, messages=[...]
 )
 ```
 
@@ -123,10 +122,7 @@ result, completion = client.create_with_completion(
 Use `create_partial` for partial updates as the response is generated:
 
 ```python
-stream = client.create_partial(
-    response_model=MyModel,
-    messages=[...]
-)
+stream = client.create_partial(response_model=MyModel, messages=[...])
 
 for partial in stream:
     print(partial)  # Partial model with fields filled in as they're generated
@@ -146,7 +142,7 @@ for partial in stream:
 Instructor uses the `tenacity` library for retries, which you can configure:
 
 ```python
-from tenacity import retry_if_exception_type, wait_exponential
+from tenacity import retry_if_exception_type
 from openai.error import RateLimitError
 
 result = client.create(
@@ -166,19 +162,22 @@ Instructor works seamlessly with FastAPI:
 from fastapi import FastAPI
 from pydantic import BaseModel
 import instructor
+
 app = FastAPI()
 client = instructor.from_provider("openai/gpt-6-luna")
+
 
 class UserInfo(BaseModel):
     name: str
     age: int
+
 
 @app.post("/extract")
 async def extract_user_info(text: str) -> UserInfo:
     return client.create(
         model="gpt-6-luna",
         response_model=UserInfo,
-        messages=[{"role": "user", "content": text}]
+        messages=[{"role": "user", "content": text}],
     )
 ```
 
@@ -189,14 +188,14 @@ Use the async client:
 ```python
 import instructor
 import asyncio
+
 client = instructor.from_provider("openai/gpt-6-luna", async_client=True)
 
+
 async def extract_data():
-    result = await client.create(
-        response_model=MyModel,
-        messages=[...]
-    )
+    result = await client.create(response_model=MyModel, messages=[...])
     return result
+
 
 asyncio.run(extract_data())
 ```

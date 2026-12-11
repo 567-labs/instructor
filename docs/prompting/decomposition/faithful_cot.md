@@ -19,26 +19,23 @@ In the example below, we show how you can use a LLM to generate python code that
 
 We can implement it in `instructor` as seen below
 
-```python hl_lines="30-45"
+```python hl_lines="27-42"
 import instructor
 from pydantic import BaseModel, Field
+
 client = instructor.from_provider("openai/gpt-6-luna")
 
 
 class ReasoningStep(BaseModel):
     id: int = Field(description="Unique ID")
-    rationale: list[str] = Field(
-        description="""Specific sections from prior reasoning
-        steps or the context that ground this reasoning step"""
-    )
+    rationale: list[str] = Field(description="""Specific sections from prior reasoning
+        steps or the context that ground this reasoning step""")
     dependencies: list[int] = Field(
         description="""IDs of prior reasoning steps that this
         reasoning step depends on"""
     )
-    eval_string: str = Field(
-        description="""Python Code to execute to generate the
-        final evaluation"""
-    )
+    eval_string: str = Field(description="""Python Code to execute to generate the
+        final evaluation""")
 
 
 def generate_reasoning_steps(query: str) -> list[ReasoningStep]:

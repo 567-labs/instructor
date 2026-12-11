@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator, Generator, Iterable
-from typing import Any, Protocol, TypeVar
+from typing import Any, NamedTuple, Protocol, TypeVar
 
 from pydantic import BaseModel
 
@@ -19,6 +19,19 @@ Request = tuple[Model | None, Payload]
 
 T = TypeVar("T", bound=BaseModel)
 RequestModel = TypeVar("RequestModel")
+
+
+class Validation(NamedTuple):
+    """Apply the request's validation settings in either Pydantic input mode."""
+
+    context: Context
+    strict: bool | None
+
+    def json(self, model: type[T], value: str | bytes) -> T:
+        return model.model_validate_json(value, context=self.context, strict=self.strict)
+
+    def python(self, model: type[T], value: object) -> T:
+        return model.model_validate(value, context=self.context, strict=self.strict)
 
 
 class RequestHandler(Protocol):

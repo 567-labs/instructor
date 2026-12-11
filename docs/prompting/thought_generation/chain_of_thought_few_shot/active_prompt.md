@@ -37,6 +37,7 @@ Below is an example of uncertainty estimation for a single input example using t
 import instructor
 from pydantic import BaseModel
 
+
 class Response(BaseModel):
     height: int
 

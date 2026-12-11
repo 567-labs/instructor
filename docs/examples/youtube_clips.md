@@ -18,7 +18,7 @@ pip install youtube_transcript_api instructor rich
 ```python
 from youtube_transcript_api import YouTubeTranscriptApi
 from pydantic import BaseModel, Field
-from typing import List, Generator, Iterable
+from collections.abc import Generator, Iterable
 import instructor
 import instructor
 
@@ -63,7 +63,7 @@ class YoutubeClip(BaseModel):
 
 
 class YoutubeClips(BaseModel):
-    clips: List[YoutubeClip]
+    clips: list[YoutubeClip]
 
 
 def yield_clips(segments: Iterable[TranscriptSegment]) -> Iterable[YoutubeClips]:

@@ -17,7 +17,8 @@ The `Search` class is a Pydantic model that defines the structure of the search 
 
 ```python
 import instructor
-from typing import Iterable, Literal
+from typing import Literal
+from collections.abc import Iterable
 from pydantic import BaseModel, Field
 
 # Apply the patch to the OpenAI client

@@ -10,6 +10,7 @@ We can implement this using `instructor` as a response object as seen below to e
 import instructor
 from pydantic import BaseModel, Field
 from textwrap import dedent
+
 client = instructor.from_provider("openai/gpt-6-luna")
 
 
@@ -38,8 +39,7 @@ def generate_structured_reasoning_response(query: str, context: str):
         messages=[
             {
                 "role": "system",
-                "content": dedent(
-                    f"""
+                "content": dedent(f"""
                 <system>
                     <role>expert Question Answering system</role>
                     <instruction>Make sure to output your reasoning in structured reasoning steps before generating a response to the user's query.</instruction>
@@ -52,8 +52,7 @@ def generate_structured_reasoning_response(query: str, context: str):
                 <query>
                     {query}
                 </query>
-                """
-                ),
+                """),
             },
         ],
     )

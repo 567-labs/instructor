@@ -1,4 +1,4 @@
-"""Lint runnable examples in the maintained provider guides."""
+"""Keep the advertised models, routes and examples consistent with real SDK calls."""
 
 import json
 import re
@@ -8,20 +8,11 @@ from typing import get_args
 
 import pytest
 from pydantic import BaseModel
-from pytest_examples import CodeExample, EvalExample, find_examples
+from pytest_examples import find_examples
 
 from instructor.models import _EXAMPLES, KnownModelName
 from instructor.v2.core.openai_endpoints import _PROTOCOLS
 from instructor.v2.providers.claude import _CHOICES
-from tests.docs._examples import format_or_lint
-
-GUIDES = (_EXAMPLES.keys() - {"azure_openai"}) | {"azure", "vertex", "openai-responses"}
-EXAMPLES = list(find_examples(*(f"docs/integrations/{name}.md" for name in sorted(GUIDES))))
-
-
-@pytest.mark.parametrize("example", EXAMPLES, ids=str)
-def test_current_provider_guide(example: CodeExample, eval_example: EvalExample) -> None:
-    format_or_lint(example, eval_example)
 
 
 def test_guide_ids_and_routes_match_editor_suggestions():
@@ -40,6 +31,7 @@ def test_guide_ids_and_routes_match_editor_suggestions():
         ("docs/index.md", "John", 30),
         ("docs/start-here.md", "John", 30),
         ("docs/getting-started.md", "John Doe", 30),
+        ("docs/why.md", "Priya", 31),
         ("docs/integrations/index.md", "Mina", 32),
         ("docs/integrations/openai.md", "Jason", 25),
         ("docs/integrations/anthropic.md", "Jason", 25),

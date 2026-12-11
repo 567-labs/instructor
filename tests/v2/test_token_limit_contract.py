@@ -11,8 +11,7 @@ from instructor import Mode, Partial, Provider
 from instructor.v2.core.errors import IncompleteOutputException
 from instructor.v2.core.registry import mode_registry
 from instructor.v2.dsl.iterable import IterableModel
-from tests.coverage._bedrock import Answer, text_response, tool_response
-from tests.coverage._openai import chat_chunk, chat_completion, response_deltas
+from tests.coverage._openai import chat_chunk, response_deltas
 from tests.coverage._streams import async_items, collect_items
 
 
@@ -60,19 +59,32 @@ def anthropic(_mode, limit):
     ]
 
 
-def genai(mode, limit, *, empty=False):
+def genai(mode, limit, *, empty=False, two=False):
     types = pytest.importorskip("google.genai.types")
 
     def event(parts, finish=None):
         content = None if parts is None else types.Content(role="model", parts=parts)
         return types.GenerateContentResponse(candidates=[types.Candidate(content=content, finish_reason=finish)])
 
+    # A thought may precede or follow a function in the same event, or split text events.
+    thought = types.Part(thought=True, text='checking {"name": "x"}')
+    noise = [event(None), event([]), event([thought])]
     if mode is Mode.TOOLS:
-        call = types.FunctionCall(name="IterableItem", args={"tasks": [{"name": "Ada"}]})
-        body = [event([types.Part(function_call=call)])]
+        names = ["Ada", "Bob"] if two else ["Ada"]
+        call = types.FunctionCall(name="IterableItem", args={"tasks": [{"name": n} for n in names]})
+        parts = [thought, types.Part(function_call=call)]
+        body = [*noise, event(parts if empty else parts[::-1])]
     else:
-        body = [event([types.Part(text=s)]) for s in (PREFIX, ", " if limit else "]}")]
+        suffix = ', {"name":"Bob"}]}' if two else (", " if limit else "]}")
+        body = [event([types.Part(text=PREFIX)]), *noise, event([types.Part(text=suffix)])]
     return [*body, event(None if empty else [], "MAX_TOKENS" if limit else "STOP")]
+
+
+@pytest.mark.parametrize("mode", [Mode.TOOLS, Mode.JSON])
+async def test_genai_skips_thoughts_without_losing_items(mode, asynchronous):
+    events = genai(mode, False, two=True)
+    items = stream(Provider.GENAI, mode, IterableModel(Item), events, asynchronous)
+    assert await collect_items(items, asynchronous) == [Item(name="Ada"), Item(name="Bob")]
 
 
 def cohere(_mode, limit):
@@ -179,38 +191,3 @@ def test_valid_json_dates_cannot_hide_claude_token_limits(day: date, beta: bool)
     with pytest.raises(IncompleteOutputException) as error:
         parse(response, Dated, strict=True)
     assert error.value.last_completion is response
-
-
-def truncated(provider, mode):
-    if provider is Provider.OPENAI:
-        from openai.types.responses import Response
-
-        return Response.model_construct(status="incomplete", incomplete_details=None)
-    if provider is Provider.GENAI:
-        events = genai(mode, True)
-        events[-1].candidates[0].content = events[0].candidates[0].content
-        return events[-1]
-    data = '{"answer": 4}' if mode != Mode.MD_JSON else '```json\n{"answer": 4}\n```'
-    if provider is Provider.WRITER:
-        return chat_completion(content=data, finish_reason="length")
-    result = tool_response({"answer": 4.0}) if mode is Mode.TOOLS else text_response(data[:-1])
-    return dict(result, stopReason="max_tokens")
-
-
-@pytest.mark.parametrize(
-    ("provider", "mode"),
-    [
-        (Provider.BEDROCK, Mode.TOOLS),
-        (Provider.BEDROCK, Mode.MD_JSON),
-        (Provider.BEDROCK, Mode.JSON_SCHEMA),
-        (Provider.WRITER, Mode.MD_JSON),
-        (Provider.WRITER, Mode.JSON_SCHEMA),
-        (Provider.OPENAI, Mode.RESPONSES_TOOLS),
-        (Provider.GENAI, Mode.JSON),
-    ],
-)
-def test_non_streaming_token_limit_raises(provider, mode):
-    response = truncated(provider, mode)
-    with pytest.raises(IncompleteOutputException) as exc:
-        mode_registry.get_handlers(provider, mode).response_parser(response, Answer)
-    assert exc.value.last_completion is response

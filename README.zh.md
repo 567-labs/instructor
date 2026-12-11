@@ -149,7 +149,9 @@ client = instructor.from_provider("ollama/llama3.2")
 client = instructor.from_provider(
     "openai/gpt-6-luna", api_key=os.environ["OPENAI_API_KEY"]
 )
-client = instructor.from_provider("anthropic/claude-haiku-5-5", api_key=os.environ["ANTHROPIC_API_KEY"])
+client = instructor.from_provider(
+    "anthropic/claude-haiku-5-5", api_key=os.environ["ANTHROPIC_API_KEY"]
+)
 client = instructor.from_provider("groq/llama-3.1-8b-instant", api_key="gsk_...")
 
 # 所有提供商均使用完全一致的 API！
@@ -211,9 +213,6 @@ for partial_user in client.chat.completions.create(
 轻松提取复杂的嵌套数据结构：
 
 ```python
-from typing import List
-
-
 class Address(BaseModel):
     street: str
     city: str
@@ -223,7 +222,7 @@ class Address(BaseModel):
 class User(BaseModel):
     name: str
     age: int
-    addresses: List[Address]
+    addresses: list[Address]
 
 
 # Instructor 会自动处理嵌套对象

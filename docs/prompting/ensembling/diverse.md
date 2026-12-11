@@ -18,6 +18,7 @@ from typing import Literal
 from textwrap import dedent
 import asyncio
 from collections import defaultdict
+
 client = instructor.from_provider("openai/gpt-6-luna", async_client=True)
 
 
@@ -46,8 +47,7 @@ async def generate_response(query: str, examples: list[str]):
         messages=[
             {
                 "role": "user",
-                "content": dedent(
-                    f"""
+                "content": dedent(f"""
                 You are a world class AI that excels at answering
                 user queries in a succinct and accurate manner.
 
@@ -58,8 +58,7 @@ async def generate_response(query: str, examples: list[str]):
                 <examples>
                 {formatted_examples}
                 </examples>
-                """
-                ),
+                """),
             }
         ],
         response_model=Response,
@@ -74,8 +73,7 @@ async def score_response(query: str, response: Response) -> tuple[Response, Grad
             messages=[
                 {
                     "role": "user",
-                    "content": dedent(
-                        f"""
+                    "content": dedent(f"""
                 You are a world class AI that excels at grading
                 responses to a user query in a succinct and clear
                 manner.
@@ -87,8 +85,7 @@ async def score_response(query: str, response: Response) -> tuple[Response, Grad
                 <response>
                 {response}
                 </response>
-                """
-                    ),
+                """),
                 }
             ],
             response_model=Grading,

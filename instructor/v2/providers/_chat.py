@@ -8,10 +8,10 @@ from functools import partial
 from typing import Any
 
 from instructor.v2.core.errors import IncompleteOutputException
-from instructor.v2.core.handler import Context, Model, Payload
 from instructor.v2.core.json import _JSONStream, extract_json_from_codeblock
 from instructor.v2.core.messages import ChatFamily, first_message, text_from_content_blocks
 from instructor.v2.core.mode import RESPONSES_MODES, Mode
+from instructor.v2.core.protocols import Model, Payload, Validation
 from instructor.v2.core.streaming import StreamingResponseHandler, StreamPlan
 from instructor.v2.dsl.iterable import _ToolCallStart
 from instructor.v2.dsl.partial import PartialBase
@@ -206,10 +206,8 @@ class ChatHandler(StreamingResponseHandler):
             return text_from_content_blocks(content) or ""
         return content or ""
 
-    def _parse_json(self, response: Any, model: Model, context: Context, strict: bool | None) -> Any:
+    def _parse_completion(self, response: Any, model: Model, validate: Validation) -> Any:
         text = self._extract_text_content(response)
         if self.mode == Mode.MD_JSON:
             text = extract_json_from_codeblock(text)
-        return model.model_validate_json(text, context=context, strict=strict)
-
-    _parse_completion = _parse_json
+        return validate.json(model, text)

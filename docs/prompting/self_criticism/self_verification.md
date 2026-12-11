@@ -53,6 +53,7 @@ The full pipeline with forward reasoning and backward verification can be implem
 import instructor
 from pydantic import BaseModel
 from typing import Literal
+
 client = instructor.from_provider("openai/gpt-6-luna")
 
 n = 3  # Number of candidates to generate

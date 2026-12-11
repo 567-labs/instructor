@@ -8,13 +8,14 @@ It then takes the majority answer out of these chains as the final solution only
 
 We can implement this using `instructor` as seen below.
 
-```python hl_lines="74-87"
+```python hl_lines="73-86"
 from pydantic import BaseModel
 import instructor
 from textwrap import dedent
 from typing import Literal
 import asyncio
 from collections import Counter
+
 client = instructor.from_provider("openai/gpt-6-luna", async_client=True)
 
 
@@ -33,8 +34,7 @@ async def generate_response(query: str, options: dict[str, str]):
         messages=[
             {
                 "role": "system",
-                "content": dedent(
-                    f"""
+                "content": dedent(f"""
                 You are a world class AI who excels at answering
                 complex questions. Choose one of the options below
                 that best answers the question you are about to be
@@ -46,8 +46,7 @@ async def generate_response(query: str, options: dict[str, str]):
                 <options>
                 {formatted_options}
                 </options>
-                """
-                ),
+                """),
             }
         ],
     )

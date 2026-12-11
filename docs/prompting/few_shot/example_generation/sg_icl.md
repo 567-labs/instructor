@@ -13,6 +13,7 @@ We can implement SG-ICL using `instructor` as seen below.
 import instructor
 from pydantic import BaseModel
 from typing import Literal
+
 n = 4  # num examples to generate per class
 
 

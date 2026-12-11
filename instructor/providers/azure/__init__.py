@@ -1,5 +1,2 @@
-"""Compatibility shim — backed by v2 Azure provider."""
-
-from instructor.v2.providers.azure.client import from_azure
-
-__all__ = ["from_azure"]
+from .client import __all__ as __all__
+from .client import from_azure as from_azure

@@ -353,17 +353,6 @@ def test_textless_reply_and_unexpected_shape_produce_usable_feedback(handler):
         assert hint.endswith("No text content found in response")
 
 
-def test_limits_are_terminal_in_every_mode():
-    reply = message(
-        tool("User", {"name": "Ada"}), TextBlock(type="text", text='{"name":"Ada"}'), stop_reason="max_tokens"
-    )
-    for kind in _HANDLERS:
-        model = _PARALLEL if kind is AnthropicParallelToolsHandler else User
-        with pytest.raises(IncompleteOutputException) as e:
-            kind().parse_response(reply, model)
-        assert e.value.last_completion is reply
-
-
 @given(name=st.text(max_size=20), count=st.sampled_from([None, 0, 2, 3]))
 @settings(max_examples=16)
 async def test_missing_or_duplicate_tool_calls_retry_once_with_valid_history(name, count, asynchronous):

@@ -1,4 +1,4 @@
-"""Registry checks and opt-in live extraction for providers with test models."""
+"""Opt-in live extraction for providers with test models."""
 
 from __future__ import annotations
 
@@ -14,9 +14,9 @@ from instructor import Mode
 from instructor._optional import _available
 from instructor.core.exceptions import InstructorRetryException
 from instructor.v2 import Provider, mode_registry
+from instructor.v2.core.provider_specs import PROVIDER_SPECS
 from tests.coverage._streams import resolve
 from tests.llm.shared_config import credential
-from tests.v2.provider_matrix import TEST_PROVIDER_SPECS
 
 
 class Answer(BaseModel):
@@ -39,24 +39,8 @@ class GoogleSearch(BaseModel):
 
 
 LIVE_SPECS = {
-    provider: spec
-    for provider, spec in TEST_PROVIDER_SPECS.items()
-    if spec.provider_string is not None and spec.basic_modes
+    provider: spec for provider, spec in PROVIDER_SPECS.items() if spec.provider_string is not None and spec.basic_modes
 }
-
-
-@pytest.mark.parametrize("provider,mode", [(p, m) for p, spec in LIVE_SPECS.items() for m in spec.supported_modes])
-def test_mode_is_registered(provider: Provider, mode: Mode):
-    """Verify each mode is registered in the v2 registry."""
-    sdk = LIVE_SPECS[provider].sdk_module
-    if not _available(sdk):
-        pytest.skip(f"{sdk} is not installed")
-    assert mode_registry.is_registered(provider, mode)
-
-    handlers = mode_registry.get_handlers(provider, mode)
-    assert handlers.request_handler is not None
-    assert handlers.reask_handler is not None
-    assert handlers.response_parser is not None
 
 
 def _live_model(provider: Provider) -> str:

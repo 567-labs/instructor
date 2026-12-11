@@ -21,11 +21,12 @@ Nested structures are objects that contain other objects as fields. They're usef
 Here's a simple example of extracting a nested structure:
 
 ```python
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 import instructor
-from typing import List, Optional
+
 # Initialize the client
 client = instructor.from_provider("openai/gpt-6-luna")
+
 
 # Define nested models
 class Address(BaseModel):
@@ -34,28 +35,35 @@ class Address(BaseModel):
     state: str
     zip_code: str
 
+
 class Person(BaseModel):
     name: str
     age: int
     address: Address  # Nested structure
 
+
 # Extract the nested data
 response = client.create(
     model="gpt-6-luna",
     messages=[
-        {"role": "user", "content": """
+        {
+            "role": "user",
+            "content": """
         John Smith is 35 years old.
         He lives at 123 Main Street, Boston, MA 02108.
-        """}
+        """,
+        }
     ],
-    response_model=Person
+    response_model=Person,
 )
 
 # Access the nested data
 print(f"Name: {response.name}")
 print(f"Age: {response.age}")
-print(f"Address: {response.address.street}, {response.address.city}, "
-      f"{response.address.state} {response.address.zip_code}")
+print(
+    f"Address: {response.address.street}, {response.address.city}, "
+    f"{response.address.state} {response.address.zip_code}"
+)
 ```
 
 ## Multiple Levels of Nesting
@@ -63,19 +71,22 @@ print(f"Address: {response.address.street}, {response.address.city}, "
 You can use multiple levels of nesting for more complex structures:
 
 ```python
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 import instructor
-from typing import List, Optional
+
 client = instructor.from_provider("openai/gpt-6-luna")
+
 
 class EmployeeDetails(BaseModel):
     department: str
     position: str
     start_date: str
 
+
 class ContactInfo(BaseModel):
     phone: str
     email: str
+
 
 class Address(BaseModel):
     street: str
@@ -83,18 +94,22 @@ class Address(BaseModel):
     state: str
     zip_code: str
 
+
 class Person(BaseModel):
     name: str
     age: int
     contact: ContactInfo  # First level nesting
-    address: Address      # First level nesting
-    employment: Optional[EmployeeDetails] = None  # Optional nested structure
+    address: Address  # First level nesting
+    employment: EmployeeDetails | None = None  # Optional nested structure
+
 
 # Extract deeply nested data
 response = client.create(
     model="gpt-6-luna",
     messages=[
-        {"role": "user", "content": """
+        {
+            "role": "user",
+            "content": """
         Employee Profile:
         Name: Jane Doe
         Age: 32
@@ -104,9 +119,10 @@ response = client.create(
         Department: Engineering
         Position: Senior Developer
         Start Date: 2021-03-15
-        """}
+        """,
+        }
     ],
-    response_model=Person
+    response_model=Person,
 )
 ```
 
@@ -115,27 +131,32 @@ response = client.create(
 You can combine nesting with lists to represent complex collections:
 
 ```python
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 import instructor
-from typing import List
+
 client = instructor.from_provider("openai/gpt-6-luna")
+
 
 class Ingredient(BaseModel):
     name: str
     amount: str
     unit: str
 
+
 class Recipe(BaseModel):
     title: str
     description: str
-    ingredients: List[Ingredient]  # Nested list of ingredients
-    steps: List[str]  # List of strings
+    ingredients: list[Ingredient]  # Nested list of ingredients
+    steps: list[str]  # List of strings
+
 
 # Extract nested list data
 response = client.create(
     model="gpt-6-luna",
     messages=[
-        {"role": "user", "content": """
+        {
+            "role": "user",
+            "content": """
         Recipe: Chocolate Chip Cookies
 
         Description: Classic homemade chocolate chip cookies that are soft in the middle and crispy on the edges.
@@ -160,9 +181,10 @@ response = client.create(
         6. Drop by rounded tablespoons onto ungreased baking sheets
         7. Bake for 9 to 11 minutes or until golden brown
         8. Cool on wire racks
-        """}
+        """,
+        }
     ],
-    response_model=Recipe
+    response_model=Recipe,
 )
 ```
 
@@ -173,20 +195,23 @@ For more information on working with lists, see the [List Extraction](list_extra
 Sometimes parts of a nested structure might be missing. Use Optional to handle this:
 
 ```python
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 import instructor
-from typing import Optional
+
 client = instructor.from_provider("openai/gpt-6-luna")
 
+
 class SocialMedia(BaseModel):
-    twitter: Optional[str] = None
-    linkedin: Optional[str] = None
-    instagram: Optional[str] = None
+    twitter: str | None = None
+    linkedin: str | None = None
+    instagram: str | None = None
+
 
 class ContactInfo(BaseModel):
     email: str
-    phone: Optional[str] = None
-    social: Optional[SocialMedia] = None  # Optional nested structure
+    phone: str | None = None
+    social: SocialMedia | None = None  # Optional nested structure
+
 
 class Person(BaseModel):
     name: str
@@ -200,10 +225,12 @@ For more information on optional fields, see the [Optional Fields](optional_fiel
 You can add validation to nested structures at any level:
 
 ```python
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, field_validator, model_validator
 import instructor
 import re
+
 client = instructor.from_provider("openai/gpt-6-luna")
+
 
 class EmailContact(BaseModel):
     email: str
@@ -215,6 +242,7 @@ class EmailContact(BaseModel):
         if not re.match(pattern, v):
             raise ValueError("Invalid email format")
         return v
+
 
 class Customer(BaseModel):
     name: str
@@ -235,30 +263,36 @@ For more on validation, see [Field Validation](field_validation.md) and [Validat
 For more complex hierarchical data, you can use recursive structures:
 
 ```python
-from typing import List, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 import instructor
+
 client = instructor.from_provider("openai/gpt-6-luna")
+
 
 class Comment(BaseModel):
     text: str
     author: str
-    replies: List["Comment"] = []  # Recursive structure
+    replies: list["Comment"] = []  # Recursive structure
+
 
 # Update the Comment class reference for Pydantic
 Comment.model_rebuild()
+
 
 class Post(BaseModel):
     title: str
     content: str
     author: str
-    comments: List[Comment] = []
+    comments: list[Comment] = []
+
 
 # Extract recursive nested data
 response = client.create(
     model="gpt-6-luna",
     messages=[
-        {"role": "user", "content": """
+        {
+            "role": "user",
+            "content": """
         Blog Post: "Python Tips and Tricks"
         Author: John Smith
         Content: Here are some helpful Python tips for beginners...
@@ -270,9 +304,10 @@ response = client.create(
            - Charlie: "Thanks for sharing this."
         2. David: "Could you explain the second tip more?"
            - John: "Sure, I'll add more details."
-        """}
+        """,
+        }
     ],
-    response_model=Post
+    response_model=Post,
 )
 ```
 
@@ -283,34 +318,41 @@ For more advanced recursive structures, see the [Recursive Structures](../../exa
 Here's a more complete example extracting an organization structure:
 
 ```python
-from typing import List, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 import instructor
+
 client = instructor.from_provider("openai/gpt-6-luna")
+
 
 class Employee(BaseModel):
     name: str
     title: str
 
+
 class Department(BaseModel):
     name: str
     head: Employee
-    employees: List[Employee]
-    sub_departments: List["Department"] = []
+    employees: list[Employee]
+    sub_departments: list["Department"] = []
+
 
 # Update for Pydantic's recursive model support
 Department.model_rebuild()
 
+
 class Organization(BaseModel):
     name: str
     ceo: Employee
-    departments: List[Department]
+    departments: list[Department]
+
 
 # Extract organization structure
 response = client.create(
     model="gpt-6-luna",
     messages=[
-        {"role": "user", "content": """
+        {
+            "role": "user",
+            "content": """
         Acme Corporation
         CEO: Jane Smith, Chief Executive Officer
 
@@ -340,9 +382,10 @@ response = client.create(
            Employees:
            - Jennifer Miller, Marketing Specialist
            - Robert Chen, Content Creator
-        """}
+        """,
+        }
     ],
-    response_model=Organization
+    response_model=Organization,
 )
 ```
 

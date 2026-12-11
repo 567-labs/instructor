@@ -70,7 +70,6 @@ import instructor
 from llama_cpp.llama_speculative import LlamaPromptLookupDecoding
 from pydantic import BaseModel
 
-
 llama = llama_cpp.Llama(
     model_path="../../models/OpenHermes-2.5-Mistral-7B-GGUF/openhermes-2.5-mistral-7b.Q4_K_M.gguf",
     n_gpu_layers=-1,

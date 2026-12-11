@@ -12,8 +12,7 @@ Role prompting, or persona prompting, assigns a role to the model. Roles can be:
 
 ## Implementation
 
-```python hl_lines="27"
-import openai
+```python hl_lines="26"
 import instructor
 from pydantic import BaseModel
 

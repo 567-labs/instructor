@@ -8,13 +8,14 @@ We can maximise the use of our examples by prompting our model multiple times, e
 
 We can implement this using `instructor` as seen below.
 
-```python hl_lines="26-41"
+```python hl_lines="26-40"
 import instructor
 from pydantic import BaseModel
 import asyncio
 from collections import Counter
 from typing import Literal
 from textwrap import dedent
+
 
 class DemonstrationResponse(BaseModel):
     correct_answer: Literal["Positive", "Negative", "Neutral"]
@@ -30,8 +31,7 @@ async def generate_self_consistent_response(prompt: str, examples: list[str]):
         messages=[
             {
                 "role": "system",
-                "content": dedent(
-                    f"""
+                "content": dedent(f"""
                 You are an intelligent AI System that excels
                 at classifying user queries into three
                 possible labels:
@@ -48,8 +48,7 @@ async def generate_self_consistent_response(prompt: str, examples: list[str]):
 
                 Here are the examples:
                 {concetenated_examples}
-                """
-                ),
+                """),
             },
             {"role": "user", "content": prompt},
         ],

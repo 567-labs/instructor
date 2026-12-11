@@ -20,11 +20,11 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 
 from instructor.v2.core.decorators import _publish
 from instructor.v2.core.errors import ConfigurationError, malformed
-from instructor.v2.core.handler import Context, Model, Payload, Request
 from instructor.v2.core.json import extract_json_from_codeblock
 from instructor.v2.core.media_http import is_http_url
 from instructor.v2.core.messages import convert_messages as convert_messages_v1
 from instructor.v2.core.messages import first_message, json_correction, tool_correction, with_messages
+from instructor.v2.core.protocols import Model, Payload, Request, Validation
 from instructor.v2.core.providers import Mode
 from instructor.v2.core.streaming import TextStream
 from instructor.v2.core.wire_schema import schema_instruction, wire_schema
@@ -33,10 +33,14 @@ from instructor.v2.dsl.simple_type import AdapterBase as AdapterBase
 from instructor.v2.providers.anthropic.parallel import AnthropicParallelBase
 from instructor.v2.providers.anthropic.parallel import handle_parallel_model as handle_anthropic_parallel_model
 from instructor.v2.providers.anthropic.schema import tool_schema
-
-from ..claude import System as System
-from ..claude import SystemMessage, _system_parts, combine_system_messages, requires_auto_tool_choice
-from ..claude import extract_system_messages as extract_system_messages
+from instructor.v2.providers.claude import System as System
+from instructor.v2.providers.claude import (
+    SystemMessage,
+    _system_parts,
+    combine_system_messages,
+    requires_auto_tool_choice,
+)
+from instructor.v2.providers.claude import extract_system_messages as extract_system_messages
 
 
 def serialize_message_content(content: Any) -> Any:
@@ -171,14 +175,14 @@ class AnthropicHandlerBase(TextStream):
             raise malformed(response, "MD_JSON", "No text content in response")
         raise malformed(response, "JSON_SCHEMA", "No text content found in structured output response")
 
-    def _parse_completion(self, response: Any, model: Model, context: Context, strict: bool | None) -> Any:
+    def _parse_completion(self, response: Any, model: Model, validate: Validation) -> Any:
         text = self._text(response)
         # Older SDKs downgrade structured output to a JSON prompt and may return a fence.
         if self._markdown or text.lstrip().startswith("```"):
             text = extract_json_from_codeblock(text)
-        if self._markdown and not strict:
-            return model.model_validate(json.loads(text, strict=False), context=context, strict=strict)
-        return model.model_validate_json(text, context=context, strict=strict or None)
+        if self._markdown and not validate.strict:
+            return validate.python(model, json.loads(text, strict=False))
+        return validate.json(model, text)
 
 
 class AnthropicToolsHandler(AnthropicHandlerBase):
@@ -229,15 +233,15 @@ class AnthropicToolsHandler(AnthropicHandlerBase):
             {"role": "user", "content": results or tool_correction(exception, missing=True)},
         )
 
-    def _parse_completion(self, response: Any, model: Model, context: Context, strict: bool | None) -> Any:
+    def _parse_completion(self, response: Any, model: Model, validate: Validation) -> Any:
         if self.mode == Mode.PARALLEL_TOOLS or self._parallel(model):
-            return AnthropicParallelBase._resolve(model).from_response(response, self.mode, context, strict)
+            return AnthropicParallelBase._resolve(model).from_response(response, self.mode, *validate)
 
         calls = [c.input for c in getattr(response, "content", None) or () if getattr(c, "type", None) == "tool_use"]
         if len(calls) != 1:
             # Preserve the original Pydantic error and its input on invalid cardinality.
             self._single_call.validate_python([json.dumps(args) for args in calls])
-        return model.model_validate_json(to_json(calls[0]), context=context, strict=strict)
+        return validate.json(model, to_json(calls[0]))
 
 
 class AnthropicParallelToolsHandler(AnthropicToolsHandler):

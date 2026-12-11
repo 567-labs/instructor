@@ -38,7 +38,7 @@ Enforce a naming rule using Pydantic's built-in validation:
 
 ```python hl_lines="5-8 12"
 from pydantic import BaseModel, ValidationError
-from typing_extensions import Annotated
+from typing import Annotated
 from pydantic import AfterValidator
 
 
@@ -297,7 +297,7 @@ We've created a small helper function that you can use below which removes this 
 ```python hl_lines="6"
 from instructor.utils import disable_pydantic_error_url
 from pydantic import BaseModel, ValidationError
-from typing_extensions import Annotated
+from typing import Annotated
 from pydantic import AfterValidator
 
 disable_pydantic_error_url()  # (1)!

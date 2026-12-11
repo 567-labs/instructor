@@ -49,7 +49,6 @@ The easiest way to use Cohere with Instructor is through the `from_provider` fac
 
 ```python
 from pydantic import BaseModel, Field
-from typing import List
 import instructor
 
 # Using from_provider automatically uses Cohere V2 API
@@ -66,7 +65,7 @@ class Person(BaseModel):
 
 class Group(BaseModel):
     group_name: str = Field(description="name of the group")
-    members: List[Person] = Field(description="list of members in the group")
+    members: list[Person] = Field(description="list of members in the group")
 
 
 task = """\

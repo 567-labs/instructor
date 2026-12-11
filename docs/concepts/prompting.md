@@ -40,15 +40,14 @@ class UserDetail(BaseModel):
 
 Use Python's Optional type and set a default value to prevent undesired defaults like empty strings.
 
-```python hl_lines="6"
-from typing import Optional
+```python hl_lines="5"
 from pydantic import BaseModel, Field
 
 
 class UserDetail(BaseModel):
     age: int
     name: str
-    role: Optional[str] = Field(default=None)
+    role: str | None = Field(default=None)
 ```
 
 ## Handling Errors Within Function Calls
@@ -57,19 +56,18 @@ Create a wrapper class to hold either the result of an operation or an error mes
 
 ```python
 from pydantic import BaseModel, Field
-from typing import Optional
 
 
 class UserDetail(BaseModel):
     age: int
     name: str
-    role: Optional[str] = Field(default=None)
+    role: str | None = Field(default=None)
 
 
 class MaybeUser(BaseModel):
-    result: Optional[UserDetail] = Field(default=None)
+    result: UserDetail | None = Field(default=None)
     error: bool = Field(default=False)
-    message: Optional[str]
+    message: str | None
 
     def __bool__(self):
         return self.result is not None
@@ -167,8 +165,7 @@ class UserDetail(BaseModel):
 
 When you need to extract undefined attributes, use a list of key-value pairs.
 
-```python hl_lines="10"
-from typing import List
+```python hl_lines="9"
 from pydantic import BaseModel, Field
 
 
@@ -180,7 +177,7 @@ class Property(BaseModel):
 class UserDetail(BaseModel):
     age: int
     name: str
-    properties: List[Property] = Field(
+    properties: list[Property] = Field(
         ..., description="Extract any other properties that might be relevant."
     )
 ```
@@ -189,8 +186,7 @@ class UserDetail(BaseModel):
 
 When dealing with lists of attributes, especially arbitrary properties, manage the length. Use prompting and enumeration to limit the list length and keep a manageable set of properties.
 
-```python hl_lines="2 9"
-from typing import List
+```python hl_lines="1 8"
 from pydantic import BaseModel, Field
 
 
@@ -203,7 +199,7 @@ class Property(BaseModel):
 class UserDetail(BaseModel):
     age: int
     name: str
-    properties: List[Property] = Field(
+    properties: list[Property] = Field(
         ...,
         description="Numbered list of arbitrary extracted properties, should be less than 6",
     )
@@ -213,15 +209,14 @@ class UserDetail(BaseModel):
 
 For simple types, tuples can be a more compact alternative to custom classes, especially when the properties don't require additional descriptions.
 
-```python hl_lines="4"
-from typing import List, Tuple
+```python hl_lines="3"
 from pydantic import BaseModel, Field
 
 
 class UserDetail(BaseModel):
     age: int
     name: str
-    properties: List[Tuple[int, str]] = Field(
+    properties: list[tuple[int, str]] = Field(
         ...,
         description="Numbered list of arbitrary extracted properties, should be less than 6",
     )
@@ -232,7 +227,6 @@ class UserDetail(BaseModel):
 For multiple users, use consistent key names when extracting properties.
 
 ```python
-from typing import List
 from pydantic import BaseModel
 
 
@@ -248,7 +242,7 @@ class UserDetails(BaseModel):
     Use consistent key names for properties across users.
     """
 
-    users: List[UserDetail]
+    users: list[UserDetail]
 ```
 
 This refined guide should offer a cleaner and more organized approach to structure engineering in Python.
@@ -257,8 +251,7 @@ This refined guide should offer a cleaner and more organized approach to structu
 
 When relationships exist between entities, define them explicitly in the model. The following example shows how to define relationships between users by adding an id and a friends field:
 
-```python hl_lines="2 5 8"
-from typing import List
+```python hl_lines="1 4 7"
 from pydantic import BaseModel, Field
 
 
@@ -266,14 +259,14 @@ class UserDetail(BaseModel):
     id: int = Field(..., description="Unique identifier for each user.")
     age: int
     name: str
-    friends: List[int] = Field(
+    friends: list[int] = Field(
         ...,
         description="Correct and complete list of friend IDs, representing relationships between users.",
     )
 
 
 class UserRelationships(BaseModel):
-    users: List[UserDetail] = Field(
+    users: list[UserDetail] = Field(
         ...,
         description="Collection of users, correctly capturing the relationships among them.",
     )

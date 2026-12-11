@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Any, Literal, get_args
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
-from instructor.models import _ChatNone, _ResponsesFunction, _ResponsesText
+from instructor.models import _ChatNone, _policies, _ResponsesFunction, _ResponsesText
 from instructor.v2.core.providers import Mode, Provider
 
 
@@ -57,15 +57,9 @@ def endpoint_providers(mode: Mode) -> list[Provider]:
 # The fallback covers unknown snapshots and custom model IDs.
 # A dated release inherits its family's documented tool support.
 _Protocol = Literal["chat", "chat_none", "responses", "responses_function"]
-_PROTOCOLS: dict[str, _Protocol] = {
-    model.removeprefix("openai/"): route
-    for route, names in (
-        ("chat_none", _ChatNone),
-        ("responses", _ResponsesText),
-        ("responses_function", _ResponsesFunction),
-    )
-    for model in get_args(names)
-}
+_PROTOCOLS: dict[str, _Protocol] = _policies(
+    "openai", {"chat_none": _ChatNone, "responses": _ResponsesText, "responses_function": _ResponsesFunction}
+)
 _SNAPSHOT = re.compile(r"-\d{4}-\d{2}-\d{2}\Z")
 
 

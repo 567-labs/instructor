@@ -1,6 +1,6 @@
 """Structured outputs with on-demand providers and features."""
 
-__version__ = "2.0.0.dev0"
+__version__ = "2.0.0.dev1"
 
 
 def _paths(*groups: tuple[str, ...]) -> dict[str, str]:

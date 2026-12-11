@@ -18,16 +18,17 @@ pip install "instructor[litellm]"
 ## Simple User Example (Sync)
 
 ```python
-from litellm import completion
 import instructor
 from pydantic import BaseModel
 
 # Enable instructor patches
 client = instructor.from_provider("litellm/gpt-5.4-mini")
 
+
 class User(BaseModel):
     name: str
     age: int
+
 
 # Create structured output
 user = client.create(
@@ -71,7 +72,6 @@ async def extract_user():
 # Run async function
 user = asyncio.run(extract_user())
 print(user)  # User(name='Jason', age=25)
-
 ```
 
 ## Cost Calculation
@@ -82,7 +82,6 @@ Here is a code snippet using instructor to calculate the cost of the response:
 
 ```python
 import instructor
-from litellm import completion
 from pydantic import BaseModel
 
 

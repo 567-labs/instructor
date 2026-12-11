@@ -7,11 +7,8 @@ from pydantic import BaseModel
 from instructor.v2.core.handler import ModeHandler
 from instructor.v2.dsl.iterable import IterableModel
 from instructor.v2.dsl.parallel import ParallelBase
+from instructor.v2.dsl.response_list import ListResponse, ResponseList
 from instructor.v2.dsl.simple_type import ModelAdapter
-from instructor.v2.providers.anthropic.handlers import AnthropicToolsHandler
-from instructor.v2.providers.mistral.handlers import MistralToolsHandler
-from instructor.v2.providers.openai.handlers import OpenAIToolsHandler
-from instructor.v2.providers.xai.handlers import XAIToolsHandler
 
 
 class Item(BaseModel):
@@ -22,11 +19,10 @@ item_tasks = IterableModel(Item)
 integer_tasks = IterableModel(ModelAdapter.__class_getitem__(int))
 
 
-@pytest.mark.parametrize("handler", [OpenAIToolsHandler, AnthropicToolsHandler, MistralToolsHandler, XAIToolsHandler])
 @given(st.lists(st.integers(), max_size=8))
-def test_finalization_preserves_model_identity_and_parallel_laziness(handler: type[ModeHandler], values: list[int]):
+def test_finalization_preserves_model_identity_and_parallel_laziness(values: list[int]):
     """7ca00738. Returning a task list never copies its models or consumes a parallel iterator."""
-    finish = handler()._finalize_parsed_result
+    finish = ModeHandler._finalize_parsed_result
     raw = {"metadata": values}
     assert finish(Item, raw, raw) is raw
     items = [Item(value=n) for n in values]
@@ -57,7 +53,10 @@ def test_slices_keep_usage_and_custom_iterable_parsers_unwrap_items(values: list
     usage = object()
     parsed = integer_tasks.model_validate({"tasks": [{"content": n} for n in values]})
     result = _finalize_parsed_response(parsed, raw, usage, owned=True)
-    assert result == values and result._raw_response is raw
+    assert ResponseList is ListResponse and ListResponse().get_raw_response() is None
+    wrapped = ListResponse.from_list(values, raw_response=raw, total_usage=usage)
+    assert wrapped == result == values and result._raw_response is raw
+    assert wrapped[0] == values[0] and wrapped.get_raw_response() is raw
     selection = data.draw(st.slices(len(values)))
     window = result[selection]
     assert window == values[selection]

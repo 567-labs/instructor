@@ -1,4 +1,4 @@
-"""Legacy provider import paths backed by v2 provider implementations."""
+"""Legacy provider imports. Client modules re-export the V2 factory, and utils resolve its helpers on demand."""
 
 from __future__ import annotations
 

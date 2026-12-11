@@ -79,9 +79,11 @@ Install `instructor[openai]` and set `OPENAI_API_KEY` to run this example.
 import instructor
 from pydantic import BaseModel
 
+
 class UserInfo(BaseModel):
     name: str
     age: int
+
 
 client = instructor.from_provider("openai/gpt-6-luna")
 response = client.create(

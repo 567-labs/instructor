@@ -19,7 +19,6 @@ Note that it is easy to add [Validators](https://python.useinstructor.com/concep
 
 ```python
 from pydantic import BaseModel, Field
-from typing import List, Optional
 
 
 class Product(BaseModel):
@@ -34,12 +33,12 @@ class Product(BaseModel):
     name: str = Field(
         description="A generic name for the product.", example="Headphones"
     )
-    key_features: Optional[List[str]] = Field(
+    key_features: list[str] | None = Field(
         description="A list of key features of the product that stand out.",
         default=None,
     )
 
-    description: Optional[str] = Field(
+    description: str | None = Field(
         description="A description of the product.",
         default=None,
     )
@@ -60,7 +59,6 @@ We also define a class that represents a list of products identified in the imag
 
 ```python
 from pydantic import BaseModel, Field
-from typing import Optional, List
 
 
 # <%hide%>
@@ -76,12 +74,12 @@ class Product(BaseModel):
     name: str = Field(
         description="A generic name for the product.", example="Headphones"
     )
-    key_features: Optional[List[str]] = Field(
+    key_features: list[str] | None = Field(
         description="A list of key features of the product that stand out.",
         default=None,
     )
 
-    description: Optional[str] = Field(
+    description: str | None = Field(
         description="A description of the product.",
         default=None,
     )
@@ -102,7 +100,7 @@ class IdentifiedProduct(BaseModel):
     Represents a list of products identified in the images.
     """
 
-    products: Optional[List[Product]] = Field(
+    products: list[Product] | None = Field(
         description="A list of products identified by the AI.",
         example=[
             Product(
@@ -115,7 +113,7 @@ class IdentifiedProduct(BaseModel):
     )
 
     error: bool = Field(default=False)
-    message: Optional[str] = Field(default=None)
+    message: str | None = Field(default=None)
 ```
 
 ### Advertising Copy
@@ -149,7 +147,6 @@ The `read_images` function uses OpenAI's vision model to process a list of image
 ```python
 # <%hide%>
 from pydantic import BaseModel, Field
-from typing import Optional, List
 
 
 class Product(BaseModel):
@@ -164,12 +161,12 @@ class Product(BaseModel):
     name: str = Field(
         description="A generic name for the product.", example="Headphones"
     )
-    key_features: Optional[List[str]] = Field(
+    key_features: list[str] | None = Field(
         description="A list of key features of the product that stand out.",
         default=None,
     )
 
-    description: Optional[str] = Field(
+    description: str | None = Field(
         description="A description of the product.",
         default=None,
     )
@@ -189,7 +186,7 @@ class IdentifiedProduct(BaseModel):
     Represents a list of products identified in the images.
     """
 
-    products: Optional[List[Product]] = Field(
+    products: list[Product] | None = Field(
         description="A list of products identified by the AI.",
         example=[
             Product(
@@ -202,7 +199,7 @@ class IdentifiedProduct(BaseModel):
     )
 
     error: bool = Field(default=False)
-    message: Optional[str] = Field(default=None)
+    message: str | None = Field(default=None)
 
 
 # <%hide%>
@@ -246,7 +243,6 @@ Both the image analysis and copywriting steps use GPT-6 Luna.
 ```python
 # <%hide%>
 from pydantic import BaseModel, Field
-from typing import List, Optional
 
 
 class Product(BaseModel):
@@ -261,12 +257,12 @@ class Product(BaseModel):
     name: str = Field(
         description="A generic name for the product.", example="Headphones"
     )
-    key_features: Optional[List[str]] = Field(
+    key_features: list[str] | None = Field(
         description="A list of key features of the product that stand out.",
         default=None,
     )
 
-    description: Optional[str] = Field(
+    description: str | None = Field(
         description="A description of the product.",
         default=None,
     )

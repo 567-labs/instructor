@@ -8,13 +8,10 @@ import pytest
 from hypothesis import given, strategies as st
 
 from instructor import Mode, Provider
-from instructor.v2 import from_cohere
 from instructor.v2.core.errors import ResponseParsingError
-from instructor.v2.core.registry import mode_registry, normalize_mode
+from instructor.v2.core.registry import mode_registry
 from instructor.v2.providers.cohere.handlers import (
-    CohereJSONSchemaHandler,
     CohereMDJSONHandler,
-    CohereToolsHandler,
     _convert_messages_to_cohere_v1,
     _convert_messages_to_cohere_v2,
     _detect_client_version,
@@ -30,24 +27,6 @@ def response(text, v1):
         return SimpleNamespace(text=text)
     part = SimpleNamespace(type="text", text=text)
     return SimpleNamespace(message=SimpleNamespace(content=[part]))
-
-
-@pytest.mark.parametrize(
-    "mode,alias,handler",
-    [
-        (Mode.TOOLS, Mode.COHERE_TOOLS, CohereToolsHandler),
-        (Mode.JSON_SCHEMA, Mode.COHERE_JSON_SCHEMA, CohereJSONSchemaHandler),
-        (Mode.MD_JSON, Mode.MD_JSON, CohereMDJSONHandler),
-    ],
-)
-def test_registry_and_empty_input(mode, alias, handler):
-    assert callable(from_cohere)
-    for key in (mode, alias):
-        assert normalize_mode(Provider.COHERE, key) is mode
-        assert mode_registry.is_registered(Provider.COHERE, key)
-        assert mode_registry.get_handler_class(Provider.COHERE, key) is handler
-    assert handler().prepare_request(None, {"messages": []}) == (None, {"messages": []})
-    assert handler().prepare_request(Answer, {"messages": []})[0] is not None
 
 
 @pytest.mark.parametrize("mode", MODES)

@@ -25,14 +25,13 @@ The `Fact` class encapsulates a single statement or fact. It contains two fields
 
 This method validates the sources (`substring_quote`) in the context. It utilizes regex to find the span of each substring quote in the given context. If the span is not found, the quote is removed from the list.
 
-```python hl_lines="6 8-13"
+```python hl_lines="5 7-12"
 from pydantic import Field, BaseModel, model_validator, ValidationInfo
-from typing import List
 
 
 class Fact(BaseModel):
     fact: str = Field(...)
-    substring_quote: List[str] = Field(...)
+    substring_quote: list[str] = Field(...)
 
     @model_validator(mode="after")
     def validate_sources(self, info: ValidationInfo) -> "Fact":
@@ -61,9 +60,8 @@ This class encapsulates the question and its corresponding answer. It contains t
 
 This method checks that each `Fact` object in the `answer` list has at least one valid source. If a `Fact` object has no valid sources, it is removed from the `answer` list.
 
-```python hl_lines="5-8"
+```python hl_lines="4-7"
 from pydantic import BaseModel, Field, model_validator
-from typing import List
 
 # <%hide%>
 from pydantic import ValidationInfo
@@ -71,7 +69,7 @@ from pydantic import ValidationInfo
 
 class Fact(BaseModel):
     fact: str = Field(...)
-    substring_quote: List[str] = Field(...)
+    substring_quote: list[str] = Field(...)
 
     @model_validator(mode="after")
     def validate_sources(self, info: ValidationInfo) -> "Fact":
@@ -92,7 +90,7 @@ class Fact(BaseModel):
 # <%hide%>
 class QuestionAnswer(BaseModel):
     question: str = Field(...)
-    answer: List[Fact] = Field(...)
+    answer: list[Fact] = Field(...)
 
     @model_validator(mode="after")
     def validate_sources(self) -> "QuestionAnswer":
@@ -108,7 +106,7 @@ This function takes a string `question` and a string `context` and returns a `Qu
 
 To understand the validation context work from pydantic check out [pydantic's docs](https://docs.pydantic.dev/usage/validators/#model-validators)
 
-```python hl_lines="5 6 14"
+```python hl_lines="5-6 13"
 import instructor
 
 # Apply the patch to the OpenAI client
@@ -118,12 +116,11 @@ client = instructor.from_provider("openai/gpt-6-luna")
 
 # <%hide%>
 from pydantic import ValidationInfo, BaseModel, Field, model_validator
-from typing import List
 
 
 class Fact(BaseModel):
     fact: str = Field(...)
-    substring_quote: List[str] = Field(...)
+    substring_quote: list[str] = Field(...)
 
     @model_validator(mode="after")
     def validate_sources(self, info: ValidationInfo) -> "Fact":
@@ -143,7 +140,7 @@ class Fact(BaseModel):
 
 class QuestionAnswer(BaseModel):
     question: str = Field(...)
-    answer: List[Fact] = Field(...)
+    answer: list[Fact] = Field(...)
 
     @model_validator(mode="after")
     def validate_sources(self) -> "QuestionAnswer":

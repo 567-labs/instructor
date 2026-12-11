@@ -10,8 +10,8 @@ from pydantic import BaseModel
 from instructor.v2.core.decorators import _publish
 from instructor.v2.core.errors import malformed
 from instructor.v2.core.function_calls import _validate_model_from_json
-from instructor.v2.core.handler import Context, Model, Payload
 from instructor.v2.core.json import extract_json_from_codeblock
+from instructor.v2.core.protocols import Context, Model, Payload, Validation
 from instructor.v2.core.providers import Mode
 from instructor.v2.providers.gemini.base import GoogleHandler, _arguments, _call, _response_text, append_turns
 from instructor.v2.providers.gemini.utils import handle_gemini_json, handle_gemini_tools
@@ -65,13 +65,11 @@ def parse_gemini_tools(
 ) -> BaseModel:
     """Parse Gemini tool-call responses."""
     args = _arguments(completion, required="Gemini")
-    return response_model.model_validate(args, context=validation_context, strict=strict)
+    return Validation(validation_context, strict).python(response_model, args)
 
 
 class GeminiHandlerBase(GoogleHandler):
-    def _read(self, model: Model, response: Any, context: Context, strict: bool | None) -> Any:
-        parse = parse_gemini_tools if self.mode == Mode.TOOLS else parse_gemini_json
-        return parse(model, response, context, strict)
+    _read = staticmethod(parse_gemini_tools)
 
 
 class GeminiToolsHandler(GeminiHandlerBase):
@@ -83,6 +81,7 @@ class GeminiToolsHandler(GeminiHandlerBase):
 class GeminiJSONHandler(GeminiHandlerBase):
     mode = Mode.MD_JSON
     _markdown = True
+    _read = staticmethod(parse_gemini_json)
     _request = staticmethod(handle_gemini_json)
     handle_reask = staticmethod(reask_gemini_json)
 

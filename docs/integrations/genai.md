@@ -36,14 +36,15 @@ pip install "instructor[google-genai]"
 Getting started with Instructor and the genai SDK is straightforward. Just create a Pydantic model defining your output structure, patch the genai client, and make your request with a response_model parameter:
 
 ```python
-from google import genai
 import instructor
 from pydantic import BaseModel
+
 
 # Define your Pydantic model
 class User(BaseModel):
     name: str
     age: int
+
 
 # Initialize and patch the client
 client = instructor.from_provider("google/gemini-3.8-flash")
@@ -96,12 +97,13 @@ Genai supports multiple message formats, and Instructor seamlessly works with al
 from google import genai
 import instructor
 from pydantic import BaseModel
-from google.genai import types
+
 
 # Define your Pydantic model
 class User(BaseModel):
     name: str
     age: int
+
 
 # Initialize and patch the client
 client = instructor.from_provider("google/gemini-3.8-flash")
@@ -113,32 +115,30 @@ response = client.create(
 )
 
 print(response)
-# > name='Jason' age=25
+#> name='Jason' age=25
 
 # Standard format
 response = client.create(
-    messages=[
-        {"role": "user", "content": "Jason is 25 years old"}
-    ],
+    messages=[{"role": "user", "content": "Jason is 25 years old"}],
     response_model=User,
 )
 
 print(response)
-# > name='Jason' age=25
+#> name='Jason' age=25
 
 # Using genai's Content type
 response = client.create(
     messages=[
         genai.types.Content(
             role="user",
-            parts=[genai.types.Part.from_text(text="Jason is 25 years old")]
+            parts=[genai.types.Part.from_text(text="Jason is 25 years old")],
         )
     ],
     response_model=User,
 )
 
 print(response)
-# > name='Jason' age=25
+#> name='Jason' age=25
 ```
 
 ### System Messages
@@ -146,7 +146,6 @@ print(response)
 System messages help set context and instructions for the model. With Gemini models, you can provide system messages in two different ways:
 
 ```python
-from google import genai
 import instructor
 from pydantic import BaseModel
 
@@ -166,7 +165,7 @@ response = client.create(
 )
 
 print(response)
-# > name='Jason' age=25
+#> name='Jason' age=25
 
 # Or as a message with role "system"
 response = client.create(
@@ -178,8 +177,7 @@ response = client.create(
 )
 
 print(response)
-# > name='Jason' age=25
-
+#> name='Jason' age=25
 ```
 
 ## Template Variables
@@ -190,7 +188,6 @@ Template variables make it easy to reuse prompts with different values. This is 
 from google import genai
 import instructor
 from pydantic import BaseModel
-from google.genai import types
 
 
 # Define your Pydantic model
@@ -213,7 +210,7 @@ response = client.create(
 )
 
 print(response)
-# > name='Jason' age=25
+#> name='Jason' age=25
 
 # Standard format
 response = client.create(
@@ -226,7 +223,7 @@ response = client.create(
 )
 
 print(response)
-# > name='Jason' age=25
+#> name='Jason' age=25
 
 # Using genai's Content type
 response = client.create(
@@ -244,7 +241,7 @@ response = client.create(
 )
 
 print(response)
-# > name='Jason' age=25
+#> name='Jason' age=25
 ```
 
 ## Validation and Retries
@@ -255,7 +252,6 @@ Instructor can automatically retry requests when validation fails, ensuring you 
 from typing import Annotated
 from pydantic import AfterValidator, BaseModel
 import instructor
-from google import genai
 
 
 def uppercase_validator(v: str) -> str:
@@ -310,7 +306,6 @@ Note that we support local files and base64 strings too with the `from_path` and
 from instructor.processing.multimodal import Image
 from pydantic import BaseModel, Field
 import instructor
-from google.genai import Client
 
 
 class ImageDescription(BaseModel):
@@ -349,7 +344,6 @@ print(response)
 #     scene='A blueberry bush with clusters of ripe blueberries and some unripe ones against a cloudy sky',
 #     colors=['green', 'blue', 'purple', 'white']
 # )
-
 ```
 
 ### Audio Processing
@@ -362,7 +356,6 @@ Note that we support local files and base64 strings too with the `from_path`
 from instructor.processing.multimodal import Audio
 from pydantic import BaseModel
 import instructor
-from google.genai import Client
 
 
 class AudioDescription(BaseModel):
@@ -393,7 +386,7 @@ response = client.create(
 )
 
 print(response)
-# > transcript='Four score and seven years ago our fathers..."]
+#> transcript='Four score and seven years ago our fathers..."]
 ```
 
 ### PDF
@@ -408,7 +401,6 @@ Note that we support local files and base64 strings using this method too with t
 from instructor.processing.multimodal import PDF
 from pydantic import BaseModel
 import instructor
-from google.genai import Client
 
 
 class Receipt(BaseModel):
@@ -440,7 +432,7 @@ response = client.create(
 )
 
 print(response)
-# > Receipt(total=220, items=['English Tea', 'Tofu'])
+#> Receipt(total=220, items=['English Tea', 'Tofu'])
 ```
 
 We also support the use of PDFs with the Gemini `Files` api with the `PDFWithGenaiFile` that allows you to use existing uploaded files or local files.
@@ -451,7 +443,7 @@ Note that the `PdfWithGenaiFile.from_new_genai_file` operation is blocking and y
 PDFWithGenaiFile.from_new_genai_file(
     "./invoice.pdf",
     retry_delay=1,  # Time to wait before checking if file is ready to use
-    max_retries=20 # Number of times to check before throwing an error
+    max_retries=20,  # Number of times to check before throwing an error
 ),
 ```
 
@@ -461,7 +453,6 @@ This makes it easier for you to work with the Gemini files API. You can use this
 from instructor.processing.multimodal import PDFWithGenaiFile
 from pydantic import BaseModel
 import instructor
-from google.genai import Client
 
 
 class Receipt(BaseModel):
@@ -481,7 +472,6 @@ response = client.create(
                 "Extract out the total and line items from the invoice",
                 # Option 1: Direct URL
                 PDFWithGenaiFile.from_new_genai_file("./invoice.pdf"),
-
                 # Option 2 : Existing Genai File
                 # PDFWithGenaiFile.from_existing_genai_file("invoice.pdf"),
             ],
@@ -521,14 +511,14 @@ response = client.create(
             "content": [
                 "Summarise the audio file.",
                 file1,
-            ]
+            ],
         }
     ],
     response_model=Summary,
 )
 
 print(response)
-# > summary="Abraham Lincoln's Gettysburg Address commences by stating that 87 years prior, the founding fathers created a new nation based on liberty and equality. It goes on to say that the Civil War is testing whether a nation so conceived can survive."
+#> summary="Abraham Lincoln's Gettysburg Address commences by stating that 87 years prior, the founding fathers created a new nation based on liberty and equality. It goes on to say that the Civil War is testing whether a nation so conceived can survive."
 ```
 
 ## Streaming Responses
@@ -550,7 +540,6 @@ Receive a stream of complete, validated objects as they're generated:
 ```python
 from pydantic import BaseModel
 import instructor
-
 
 client = instructor.from_provider(
     "google/gemini-3.8-flash",
@@ -581,9 +570,9 @@ stream = client.create_partial(
 
 for extraction in stream:
     print(extraction)
-    # > people=[PartialPerson(name='Ivan', age=None)]
-    # > people=[PartialPerson(name='Ivan', age=20), PartialPerson(name='Jason', age=25), PartialPerson(name='John', age=None)]
-    # > people=[PartialPerson(name='Ivan', age=20), PartialPerson(name='Jason', age=25), PartialPerson(name='John', age=30)]
+    #> people=[PartialPerson(name='Ivan', age=None)]
+    #> people=[PartialPerson(name='Ivan', age=20), PartialPerson(name='Jason', age=25), PartialPerson(name='John', age=None)]
+    #> people=[PartialPerson(name='Ivan', age=20), PartialPerson(name='Jason', age=25), PartialPerson(name='John', age=30)]
 ```
 
 ### Iterable Streaming
@@ -596,9 +585,11 @@ import instructor
 
 client = instructor.from_provider("google/gemini-3.8-flash")
 
+
 class User(BaseModel):
     name: str
     age: int
+
 
 # Extract multiple users from a single response
 stream = client.create_iterable(
@@ -615,9 +606,9 @@ stream = client.create_iterable(
 
 for user in stream:
     print(user)
-    # > User(name='Jason', age=25)
-    # > User(name='Sarah', age=30)
-    # > User(name='Mike', age=28)
+    #> User(name='Jason', age=25)
+    #> User(name='Sarah', age=30)
+    #> User(name='Mike', age=28)
 ```
 
 ### Async Streaming
@@ -629,42 +620,39 @@ import asyncio
 from pydantic import BaseModel
 import instructor
 
+
 class User(BaseModel):
     name: str
     age: int
 
+
 async def async_partial_example():
     client = instructor.from_provider("google/gemini-3.8-flash", async_client=True)
-    
+
     stream = client.create_partial(
         model="gemini-3.8-flash",
         response_model=User,
         stream=True,
-        messages=[
-            {"role": "user", "content": "Jason is 25 years old"}
-        ],
+        messages=[{"role": "user", "content": "Jason is 25 years old"}],
     )
-    
+
     async for chunk in stream:
         print(chunk)
 
+
 async def async_iterable_example():
     client = instructor.from_provider("google/gemini-3.8-flash", async_client=True)
-    
+
     stream = client.create_iterable(
         model="gemini-3.8-flash",
         response_model=User,
         stream=True,
-        messages=[
-            {
-                "role": "user", 
-                "content": "Jason is 25, Sarah is 30, Mike is 28"
-            }
-        ],
+        messages=[{"role": "user", "content": "Jason is 25, Sarah is 30, Mike is 28"}],
     )
-    
+
     async for user in stream:
         print(user)
+
 
 # Run async examples
 asyncio.run(async_partial_example())

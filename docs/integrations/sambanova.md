@@ -28,9 +28,11 @@ from pydantic import BaseModel
 
 client = instructor.from_provider("sambanova/Meta-Llama-3.1-405B-Instruct")
 
+
 class User(BaseModel):
     name: str
     age: int
+
 
 user = client.create(
     messages=[
@@ -40,7 +42,7 @@ user = client.create(
 )
 
 print(user)
-# > User(name='Ivan', age=28)
+#> User(name='Ivan', age=28)
 ```
 
 ## Async Usage
@@ -54,9 +56,11 @@ client = instructor.from_provider(
     async_client=True,
 )
 
+
 class User(BaseModel):
     name: str
     age: int
+
 
 async def get_user():
     user = await client.create(
@@ -67,11 +71,13 @@ async def get_user():
     )
     return user
 
+
 # Run with asyncio
 import asyncio
+
 user = asyncio.run(get_user())
 print(user)
-# > User(name='Ivan', age=28)
+#> User(name='Ivan', age=28)
 ```
 
 ## Available Models

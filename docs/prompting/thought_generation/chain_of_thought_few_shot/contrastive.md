@@ -19,10 +19,11 @@ We can get better performance from our model when using chain-of-thought by incl
 
 We can implement Contrastive Chain Of Thought using `instructor` as seen below.
 
-```python hl_lines="35-40"
+```python hl_lines="36-40"
 import instructor
 from pydantic import BaseModel, Field
 from textwrap import dedent
+
 client = instructor.from_provider("openai/gpt-6-luna")
 
 
@@ -54,8 +55,7 @@ def contrastive_chain_of_thought(
         messages=[
             {
                 "role": "system",
-                "content": dedent(
-                    f"""
+                "content": dedent(f"""
             <prompt>
                 <role>system</role>
                 <context>
@@ -77,8 +77,7 @@ def contrastive_chain_of_thought(
                 <question>{query}</question>
 
             </prompt>
-            """
-                ),
+            """),
             }
         ],
     )
@@ -109,15 +108,13 @@ if __name__ == "__main__":
         30%, which is the percentage of teeth he fixes.""",
     ]
 
-    correct_examples = [
-        """The dentist drills 4 teeth, so there are 30 - 4 = 26
+    correct_examples = ["""The dentist drills 4 teeth, so there are 30 - 4 = 26
         teeth left. The dentist caps 7 more teeth than he drills,
         so he caps 4 + 7 = 11 teeth. Therefore, the dentist fixes
         a total of 4 + 11 = 15 teeth. To find the percentage of
         teeth the dentist fixes, we divide the number of teeth
         fixed by the total number of teeth and multiply by 100:
-        15/30 x 100 = 50%"""
-    ]
+        15/30 x 100 = 50%"""]
 
     response = contrastive_chain_of_thought(
         query=query,

@@ -15,6 +15,7 @@ from instructor.v2.core.handler import Context, ModeHandler, Model, Payload, Req
 from instructor.v2.core.json import extract_json_from_codeblock
 from instructor.v2.core.media_http import MAX_IMAGE_BYTES, fetch_remote_content
 from instructor.v2.core.messages import tool_correction, with_messages
+from instructor.v2.core.protocols import Validation
 from instructor.v2.core.providers import Mode
 from instructor.v2.core.response_model import _ensure_schema
 from instructor.v2.core.wire_schema import default_description, schema_children, schema_instruction, wire_schema
@@ -293,11 +294,11 @@ class _Bedrock(ModeHandler):
             raise IncompleteOutputException(last_completion=response)
         if tools:
             payload = _extract_bedrock_tool_input(response, response_model)
-            return response_model.model_validate(payload, context=validation_context, strict=strict)
+            return Validation(validation_context, strict).python(response_model, payload)
         text = _extract_bedrock_text(response)
         if self.mode == Mode.MD_JSON:
             text = extract_json_from_codeblock(text)
-        return response_model.model_validate_json(text, context=validation_context, strict=strict)
+        return Validation(validation_context, strict).json(response_model, text)
 
 
 class BedrockToolsHandler(_Bedrock):
