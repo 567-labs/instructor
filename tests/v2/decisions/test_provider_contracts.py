@@ -91,25 +91,25 @@ def connect(decision_endpoint, http_client, asynchronous):
     return bind
 
 
-async def test_timeout_overrides_are_local_to_the_request(route, connect, http_client, decision_endpoint, asynchronous):
-    decision_endpoint.response = decision_response(route.provider)
-    http_client.timeout = httpx.Timeout(9.0)
-    borrowed = http_client.timeout
+async def test_timeout_overrides_are_local_to_the_request(route, own_sdk, asynchronous):
+    context = deepcopy(CONTEXT)
     observed = []
 
-    def record(request):
+    def reply(request):
+        assert request.method == "POST" and str(request.url) == route.url
+        assert request.headers["authorization"] == "Bearer local-only"
+        assert json.loads(request.content) == expected_request(route, CONTEXT, "local-only")["body"]
         observed.append(dict(request.extensions["timeout"]))
+        return httpx.Response(200, json=decision_response(route.provider))
 
-    async def async_record(request):
-        record(request)
-
-    http_client.event_hooks["request"].append(async_record if asynchronous else record)
-    default = connect(route)
-    limit = connect(route, timeout=1.75)
-    unlimited = connect(route, timeout=None)
-    for send in (default, limit, unlimited, default):
-        assert (await send()).action == "review"
-        assert http_client.timeout is borrowed and borrowed == httpx.Timeout(9.0)
+    factory = httpx.AsyncClient if asynchronous else httpx.Client
+    borrowed = await own_sdk(factory(timeout=9.0, transport=httpx.MockTransport(reply)))
+    original = borrowed.timeout
+    default = route.connect(borrowed)
+    for client in (default, route.connect(borrowed, timeout=1.75), route.connect(borrowed, timeout=None), default):
+        result = await resolve(client.create(response_model=Decision, context=context), asynchronous)
+        assert result.action == "review" and context == CONTEXT
+        assert borrowed.timeout is original and original == httpx.Timeout(9.0)
     assert observed == [httpx.Timeout(seconds).as_dict() for seconds in (9.0, 1.75, None, 9.0)]
 
 

@@ -3,6 +3,10 @@
 from typing import NamedTuple
 from urllib.parse import urlsplit
 
+import httpx
+
+import instructor
+
 
 class Route(NamedTuple):
     provider: str
@@ -12,6 +16,16 @@ class Route(NamedTuple):
     @property
     def path(self) -> str:
         return urlsplit(self.url).path
+
+    def connect(self, transport, key="local-only", **options):
+        return instructor.from_provider(
+            f"{self.provider}/{self.model}",
+            mode=instructor.Mode.DECISIONS,
+            async_client=isinstance(transport, httpx.AsyncClient),
+            http_client=transport,
+            api_key=key,
+            **options,
+        )
 
     def request(self, body, key="local-only"):
         return {

@@ -210,6 +210,7 @@ async def test_malformed_answers_fail(decision_endpoint, http_client, asynchrono
 
 
 def test_async_validators_fail_before_request(decision_endpoint, jev):
+    from instructor.decisions.schema import build_questions
     from instructor.v2.validation.async_validators import async_field_validator
 
     class Model(BaseModel):
@@ -219,6 +220,8 @@ def test_async_validators_fail_before_request(decision_endpoint, jev):
         async def validate_label(cls, value: str) -> str:
             return value
 
+    with pytest.raises(ValueError, match="async validators are not supported"):
+        build_questions(Model, {})
     with pytest.raises(ValueError, match="async validators are not supported"):
         jev.create(response_model=Model, context={})
     assert decision_endpoint.calls == []

@@ -15,17 +15,9 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 
 @pytest.fixture(
-    params=[
-        ("typesafe", "jev-latest", "TYPESAFE_API_KEY", "TYPESAFE_DECISIONS_MODEL"),
-        ("openrouter", "typesafe/jev-1.13", "OPENROUTER_API_KEY", "OPENROUTER_DECISIONS_MODEL"),
-        ("openai", "gpt-6-luna", "OPENAI_API_KEY", "OPENAI_DECISIONS_MODEL"),
-    ],
-    ids=["typesafe", "openrouter", "openai"],
+    params=[("typesafe", "jev-latest"), ("openrouter", "typesafe/jev-1.13"), ("openai", "gpt-6-luna")],
+    ids=lambda route: route[0],
 )
 def decisions_provider(request: pytest.FixtureRequest) -> tuple[str, str]:
-    if not request.config.getoption("run_decisions_live"):
-        pytest.skip("Live decisions calls require --run-decisions-live")
-    provider, default_model, key_name, model_name = request.param
-    if not os.getenv(key_name):
-        pytest.skip(f"Live {provider} contract requires {key_name}")
-    return provider, os.getenv(model_name) or default_model
+    provider, default_model = request.param
+    return provider, os.getenv(f"{provider.upper()}_DECISIONS_MODEL") or default_model

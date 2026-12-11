@@ -30,7 +30,9 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
         if item.path.is_relative_to(live_tests) or item.get_closest_marker("llm"):
             from tests.live import mark_live
 
-            suite = item.path.relative_to(live_tests).parts[0] if item.path.is_relative_to(live_tests) else ""
+            suite = (
+                item.path.relative_to(live_tests).parts[0] if item.path.is_relative_to(live_tests) else item.path.stem
+            )
             mark_live(item, suite.removeprefix("test_"))
 
 

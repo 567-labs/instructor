@@ -381,20 +381,6 @@ def test_scaled_answers_still_obey_pydantic_field_constraints() -> None:
             parse_answers(model, fields, reply("score", wire), {}, False)
 
 
-def test_async_validators_are_rejected_during_schema_building() -> None:
-    from instructor.v2.validation.async_validators import async_field_validator
-
-    class Model(BaseModel):
-        value: Literal["ok"] = Field(description="Decide")
-
-        @async_field_validator("value")
-        async def validate_value(cls, value: str) -> str:
-            return value
-
-    with pytest.raises(ValueError, match="async validators are not supported"):
-        build_questions(Model, {})
-
-
 @given(value=st.text(min_size=1, max_size=40))
 def test_choices_membership_uses_final_wire_values(value):
     # Enum keeps a second collection of values on Python 3.13 and later.

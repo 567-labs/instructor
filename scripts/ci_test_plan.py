@@ -19,32 +19,23 @@ from scripts.run_unit_tests import UNIT_GROUPS, group_for_path
 
 class Provider(NamedTuple):
     name: str
-    env_key: str
-    test_path: str
-    family: str
+    prefix: str
     extra: str
+    test_path: str = ""
 
 
-PROVIDERS = (
-    Provider("OpenAI", "OPENAI_API_KEY", "tests/llm/test_openai", "openai", "openai"),
-    Provider(
-        "Anthropic",
-        "ANTHROPIC_API_KEY",
-        "tests/llm/test_anthropic",
-        "anthropic",
-        "anthropic",
-    ),
-    Provider(
-        "Google GenAI",
-        "GOOGLE_API_KEY",
-        "tests/llm/test_genai",
-        "google",
-        "google-genai",
-    ),
-    Provider("Writer", "WRITER_API_KEY", "tests/llm/test_writer", "other", "writer"),
+PRIMARY = (
+    Provider("OpenAI", "openai", "openai", "tests/llm/test_openai"),
+    Provider("Anthropic", "anthropic", "anthropic", "tests/llm/test_anthropic"),
+    Provider("Google GenAI", "google", "google-genai", "tests/llm/test_genai"),
+    Provider("OpenRouter", "openrouter", "openai"),
+)
+DEDICATED = (
+    *(p for p in PRIMARY if p.test_path),
+    Provider("Writer", "writer", "writer", "tests/llm/test_writer"),
 )
 SHARDS = set(UNIT_GROUPS)
-CORE_JOBS = {"core-openai", "core-anthropic", "core-google", "core-other"}
+CORE_JOBS = {"core-other", *(f"core-{p.prefix}" for p in PRIMARY)}
 LIVE_JOBS = CORE_JOBS | {"auto-client-test", "decisions-live"}
 VERSIONS = ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
 PROVIDER_FAMILY = {
@@ -56,7 +47,7 @@ PROVIDER_FAMILY = {
     "cohere": "other",
     "fireworks": "other",
     "mistral": "other",
-    "openrouter": "other",
+    "openrouter": "openrouter",
     "perplexity": "other",
     "writer": "other",
     "xai": "other",
@@ -69,15 +60,15 @@ def live_selection(group: str, flags: Mapping[str, str]) -> dict[str, str]:
         "auto": ("openai google cohere", ""),
         "decisions": ("typesafe openrouter openai", ""),
         "other": (
-            "cohere xai mistral cerebras fireworks writer perplexity openrouter",
-            "google groq deepseek openrouter together",
+            "cohere xai mistral cerebras fireworks writer perplexity",
+            "groq deepseek together",
         ),
     }[group]
     extras = {
         "google": "google-genai",
         "cerebras": "cerebras-cloud-sdk",
         "fireworks": "fireworks-ai",
-        **dict.fromkeys(("perplexity", "deepseek", "openrouter", "together"), "openai"),
+        **dict.fromkeys(("perplexity", "deepseek", "together"), "openai"),
     }
     sdks = set()
     result = {}
@@ -85,13 +76,6 @@ def live_selection(group: str, flags: Mapping[str, str]) -> dict[str, str]:
         selected = []
         for prefix in providers.split():
             if flags.get(f"HAS_{prefix.upper()}_API_KEY") != "true":
-                continue
-            if (
-                group == "other"
-                and prefix == "openrouter"
-                and suite == "core"
-                and flags.get("HAS_OPENROUTER_MODEL") != "true"
-            ):
                 continue
             sdks.add(
                 "decisions" if group == "decisions" else extras.get(prefix, prefix)
@@ -107,9 +91,23 @@ class TestPlan:
     live_jobs: set[str]
     providers: set[str]
 
+    def matrix(self) -> list[dict[str, str]]:
+        """One key and SDK per runner. Preserve the existing GitHub check names."""
+        rows = []
+        for p in PRIMARY:
+            if f"core-{p.prefix}" in self.live_jobs:
+                label = p.name.removesuffix(" GenAI")
+                rows.append(
+                    p._replace(name=f"Core Provider Tests ({label})", test_path="")
+                )
+        for p in DEDICATED:
+            if p.name in self.providers:
+                rows.append(p._replace(name=f"{p.name} Tests"))
+        return [p._asdict() for p in rows]
+
 
 def full_plan() -> TestPlan:
-    return TestPlan(SHARDS.copy(), LIVE_JOBS.copy(), {p.name for p in PROVIDERS})
+    return TestPlan(SHARDS.copy(), LIVE_JOBS.copy(), {p.name for p in DEDICATED})
 
 
 def select_tests(paths: list[str]) -> TestPlan:
@@ -126,7 +124,7 @@ def select_tests(paths: list[str]) -> TestPlan:
             plan.shards.add("core")
             continue
         provider = next(
-            (p for p in PROVIDERS if path.startswith(p.test_path + "/")), None
+            (p for p in DEDICATED if path.startswith(p.test_path + "/")), None
         )
         if provider:
             plan.providers.add(provider.name)
@@ -139,10 +137,9 @@ def select_tests(paths: list[str]) -> TestPlan:
             if path.startswith("instructor/"):
                 plan.shards.update(SHARDS)
             continue
-        if path == "tests/llm/test_current_doc_models.py":
-            plan.live_jobs.update(("core-openai", "core-anthropic", "core-other"))
-            continue
-        if path.startswith("tests/llm/test_core_providers/"):
+        if path == "tests/llm/test_current_doc_models.py" or path.startswith(
+            "tests/llm/test_core_providers/"
+        ):
             plan.live_jobs.update(CORE_JOBS)
             continue
         if path.startswith("tests/") and not path.startswith("tests/llm/"):
@@ -158,12 +155,15 @@ def select_tests(paths: list[str]) -> TestPlan:
             r"^instructor/(?:(?:v2/)?providers/([^/]+)/|batch/providers/([^/.]+)\.py$)",
             path,
         )
-        family = PROVIDER_FAMILY.get((match[1] or match[2]) if match else "")
+        prefix = (match[1] or match[2]) if match else ""
+        family = PROVIDER_FAMILY.get(prefix)
         if not family:
             return full_plan()
         plan.shards.update(SHARDS)
-        plan.live_jobs.update(("core-" + family, "auto-client-test"))
-        plan.providers.update(p.name for p in PROVIDERS if p.family == family)
+        plan.live_jobs.add("core-" + family)
+        if family == "google" or prefix == "cohere":
+            plan.live_jobs.add("auto-client-test")
+        plan.providers.update(p.name for p in DEDICATED if p.prefix in (prefix, family))
     return plan
 
 
@@ -312,9 +312,7 @@ def main() -> None:
         "baseline": baseline,
         "versions": json.dumps(VERSIONS if "focused" in plan.shards else ["3.11"]),
         "live_jobs": json.dumps(sorted(plan.live_jobs)),
-        "providers": json.dumps(
-            [p._asdict() for p in PROVIDERS if p.name in plan.providers]
-        ),
+        "providers": json.dumps(plan.matrix()),
     }
     with Path(os.environ["GITHUB_OUTPUT"]).open("a") as out:
         for key, value in outputs.items():

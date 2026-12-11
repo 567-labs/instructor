@@ -10,6 +10,9 @@ permissions:
 jobs:
   weekly-tests:
     runs-on: ubuntu-latest
+    env:
+      INSTRUCTOR_ENV: CI
+      HAS_OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY != '' }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -18,8 +21,12 @@ jobs:
 
       - uses: ./.github/actions/setup-test-environment
 
-      - name: Run all tests
-        run: uv run --no-sync pytest tests/
+      - name: Run offline tests
+        run: uv run --no-sync pytest -m "not llm" tests/
+
+      - name: Run configured OpenAI tests
+        if: env.HAS_OPENAI_API_KEY == 'true'
+        run: bash scripts/run_provider_tests.sh tests/llm tests/providers/test_auto_client.py tests/v2/test_provider_modes.py -m "$INSTRUCTOR_LIVE_TESTS"
         env:
-          INSTRUCTOR_ENV: CI
+          INSTRUCTOR_LIVE_TESTS: llm(provider='openai')
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}

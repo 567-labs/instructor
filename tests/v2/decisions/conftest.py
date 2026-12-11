@@ -7,7 +7,6 @@ from typing import Any
 import httpx
 import pytest
 
-import instructor
 from tests._http_server import QuietHandler, serve
 from tests.v2.decisions._routes import ROUTES, TYPESAFE, Route
 
@@ -20,15 +19,7 @@ class DecisionEndpoint:
     calls: list[dict[str, Any]] = field(default_factory=list)
 
     def connect(self, route: Route, transport, key="local-only", **options):
-        return instructor.from_provider(
-            f"{route.provider}/{route.model}",
-            mode=instructor.Mode.DECISIONS,
-            async_client=isinstance(transport, httpx.AsyncClient),
-            endpoint=self.url + route.path,
-            http_client=transport,
-            api_key=key,
-            **options,
-        )
+        return route.connect(transport, key, endpoint=self.url + route.path, **options)
 
 
 @pytest.fixture(scope="session", params=ROUTES, ids=lambda r: r.provider)

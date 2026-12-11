@@ -17,7 +17,8 @@ from pydantic import BaseModel
 from instructor.v2.dsl.iterable import IterableModel
 from instructor.v2.providers.openai.handlers import OpenAIToolsHandler
 from tests.coverage._openai import chat_chunk
-from tests.coverage._streams import async_items, parse_stream, partition
+from tests.coverage._streams import collect_chunks, parse_stream, partition
+from tests.v2._answers import User
 
 
 def _delta_chunk(*tool_calls: SimpleNamespace) -> Any:
@@ -46,9 +47,7 @@ def _sdk_event(parts):
     return chat_chunk({"tool_calls": calls})
 
 
-async def test_interleaved_sdk_calls_parse_as_separate_items_sync_and_async():
-    from instructor.v2.providers.openai.handlers import OpenAIToolsHandler
-
+async def test_interleaved_sdk_calls_parse_as_separate_items_sync_and_async(asynchronous):
     class Item(BaseModel):
         name: str
         tags: list[str] = []
@@ -60,31 +59,19 @@ async def test_interleaved_sdk_calls_parse_as_separate_items_sync_and_async():
     handler = OpenAIToolsHandler()
     model = IterableModel(Item)
     expected = [Item(name="Ada", tags=["a"]), Item(name="Bob", tags=["b"])]
-    assert list(handler.parse_response(iter(chunks), model, stream=True)) == expected
-
-    assert [item async for item in handler.parse_response(async_items(chunks), model, stream=True)] == expected
-    assert "".join(handler.extract_streaming_json(iter(chunks), single_model=True)) == '{"name":"Ada","tags":["a"]}'
+    assert await parse_stream(handler, model, iter(chunks), asynchronous, stream=True) == expected
+    parts = await collect_chunks(handler, iter(chunks), asynchronous, single_model=True)
+    assert "".join(parts) == '{"name":"Ada","tags":["a"]}'
 
 
 @pytest.mark.parametrize("indices", [(0, 1), (1, 2)])
-async def test_incomplete_call_cannot_consume_another_calls_arguments(indices):
+async def test_incomplete_call_cannot_consume_another_calls_arguments(indices, asynchronous):
     from instructor.v2.core.errors import IncompleteOutputException
-
-    class Item(BaseModel):
-        name: str
 
     first, second = indices
     chunk = _sdk_event([(first, '{"name":'), (second, '"cross-call"}')])
-    model = IterableModel(Item)
-    handler = OpenAIToolsHandler()
     with pytest.raises(IncompleteOutputException):
-        list(handler.parse_response(iter([chunk]), model, stream=True))
-
-    async def events():
-        yield chunk
-
-    with pytest.raises(IncompleteOutputException):
-        _ = [item async for item in handler.parse_response(events(), model, stream=True)]
+        await parse_stream(OpenAIToolsHandler(), IterableModel(User), iter([chunk]), asynchronous, stream=True)
 
 
 @pytest.mark.parametrize("family", ["openai", "mistral", "xai"])
@@ -95,11 +82,8 @@ async def test_chat_streams_do_not_mix_interleaved_calls(family, names, cut):
     from instructor.v2.providers.mistral.handlers import MistralToolsHandler
     from instructor.v2.providers.xai.handlers import XAIToolsHandler
 
-    class Record(BaseModel):
-        name: str
-
     handler = {"openai": OpenAIToolsHandler, "mistral": MistralToolsHandler, "xai": XAIToolsHandler}[family]()
-    model = IterableModel(Record)
+    model = IterableModel(User)
     docs = [json.dumps({"tasks": [{"name": name}]}) for name in names]
     events = [
         _delta_chunk(*(_call(i, model.__name__, doc[:cut]) for i, doc in enumerate(docs))),
@@ -112,9 +96,10 @@ async def test_chat_streams_do_not_mix_interleaved_calls(family, names, cut):
     ]
     if family == "mistral":
         events = [SimpleNamespace(data=e) for e in events]
-    assert [item.name for item in handler.parse_response(iter(events), model, stream=True)] == names
-    assert [item.name async for item in handler.parse_response(async_items(events), model, stream=True)] == names
-    assert "".join(handler.extract_streaming_json(events, single_model=True)) == docs[0]
+    for asynchronous in (False, True):
+        items = await parse_stream(handler, model, iter(events), asynchronous, stream=True)
+        assert [item.name for item in items] == names
+        assert "".join(await collect_chunks(handler, events, asynchronous, single_model=True)) == docs[0]
 
 
 @given(items=st.lists(st.integers(), max_size=8), cuts=st.lists(st.integers(0, 1000), max_size=32))

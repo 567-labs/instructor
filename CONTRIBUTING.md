@@ -150,8 +150,9 @@ uv run --no-sync pytest --collect-only tests/llm/test_core_providers -m "llm(pro
 
 `tests/live.py` assigns a provider marker and checks configuration before
 fixtures create clients. `scripts/ci_test_plan.py` and
-`.github/workflows/test.yml` select affected jobs and install the SDK
-extras they need. Check the job summary for cases that actually ran.
+`.github/workflows/test.yml` select affected jobs. The shared core tests
+run in separate Google, OpenRouter, OpenAI and Anthropic jobs, each with
+its own SDK extra and API key. Check the job summary for cases that ran.
 Missing configuration causes a skip. A configured provider’s rejected
 credentials, insufficient credit or request errors are failures.
 
@@ -161,6 +162,11 @@ credentials, insufficient credit or request errors are failures.
 | Google | `GOOGLE_API_KEY` for the documented model. Add `GOOGLE_GENAI_MODEL` for broad coverage. |
 | OpenRouter | `OPENROUTER_API_KEY` for the documented model. Add `OPENROUTER_MODEL` for broad coverage. Keep the upstream vendor in the ID. |
 | Decisions | Set the repository variable `INSTRUCTOR_RUN_DECISIONS_LIVE=true` and the API key for each enabled route. |
+
+Store API keys as GitHub secrets. For `GOOGLE_GENAI_MODEL` and `OPENROUTER_MODEL`,
+CI uses the repository variable first and falls back to the secret of the same name.
+The [weekly run](https://github.com/567-labs/instructor/actions/workflows/evals.yml)
+keeps the OpenAI key out of offline tests and runs live OpenAI cases only when that key is present.
 
 Paid Decisions tests require `--run-decisions-live` locally. The routes use
 `OPENAI_API_KEY`, `OPENROUTER_API_KEY` and `TYPESAFE_API_KEY`. Optional

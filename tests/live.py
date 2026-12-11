@@ -40,18 +40,19 @@ def provider_for(item: pytest.Item, suite: str) -> str:
 def mark_live(item: pytest.Item, suite: str) -> None:
     prefix = provider_for(item, suite)
     item.add_marker(pytest.mark.llm(provider=prefix))
-    if suite == "decisions":
-        return  # The fixture checks paid opt-in before looking up credentials.
-    if prefix not in ALIAS_TO_PROVIDER:
+    if suite == "decisions" and not item.config.getoption("run_decisions_live"):
+        item.add_marker(pytest.mark.skip(reason="Live Decisions calls require --run-decisions-live"))
+        return
+    if prefix not in ALIAS_TO_PROVIDER and (suite, prefix) != ("decisions", "typesafe"):
         raise pytest.UsageError(f"Declare @pytest.mark.llm(provider=...) for {item.nodeid}")
-    for key in requirements(prefix, core=suite == "core_providers"):
+    for key in requirements(prefix, core=suite in {"core_providers", "provider_modes", "genai"}):
         if not os.getenv(key):
             item.add_marker(pytest.mark.skip(reason=f"{key} is not configured"))
             return
     if not (os.getenv("CI") or os.getenv("INSTRUCTOR_ENV") == "CI"):
         from instructor._optional import _available
 
-        sdk = PROVIDER_SPECS[ALIAS_TO_PROVIDER[prefix]].sdk_module
+        sdk = "httpx" if suite == "decisions" else PROVIDER_SPECS[ALIAS_TO_PROVIDER[prefix]].sdk_module
         for package in (sdk, "anthropic") if suite == "bedrock" else (sdk,):
             if not _available(package):
                 item.add_marker(pytest.mark.skip(reason=f"{package} package is not installed"))

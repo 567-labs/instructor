@@ -1,6 +1,5 @@
 """Properties of stream boundaries and remote media destinations."""
 
-import asyncio
 from collections.abc import Iterable
 from ipaddress import IPv6Address
 from types import SimpleNamespace
@@ -22,7 +21,7 @@ from tests.coverage._streams import async_items, collect_chunks
 
 
 @given(st.lists(st.tuples(st.integers(0, 4), st.text(max_size=16)), max_size=20), st.booleans())
-def test_calls_flush_in_index_order_before_truncation(fragments: list[tuple[int, str]], single: bool) -> None:
+async def test_calls_flush_in_index_order_before_truncation(fragments: list[tuple[int, str]], single: bool) -> None:
     """ec68a915. Interleaved calls must retain both boundaries and fragment order."""
     chunks = []
     for index, text in fragments:
@@ -36,22 +35,15 @@ def test_calls_flush_in_index_order_before_truncation(fragments: list[tuple[int,
         expected.extend((text, index > 0 and n == 0) for n, text in enumerate(group))
 
     handler = OpenAIToolsHandler()
-    sync_result = []
-    with pytest.raises(IncompleteOutputException):
-        for part in handler.extract_streaming_json(chunks, single_model=single, require_complete=True):
-            sync_result.append((part, isinstance(part, _ToolCallStart)))
-
-    async def check_async() -> None:
-        async_result = []
+    for stream in (
+        async_items(handler.extract_streaming_json(chunks, single_model=single, require_complete=True)),
+        handler.extract_streaming_json_async(async_items(chunks), single_model=single, require_complete=True),
+    ):
+        observed = []
         with pytest.raises(IncompleteOutputException):
-            async for part in handler.extract_streaming_json_async(
-                async_items(chunks), single_model=single, require_complete=True
-            ):
-                async_result.append((part, isinstance(part, _ToolCallStart)))
-        assert async_result == expected
-
-    assert sync_result == expected
-    asyncio.run(check_async())
+            async for part in stream:
+                observed.append((part, isinstance(part, _ToolCallStart)))
+        assert observed == expected
 
 
 @given(st.integers(0, 2**24 - 1))
@@ -72,19 +64,16 @@ def test_ipv6_wrappers_cannot_hide_private_media_destinations(suffix: int) -> No
 
 
 @given(st.integers(1, 1000))
-def test_async_iterable_keeps_explicit_token_budget(budget: int) -> None:
+async def test_async_iterable_keeps_explicit_token_budget(budget: int) -> None:
     from instructor import AsyncInstructor
 
     async def echo(**request: Any) -> Any:
         assert request["stream"] is True
         return async_items([request["token_budget"]])
 
-    async def run() -> None:
-        client = AsyncInstructor(client=None, create=echo, token_budget=budget + 1)
-        stream = await client.create(response_model=cast(Any, Iterable[int]), messages=[], token_budget=budget)
-        assert [item async for item in stream] == [budget]
-
-    asyncio.run(run())
+    client = AsyncInstructor(client=None, create=echo, token_budget=budget + 1)
+    stream = await client.create(response_model=cast(Any, Iterable[int]), messages=[], token_budget=budget)
+    assert [item async for item in stream] == [budget]
 
 
 @given(

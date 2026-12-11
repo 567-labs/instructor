@@ -28,9 +28,7 @@ CASES = {
     "paid-decisions": PlanCase(("tests/llm/test_decisions/test_live_decisions.py",), live=("decisions-live",)),
     "offline-decisions": PlanCase(("tests/v2/decisions/test_decisions.py",), ("focused",)),
     "decisions-runtime": PlanCase(("instructor/decisions/client.py",), tuple(ci.SHARDS), ("decisions-live",)),
-    "documented-models": PlanCase(
-        ("tests/llm/test_current_doc_models.py",), live=("core-openai", "core-anthropic", "core-other")
-    ),
+    "documented-models": PlanCase(("tests/llm/test_current_doc_models.py",), live=tuple(ci.CORE_JOBS)),
     "one-live-provider": PlanCase(("tests/llm/test_anthropic/test_tools.py",), providers=("Anthropic",)),
     "shared-live-tests": PlanCase(("tests/llm/test_core_providers/test_client.py",), live=tuple(ci.CORE_JOBS)),
     "google-runtime": PlanCase(
@@ -38,6 +36,9 @@ CASES = {
         tuple(ci.SHARDS),
         ("core-google", "auto-client-test"),
         ("Google GenAI",),
+    ),
+    "router-runtime": PlanCase(
+        ("instructor/v2/providers/openrouter/client.py",), tuple(ci.SHARDS), ("core-openrouter",)
     ),
 }
 
@@ -66,16 +67,13 @@ def test_shared_runners_select_only_configured_providers_and_their_sdks():
         "docs": "",
         "extras": "decisions",
     }
-    key_only = ci.live_selection("other", flags)
-    assert key_only == {
-        "core": "",
-        "docs": "llm(provider='deepseek') or llm(provider='openrouter')",
-        "extras": "openai",
-    }
-    assert ci.live_selection("other", {**flags, "HAS_OPENROUTER_MODEL": "true"}) == {
-        **key_only,
-        "core": "llm(provider='openrouter')",
-    }
+    assert ci.live_selection("other", flags) == {"core": "", "docs": "llm(provider='deepseek')", "extras": "openai"}
+    rows = ci.full_plan().matrix()
+    assert len(rows) == len({row["name"] for row in rows})
+    for row in rows:
+        assert row["extra"] == PROVIDER_SPECS[ALIAS_TO_PROVIDER[row["prefix"]]].extra
+    assert {row["prefix"] for row in rows if not row["test_path"]} == {"google", "openai", "anthropic", "openrouter"}
+    assert ci.select_tests(["tests/llm/test_current_doc_models.py"]).matrix() == [r for r in rows if not r["test_path"]]
 
 
 def test_live_model_overrides_keep_the_owners_and_suffixes(monkeypatch):
@@ -91,22 +89,40 @@ def test_live_model_overrides_keep_the_owners_and_suffixes(monkeypatch):
         assert model_for("openrouter") == "openrouter/google/Gemini-X"
 
 
-@pytest.mark.parametrize("key", ["", "invalid-but-present"])
-def test_nested_provider_is_gated_before_fixture_setup(monkeypatch, key):
+def check_gate(suite, prefix, params, *, run, paid=False):
     from unittest.mock import Mock
 
     from tests.live import mark_live
 
-    monkeypatch.setenv("INSTRUCTOR_ENV", "CI")
-    monkeypatch.setenv("OPENROUTER_API_KEY", key)
-    monkeypatch.setenv("OPENROUTER_MODEL", "google/Model")
-    monkeypatch.setenv("GOOGLE_API_KEY", "wrong-provider")
-    item = Mock(spec=pytest.Item, callspec=SimpleNamespace(params={"provider_config": ("openrouter/google/Model",)}))
+    item = Mock(spec=pytest.Item, callspec=SimpleNamespace(params=params), config=Mock())
     item.iter_markers.return_value = []
-    mark_live(item, "core_providers")
+    item.config.getoption.return_value = paid
+    mark_live(item, suite)
     marks = [call.args[0] for call in item.add_marker.call_args_list]
-    assert marks[0].kwargs == {"provider": "openrouter"}
-    assert [m.name for m in marks] == (["llm"] if key else ["llm", "skip"])
+    assert marks[0].kwargs == {"provider": prefix}
+    assert [m.name for m in marks] == (["llm"] if run else ["llm", "skip"])
+
+
+@pytest.mark.parametrize("provider,model_var", [("google", "GOOGLE_GENAI_MODEL"), ("openrouter", "OPENROUTER_MODEL")])
+@pytest.mark.parametrize("key,model", [("", "model"), ("key", ""), ("invalid-but-present", "model")])
+def test_model_gate_applies_only_to_broad_cases(monkeypatch, provider, model_var, key, model):
+    monkeypatch.setenv("INSTRUCTOR_ENV", "CI")
+    monkeypatch.setenv("GOOGLE_API_KEY", "wrong-provider")
+    monkeypatch.setenv(f"{provider.upper()}_API_KEY", key)
+    monkeypatch.setenv(model_var, model)
+    route = f"{provider}/google/Model"
+    check_gate("core_providers", provider, {"provider_config": (route,)}, run=bool(key and model))
+    check_gate("provider_modes", provider, {"provider": provider}, run=bool(key and model))
+    check_gate("current_doc_models.py", provider, {"model": route}, run=bool(key))
+
+
+@pytest.mark.parametrize("provider", ["openai", "openrouter", "typesafe"])
+def test_decisions_requires_key_and_separate_opt_in(monkeypatch, provider):
+    monkeypatch.setenv("INSTRUCTOR_ENV", "CI")
+    for key in ("", "present"):
+        monkeypatch.setenv(f"{provider.upper()}_API_KEY", key)
+        for paid in (False, True):
+            check_gate("decisions", provider, {"decisions_provider": (provider,)}, run=bool(key and paid), paid=paid)
 
 
 @pytest.mark.parametrize(
