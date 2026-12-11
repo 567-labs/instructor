@@ -153,17 +153,31 @@ async def test_invalid_configuration_is_rejected_before_io(asynchronous, limit, 
     send.assert_not_called()
 
 
-@given(st.integers(1, 10_000))
-async def test_response_hooks_cannot_authorize_spending_with_altered_counts(asynchronous, charge):
-    send = (AsyncMock if asynchronous else Mock)(side_effect=[value_reply("bad", tokens=charge), value_reply(1)])
-    hooks = Hooks()
+@settings(max_examples=24)
+@given(charge=st.integers(1, 10_000), change=st.sampled_from(["before", "after", "reduce", "unchanged"]))
+async def test_response_hooks_cannot_authorize_spending_with_altered_counts(asynchronous, charge, change):
+    reply = value_reply("bad", tokens=charge)
+    assert reply.usage is not None
+    if change == "before":
+        reply.usage.prompt_tokens = 1  # Components exceed the reported total.
+    send = (AsyncMock if asynchronous else Mock)(return_value=reply)
+    events = []
 
-    def alter(response):
-        response.usage = value_reply(0, tokens=0).usage
+    class Observer(Hooks):
+        def emit_completion_response(self, response):
+            events.append("response")
+            response.usage = value_reply(0, tokens=0 if change == "reduce" else charge).usage
+            assert response.usage is not None
+            response.usage.prompt_tokens = int(change == "after")
 
-    hooks.on("completion:response", alter)
-    with pytest.raises(TokenUsageUnavailableError):
-        await run(send, charge, hooks=hooks)
+        def emit_completion_usage(self, usage, **kwargs):
+            events.append((usage.total_tokens, kwargs["attempt_number"]))
+            usage.completion_tokens = usage.total_tokens = 0
+
+    verified = change == "unchanged"
+    with pytest.raises(TokenBudgetExceeded if verified else TokenUsageUnavailableError):
+        await run(send, charge, hooks=Observer())
+    assert events == (["response", (charge, 1)] if verified else ["response"])
     send.assert_called_once()
 
 

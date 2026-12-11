@@ -294,7 +294,14 @@ async def test_default_attempts_stop_at_success_limit_or_deadline(retries, failu
     assert trial.send.call_count == attempts
 
 
-async def test_default_schedule_yields_to_the_event_loop_between_attempts():
+async def test_default_schedule_yields_to_the_event_loop_between_attempts(monkeypatch):
+    sleep = asyncio.sleep
+
+    async def checkpoint(delay):
+        assert delay == 0
+        await sleep(delay)
+
+    monkeypatch.setattr(asyncio, "sleep", checkpoint)
     completed = []
     async for index in retry._schedule(range(3)):
         assert len(completed) == index

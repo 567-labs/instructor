@@ -65,3 +65,14 @@ def test_slices_keep_usage_and_custom_iterable_parsers_unwrap_items(values: list
     assert _finalize_parsed_response(result, raw) is result
     assert result.get_total_usage() is None
     assert window.get_total_usage() is usage
+
+
+@given(st.integers())
+def test_reused_parser_models_cannot_report_a_previous_requests_usage(value):
+    from instructor.v2.core.retry import _finalize_parsed_response
+
+    item = Item(value=value)
+    _finalize_parsed_response(item, object(), {"tokens": 7})
+    raw = object()
+    assert _finalize_parsed_response(item, raw) is item
+    assert item._raw_response is raw and getattr(item, "_total_usage", None) is None
