@@ -147,5 +147,4 @@ the commands above. Include measured revisions, environment and settings when
 sharing results in a PR; do not commit generated one-run data.
 
 Existing `scripts/benchmark_import.py` remains useful for a broader lazy-import
-inventory. `examples/partial_streaming/benchmark.py` is a provider-backed example
-whose results include network/model latency; it is not a local baseline.
+inventory. Use the local stream benchmarks above for performance comparisons.

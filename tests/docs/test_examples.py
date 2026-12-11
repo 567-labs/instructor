@@ -196,3 +196,16 @@ def test_documented_python(example: CodeExample, eval_example: EvalExample, pyte
             eval_example.run_print_update(example)
         else:
             eval_example.run(example)
+
+
+def test_standalone_examples_defer_provider_setup():
+    factories = {*FACTORIES, "from_provider", "OpenAI", "AsyncOpenAI", "Anthropic", "AsyncAnthropic", "Groq"}
+    for path in Path("examples").rglob("*.py"):
+        for stmt in ast.parse(path.read_text(encoding="utf-8")).body:
+            if isinstance(stmt, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            if isinstance(stmt, ast.If) and ast.unparse(stmt.test) == "__name__ == '__main__'":
+                continue
+            for node in ast.walk(stmt):
+                if isinstance(node, ast.Call) and ast.unparse(node.func).split(".")[-1] in factories:
+                    pytest.fail(f"{path}:{node.lineno} sets up a provider at import time")

@@ -1,66 +1,42 @@
-import instructor
-import openai
-from pydantic import BaseModel, Field
+"""Judge relevance and require verifiable evidence for a positive answer."""
 
-client = instructor.from_openai(openai.OpenAI())
+from openai import OpenAI
+from pydantic import BaseModel, ValidationInfo, model_validator
+from typing_extensions import Self
+
+import instructor
 
 
 class Judgment(BaseModel):
-    thought: str = Field(
-        description="The step-by-step reasoning process used to analyze the question and text"
-    )
-    justification: str = Field(
-        description="Explanation for the similarity judgment, detailing key factors that led to the conclusion"
-    )
-    similarity: bool = Field(
-        description="Boolean judgment indicating whether the question and text are similar or relevant (True) or not (False)"
-    )
+    similarity: bool
+    quote: str | None
+    justification: str
 
-
-prompt = """
-You are tasked with comparing a question and a piece of text to determine if they are relevant to each other or similar in some way. Your goal is to analyze the content, context, and potential connections between the two.
-
-
-To determine if the question and text are relevant or similar, please follow these steps:
-
-1. Carefully read and understand both the question and the text.
-2. Identify the main topic, keywords, and concepts in the question.
-3. Analyze the text for any mention of these topics, keywords, or concepts.
-4. Consider any potential indirect connections or implications that might link the question and text.
-5. Evaluate the overall context and purpose of both the question and the text.
-
-As you go through this process, please use a chain of thought approach. Write out your reasoning for each step inside <thought> tags.
-
-After your analysis, provide a boolean judgment on whether the question and text are similar or relevant to each other. Use "true" if they are similar or relevant, and "false" if they are not.
-
-Before giving your final judgment, provide a justification for your decision. Explain the key factors that led to your conclusion.
-"""
+    @model_validator(mode="after")
+    def check_quote(self, info: ValidationInfo) -> Self:
+        if self.similarity and not (self.quote and self.quote.strip()):
+            raise ValueError("A positive answer requires a supporting quote")
+        if self.quote and (
+            not info.context or self.quote not in info.context["source"]
+        ):
+            raise ValueError("Copy the quote exactly from the passage")
+        return self
 
 
 def judge_relevance(question: str, text: str) -> Judgment:
-    return client.chat.create(
-        model="gpt-6-luna",
-        messages=[
-            {"role": "system", "content": prompt},
-            {
-                "role": "user",
-                "content": """
-             Here is the question:
-
-             <question>
-             {{question}}
-             </question>
-
-             Here is the text:
-             <text>
-             {{text}}
-             </text>
-                """,
-            },
-        ],
-        response_model=Judgment,
-        context={"question": question, "text": text},
-    )
+    with OpenAI() as sdk:
+        return instructor.from_openai(sdk, model="gpt-6-luna").create(
+            Judgment,
+            [
+                {
+                    "role": "system",
+                    "content": "Decide whether the passage answers the question. "
+                    "Cite a short exact quote if it does, otherwise return null for the quote.",
+                },
+                {"role": "user", "content": f"Question: {question}\nPassage: {text}"},
+            ],
+            context={"source": text},
+        )
 
 
 if __name__ == "__main__":

@@ -1,14 +1,13 @@
 # Chain of Density
 
 `summarize_article` returns the first summary and each successive rewrite.
-The validators use NLTK to count words and spaCy to recognize entities.
+The validator uses spaCy for token counts and named entities. Density alone cannot establish factual accuracy.
 See the [technique and worked example](../../docs/blog/posts/chain-of-density.md).
 
 In a virtual environment, install the requirements and English language data.
 
 ```bash
 uv pip install -r requirements.txt
-python -m nltk.downloader punkt punkt_tab
 python -m spacy download en_core_web_sm
 ```
 

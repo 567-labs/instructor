@@ -1,3 +1,2 @@
 instructor[openai]
-nltk
 spacy

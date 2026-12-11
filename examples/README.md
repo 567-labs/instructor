@@ -16,6 +16,7 @@ Live examples send data to a service and may incur charges.
 - [Save validated fields to SQLite](sqlmodel/run.py) and let the database assign the ID.
 - [Generate a program](gpt-engineer/generate.py) or [propose a change](gpt-engineer/refactor.py).
   Both print untrusted model output for review. Neither writes or executes it.
+- [Bind a search value to a fixed SQL query](safer_sql_example/safe_sql.py).
 - [Build a FastAPI endpoint](codegen-from-schema/readme.md) from an OpenAPI document.
 - [Check source quotes](citation_with_extraction/README.md) or stream them from a local FastAPI app.
 - [Trace a FastAPI app](logfire-fastapi/Readme.md) with one shared async client.
@@ -44,6 +45,10 @@ fixtures, images and example results.
 | `cohere`, `watsonx` | [Cohere](../docs/integrations/cohere.md), [Watsonx](../docs/examples/watsonx.md) |
 | `auto-ticketer`, `knowledge-graph`, `resolving-complex-entities` | [Action items](../docs/examples/action_items.md), [knowledge graphs](../docs/examples/knowledge_graph.md), [entity resolution](../docs/examples/entity_resolution.md) |
 | `classification`, `validated-multiclass`, `batch-classification` | [Classification](../docs/examples/classification.md), [bulk classification](../docs/examples/bulk_classification.md), [LangSmith](../docs/examples/batch_classification_langsmith.md) |
+| `groq/groq_example2.py` | [Groq integration](../docs/integrations/groq.md) |
+| `logging`, `retry` and `logfire` | [Logging](../docs/concepts/logging.md), [retry policies](../docs/concepts/retrying.md) and [local tracing](logfire-fastapi/Readme.md) |
+| `iterables`, `partial_streaming` | [Stream items](../docs/concepts/iterable.md), [stream partial fields](../docs/concepts/partial.md) and [measure offline](../benchmarks/README.md) |
+| `parallel`, `union` and `fizzbuzz` | [Parallel tools](../docs/concepts/parallel.md), [unions](../docs/concepts/unions.md) and [validated arithmetic](calculation/run.py) |
 | `vision/run_raw.py` | [Product images](../docs/examples/image_to_ad_copy.md) and [search queries](../docs/examples/search.md) |
 | `extract-table`, `extracting-pii`, `decimals` | [Tables](../docs/examples/tables_from_vision.md), [receipts](../docs/examples/extracting_receipts.md), [personal information](../docs/examples/pii.md), [decimals](../docs/examples/using_decimals.md) |
 | `validators`, `citations`, `hooks` | [Validation](../docs/concepts/validation.md), [citations](../docs/concepts/citation.md), [hooks](../docs/concepts/hooks.md) |

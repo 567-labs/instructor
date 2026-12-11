@@ -245,3 +245,18 @@ async def test_ad_drafts_only_receive_their_own_product(monkeypatch):
         assert ads.run([url]) == ([], [])
     assert len(calls) == 3 and calls[0]["messages"][-1]["content"][-1]["image_url"]["url"] == url
     assert calls[1]["messages"][-1]["content"] == product.model_dump_json()
+
+
+@given(st.text(max_size=128))
+@example("' OR 1=1 --")
+def test_lookup_values_cannot_change_sql(text):
+    import sqlite3
+    from contextlib import closing
+
+    from examples.safer_sql_example.safe_sql import SQL
+
+    query = SQL(field="name", value=text)
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute("CREATE TABLE users (id INTEGER, name TEXT)")
+        db.executemany("INSERT INTO users VALUES (?, ?)", [(1, text), (2, text + "x")])
+        assert db.execute(*query.to_sql()).fetchall() == [(1, text)]

@@ -1,91 +1,33 @@
-import enum
-import instructor
+"""Turn a request into typed search queries for review."""
+
+from typing import Literal
 
 from openai import OpenAI
-from pydantic import Field, BaseModel
+from pydantic import BaseModel
 
-client = instructor.from_openai(OpenAI())
-
-
-class SearchType(str, enum.Enum):
-    """Enumeration representing the types of searches that can be performed."""
-
-    VIDEO = "video"
-    EMAIL = "email"
+import instructor
 
 
 class Search(BaseModel):
-    """
-    Class representing a single search query which contains title, query and the search type
-    """
-
-    search_title: str = Field(..., description="Title of the request")
-    query: str = Field(..., description="Query to search for relevant content")
-    type: SearchType = Field(..., description="Type of search")
-
-    async def execute(self):
-        import asyncio
-
-        await asyncio.sleep(1)
-        print(
-            f"Searching for `{self.search_title}` with query `{self.query}` using `{self.type}`"
-        )
+    search_title: str
+    query: str
+    type: Literal["video", "email"]
 
 
 class MultiSearch(BaseModel):
-    """
-    Class representing multiple search queries.
-    Make sure they contain all the required attributes
+    """Split the request into individual searches and select a source for each."""
 
-    Args:
-        searches (List[Search]): The list of searches to perform.
-    """
-
-    searches: list[Search] = Field(..., description="List of searches")
-
-    def execute(self):
-        import asyncio
-
-        async def run():
-            return await asyncio.gather(*(search.execute() for search in self.searches))
-
-        return asyncio.run(run())
+    searches: list[Search]
 
 
 def segment(data: str) -> MultiSearch:
-    """
-    Convert a string into multiple search queries using GPT-6 Luna.
-
-    Args:
-        data (str): The string to convert into search queries.
-
-    Returns:
-        MultiSearch: An object representing the multiple search queries.
-    """
-
-    return client.chat.completions.create(
-        model="gpt-6-luna",
-        temperature=0.1,
-        response_model=MultiSearch,
-        messages=[
-            {
-                "role": "system",
-                "content": "You are a helpful assistant.",
-            },
-            {
-                "role": "user",
-                "content": f"Consider the data below:\n{data} and segment it into multiple search queries",
-            },
-        ],
-        max_completion_tokens=1000,
-    )
+    with OpenAI() as sdk:
+        client = instructor.from_openai(sdk, model="gpt-6-luna")
+        return client.create(MultiSearch, [{"role": "user", "content": data}])
 
 
 if __name__ == "__main__":
-    queries = segment(
-        "Please send me the video from last week about the investment case study and also documents about your GPDR policy?"
+    plan = segment(
+        "Find the video from last week's workshop and the email about our GDPR policy."
     )
-
-    queries.execute()
-    # >>> Searching for `Video` with query `investment case study` using `SearchType.VIDEO`
-    # >>> Searching for `Documents` with query `GPDR policy` using `SearchType.EMAIL`
+    print(plan.model_dump_json(indent=2))
