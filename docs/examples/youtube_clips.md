@@ -31,7 +31,8 @@ class Clip(BaseModel):
 
     @model_validator(mode="after")
     def check_range(self, info: ValidationInfo):
-        if not 0 <= self.first <= self.last < info.context["count"]:
+        count = (info.context or {}).get("count", 0)
+        if not 0 <= self.first <= self.last < count:
             raise ValueError("Choose ordered indices from the supplied captions")
         return self
 

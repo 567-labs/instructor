@@ -8,7 +8,6 @@ from functools import cached_property
 from typing import TYPE_CHECKING, Annotated, Any
 
 from pydantic import Field, TypeAdapter
-from pydantic_core import to_json
 from typing_extensions import TypeIs
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -166,7 +165,7 @@ class AnthropicHandlerBase(TextStream):
         if self._markdown or text.lstrip().startswith("```"):
             text = extract_json_from_codeblock(text)
         if self._markdown and not validate.strict:
-            return validate.python(model, json.loads(text, strict=False))
+            return validate.decoded(model, json.loads(text, strict=False))
         return validate.json(model, text)
 
 
@@ -231,7 +230,7 @@ class AnthropicToolsHandler(AnthropicHandlerBase):
         if len(calls) != 1:
             # Preserve the original Pydantic error and its input on invalid cardinality.
             self._single_call.validate_python([json.dumps(c.input) for c in calls])
-        return validate.json(model, to_json(calls[0].input))
+        return validate.decoded(model, calls[0].input)
 
 
 class AnthropicParallelToolsHandler(AnthropicToolsHandler):

@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from hypothesis import given, settings, strategies as st
 
-from instructor import AsyncInstructor, Instructor, Mode
+from instructor import AsyncInstructor, Instructor, Mode, Provider
 from instructor.v2 import auto_client
 from instructor.v2.core.errors import ConfigurationError, ModeError
 from instructor.v2.core.provider_specs import ALIAS_TO_PROVIDER, PROVIDER_SPECS
@@ -107,8 +107,11 @@ def test_azure_requires_credentials_and_an_endpoint(monkeypatch, connect):
 
 
 def test_anthropic_agent_and_default_token_limit(connect):
+    from instructor import from_anthropic
+
     sdk, default = connect("anthropic", api_key="key")
     assert sdk.default_headers["User-Agent"].startswith("instructor/") and default.kwargs["max_tokens"] == 4096
+    assert from_anthropic(sdk, model="local").kwargs["max_tokens"] == default.kwargs["max_tokens"]
     custom = {"X-Private": "test-only"}
     url = "https://example.invalid/v1"
     sdk, limited = connect(
@@ -156,7 +159,7 @@ def test_import_failures_report_valid_installs_and_keep_private_payloads_out_of_
     )
     assert label in message and "pip install" in message
     extra = re.search(r"instructor\[([\w-]+)\]", message)
-    assert extra and extra[1].replace("_", "-") in EXTRAS
+    assert extra and extra[1] == spec.extra and spec.extra in EXTRAS
 
     caplog.clear()
     failure = RuntimeError("private payload")
@@ -171,6 +174,17 @@ def test_import_failures_report_valid_installs_and_keep_private_payloads_out_of_
 def test_from_provider_rejects_an_unregistered_perplexity_mode() -> None:
     with pytest.raises(ModeError):
         auto_client.from_provider("perplexity/unit", mode=Mode.TOOLS, api_key="test-placeholder")
+
+
+def test_litellm_has_no_sdk_responses_endpoint(monkeypatch):
+    from instructor import from_litellm
+
+    monkeypatch.setitem(sys.modules, "litellm", None)
+    for build in (partial(auto_client.from_provider, "litellm/openai/model"), partial(from_litellm, Mock())):
+        with pytest.raises(ModeError) as err:
+            build(mode=Mode.RESPONSES_TOOLS)
+        assert err.value.provider == "litellm"
+        assert Mode.RESPONSES_TOOLS.value not in err.value.valid_modes
 
 
 @pytest.fixture
@@ -238,6 +252,8 @@ def test_vertex_prefix_requires_vertex_and_a_project(monkeypatch):
         auto_client.from_provider("vertexai/test")
     with pytest.raises(ConfigurationError, match="Vertex AI backend"):
         auto_client.from_provider("vertexai/test", vertexai=False)
+    with pytest.raises(ConfigurationError, match="Conflicting"):
+        auto_client.from_provider("google/test", enterprise=True, vertexai=False)
 
 
 @pytest.mark.parametrize("provider", ["google", "generative-ai", "gemini", "vertexai"])
@@ -267,32 +283,43 @@ def test_google_credentials_defaults_and_model_override(monkeypatch, provider, a
 
 
 @pytest.mark.filterwarnings("error::DeprecationWarning")
-@pytest.mark.parametrize("vertex", [False, True])
-async def test_google_wire_is_scoped_and_preserves_caller_options(monkeypatch, vertex, asynchronous):
+@pytest.mark.parametrize("backend", ["google", "vertexai", "enterprise", "gemini"])
+async def test_google_wire_is_scoped_and_preserves_caller_options(monkeypatch, backend, asynchronous):
     from google.auth.credentials import AnonymousCredentials
     from google.genai import types
     from httpx import AsyncHTTPTransport
-    from pydantic import BaseModel, Field
+    from pydantic import BaseModel, Field, field_validator
 
     from tests._http_server import QuietHandler, serve
 
     class Answer(BaseModel):
         value: int = Field(ge=1, le=9)
 
+        @field_validator("value")
+        @classmethod
+        def verify(cls, value, info):
+            info.context["validated"].append(value)
+            return value
+
     seen = []
+    context: dict[str, list[int]] = {"validated": []}
 
     class Service(QuietHandler):
         def do_POST(self):
             seen.append((self.path, self.headers, self.read_json()))
             call = {"name": "Answer", "args": {"value": 7}, "id": "test-call"}
-            content = {"role": "model", "parts": [{"functionCall": call}]}
+            part = {"text": '{"value":7}'} if backend == "gemini" else {"functionCall": call}
+            content = {"role": "model", "parts": [part]}
             self.send_json({"candidates": [{"content": content, "finishReason": "STOP"}]})
 
     monkeypatch.setenv("GOOGLE_API_KEY", "developer-key")
     credentials = AnonymousCredentials()
     credentials.token = "local-token"
+    vertex = backend in ("vertexai", "enterprise")
     kwargs: dict[str, Any] = {"credentials": credentials, "project": "demo", "location": "global"} if vertex else {}
-    prefix = "vertexai" if vertex else "google"
+    prefix = "google" if backend == "enterprise" else backend
+    if backend == "enterprise":
+        kwargs["enterprise"] = True
     config = types.GenerateContentConfig(
         tool_config=types.ToolConfig(
             function_calling_config=types.FunctionCallingConfig(mode=types.FunctionCallingConfigMode.AUTO)
@@ -307,7 +334,7 @@ async def test_google_wire_is_scoped_and_preserves_caller_options(monkeypatch, v
         with client.client as sdk:
             try:
                 result = await resolve(
-                    client.create(response_model=Answer, messages=turns, config=config), asynchronous
+                    client.create(response_model=Answer, messages=turns, config=config, context=context), asynchronous
                 )
             finally:
                 await sdk.aio.aclose()
@@ -317,7 +344,13 @@ async def test_google_wire_is_scoped_and_preserves_caller_options(monkeypatch, v
     assert ("/projects/demo/locations/global/" in path) == vertex
     assert headers.get("x-goog-api-key") == (None if vertex else "developer-key")
     assert headers.get("authorization") == ("Bearer local-token" if vertex else None)
-    value = body["tools"][0]["functionDeclarations"][0]["parameters"]["properties"]["value"]
+    assert context["validated"] == [7]
+    schema = (
+        body["generationConfig"]["responseSchema"]
+        if backend == "gemini"
+        else body["tools"][0]["functionDeclarations"][0]["parameters"]
+    )
+    value = schema["properties"]["value"]
     assert (value["minimum"], value["maximum"]) == (1, 9)
     assert "safetySettings" not in body
     assert body["toolConfig"]["functionCallingConfig"]["mode"] == "AUTO"
@@ -391,10 +424,12 @@ async def test_xai_channel_and_options(capture, monkeypatch, asynchronous):
     monkeypatch.setattr(transport, "secure_channel", track)
     monkeypatch.setattr("instructor.v2.providers.xai.client.from_xai", capture)
     try:
-        auto_client.from_provider("xai/grok", async_client=asynchronous, mode=Mode.JSON, api_key="unit", max_tokens=53)
+        auto_client.from_provider(
+            "xai/grok", async_client=asynchronous, mode=Mode.JSON_SCHEMA, api_key="unit", max_tokens=53
+        )
         client, options = captured(capture)
         assert isinstance(client, AsyncClient if asynchronous else Client)
-        assert options == {"model": "grok", "mode": Mode.JSON, "max_tokens": 53}
+        assert options == {"model": "grok", "mode": Mode.JSON_SCHEMA, "max_tokens": 53}
         assert len(channels) == 1
     finally:
         for channel in channels:
@@ -423,10 +458,23 @@ def test_databricks_config(monkeypatch, connect, variable):
     monkeypatch.setenv("DATABRICKS_HOST" if explicit else variable, "https://ignored.invalid" if explicit else url)
     settings = {"base_url": url + "/serving-endpoints/"} if explicit else {}
     sdk, wrapped = connect("databricks", timeout=10, max_retries=4, custom="value", **settings)
+    assert wrapped.provider is Provider.DATABRICKS
     assert str(sdk.base_url) == url + "/serving-endpoints/"
     assert (sdk.api_key, sdk.timeout, sdk.max_retries) == ("test-value", 10, 4)
     assert wrapped.mode is Mode.TOOLS and wrapped.kwargs["custom"] == "value" and wrapped.default_model == "local"
     assert not {"max_retries", "timeout"}.intersection(wrapped.kwargs)
+
+
+@pytest.mark.parametrize("prefix", ALIAS_TO_PROVIDER)
+def test_unsupported_mode_fails_before_client_construction(prefix, monkeypatch):
+    """A provider-specific mode must never change which provider receives the request."""
+    spec = PROVIDER_SPECS[ALIAS_TO_PROVIDER[prefix]]
+    wrong = Mode.COHERE_TOOLS if prefix == "anthropic" else Mode.ANTHROPIC_TOOLS
+    with monkeypatch.context() as ctx:
+        ctx.setitem(sys.modules, spec.sdk_module or prefix, None)
+        with pytest.raises(ModeError) as error:
+            auto_client.from_provider(prefix + "/other/Model", mode=wrong)
+    assert error.value.mode == wrong.value and error.value.valid_modes
 
 
 @pytest.mark.parametrize("provider", ["anthropic", "deepseek", "azure"])

@@ -34,16 +34,12 @@ def from_anthropic(
     client: _Sync | _Async, mode: Mode = Mode.TOOLS, beta: bool = False, model: str | None = None, **kwargs: Any
 ) -> api.Instructor | api.AsyncInstructor:
     """Wrap Anthropic Messages, including Bedrock, Vertex and beta clients."""
-    from instructor.v2.core.registry import require_mode
-
-    anthropic = require_sdk(__getattr__("anthropic"), "anthropic")
-    mode = require_mode(Provider.ANTHROPIC, mode)
+    anthropic = require_sdk(__getattr__("anthropic"), Provider.ANTHROPIC)
     sync = (anthropic.Anthropic, anthropic.AnthropicBedrock, anthropic.AnthropicVertex)
     check_type(
         client, (*sync, anthropic.AsyncAnthropic, anthropic.AsyncAnthropicBedrock, anthropic.AsyncAnthropicVertex)
     )
     asynchronous = not isinstance(client, sync)
-    messages = client.beta.messages if beta else client.messages
-    return bind(
-        __getattr__, Provider.ANTHROPIC, mode, client, messages.create, asynchronous, kwargs, default_model=model
-    )
+    kwargs.setdefault("max_tokens", 4096)
+    create = "beta.messages.create" if beta else "messages.create"
+    return bind(__getattr__, Provider.ANTHROPIC, mode, client, create, asynchronous, kwargs, default_model=model)

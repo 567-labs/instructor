@@ -1,328 +1,55 @@
 ---
-title: Text Classification with OpenAI and Pydantic
-description: Learn to implement single-label and multi-label text classification using OpenAI API and Pydantic models in Python.
+title: Choose a response type for text classification
+description: Decide whether a record needs one label, several labels or a category from a user-supplied list.
 ---
 
-# Text Classification using OpenAI and Pydantic
+# Text classification with Instructor
 
-This tutorial showcases how to implement text classification tasks-specifically, single-label and multi-label classifications-using the OpenAI API and Pydantic models. For complete examples, check out our [single classification](./bulk_classification.md) and [multi-label classification](./bulk_classification.md) examples in the cookbook.
+Start with the decision your application needs to make. If you only
+need a label, return only the label. For human review, you might also
+ask for a short [quote from the input](exact_citations.md).
 
-!!! tips "Motivation"
+## Single-label classification
 
-    Text classification is a common problem in many NLP applications, such as spam detection or support ticket categorization. The goal is to provide a systematic way to handle these cases using OpenAI's GPT models in combination with Python data structures.
-
-## Single-Label Classification
-
-### Defining the Structures
-
-For single-label classification, we define a Pydantic model with a [Literal](../concepts/prompting.md#literals) field for the possible labels.
-
-!!! note "Literals vs Enums"
-
-    We prefer using `Literal` types over `enum` for classification labels. Literals provide better type checking and are more straightforward to use with Pydantic models.
-
-!!! important "Few-Shot Examples"
-
-    Including few-shot examples in the model's docstring is crucial for improving the model's classification accuracy. These examples guide the AI in understanding the task and expected outputs.
-
-    If you want to learn more prompting tips check out our [prompting guide](../prompting/index.md)
-
-!!! note "Chain of Thought"
-
-    Using [Chain of Thought](../concepts/prompting.md#chain-of-thought) has been shown to improve the quality of the predictions by ~ 10%
+Use `Literal` for a small fixed vocabulary. An enum works well when
+your application already defines the labels. Both let Pydantic reject
+an unexpected value.
 
 ```python
-from pydantic import BaseModel, Field
-from typing import Literal
-import instructor
-
-# Apply the patch to the OpenAI client
-# enables response_model keyword
-client = instructor.from_provider("openai/gpt-6-luna")
-
-
-class ClassificationResponse(BaseModel):
-    """
-    A few-shot example of text classification:
-
-    Examples:
-    - "Buy cheap watches now!": SPAM
-    - "Meeting at 3 PM in the conference room": NOT_SPAM
-    - "You've won a free iPhone! Click here": SPAM
-    - "Can you pick up some milk on your way home?": NOT_SPAM
-    - "Increase your followers by 10000 overnight!": SPAM
-    """
-
-    chain_of_thought: str = Field(
-        ...,
-        description="The chain of thought that led to the prediction.",
-    )
-    label: Literal["SPAM", "NOT_SPAM"] = Field(
-        ...,
-        description="The predicted class label.",
-    )
-```
-
-### Classifying Text
-
-The function **`classify`** will perform the single-label classification.
-
-```python
-# <%hide%>
-from pydantic import BaseModel, Field
-from typing import Literal
-import instructor
-
-
-class ClassificationResponse(BaseModel):
-    """
-    A few-shot example of text classification:
-
-    Examples:
-    - "Buy cheap watches now!": SPAM
-    - "Meeting at 3 PM in the conference room": NOT_SPAM
-    - "You've won a free iPhone! Click here": SPAM
-    - "Can you pick up some milk on your way home?": NOT_SPAM
-    - "Increase your followers by 10000 overnight!": SPAM
-    """
-
-    chain_of_thought: str = Field(
-        ...,
-        description="The chain of thought that led to the prediction.",
-    )
-    label: Literal["SPAM", "NOT_SPAM"] = Field(
-        ...,
-        description="The predicted class label.",
-    )
-
-
-# Apply the patch to the OpenAI client
-# enables response_model keyword
-client = instructor.from_provider("openai/gpt-6-luna")
-
-
-# <%hide%>
-def classify(data: str) -> ClassificationResponse:
-    """Perform single-label classification on the input text."""
-    return client.create(
-        model="gpt-6-luna",
-        response_model=ClassificationResponse,
-        messages=[
-            {
-                "role": "user",
-                "content": f"Classify the following text: <text>{data}</text>",
-            },
-        ],
-    )
-```
-
-### Testing and Evaluation
-
-Let's run examples to see if it correctly identifies spam and non-spam messages.
-
-```python
-# <%hide%>
-from pydantic import BaseModel, Field
-from typing import Literal
-import instructor
-
-client = instructor.from_provider("openai/gpt-6-luna")
-
-
-class ClassificationResponse(BaseModel):
-    """
-    A few-shot example of text classification:
-
-    Examples:
-    - "Buy cheap watches now!": SPAM
-    - "Meeting at 3 PM in the conference room": NOT_SPAM
-    - "You've won a free iPhone! Click here": SPAM
-    - "Can you pick up some milk on your way home?": NOT_SPAM
-    - "Increase your followers by 10000 overnight!": SPAM
-    """
-
-    chain_of_thought: str = Field(
-        ...,
-        description="The chain of thought that led to the prediction.",
-    )
-    label: Literal["SPAM", "NOT_SPAM"] = Field(
-        ...,
-        description="The predicted class label.",
-    )
-
-
-def classify(data: str) -> ClassificationResponse:
-    """Perform single-label classification on the input text."""
-    return client.create(
-        model="gpt-6-luna",
-        response_model=ClassificationResponse,
-        messages=[
-            {
-                "role": "user",
-                "content": f"Classify the following text: <text>{data}</text>",
-            },
-        ],
-    )
-
-
-# <%hide%>
-if __name__ == "__main__":
-    for text, label in [
-        ("Hey Jason! You're awesome", "NOT_SPAM"),
-        ("I am a nigerian prince and I need your help.", "SPAM"),
-    ]:
-        prediction = classify(text)
-        assert prediction.label == label
-        print(f"Text: {text}, Predicted Label: {prediction.label}")
-        #> Text: Hey Jason! You're awesome, Predicted Label: NOT_SPAM
-        #> Text: I am a nigerian prince and I need your help., Predicted Label: SPAM
-```
-
-## Multi-Label Classification
-
-### Defining the Structures
-
-For multi-label classification, we'll update our approach to use Literals instead of enums, and include few-shot examples in the model's docstring.
-
-```python
-from pydantic import BaseModel, Field
 from typing import Literal
 
+from pydantic import BaseModel
 
-class MultiClassPrediction(BaseModel):
-    """
-    Class for a multi-class label prediction.
+Topic = Literal["account", "billing", "other"]
 
-    Examples:
-    - "My account is locked": ["TECH_ISSUE"]
-    - "I can't access my billing info": ["TECH_ISSUE", "BILLING"]
-    - "When do you close for holidays?": ["GENERAL_QUERY"]
-    - "My payment didn't go through and now I can't log in": ["BILLING", "TECH_ISSUE"]
-    """
 
-    chain_of_thought: str = Field(
-        ...,
-        description="The chain of thought that led to the prediction.",
-    )
+class Ticket(BaseModel):
+    topic: Topic
 
-    class_labels: list[Literal["TECH_ISSUE", "BILLING", "GENERAL_QUERY"]] = Field(
-        ...,
-        description="The predicted class labels for the support ticket.",
-    )
+
+class MultiTopicTicket(BaseModel):
+    topics: list[Topic]
 ```
 
-### Classifying Text
+With `response_model=Ticket`, the result has exactly one topic. Include
+an option such as `"other"` when none of the known categories might
+fit. See the [single-label example](single_classification.md) for a
+complete model request.
 
-The function **`multi_classify`** is responsible for multi-label classification.
+## Multi-label classification
 
-```python
-# <%hide%>
-from pydantic import BaseModel, Field
-from typing import Literal
+Use `response_model=MultiTopicTicket` if several topics can apply.
+An empty list is valid. Add a length constraint if at least one match
+is required. See the [multi-label example](multiple_classification.md).
 
+### Testing and evaluation
 
-class MultiClassPrediction(BaseModel):
-    """
-    Class for a multi-class label prediction.
+An allowed label can still be wrong. Check classifications against
+examples labeled by people, including ambiguous inputs and messages
+that fit none of the categories. For overlapping topics, compare sets
+of labels so their order doesn't affect the result.
 
-    Examples:
-    - "My account is locked": ["TECH_ISSUE"]
-    - "I can't access my billing info": ["TECH_ISSUE", "BILLING"]
-    - "When do you close for holidays?": ["GENERAL_QUERY"]
-    - "My payment didn't go through and now I can't log in": ["BILLING", "TECH_ISSUE"]
-    """
-
-    chain_of_thought: str = Field(
-        ...,
-        description="The chain of thought that led to the prediction.",
-    )
-
-    class_labels: list[Literal["TECH_ISSUE", "BILLING", "GENERAL_QUERY"]] = Field(
-        ...,
-        description="The predicted class labels for the support ticket.",
-    )
-
-
-# <%hide%>
-import instructor
-
-client = instructor.from_provider("openai/gpt-6-luna")
-
-
-def multi_classify(data: str) -> MultiClassPrediction:
-    """Perform multi-label classification on the input text."""
-    return client.create(
-        model="gpt-6-luna",
-        response_model=MultiClassPrediction,
-        messages=[
-            {
-                "role": "user",
-                "content": f"Classify the following support ticket: <ticket>{data}</ticket>",
-            },
-        ],
-    )
-```
-
-### Testing and Evaluation
-
-Finally, we test the multi-label classification function using a sample support ticket.
-
-```python
-# <%hide%>
-from pydantic import BaseModel, Field
-from typing import Literal
-import instructor
-
-
-class MultiClassPrediction(BaseModel):
-    """
-    Class for a multi-class label prediction.
-
-    Examples:
-    - "My account is locked": ["TECH_ISSUE"]
-    - "I can't access my billing info": ["TECH_ISSUE", "BILLING"]
-    - "When do you close for holidays?": ["GENERAL_QUERY"]
-    - "My payment didn't go through and now I can't log in": ["BILLING", "TECH_ISSUE"]
-    """
-
-    chain_of_thought: str = Field(
-        ...,
-        description="The chain of thought that led to the prediction.",
-    )
-
-    class_labels: list[Literal["TECH_ISSUE", "BILLING", "GENERAL_QUERY"]] = Field(
-        ...,
-        description="The predicted class labels for the support ticket.",
-    )
-
-
-client = instructor.from_provider("openai/gpt-6-luna")
-
-
-def multi_classify(data: str) -> MultiClassPrediction:
-    """Perform multi-label classification on the input text."""
-    return client.create(
-        model="gpt-6-luna",
-        response_model=MultiClassPrediction,
-        messages=[
-            {
-                "role": "user",
-                "content": f"Classify the following support ticket: <ticket>{data}</ticket>",
-            },
-        ],
-    )
-
-
-# <%hide%>
-# Test multi-label classification
-ticket = "My account is locked and I can't access my billing info."
-prediction = multi_classify(ticket)
-assert "TECH_ISSUE" in prediction.class_labels
-assert "BILLING" in prediction.class_labels
-print(f"Ticket: {ticket}")
-#> Ticket: My account is locked and I can't access my billing info.
-print(f"Predicted Labels: {prediction.class_labels}")
-#> Predicted Labels: ['TECH_ISSUE', 'BILLING']
-```
-
-By using Literals and including few-shot examples, we've improved both the single-label and multi-label classification implementations. These changes enhance type safety and provide better guidance for the AI model, potentially leading to more accurate classifications.
+For categories that change per request, [validate IDs against the
+supplied list](bulk_classification.md). Use
+[concurrent requests](batch_classification_langsmith.md) when documents
+must be classified separately.

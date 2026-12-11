@@ -44,7 +44,7 @@ def parse_genai_tools(
     if isinstance(completion, types.GenerateContentResponse) and len(completion.candidates or ()) == 1:
         calls = named(list(google_calls(completion.candidates[0].content)), name)
         if len(calls) == 1:
-            return Validation(validation_context, strict).python(response_model, calls[0].args)
+            return Validation(validation_context, strict).decoded(response_model, calls[0].args)
     raise _InvalidTool(f"Expected one call to {name}", mode="GENAI_TOOLS", raw_response=completion)
 
 

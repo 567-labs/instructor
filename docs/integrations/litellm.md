@@ -1,84 +1,20 @@
 ---
-title: "Structured outputs with LiteLLM, a complete guide w/ instructor"
-description: "Complete guide to using Instructor with LiteLLM's unified interface. Learn how to generate structured, type-safe outputs across multiple LLM providers."
+title: Structured outputs with LiteLLM
+description: Use a LiteLLM completion function with Instructor and inspect usage from the same request.
 ---
 
-# Structured outputs with LiteLLM, a complete guide w/ instructor
+# Structured outputs with LiteLLM
 
-LiteLLM provides a unified interface for multiple LLM providers, making it easy to switch between different models and providers. This guide shows you how to use Instructor with LiteLLM for type-safe, validated responses across various LLM providers.
+## Quick start
 
-## Quick Start
+Install `instructor[litellm]` and configure credentials for the provider
+LiteLLM will call. For this example, set `OPENAI_API_KEY`.
 
-Install Instructor with LiteLLM support:
+Instructor strips `litellm/` and passes the remaining ID to LiteLLM's
+`completion` function. LiteLLM chooses the upstream provider. Instructor
+uses the OpenAI Chat Completions format to request and validate the answer.
 
-```bash
-pip install "instructor[litellm]"
-```
-
-## Simple User Example (Sync)
-
-```python
-import instructor
-from pydantic import BaseModel
-
-# Enable instructor patches
-client = instructor.from_provider("litellm/gpt-5.4-mini")
-
-
-class User(BaseModel):
-    name: str
-    age: int
-
-
-# Create structured output
-user = client.create(
-    messages=[
-        {"role": "user", "content": "Extract: Jason is 25 years old"},
-    ],
-    response_model=User,
-)
-
-print(user)  # User(name='Jason', age=25)
-```
-
-## Simple User Example (Async)
-
-```python
-import instructor
-from pydantic import BaseModel
-import asyncio
-
-client = instructor.from_provider(
-    "litellm/gpt-5.4-mini",
-    async_client=True,
-)
-
-
-class User(BaseModel):
-    name: str
-    age: int
-
-
-async def extract_user():
-    user = await client.create(
-        messages=[
-            {"role": "user", "content": "Extract: Jason is 25 years old"},
-        ],
-        response_model=User,
-    )
-    return user
-
-
-# Run async function
-user = asyncio.run(extract_user())
-print(user)  # User(name='Jason', age=25)
-```
-
-## Cost Calculation
-
-In order to calculate the cost of the response, LiteLLM provides a simple `response_cost` attribute on the response object's `_hidden_params` attribute. This is recorded in their documentation [here](https://docs.litellm.ai/docs/completion/token_usage#6-completion_cost).
-
-Here is a code snippet using instructor to calculate the cost of the response:
+## Sync example {#simple-user-example-sync}
 
 ```python
 import instructor
@@ -91,30 +27,37 @@ class User(BaseModel):
 
 
 client = instructor.from_provider("litellm/gpt-5.4-mini")
-instructor_resp, raw_completion = client.create_with_completion(
-    max_tokens=1024,
-    messages=[
-        {
-            "role": "user",
-            "content": "Extract Jason is 25 years old.",
-        }
-    ],
+user, completion = client.create_with_completion(
     response_model=User,
+    messages=[{"role": "user", "content": "Jason is 25 years old."}],
 )
-
-print(raw_completion._hidden_params["response_cost"])
-#> 0.00189
+print(user)
+print(completion.usage)
 ```
 
-## Related Resources
+Use `client.create(...)` if you only need the record. An ID such as
+`litellm/azure/my-deployment` sends `azure/my-deployment` to LiteLLM.
 
-- [LiteLLM Documentation](https://docs.litellm.ai/)
-- [Instructor Core Concepts](../concepts/index.md)
-- [Type Validation Guide](../concepts/validation.md)
-- [Advanced Usage Examples](../examples/index.md)
+## Async example {#simple-user-example-async}
 
-## Updates and Compatibility
+Set `async_client=True` to select `litellm.acompletion`, then
+[await the request](../concepts/from_provider.md#async-clients).
+You can also wrap a completion function you already configured with
+`instructor.from_litellm(completion_fn, model=route)`.
 
-Instructor maintains compatibility with LiteLLM's latest releases. Check the [changelog](https://github.com/jxnl/instructor/blob/main/CHANGELOG.md) for updates.
+## Cost calculation
 
-Note: Always verify provider-specific features and limitations in their respective documentation before implementation.
+For models in LiteLLM's price catalog, estimate cost from the completion
+you already received.
+
+```python
+from litellm import completion_cost
+
+cost = completion_cost(completion_response=completion)
+print(cost)
+```
+
+The estimate depends on LiteLLM's pricing and the usage in the response.
+Check your provider's billing records for actual charges. See
+[LiteLLM token usage](https://docs.litellm.ai/docs/completion/token_usage)
+and [Instructor retry budgets](../concepts/usage.md).

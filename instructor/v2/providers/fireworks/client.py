@@ -10,5 +10,5 @@ if TYPE_CHECKING:
 
 __getattr__ = client_exports(globals(), Fireworks="fireworks:Fireworks", AsyncFireworks="fireworks:AsyncFireworks")
 from_fireworks: SDKFactory[Fireworks, AsyncFireworks] = sdk_factory(
-    Provider.FIREWORKS, lambda: (__getattr__("Fireworks"), __getattr__("AsyncFireworks")), "fireworks-ai"
+    Provider.FIREWORKS, lambda: (__getattr__("Fireworks"), __getattr__("AsyncFireworks"))
 )

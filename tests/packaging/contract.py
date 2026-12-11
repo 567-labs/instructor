@@ -33,7 +33,7 @@ def missing_providers() -> None:
         try:
             factory(object())
         except (ImportError, ClientError) as exc:
-            assert "install" in str(exc).lower(), (name, exc)
+            assert f"instructor[{spec.extra}]" in str(exc), (name, exc)
             if spec.missing_sdk_message:
                 assert spec.missing_sdk_message in str(exc), (name, exc)
         else:

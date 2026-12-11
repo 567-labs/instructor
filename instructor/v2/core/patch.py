@@ -150,6 +150,8 @@ def _create_wrapper(
     mode: Mode,
     default_model: str | None,
     resolve: Callable[[str | None], ModeHandlers] | None = None,
+    *,
+    single_attempt: Callable[..., Any] | None = None,
 ) -> Callable[..., Any]:
     from pydantic_core import PydanticUndefined, PydanticUndefinedType
 
@@ -163,7 +165,7 @@ def _create_wrapper(
     cache_scope = uuid4().hex
     parallel = mode in Mode.parallel_modes()
     asynchronous = is_async(func)
-    retry = partial(retry_async_v2 if asynchronous else retry_sync_v2, func)
+    execute = partial(single_attempt or (retry_async_v2 if asynchronous else retry_sync_v2), func)
 
     def create(
         response_model: Model | None = None,
@@ -181,7 +183,9 @@ def _create_wrapper(
         **kwargs: Any,
     ) -> Any:
         if "validation_context" in kwargs:
-            context = RegistryValidationMixin.validate_context_parameters(context, kwargs.pop("validation_context"))
+            legacy = kwargs.pop("validation_context")
+            raw = single_attempt is not None and response_model is None
+            context = RegistryValidationMixin.validate_context_parameters(context, None if raw else legacy)
         _options(kwargs, response_model, token_budget, provider, cache_namespace, validation_feedback)
         if default_model is not None:
             kwargs.setdefault("model", default_model)
@@ -197,16 +201,18 @@ def _create_wrapper(
             kwargs = handle_templating(kwargs, mode=mode, provider=provider, context=context)
 
         if validation_feedback == "compact":
+            if single_attempt:
+                raise ValueError("Native xAI validation feedback requires PARALLEL_TOOLS mode")
             from instructor.v2.core.feedback import compact_reasks
 
             handlers = compact_reasks(handlers, model)
         call = (model, provider, mode, context, max_retries, args, kwargs, strict is not False)
         if cache is None:
-            return retry(*call, hooks, token_budget, _handlers=handlers)
+            return execute(*call, hooks, token_budget, _handlers=handlers)
 
         from instructor.v2.core.cache_response import _cached_call
 
-        send = partial(retry, *call, token_budget=token_budget, _handlers=handlers)
+        send = partial(execute, *call, token_budget=token_budget, _handlers=handlers)
         return _cached_call(call, send, func, response_model, hooks, _raw_completion, cache, cache_namespace, cache_ttl)
 
     return wraps(func)(_bind_create(create, asynchronous))

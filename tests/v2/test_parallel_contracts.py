@@ -4,6 +4,7 @@ from collections import deque
 from collections.abc import Generator, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AsyncExitStack, contextmanager
+from datetime import date
 from typing import Any, cast
 
 import pytest
@@ -87,6 +88,24 @@ def parse(provider, mode, response, model=Contract, strict=True):
     if provider is Provider.VERTEXAI:
         target = cast(Any, VertexAIParallelModel(target))
     return mode_registry.get_handlers(provider, mode).response_parser(response, target, {"invert": True}, strict)
+
+
+class Event(BaseModel):
+    value: date
+
+
+@given(st.dates())
+def test_decoded_tool_arguments_keep_strict_json_semantics(day):
+    from tests.coverage._bedrock import tool_response
+
+    calls = [("Event", day.isoformat())]
+    for provider, response in (
+        (Provider.GENAI, sdk_response(Provider.VERTEXAI, calls)),
+        (Provider.ANTHROPIC, sdk_response(Provider.ANTHROPIC, calls)),
+        (Provider.BEDROCK, tool_response({"value": day.isoformat()}, "Event")),
+    ):
+        parse_one = mode_registry.get_handlers(provider, Mode.TOOLS).response_parser
+        assert parse_one(response, Event, strict=True).value == day
 
 
 @pytest.mark.parametrize("provider,mode", CASES)
@@ -190,10 +209,11 @@ async def bind(stack: AsyncExitStack, provider: Provider, mode: Mode, url: str, 
 
 
 @pytest.mark.parametrize("provider,mode", [c for c in CASES if c[0] is not Provider.VERTEXAI])
-@pytest.mark.parametrize("exhaust", [True, False])
-async def test_parallel_retries_through_real_sdks(provider, mode, asynchronous, exhaust):
+@pytest.mark.parametrize("fault", ["unknown", "exhaust", "empty"])
+async def test_parallel_retries_through_real_sdks(provider, mode, asynchronous, fault):
     good = [("extract_contract", True)]
-    bad = sdk_response(provider, [*good, ("Unknown", True)], wire=True)
+    exhaust = fault == "exhaust"
+    bad = sdk_response(provider, [] if fault == "empty" else [*good, ("Unknown", True)], wire=True)
     replies = deque([bad, bad if exhaust else sdk_response(provider, good, wire=True)])
     requests = []
     serve_local = xai_service if provider is Provider.XAI else http_service

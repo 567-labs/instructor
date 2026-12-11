@@ -60,6 +60,8 @@ class Summary(BaseModel):
 
 with genai.Client() as sdk:
     file = sdk.files.upload(file="recording.mp3")
+    if not file.uri or not file.mime_type:
+        raise ValueError("The uploaded file has no URI or MIME type")
     audio = types.Part.from_uri(file_uri=file.uri, mime_type=file.mime_type)
     client = instructor.from_genai(
         sdk, model="gemini-3.8-flash", mode=instructor.Mode.JSON

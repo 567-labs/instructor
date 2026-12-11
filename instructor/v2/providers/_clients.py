@@ -44,11 +44,11 @@ def client_exports(namespace: dict[str, Any], **bindings: str | Callable[[], Any
     return lookup
 
 
-def require_sdk(sdk: S | None, name: str, package: str | None = None) -> S:
+def require_sdk(sdk: S | None, provider: Provider) -> S:
     if sdk is None:
         from instructor.v2.core.errors import ClientError
 
-        raise ClientError(f"{name} is not installed. Install it with: pip install {package or name}")
+        raise ClientError(PROVIDER_SPECS[provider].sdk_hint())
     return sdk
 
 
@@ -64,17 +64,22 @@ def check_type(client: object, expected: type | tuple[type, ...] | None, name: s
 def bind(
     exports: Callable[[str], Any],
     provider: Provider,
-    mode: Mode,
+    mode: Mode | None,
     client: Any,
-    create: Callable[..., Any],
+    create: Callable[..., Any] | str,
     asynchronous: bool,
     defaults: dict[str, Any],
     **options: Any,
 ) -> Instructor | AsyncInstructor:
     from instructor.v2.core.client import AsyncInstructor, Instructor
+    from instructor.v2.core.registry import require_mode
 
+    spec = PROVIDER_SPECS[provider]
+    mode = require_mode(provider, mode or spec.default_mode(options.get("default_model")))
+    if isinstance(create, str):
+        create = attrgetter(create)(client)
     wrapper = AsyncInstructor if asynchronous else Instructor
-    return wrapper._from_sdk(exports("patch_v2"), client, create, provider, mode, defaults, **options)
+    return wrapper._from_sdk(exports("patch_v2"), client, create, spec.client_provider, mode, defaults, **options)
 
 
 class SDKFactory(Protocol[S, A]):
@@ -95,7 +100,6 @@ def name_factory(factory: FunctionType, provider: Provider) -> None:
 def sdk_factory(
     provider: Provider,
     classes: Callable[[], tuple[type[S] | None, type[A] | None]],
-    package: str,
     resolve: Callable[[Any], Any] = attrgetter("chat.completions.create"),
 ) -> SDKFactory[S, A]:
     def factory(client: Any, mode: Mode = Mode.TOOLS, model: str | None = None, **kwargs: Any):
@@ -103,7 +107,7 @@ def sdk_factory(
         from instructor.v2.core.patch import patch_v2
         from instructor.v2.core.registry import require_mode
 
-        sync, asynchronous = (require_sdk(t, provider.value, package) for t in classes())
+        sync, asynchronous = (require_sdk(t, provider) for t in classes())
         mode = require_mode(provider, mode)
         check_type(client, (sync, asynchronous))
         wrapper = Instructor if isinstance(client, sync) else AsyncInstructor

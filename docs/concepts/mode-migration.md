@@ -11,9 +11,11 @@ from the [provider compatibility table](../modes-comparison.md#mode-compatibilit
 
 ## Quick Mapping
 
-The adapter normalizes these older names when it supports the target mode.
-A deprecated alias can emit a warning. For example, the Anthropic client
-maps `Mode.ANTHROPIC_JSON` to `Mode.JSON`.
+Each adapter recognizes its own legacy aliases. For example, Anthropic
+maps `Mode.ANTHROPIC_JSON` to `Mode.JSON`. Another adapter can support
+`Mode.JSON` and still reject that Anthropic alias. Choose the core mode
+to avoid a deprecation warning and keep an explicit mode portable across
+providers that register it.
 
 <!-- BEGIN generated aliases -->
 
@@ -34,18 +36,10 @@ Bedrock. On OpenAI, use `Mode.TOOLS` and pass `strict=True` on the call.
 
 ## Examples
 
-Both providers support the same tool mode. The client translates the
-schema and the tool choice for the selected model.
-
-```python
-import instructor
-from instructor import Mode
-
-claude = instructor.from_provider("anthropic/claude-haiku-5-5", mode=Mode.TOOLS)
-bedrock = instructor.from_provider(
-    "bedrock/global.anthropic.claude-haiku-5-5", mode=Mode.TOOLS
-)
-```
+For `anthropic/claude-haiku-5-5` and
+`bedrock/global.anthropic.claude-haiku-5-5`, you can omit `mode`
+or pass `Mode.TOOLS`. Each adapter translates the same mode into
+its own request format. Install only the [extra for your prefix](from_provider.md#supported-providers).
 
 The older `ResponseSchema.parse_*` class methods still delegate to the
 registry. For code that parses a saved response, use

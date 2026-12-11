@@ -7,6 +7,8 @@ description: Master extracting multiple structured objects from language models 
 
 Master the art of extracting lists and arrays from LLMs in this comprehensive tutorial. Learn how to use Instructor to extract multiple structured objects from language models like GPT-6 Luna, Claude, and Gemini with type-safe validation.
 
+[Install the OpenAI extra](../getting_started/installation.md) and set `OPENAI_API_KEY` to try the requests. Later examples reuse the client from the first example.
+
 ## Basic List Extraction
 
 To extract a list of items, you define a model for a single item and then use Python's typing system to specify you want a list of that type:
@@ -34,7 +36,6 @@ class PeopleList(BaseModel):
 
 # Extract the list
 response = client.create(
-    model="gpt-6-luna",
     messages=[
         {
             "role": "user",
@@ -65,9 +66,6 @@ You can also extract a list directly without a wrapper model:
 
 ```python
 from pydantic import BaseModel
-import instructor
-
-client = instructor.from_provider("openai/gpt-6-luna")
 
 
 class Book(BaseModel):
@@ -78,7 +76,6 @@ class Book(BaseModel):
 
 # Extract a list directly
 books = client.create(
-    model="gpt-6-luna",
     messages=[
         {
             "role": "user",
@@ -104,9 +101,6 @@ You can extract nested lists by combining list types:
 
 ```python
 from pydantic import BaseModel
-import instructor
-
-client = instructor.from_provider("openai/gpt-6-luna")
 
 
 class Author(BaseModel):
@@ -122,7 +116,6 @@ class Book(BaseModel):
 
 # Extract data with nested lists
 books = client.create(
-    model="gpt-6-luna",
     messages=[
         {
             "role": "user",
@@ -146,13 +139,10 @@ for book in books:
 
 ## Using Streaming with Lists
 
-You can stream list extraction results using Instructor's streaming capabilities:
+Pass the item type to `create_iterable` to stream validated records as they arrive.
 
 ```python
-import instructor
 from pydantic import BaseModel
-
-client = instructor.from_provider("openai/gpt-6-luna")
 
 
 class Task(BaseModel):
@@ -162,16 +152,14 @@ class Task(BaseModel):
 
 
 # Stream a list of tasks
-for task in client.create(
-    model="gpt-6-luna",
+for task in client.create_iterable(
     messages=[
         {
             "role": "user",
             "content": "Generate a list of 5 sample tasks for a project manager",
         }
     ],
-    response_model=list[Task],
-    stream=True,
+    response_model=Task,
 ):
     print(
         f"Received task: {task.description} (Priority: {task.priority}, Deadline: {task.deadline})"
@@ -186,9 +174,6 @@ You can add validation for both individual items and the entire list:
 
 ```python
 from pydantic import BaseModel, Field, field_validator, model_validator
-import instructor
-
-client = instructor.from_provider("openai/gpt-6-luna")
 
 
 class Product(BaseModel):
@@ -216,7 +201,6 @@ class ProductList(BaseModel):
 
 # Extract list with validation
 response = client.create(
-    model="gpt-6-luna",
     messages=[
         {
             "role": "user",
@@ -235,9 +219,6 @@ You can add constraints to lists using Pydantic's Field:
 
 ```python
 from pydantic import BaseModel, Field
-import instructor
-
-client = instructor.from_provider("openai/gpt-6-luna")
 
 
 class Ingredient(BaseModel):
@@ -264,10 +245,7 @@ Here's a more complete example for extracting a list of tasks from a meeting tra
 
 ```python
 from pydantic import BaseModel, Field
-import instructor
 from datetime import date
-
-client = instructor.from_provider("openai/gpt-6-luna")
 
 
 class Assignee(BaseModel):
@@ -284,7 +262,6 @@ class ActionItem(BaseModel):
 
 # Extract action items from meeting notes
 action_items = client.create(
-    model="gpt-6-luna",
     messages=[
         {
             "role": "user",

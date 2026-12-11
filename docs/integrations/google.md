@@ -1,33 +1,27 @@
 ---
-title: "Gemini structured outputs"
-description: "Connect to the Gemini API, validate nested Pydantic models, and migrate from google-generativeai to google-genai."
+title: Gemini structured outputs
+description: Connect to the Gemini API, choose tool calling or native JSON, and migrate to the Google Gen AI SDK.
 ---
 
 # Gemini API structured outputs with Pydantic in Python
 
-Use `instructor.from_provider("google/gemini-3.8-flash")` and set `GOOGLE_API_KEY` to call the Gemini API. If you authenticate through Google Cloud, follow the [Vertex AI guide](vertex.md).
+Use `google/` to call the Gemini API with tool calling. Use `gemini/`
+to request native JSON for the same model. Both prefixes use the
+[Google Gen AI SDK](genai.md). The prefix sets the initial mode.
+
+For Google Cloud project credentials, use [Vertex AI](vertex.md).
+For a Gemini model hosted through [OpenRouter](openrouter.md), use
+`openrouter/google/gemini-3.8-flash` with OpenRouter credentials.
 
 ## Google GenAI SDK
 
-The examples use `google-genai`. For native SDK clients, file uploads, and streaming, see the [Google Gen AI SDK examples](genai.md).
-
-!!! info "Choosing a provider prefix"
-
-    - `google/<model>` is recommended. It uses the current `google-genai` SDK for the Gemini API and, with `vertexai=True`, Vertex AI.
-    - `vertexai/<model>` uses the same SDK with Vertex AI project credentials.
-    - `gemini/<model>` defaults to native JSON output on the Gemini API.
+Set `GOOGLE_API_KEY` and install the Google extra.
 
 ```bash
-pip install "instructor[google-genai]"
+uv add "instructor[google-genai]"
 ```
 
-In tool mode, Instructor includes numeric bounds, item counts, string patterns
-and integer enum values from the Pydantic schema in the
-[Google function declaration](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/reference/rest/v1/Schema).
-Both Google backends validate the complete result locally. Use a Pydantic
-validator for constraints the endpoint cannot express.
-
-## Simple User Example (Sync)
+## Sync example {#simple-user-example-sync}
 
 ```python
 import instructor
@@ -37,334 +31,121 @@ from pydantic import BaseModel
 class User(BaseModel):
     name: str
     age: int
-
-
-# Using from_provider (recommended)
-client = instructor.from_provider(
-    "google/gemini-3.8-flash",
-)
-
-resp = client.create(
-    response_model=User,
-    messages=[
-        {
-            "role": "user",
-            "content": "Extract Jason is 25 years old.",
-        }
-    ],
-)
-
-print(resp)  # User(name='Jason', age=25)
-```
-
-## Simple User Example (Async)
-
-!!! info "Async Support"
-
-    Instructor supports async mode for the Google GenAI SDK. If you're using the async client, make sure that your client is declared within the same event loop as the function that calls it. If not you'll get a bunch of errors.
-
-```python
-import instructor
-from pydantic import BaseModel
-import asyncio
-
-
-class User(BaseModel):
-    name: str
-    age: int
-
-
-async def extract_user():
-    client = instructor.from_provider(
-        "google/gemini-3.8-flash",
-        async_client=True,
-    )
-
-    user = await client.create(
-        messages=[
-            {
-                "role": "user",
-                "content": "Extract Jason is 25 years old.",
-            }
-        ],
-        response_model=User,
-    )
-    return user
-
-
-# Run async function
-user = asyncio.run(extract_user())
-print(user)  # User(name='Jason', age=25)
-```
-
-## Configuration Options
-
-You can customize the model's behavior using generation configuration parameters. These parameters control aspects like temperature, token limits, and sampling methods. Pass these parameters as a dictionary to the `generation_config` parameter when creating the response.
-
-The most common parameters include:
-- `temperature`: Controls randomness in the output (0.0 to 1.0)
-- `max_tokens`: Maximum number of tokens to generate
-- `top_p`: Nucleus sampling parameter
-- `top_k`: Number of highest probability tokens to consider
-
-For more details on configuration options, see [Google's documentation on Gemini configuration parameters](https://cloud.google.com/vertex-ai/generative-ai/docs/samples/generativeaionvertexai-gemini-pro-config-example){target="_blank"}.
-
-
-```python
-import instructor
-from pydantic import BaseModel
-
-
-class User(BaseModel):
-    name: str
-    age: int
-
-
-client = instructor.from_provider(
-    "google/gemini-3.8-flash",
-    mode=instructor.Mode.JSON,
-)
-
-resp = client.create(
-    response_model=User,
-    messages=[
-        {
-            "role": "user",
-            "content": "Extract Jason is 25 years old.",
-        },
-    ],
-    generation_config={
-        "temperature": 0.5,
-        "max_tokens": 1000,
-        "top_p": 1,
-        "top_k": 32,
-    },
-)
-
-print(resp)
-```
-
-## Safety settings with images
-
-Pass the categories and thresholds you need in `safety_settings`. Instructor
-preserves those choices and leaves any omitted categories to Google. Including
-an image does not add categories or change a threshold. Check which categories
-your model supports in [Google's guide](https://ai.google.dev/gemini-api/docs/safety-settings).
-
-```python
-import instructor
-from google.genai.types import HarmBlockThreshold, HarmCategory
-from instructor.processing.multimodal import Image
-from pydantic import BaseModel
-
-
-class Result(BaseModel):
-    summary: str
 
 
 client = instructor.from_provider("google/gemini-3.8-flash")
+messages: list[instructor.Message] = [
+    {"role": "user", "content": "Jason is 25 years old."}
+]
+user = client.create(response_model=User, messages=messages)
+print(user)
+```
 
-result = client.create(
-    response_model=Result,
+The example sends a function named `User`. Instructor checks that one
+call matches the function name and validates its arguments. For native
+JSON, replace the client line with the following.
+
+```python
+client = instructor.from_provider("google/gemini-3.8-flash", mode=instructor.Mode.JSON)
+```
+
+## Async example {#simple-user-example-async}
+
+Reuse `User` and `messages` from the first example. Create and use
+the client in the same event loop.
+
+```python
+import asyncio
+
+
+async def extract() -> User:
+    client = instructor.from_provider("google/gemini-3.8-flash", async_client=True)
+    return await client.create(response_model=User, messages=messages)
+
+
+print(asyncio.run(extract()))
+```
+
+## Configuration options
+
+To limit output, pass `max_output_tokens` on a request. Native
+`config` fields take precedence over equivalent generation options.
+Instructor also accepts the older `generation_config` dictionary and
+maps `max_tokens` to `max_output_tokens`. See
+[Google's model catalog](https://ai.google.dev/gemini-api/docs/models)
+for supported options.
+
+## Safety settings with images
+
+Google applies its defaults to omitted categories. Adding an image
+doesn't change those settings. For a local image, you can pass an
+explicit threshold alongside the request.
+
+```python
+from google.genai.types import HarmBlockThreshold, HarmCategory
+
+
+class Caption(BaseModel):
+    summary: str
+
+
+caption = client.create(
+    response_model=Caption,
     messages=[
         {
             "role": "user",
-            "content": [
-                "Describe the image in one sentence.",
-                Image.autodetect("path/to/image.png"),
-            ],
+            "content": ["Describe the image.", instructor.Image.from_path("image.jpg")],
         }
     ],
-    # You can still pass text categories. Instructor will map them for image inputs.
     safety_settings={
         HarmCategory.HARM_CATEGORY_HATE_SPEECH: HarmBlockThreshold.BLOCK_LOW_AND_ABOVE,
     },
 )
-
-print(result)
 ```
 
-## Nested Example
+See [Google's safety guide](https://ai.google.dev/gemini-api/docs/safety-settings)
+for categories and thresholds.
 
-```python
-import instructor
-from pydantic import BaseModel
+## Instructor modes
 
+- `Mode.TOOLS` requests a function call. This is the default for `google/` and `vertexai/`.
+- `Mode.JSON` sends a response schema and requests JSON text. This is the default for `gemini/`.
+- `Mode.PARALLEL_TOOLS` accepts [multiple function calls](../concepts/parallel.md) for an iterable of a union. It requires a non-streaming request.
 
-class Address(BaseModel):
-    street: str
-    city: str
-    country: str
+Use `Mode.JSON` for Google's native structured output. `Mode.JSON_SCHEMA`
+is unsupported by this adapter. See the [provider guide](../concepts/from_provider.md)
+for how prefixes and explicit modes interact.
 
+## Known limitations
 
-class User(BaseModel):
-    name: str
-    age: int
-    addresses: list[Address]
+For tool calls, Instructor expands local schema references and rejects
+recursive references. It maps nullable fields and preserves other unions
+as `anyOf`. Numeric bounds, item counts, string patterns and integer
+enum values are included in [function declarations](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/reference/rest/v1/Schema).
+The endpoint determines which schema features it accepts. Pydantic checks
+the complete result locally, including constraints enforced by validators.
 
+## Streaming support
 
-client = instructor.from_provider(
-    "google/gemini-3.8-flash",
-)
+Use `Mode.JSON` for incremental text. Tool-call arguments may arrive
+together, so a tool stream can have fewer updates. See
+[partial and iterable streaming](genai.md#streaming-responses) for sync
+and async examples.
 
-user = client.create(
-    messages=[
-        {
-            "role": "user",
-            "content": """
-            Extract: Jason is 25 years old.
-            He lives at 123 Main St, New York, USA
-            and has a summer house at 456 Beach Rd, Miami, USA
-        """,
-        },
-    ],
-    response_model=User,
-)
+## Using Gemini's multimodal capabilities
 
-print(user)
-#> {
-#>     'name': 'Jason',
-#>     'age': 25,
-#>     'addresses': [
-#>         {
-#>             'street': '123 Main St',
-#>             'city': 'New York',
-#>             'country': 'USA'
-#>         },
-#>         {
-#>             'street': '456 Beach Rd',
-#>             'city': 'Miami',
-#>             'country': 'USA'
-#>         }
-#>     ]
-#> }
-```
-
-## Streaming Support
-
-Instructor has two main ways that you can use to stream responses out
-
-1. **Iterables**: These are useful when you'd like to stream a list of objects of the same type (Eg. use structured outputs to extract multiple users)
-2. **Partial Streaming**: This is useful when you'd like to stream a single object and you'd like to immediately start processing the response as it comes in.
-
-### Partials
-
-```python
-import instructor
-from pydantic import BaseModel
-
-client = instructor.from_provider(
-    "google/gemini-3.8-flash",
-)
-
-
-class User(BaseModel):
-    name: str
-    age: int
-    bio: str
-
-
-user = client.create_partial(
-    messages=[
-        {
-            "role": "user",
-            "content": "Create a user profile for Jason and 1 sentence bio, age 25",
-        },
-    ],
-    response_model=User,
-)
-
-for user_partial in user:
-    print(user_partial)
-    #> name=None age=None bio=None
-    #> name=None age=25 bio='Jason is a great guy'
-    #> name='Jason' age=25 bio='Jason is a great guy'
-```
-
-### Iterable Example
-
-```python
-import instructor
-from pydantic import BaseModel
-
-client = instructor.from_provider(
-    "google/gemini-3.8-flash",
-)
-
-
-class User(BaseModel):
-    name: str
-    age: int
-
-
-# Extract multiple users from text
-users = client.create_iterable(
-    messages=[
-        {
-            "role": "user",
-            "content": """
-            Extract users:
-            1. Jason is 25 years old
-            2. Sarah is 30 years old
-            3. Mike is 28 years old
-        """,
-        },
-    ],
-    response_model=User,
-)
-
-for user in users:
-    print(user)
-    #> name='Jason' age=25
-    #> name='Sarah' age=30
-    #> name='Mike' age=28
-```
-
-## Known Limitations
-
-Google accepts a subset of JSON Schema. Instructor expands local references
-for tools, rejects recursive schemas and preserves unions as `anyOf`. The
-selected model and API still determine which schemas can be used.
-
-## Instructor Modes
-
-| Mode | When to use it |
-| --- | --- |
-| `Mode.TOOLS` | One function call. The default for `google/` and `vertexai/`. |
-| `Mode.JSON` | One JSON document constrained by the model's schema. The default for `gemini/`. |
-| `Mode.PARALLEL_TOOLS` | Several calls from one candidate, using `Iterable[A \| B]`. Streaming is unsupported in this mode. |
-
-The old provider-specific modes emit a warning and select the corresponding
-[core mode](../concepts/mode-migration.md). See the [parallel example](../concepts/parallel.md).
-
-## Available Models
-
-Check [Google's model catalog](https://ai.google.dev/gemini-api/docs/models) for supported inputs and model availability.
-
-## Using Gemini's Multimodal Capabilities
-
-We've written an extensive list of guides on how to use gemini's multimodal capabilities with instructor.
-
-- [Using Gemini To Extract Travel Video Recommendations](../blog/posts/multimodal-gemini.md)
-- [Parsing PDFs with Gemini](../blog/posts/chat-with-your-pdf-with-gemini.md)
-- [Generating Citations with Gemini](../blog/posts/generating-pdf-citations.md)
-
-Stay tuned to the blog for more guides on using Gemini with instructor.
-
-## Related Resources
-
-- [Google AI Documentation](https://ai.google.dev/)
-- [Instructor Core Concepts](../concepts/index.md)
-- [Type Validation Guide](../concepts/validation.md)
-- [Advanced Usage Examples](../examples/index.md)
+Start with [images, audio and PDFs](genai.md#multimodal-capabilities)
+or [uploaded files](genai.md#using-files). For a longer example, see
+[generating citations from a PDF](../blog/posts/generating-pdf-citations.md).
 
 ## Migration from google-generativeai
 
-Install `instructor[google-genai]`. Your `gemini/` model string can stay as it
-is. To use `google/` with the same JSON behavior, pass `mode=instructor.Mode.JSON`.
-If you manage the SDK client, replace `from_gemini` and its `GenerativeModel`
-with [`from_genai`](genai.md) and a `google.genai.Client`.
+Install `instructor[google-genai]`. Existing `gemini/` strings keep
+their native JSON default. When switching to `google/`, pass
+`mode=instructor.Mode.JSON` to preserve it. Replace `from_gemini`
+and `GenerativeModel` with [`from_genai` and `google.genai.Client`](genai.md).
 
-### Vertex AI Migration
+### Vertex AI migration
 
-Use `google/<model>` with `vertexai=True`. See [Vertex AI migration](vertex.md#migration-to-google-genai) for project and location settings.
+See [Vertex AI migration](vertex.md#migration-to-google-genai) for
+project and location settings.

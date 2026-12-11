@@ -293,7 +293,7 @@ class _Bedrock(CorrectionHandler, CompletionHandler):
         if check_stop(response, reason):
             raise IncompleteOutputException(last_completion=response)
         if tools:
-            return validate.python(model, _extract_bedrock_tool_input(response, model, validate.tool_name))
+            return validate.decoded(model, _extract_bedrock_tool_input(response, model, validate.tool_name))
         text = _extract_bedrock_text(response)
         if self.mode == Mode.MD_JSON:
             text = extract_json_from_codeblock(text)

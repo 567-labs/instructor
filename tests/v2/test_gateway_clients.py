@@ -14,12 +14,13 @@ from instructor.v2.core.registry import mode_registry
 from tests._http_server import QuietHandler, serve
 from tests._models import turn
 from tests.coverage._openai import chat_completion, tool_call
+from tests.coverage._streams import resolve
 from tests.v2._modes import mode_warning
 
 CASES = [
     ("zhipuai", "open.bigmodel.cn", "ZHIPUAI_API_KEY", Mode.TOOLS),
     ("zai", "api.z.ai", "ZAI_API_KEY", Mode.TOOLS),
-    ("hubris", "api.hubris.pw", "HUBRIS_API_KEY", Mode.TOOLS),
+    ("hubris", "api.hubris.pro", "HUBRIS_API_KEY", Mode.TOOLS),
     ("atlascloud", "api.atlascloud.ai", "ATLASCLOUD_API_KEY", Mode.TOOLS),
     ("requesty", "router.requesty.ai", "REQUESTY_API_KEY", Mode.TOOLS),
     ("sarvam", "api.sarvam.ai", "SARVAM_API_KEY", Mode.MD_JSON),
@@ -33,6 +34,16 @@ def test_each_gateway_has_an_independent_host_and_credential_case():
     from instructor.v2.core.openai_endpoints import OPENAI_ENDPOINTS
 
     assert sorted(row[0] for row in CASES) == sorted(p.value for p in OPENAI_ENDPOINTS)
+
+
+def test_hubris_legacy_url_is_identified_without_rewriting_it():
+    url = "https://api.hubris.pw/v1"
+    assert get_provider(url) is Provider.HUBRIS
+    assert get_provider("https://api.hubris.pw.example.invalid/v1") is Provider.UNKNOWN
+    sdk = instructor.from_provider("hubris/org/model", base_url=url, api_key="fixture").client
+    assert isinstance(sdk, openai.OpenAI)
+    with sdk:
+        assert str(sdk.base_url).rstrip("/") == url
 
 
 class Contact(BaseModel):
@@ -64,15 +75,13 @@ def test_provider_default_and_exact_host(
     monkeypatch.setenv(key, "gateway-test")
     client = instructor.from_provider(name + "/org/model")
     assert isinstance(client.client, openai.OpenAI)
-    try:
+    with client.client:
         assert client.provider == Provider(name)
         assert client.mode == default
         assert client.client.base_url.host == host
         assert get_provider(str(client.client.base_url)) == Provider(name)
         assert get_provider("https://" + host + ".example.invalid/v1") == Provider.UNKNOWN
         assert get_provider("https://example.invalid/v1?endpoint=" + host) == Provider.UNKNOWN
-    finally:
-        client.client.close()
 
 
 @pytest.mark.parametrize(("name", "_host", "key", "_default"), CASES)
@@ -91,33 +100,24 @@ def test_unrelated_key_cannot_authenticate(
 
 
 @pytest.mark.parametrize(("name", "_host", "key", "default"), CASES)
-async def test_gateway_sync_and_async_wire(
-    wire_server, monkeypatch: pytest.MonkeyPatch, name: str, _host: str, key: str, default: Mode
-) -> None:
+@pytest.mark.parametrize("existing", [False, True])
+async def test_gateway_wire(wire_server, monkeypatch, own_sdk, name, _host, key, default, existing, asynchronous):
     base_url, received = wire_server
-    monkeypatch.setenv(key, "key-for-" + name)
     factory = getattr(instructor, "from_" + name)
-    request = {"messages": [{"role": "user", "content": "Ada"}]}
-    with openai.OpenAI(
-        base_url=base_url, api_key="explicit-key", http_client=openai.DefaultHttpxClient(trust_env=False)
-    ) as sdk:
-        sync = factory(sdk, model="org/model")
-        assert sync.provider == Provider(name)
-        assert sync.create(response_model=Contact, **request).name == "Ada"
-        path, headers, data = received[-1]
-        assert path == "/v1/chat/completions" and headers["authorization"] == "Bearer explicit-key"
-        assert data["model"] == "org/model"
-        assert ("tools" in data) == (default == Mode.TOOLS)
-    async_client = factory(
-        "org/model", async_client=True, base_url=base_url, http_client=openai.DefaultAsyncHttpxClient(trust_env=False)
-    )
-    try:
-        result = await async_client.create(response_model=Contact, **request)
-        assert result.name == "Ada"
-        assert received[-1][1]["authorization"] == "Bearer key-for-" + name
-        assert received[-1][2]["model"] == "org/model"
-    finally:
-        await async_client.client.close()
+    monkeypatch.setenv(key, "key-for-" + name)
+    if existing:
+        cls = openai.AsyncOpenAI if asynchronous else openai.OpenAI
+        client = factory(await own_sdk(cls(api_key="explicit-key", base_url=base_url)), model="org/model")
+    else:
+        client = factory("org/model", base_url=base_url, async_client=asynchronous)
+        await own_sdk(client.client)
+    assert client.provider is Provider(name) and client.mode is default
+    previous = len(received)
+    assert (await resolve(client.create(Contact, turn("Ada")), asynchronous)).name == "Ada"
+    [(path, headers, body)] = received[previous:]
+    assert path == "/v1/chat/completions" and body["model"] == "org/model"
+    assert headers["authorization"] == "Bearer " + ("explicit-key" if existing else "key-for-" + name)
+    assert ("tools" in body) == (default is Mode.TOOLS)
 
 
 def test_regional_key_alias_and_supported_modes(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -125,10 +125,8 @@ def test_regional_key_alias_and_supported_modes(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setenv("BIGMODEL_API_KEY", "regional-test")
     client = instructor.from_zhipuai("model")
     assert isinstance(client.client, openai.OpenAI)
-    try:
+    with client.client:
         assert client.client.api_key == "regional-test"
-    finally:
-        client.client.close()
     assert mode_registry.is_registered(Provider.HUBRIS, Mode.PARALLEL_TOOLS)
     assert mode_registry.is_registered(Provider.REQUESTY, Mode.JSON_SCHEMA)
     assert not mode_registry.is_registered(Provider.SARVAM, Mode.PARALLEL_TOOLS)
@@ -146,30 +144,32 @@ def test_legacy_provider_modes_and_invalid_url() -> None:
     assert get_provider("https://[broken") == Provider.UNKNOWN
 
 
-async def test_gateway_model_factories_keep_project_and_organization_on_the_sdk(wire_server):
+@pytest.mark.parametrize("provider", ["zai", "openrouter", "azure"])
+@pytest.mark.parametrize("explicit", [False, True])
+async def test_only_explicit_account_options_cross_gateways(
+    wire_server, monkeypatch, own_sdk, provider, explicit, asynchronous
+):
     base_url, received = wire_server
-    sync = instructor.from_zai(
-        "model", base_url=base_url, api_key="fixture", organization="org-fixture", project="proj-fixture"
-    )
-    assert isinstance(sync.client, openai.OpenAI)
-    try:
-        assert sync.create(response_model=Contact, messages=turn("Ada")).name == "Ada"
-    finally:
-        sync.client.close()
-    asynchronous = instructor.from_zai(
-        "model",
-        async_client=True,
-        base_url=base_url,
+    for field in ("ORG_ID", "PROJECT_ID", "ADMIN_KEY", "WEBHOOK_SECRET"):
+        monkeypatch.setenv("OPENAI_" + field, "other-account")
+    monkeypatch.setenv("OPENAI_CUSTOM_HEADERS", "X-Secret: ambient\nAuthorization: Bearer other-account")
+    options = {"organization": "org-fixture", "project": "proj-fixture"} if explicit else {}
+    endpoint = {"azure_endpoint" if provider == "azure" else "base_url": base_url}
+    client = instructor.from_provider(
+        provider + "/model",
         api_key="fixture",
-        organization="org-fixture",
-        project="proj-fixture",
+        async_client=asynchronous,
+        default_headers={"X-Own": "ok"},
+        **endpoint,
+        **options,
     )
-    assert isinstance(asynchronous.client, openai.AsyncOpenAI)
-    try:
-        assert (await asynchronous.create(response_model=Contact, messages=turn("Ada"))).name == "Ada"
-    finally:
-        await asynchronous.client.close()
-    for _path, headers, body in received[-2:]:
-        assert headers["openai-organization"] == "org-fixture"
-        assert headers["openai-project"] == "proj-fixture"
-        assert "organization" not in body and "project" not in body
+    sdk = await own_sdk(client.client)
+    assert isinstance(sdk, openai.AsyncOpenAI if asynchronous else openai.OpenAI)
+    assert (await resolve(client.create(Contact, turn("Ada"), max_retries=0), asynchronous)).name == "Ada"
+    _, headers, body = received[-1]
+    assert "other-account" not in repr(headers)
+    assert headers.get("openai-organization") == options.get("organization")
+    assert headers.get("openai-project") == options.get("project")
+    assert "x-secret" not in headers and headers["x-own"] == "ok"
+    assert not {"organization", "project"}.intersection(body)
+    assert not getattr(sdk, "admin_api_key", None) and not getattr(sdk, "webhook_secret", None)

@@ -147,6 +147,7 @@ def test_sdk_is_bound_once_on_first_remote_operation(monkeypatch, tmp_path):
     monkeypatch.setattr(processor_module, "get_provider", load)
     person = Person(name="Ada", age=36)
     sdk.retrieve_results.return_value = openai_result("one", person.model_dump_json())
+    sdk.download_results.side_effect = lambda _, path: Path(path).write_text(sdk.retrieve_results.return_value)
     batch = BatchProcessor("openai/local", Person)
     buffer = batch.create_batch_from_messages([[]])
     assert batch.parse_results("") == []
@@ -170,7 +171,7 @@ def test_sdk_is_bound_once_on_first_remote_operation(monkeypatch, tmp_path):
     path = str(tmp_path / "results.jsonl")
     assert batch.get_results("id") == batch.get_results("id", path) == [BatchSuccess(custom_id="one", result=person)]
     sdk.download_results.assert_called_once_with("id", path)
-    assert sdk.retrieve_results.call_count == 2
+    sdk.retrieve_results.assert_called_once_with("id")
     load.assert_called_once_with("openai")
 
 

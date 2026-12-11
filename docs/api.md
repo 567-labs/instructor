@@ -7,8 +7,8 @@ description: Look up Python client methods for structured outputs, streaming, va
 
 Choose the [install extras](installation.md) for the providers you use.
 Create a client with `instructor.from_provider("provider/model")` or pass
-an SDK client to a factory such as `instructor.from_openai()` or
-`instructor.from_anthropic()`. Leave `mode` unset for the
+your SDK client to a factory such as `instructor.from_openai(sdk)` or
+`instructor.from_anthropic(sdk)`. Leave `mode` unset for the
 [provider and model defaults](integrations/model-selection.md). See the
 [mode migration guide](concepts/mode-migration.md) for older names.
 
@@ -17,7 +17,8 @@ an SDK client to a factory such as `instructor.from_openai()` or
 On a structured-output client, `client`, `client.chat.completions` and
 `client.messages` expose the same methods. Pass `messages` and
 `response_model` as keywords. Use `async_client=True` with `from_provider()`
-or wrap an async SDK client to get `AsyncInstructor`.
+or wrap an async SDK client to get `AsyncInstructor`. For Google Gen AI,
+use `instructor.from_genai(sdk, use_async=True)`.
 
 | Method | What you get | Async call |
 | --- | --- | --- |
@@ -58,13 +59,22 @@ and `hooks` to [observe a call](concepts/hooks.md). For `Mode.DECISIONS`, see
 
 ## Client Creation
 
-Functions to create Instructor clients from various providers.
+`from_provider` selects a [registered prefix](concepts/from_provider.md#supported-providers)
+before the first slash. For `openrouter/google/gemini-3.8-flash`, the provider
+is OpenRouter and the default model ID is `google/gemini-3.8-flash`.
+
+When wrapping an SDK client, pass the model ID as the service expects it.
+See the [OpenAI](integrations/openai.md), [Anthropic](integrations/anthropic.md),
+[Google Gen AI](integrations/genai.md) and [OpenRouter](integrations/openrouter.md)
+examples for SDK setup.
 
 ::: instructor.auto_client.from_provider
 
 ::: instructor.v2.providers.openai.client.from_openai
 
 ::: instructor.v2.providers.anthropic.client.from_anthropic
+
+::: instructor.v2.providers.genai.client.from_genai
 
 ::: instructor.v2.providers.litellm.client.from_litellm
 

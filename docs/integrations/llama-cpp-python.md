@@ -5,73 +5,73 @@ description: Wrap an in-process llama.cpp model or call a local server with the 
 
 # llama-cpp-python
 
-Install `instructor[openai]` and follow the
-[llama-cpp-python installation guide](https://llama-cpp-python.readthedocs.io/en/latest/)
+Follow the [installation guide](https://llama-cpp-python.readthedocs.io/en/latest/)
 for your hardware. Choose a GGUF model and a matching chat template.
 
 ## Quick Start with `from_provider`
 
-If you run the `llama-cpp-python` server in OpenAI compatible mode, you can use the unified `from_provider` API to patch the client. Simply point the base URL at your local server:
-
-```python
-import instructor
-
-# Sync client
-client = instructor.from_provider(
-    "ollama/openhermes", base_url="http://localhost:8080/v1"
-)
-
-# Async client
-async_client = instructor.from_provider(
-    "ollama/openhermes", async_client=True, base_url="http://localhost:8080/v1"
-)
-```
-
-## In-process extraction
-
-If the model runs in your Python process, patch its Chat Completions callable
-directly. Set `MODEL_PATH` to a local GGUF file compatible with ChatML.
+For the [OpenAI-compatible server](https://llama-cpp-python.readthedocs.io/en/latest/server/),
+install `instructor[openai]`. Set `LLAMA_CPP_MODEL` to a model alias
+served by your instance. Adjust the port and use the server's key if
+authentication is enabled. Check [which SDK headers carry over](openai-compatible-gateways.md#which-openai-settings-carry-over).
 
 ```python
 import os
 
-import llama_cpp
 import instructor
-from llama_cpp.llama_speculative import LlamaPromptLookupDecoding
 from pydantic import BaseModel
 
-llama = llama_cpp.Llama(
-    model_path=os.environ["MODEL_PATH"],
-    n_gpu_layers=-1,
-    chat_format="chatml",
-    n_ctx=2048,
-    draft_model=LlamaPromptLookupDecoding(num_pred_tokens=2),
-    logits_all=True,
-    verbose=False,
-)
 
-
-create = instructor.patch(
-    create=llama.create_chat_completion_openai_v1,
-    mode=instructor.Mode.JSON_SCHEMA,
-)
-
-
-class UserDetail(BaseModel):
+class User(BaseModel):
     name: str
     age: int
 
 
-user = create(
-    messages=[
-        {
-            "role": "user",
-            "content": "Extract `Jason is 30 years old`",
-        }
-    ],
-    response_model=UserDetail,
+client = instructor.from_provider(
+    f"openai/{os.environ['LLAMA_CPP_MODEL']}",
+    base_url="http://127.0.0.1:8000/v1",
+    api_key="local",
+    mode=instructor.Mode.MD_JSON,
 )
-
+user = client.create(
+    response_model=User,
+    messages=[{"role": "user", "content": "Ivan is 27 years old."}],
+)
 print(user)
-#> name='Jason' age=30
+```
+
+The `openai/` prefix selects the SDK. The URL points it at your server.
+`Mode.MD_JSON` lets you use a template that doesn't support tools.
+For asynchronous calls, pass `async_client=True` and
+[await the request](../concepts/from_provider.md#async-clients).
+
+## In-process extraction
+
+If the model runs in your Python process, install `instructor[openai]`
+for the SDK response type and patch the Chat Completions callable directly.
+Set `MODEL_PATH` to a local GGUF file compatible with ChatML.
+
+```python
+import os
+
+import instructor
+from llama_cpp import Llama
+from pydantic import BaseModel
+
+
+class User(BaseModel):
+    name: str
+    age: int
+
+
+llama = Llama(model_path=os.environ["MODEL_PATH"], chat_format="chatml", n_ctx=2048)
+create = instructor.patch(
+    create=llama.create_chat_completion_openai_v1,
+    mode=instructor.Mode.MD_JSON,
+)
+user = create(
+    response_model=User,
+    messages=[{"role": "user", "content": "Ivan is 27 years old."}],
+)
+print(user)
 ```

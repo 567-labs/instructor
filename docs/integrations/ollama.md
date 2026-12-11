@@ -28,9 +28,8 @@ class Person(BaseModel):
 
 
 client = instructor.from_provider("ollama/llama3.2")
-messages = [{"role": "user", "content": "Mina is 32 years old."}]
 person = client.create(
-    messages=messages,
+    messages=[{"role": "user", "content": "Mina is 32 years old."}],
     response_model=Person,
     max_retries=2,
     timeout=10.0,
@@ -40,8 +39,9 @@ print(person)
 
 ## Mode selection
 
-Instructor uses tools for model names it recognizes as supporting them,
-including Llama 3.2 and Qwen3. Other names default to JSON mode.
+Instructor selects tools for model names matching a local list of families,
+including Llama 3.2 and Qwen3. Other names default to JSON mode. It
+doesn't check the server or change the mode on a request-level model override.
 Set `mode=instructor.Mode.JSON` or `mode=instructor.Mode.TOOLS` explicitly
 for a local alias or a different chat template.
 
@@ -55,19 +55,7 @@ An explicit Tenacity policy controls its own stopping rules.
 
 ## Async example
 
-Use the same model and messages in an async application.
-
-```python
-import asyncio
-
-
-async def extract():
-    client = instructor.from_provider("ollama/llama3.2", async_client=True)
-    return await client.create(response_model=Person, messages=messages)
-
-
-print(asyncio.run(extract()))
-```
+Set `async_client=True` and [await the request](../concepts/from_provider.md#async-clients).
 
 See [Ollama examples](../examples/ollama.md) and
 [llama-cpp-python](llama-cpp-python.md) for other local setups.

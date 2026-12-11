@@ -5,28 +5,31 @@ description: "Look up the model string to pass to from_provider for OpenAI, Anth
 
 # Model IDs used in provider examples
 
-Pass the full identifier to `from_provider()`. When wrapping an SDK client,
-pass the model ID after the first slash. Editors suggest the examples and current routing rules through
-`KnownModelName`. Any model string is accepted, including private deployments.
+The [provider prefix](../concepts/from_provider.md#provider-string-format)
+selects the integration. Instructor forwards everything after the first
+slash as the model ID. Use just that ID with a configured SDK client or
+a per-request `model=` override. The override keeps the same provider.
+`KnownModelName` supplies editor suggestions. Unlisted IDs, including
+private deployments, work with a registered prefix.
 
 | Provider | Instructor model string | Provider reference |
 | --- | --- | --- |
-| OpenAI | `openai/gpt-6-luna` | [Model](https://developers.openai.com/api/docs/models/gpt-6-luna) |
-| Anthropic | `anthropic/claude-haiku-5-5` | [Model](https://platform.claude.com/docs/en/models/haiku-5-5/overview) |
-| Google | `google/gemini-3.8-flash` | [Model](https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash) |
-| Cohere | `cohere/command-a-03-2025` | [Models](https://docs.cohere.com/docs/models) |
-| Groq | `groq/openai/gpt-oss-20b` | [Model](https://console.groq.com/docs/model/openai/gpt-oss-20b) |
-| Mistral | `mistral/mistral-small-latest` | [Vision example](https://docs.mistral.ai/studio/conversations/vision) |
-| Fireworks | `fireworks/accounts/fireworks/models/kimi-k2p5` | [Model example](https://docs.fireworks.ai/guides/querying-vision-language-models) |
-| Cerebras | `cerebras/gpt-oss-120b` | [Models](https://inference-docs.cerebras.ai/api-reference/models/public-models) |
-| Writer | `writer/palmyra-x6` | [Models](https://dev.writer.com/home/models) |
-| xAI | `xai/grok-4.20-reasoning` | [Model](https://docs.x.ai/developers/models/grok-4.20-reasoning) |
-| Perplexity | `perplexity/sonar` | [Model](https://docs.perplexity.ai/docs/sonar/models/sonar) |
-| DeepSeek | `deepseek/deepseek-flash` | [Model names](https://api-docs.deepseek.com/quick_start/pricing) |
-| OpenRouter | `openrouter/google/gemini-3.8-flash` | [Model](https://openrouter.ai/google/gemini-3.8-flash) |
-| Together | `together/Qwen/Qwen3.8-Flash` | [Models](https://docs.together.ai/docs/serverless/models) |
-| Bedrock | `bedrock/global.anthropic.claude-haiku-5-5` | [Model and regions](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-haiku-5-5.html) |
-| [Vertex AI](vertex.md) | `google/gemini-3.8-flash` with `vertexai=True` | [Model guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/guides/gemini-3-8-flash) |
+| [OpenAI](openai.md) | `openai/gpt-6-luna` | [Model](https://developers.openai.com/api/docs/models/gpt-6-luna) |
+| [Anthropic](anthropic.md) | `anthropic/claude-haiku-5-5` | [Model](https://platform.claude.com/docs/en/models/haiku-5-5/overview) |
+| [Google](google.md) | `google/gemini-3.8-flash` | [Model](https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash) |
+| [Cohere](cohere.md) | `cohere/command-a-03-2025` | [Models](https://docs.cohere.com/docs/models) |
+| [Groq](groq.md) | `groq/openai/gpt-oss-20b` | [Model](https://console.groq.com/docs/model/openai/gpt-oss-20b) |
+| [Mistral](mistral.md) | `mistral/mistral-small-latest` | [Vision example](https://docs.mistral.ai/inference/conversations/vision) |
+| [Fireworks](fireworks.md) | `fireworks/accounts/fireworks/models/kimi-k2p5` | [Model example](https://docs.fireworks.ai/guides/querying-vision-language-models) |
+| [Cerebras](cerebras.md) | `cerebras/gpt-oss-120b` | [Models](https://inference-docs.cerebras.ai/api-reference/models/public-models) |
+| [Writer](writer.md) | `writer/palmyra-x6` | [Models](https://dev.writer.com/home/models) |
+| [xAI](xai.md) | `xai/grok-4.20-reasoning` | [Model](https://docs.x.ai/developers/models/grok-4.20-reasoning) |
+| [Perplexity](perplexity.md) | `perplexity/sonar` | [Model](https://docs.perplexity.ai/docs/sonar/models/sonar) |
+| [DeepSeek](deepseek.md) | `deepseek/deepseek-flash` | [Model names](https://api-docs.deepseek.com/quick_start/pricing) |
+| [OpenRouter](openrouter.md) | `openrouter/google/gemini-3.8-flash` | [Model](https://openrouter.ai/google/gemini-3.8-flash) |
+| [Together](together.md) | `together/Qwen/Qwen3.8-Flash` | [Models](https://docs.together.ai/docs/serverless/models) |
+| [Bedrock](bedrock.md) | `bedrock/global.anthropic.claude-haiku-5-5` | [Model and regions](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-haiku-5-5.html) |
+| [Vertex AI](vertex.md) | `google/gemini-3.8-flash` with `vertexai=True` | [Model guide](https://docs.cloud.google.com/gemini/platform/models/guides/gemini-3-8-flash) |
 
 For [Azure OpenAI](azure.md), use your deployment name after `azure/` or
 `azure_openai/`. For example, `azure_openai/my-deployment` works only if your
@@ -73,9 +76,12 @@ before April 1, 2027. For new work, check the
 and [supported replacements](deprecations.md). A routing rule does not
 guarantee provider availability.
 
-Only an OpenAI host can switch a Chat call to Responses automatically.
+An automatic switch to Responses requires the OpenAI adapter, a known
+Responses model and a host of `api.openai.com` or one of its subdomains.
 On that route Instructor sets `store=False` unless you override it.
-Custom and unrecognized model IDs and gateway endpoints keep Chat.
+Unknown model IDs and other hosts keep Chat. A custom `base_url`
+on the OpenAI adapter still uses the Chat field defaults above for
+a recognized Chat model.
 Raw Chat calls keep their token-limit field. Passing `Mode.TOOLS`
 explicitly uses the same routing rules as the default. Other modes keep
 their endpoint. Explicit reasoning settings take precedence. The API can

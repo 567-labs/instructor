@@ -18,6 +18,8 @@ tags:
 
 # Simple Synthetic Data Generation
 
+*Examples updated for [Instructor 2.0](../../concepts/migration.md) in December 2026.*
+
 What that people have been using instructor for is to generate synthetic data rather than extracting data itself. We can even use the J-Schemo extra fields to give specific examples to control how we generate data.
 
 Consider the example below. We'll likely generate very simple names.
@@ -35,12 +37,11 @@ class UserDetail(BaseModel):
 
 
 # Patch the OpenAI client to enable the response_model functionality
-client = instructor.from_provider("openai/gpt-5-nano")
+client = instructor.from_provider("openai/gpt-6-luna")
 
 
 def generate_fake_users(count: int) -> Iterable[UserDetail]:
     return client.create(
-        model="gpt-5.4-mini",
         response_model=Iterable[UserDetail],
         messages=[
             {"role": "user", "content": f"Generate a {count} synthetic users"},
@@ -74,12 +75,11 @@ class UserDetail(BaseModel):
 
 
 # Patch the OpenAI client to enable the response_model functionality
-client = instructor.from_provider("openai/gpt-5-nano")
+client = instructor.from_provider("openai/gpt-6-luna")
 
 
 def generate_fake_users(count: int) -> Iterable[UserDetail]:
     return client.create(
-        model="gpt-5.4-mini",
         response_model=Iterable[UserDetail],
         messages=[
             {"role": "user", "content": f"Generate a {count} synthetic users"},
@@ -127,12 +127,11 @@ class UserDetail(BaseModel):
 
 
 # Patch the OpenAI client to enable the response_model functionality
-client = instructor.from_provider("openai/gpt-5-nano")
+client = instructor.from_provider("openai/gpt-6-luna")
 
 
 def generate_fake_users(count: int) -> Iterable[UserDetail]:
     return client.create(
-        model="gpt-5.4-mini",
         response_model=Iterable[UserDetail],
         messages=[
             {"role": "user", "content": f"Generate `{count}` synthetic examples"},
@@ -170,12 +169,11 @@ class UserDetail(BaseModel):
 
 
 # Patch the OpenAI client to enable the response_model functionality
-client = instructor.from_provider("openai/gpt-5-nano")
+client = instructor.from_provider("openai/gpt-6-luna")
 
 
 def generate_fake_users(count: int) -> Iterable[UserDetail]:
     return client.create(
-        model="gpt-5.4-mini",
         response_model=Iterable[UserDetail],
         messages=[
             {"role": "user", "content": f"Generate `{count}` synthetic users"},

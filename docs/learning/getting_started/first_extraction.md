@@ -5,11 +5,11 @@ description: Step-by-step tutorial for your first structured data extraction fro
 
 # Your First LLM Extraction: Structured Outputs Tutorial
 
-Learn how to extract structured data from LLMs using Instructor in this hands-on tutorial. We'll build a simple yet powerful example that demonstrates how to transform unstructured text into validated Python objects using GPT-6 Luna, Claude, or any supported LLM.
+[Install `instructor[openai]`](installation.md) and set `OPENAI_API_KEY` to run this example.
 
 ## Quick Start: Extract Structured Data from LLMs
 
-This LLM tutorial shows you how to extract structured information from natural language. We'll parse a person's name and age - a perfect starting point for understanding Instructor's power:
+Define the name and age as fields on a Pydantic model. Instructor asks the model for those fields and validates the answer.
 
 ```python
 from pydantic import BaseModel
@@ -61,26 +61,11 @@ Pydantic models define the structure for LLM outputs:
 
 ### Step 2: Configure Your LLM Client
 
-```python
-client = instructor.from_provider("openai/gpt-6-luna")
-```
-
-Instructor enhances your LLM client with structured output capabilities. Works with OpenAI, Anthropic, Google, and 15+ providers.
+In `openai/gpt-6-luna`, the prefix selects the OpenAI SDK and credentials. The model ID becomes the default for requests on this client. See [provider matching](../../concepts/from_provider.md#provider-string-format) for IDs containing more than one slash.
 
 ### Step 3: Execute LLM Extraction
 
-```python
-person = client.create(
-    response_model=Person,
-    messages=[{"role": "user", "content": "John Doe is 30 years old"}],
-)
-```
-
-Key parameters for structured LLM outputs:
-- `response_model`: Pydantic model for type-safe extraction
-- `messages`: Input text for the LLM to process
-
-Note: The model is already specified when creating the client with `from_provider()`, so you don't need to pass it again.
+The quickstart passes `Person` as `response_model` and the input text in `messages`. You can reuse the client with different text and different response types.
 
 ### Step 4: Work with Validated LLM Data
 
@@ -88,7 +73,7 @@ Note: The model is already specified when creating the client with `from_provide
 print(f"Name: {person.name}, Age: {person.age}")
 ```
 
-Get back a fully validated Python object from your LLM - no JSON parsing, no validation errors, just clean data ready to use.
+On success, `person` is a validated instance. See [retry mechanisms](../validation/retry_mechanisms.md) for how to handle an answer that fails validation.
 
 ## Enhance LLM Extraction with Field Descriptions
 
@@ -120,7 +105,7 @@ class Person(BaseModel):
 You've successfully extracted structured data from an LLM! Next steps:
 
 1. **[Advanced Response Models](response_models.md)** - Complex schemas for LLM outputs
-2. **[Multi-Provider Setup](../../concepts/from_provider.md)** - Use GPT-6 Luna, Claude, Gemini interchangeably
+2. **[Multi-Provider Setup](../../concepts/from_provider.md)** - Choose a provider and check its defaults
 3. **[Production Patterns](../patterns/simple_object.md)** - Real-world LLM extraction examples
 
 ## Common LLM Extraction Patterns

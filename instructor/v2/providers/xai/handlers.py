@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Generator
+from collections.abc import Callable, Generator
+from functools import partial
 from typing import Any, cast
 
 from pydantic import BaseModel
@@ -18,7 +19,7 @@ from instructor.v2.core.providers import Mode
 from instructor.v2.core.response_model import _ensure_schema
 from instructor.v2.core.streaming import JSONPromptHandler
 from instructor.v2.core.tools import function_json
-from instructor.v2.core.wire_schema import wire_schema
+from instructor.v2.core.wire_schema import _derived_schema, wire_schema
 from instructor.v2.dsl.parallel import ParallelBase as ParallelBase
 from instructor.v2.dsl.parallel import function_arguments
 from instructor.v2.dsl.simple_type import AdapterBase as AdapterBase
@@ -169,9 +170,21 @@ class _Snapshots(_ChatStream):
 class XAIHandlerBase(ChatHandler):
     _provider = "xAI"
     _stream = _Snapshots
+    _lazy = True
     _truncated = staticmethod(_truncated)
-
     _reask = staticmethod(reask_xai_json)
+
+    def prepare_request(self, response_model: Model | None, kwargs: Payload) -> Request:
+        if response_model is None:
+            return None, kwargs
+        request = with_messages(kwargs)
+        if self.mode is Mode.TOOLS:
+            response_model = _ensure_schema(response_model)
+            request["_xai_tool"] = _tool(response_model)
+        else:
+            request["_xai_json_schema"] = {"schema": wire_schema(response_model), "name": response_model.__name__}
+        self._register_streaming_from_kwargs(response_model, kwargs)
+        return response_model, request
 
     def _parse_completion(self, response: Any, model: Model, validate: Validation) -> Any:
         if self.mode is Mode.JSON_SCHEMA and isinstance(response, tuple) and len(response) == 2:
@@ -200,14 +213,6 @@ class XAIToolsHandler(XAIHandlerBase):
     mode = Mode.TOOLS
     _reask = staticmethod(reask_xai_tools)
 
-    def prepare_request(self, response_model: Model | None, kwargs: Payload) -> Request:
-        model = _ensure_schema(response_model)
-        kwargs = with_messages(kwargs)
-        if model is not None:
-            self._register_streaming_from_kwargs(model, kwargs)
-            kwargs["_xai_tool"] = _tool(model)
-        return model, kwargs
-
 
 class XAIParallelToolsHandler(XAIToolsHandler):
     mode = Mode.PARALLEL_TOOLS
@@ -232,19 +237,17 @@ class XAIParallelToolsHandler(XAIToolsHandler):
 
 class XAIJSONSchemaHandler(XAIHandlerBase):
     mode = Mode.JSON_SCHEMA
-
-    def prepare_request(self, response_model: Model | None, kwargs: Payload) -> Request:
-        self._register_streaming_from_kwargs(response_model, kwargs)
-        if response_model is None:
-            return None, kwargs
-        request = with_messages(kwargs)
-        request["_xai_json_schema"] = {"schema": wire_schema(response_model), "name": response_model.__name__}
-        return response_model, request
+    supports_schema_strict = True
 
     @staticmethod
     def _finalize_parsed_result(response_model: Model | ParallelBase, response: Any, parsed: Any) -> Any:
         raw = response[0] if isinstance(response, tuple) else response
         return XAIHandlerBase._finalize_parsed_result(response_model, raw, parsed)
+
+
+def _md_instruction(model: Model) -> str:
+    schema = json.dumps(model.model_json_schema(), indent=2, ensure_ascii=False)
+    return f"Return your answer as JSON matching this json_schema. Schema: {schema}"
 
 
 class XAIMDJSONHandler(JSONPromptHandler, XAIHandlerBase):
@@ -253,6 +256,7 @@ class XAIMDJSONHandler(JSONPromptHandler, XAIHandlerBase):
     mode = Mode.MD_JSON
     _merge_messages = False
     _group_candidates = True
+    _instruction: Callable[[Model], str] = staticmethod(partial(_derived_schema, build=_md_instruction))
 
 
 _HANDLERS, _names = _publish(XAIToolsHandler, XAIParallelToolsHandler, XAIJSONSchemaHandler, XAIMDJSONHandler)

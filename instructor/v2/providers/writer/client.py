@@ -10,5 +10,5 @@ if TYPE_CHECKING:
 
 __getattr__ = client_exports(globals(), Writer="writerai:Writer", AsyncWriter="writerai:AsyncWriter")
 from_writer: SDKFactory[Writer, AsyncWriter] = sdk_factory(
-    Provider.WRITER, lambda: (__getattr__("Writer"), __getattr__("AsyncWriter")), "writer-sdk", lambda c: c.chat.chat
+    Provider.WRITER, lambda: (__getattr__("Writer"), __getattr__("AsyncWriter")), lambda c: c.chat.chat
 )

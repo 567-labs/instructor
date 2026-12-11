@@ -1,169 +1,100 @@
 ---
-title: How Instructor Patches LLM Clients
-description: Learn how Instructor adds structured output capabilities to LLM clients through patching.
+title: Wrap or patch an SDK client
+description: Choose a provider factory, wrap an existing SDK client or patch a single completion method.
 ---
 
 # Patching
 
-Patching adds structured output features to LLM client libraries. This page explains how it works. For most users, [`from_provider`](./from_provider.md) is simpler than manual patching.
+Use [`from_provider("provider/model")`](from_provider.md) when Instructor
+should construct the SDK client. If you already own a client, use a matching
+factory such as `from_openai`, `from_anthropic` or `from_genai`. These
+factories return an Instructor wrapper and leave the original client usable.
 
-!!! tip "Recommended Approach"
-    Use [`from_provider`](./from_provider.md) instead of manual patching. It works the same way across all providers. See the [Migration Guide](./migration.md) if you're using older patching patterns.
+## How patching works
 
-## What is Patching?
+The wrapper selects a handler for the provider and mode. On a structured
+request it converts `response_model` into the provider's request format,
+renders templates with `context`, calls the SDK and validates the answer.
+A retryable validation failure can send the provider a correction. With the
+shared wrapper, `response_model=None` returns the raw SDK result.
 
-Patching adds new features to LLM client objects without changing their original code. When Instructor patches a client, it adds:
+Use `client.create(...)` across providers. Existing
+`client.chat.completions.create(...)` and `client.messages.create(...)`
+calls on an Instructor wrapper use the same method.
 
-- New parameters: `response_model`, `max_retries`, and `context` to completion methods
-- Validation: Checks responses against Pydantic models
-- Retry logic: Retries when validation fails
-- Compatibility: The patched client still works with all original methods
+## Wrap an existing client
 
-## How Patching Works
-
-When Instructor patches a client, it:
-
-1. Wraps the completion method: Intercepts calls to `create()` or `chat.completions.create()`
-2. Converts schemas: Changes Pydantic models into provider-specific formats (JSON schema, tool definitions, etc.)
-3. Validates responses: Checks LLM outputs against your Pydantic model
-4. Handles retries: Retries with validation feedback if needed
-5. Returns typed objects: Converts validated JSON into Pydantic model instances
-
-## Patching Modes
-
-Different providers support different modes for structured extraction. Instructor automatically selects the best mode for each provider, but you can override it:
-
-### Tool Calling (TOOLS)
-
-Uses the provider's function/tool calling API. This is the default for OpenAI.
-
-Supported by: OpenAI, Anthropic, Google, Ollama (for supported models)
-
-### JSON Mode
-
-Instructs the model to return JSON directly. Works with most providers.
-
-Supported by: OpenAI, Anthropic, Google, Ollama, and most providers
-
-### Markdown JSON (MD_JSON)
-
-Asks for JSON wrapped in markdown. Only use for specific providers like Databricks.
-
-Supported by: Databricks, some vision models
-
-## Default Modes by Provider
-
-Each provider uses a recommended default mode:
-
-- **OpenAI**: `Mode.TOOLS` (function calling)
-- **Anthropic**: `Mode.TOOLS` (tool use)
-- **Google**: `Mode.TOOLS` (function calling)
-- **Ollama**: `Mode.TOOLS` (if model supports it) or `Mode.JSON`
-- **Others**: Provider-specific defaults
-
-When using `from_provider`, these defaults are applied automatically. You can override them with the `mode` parameter.
-
-## Manual Patching (Advanced)
-
-If you need to patch a client manually (not recommended for most users):
-
-```python
-import openai
-import instructor
-from pydantic import BaseModel
-
-
-class YourModel(BaseModel):
-    message: str
-
-
-# Create the base client
-openai_client = openai.OpenAI()
-
-# Patch it manually
-client = instructor.patch(openai_client, mode=instructor.Mode.TOOLS)
-
-# Now use it
-response = client.chat.completions.create(
-    response_model=YourModel,
-    messages=[{"role": "user", "content": "Say hello"}],
-)
-```
-
-However, using `from_provider` is simpler and recommended:
+This example uses `instructor[openai]` with `OPENAI_API_KEY`. The application
+owns the SDK client, sets its timeout and closes it after use.
 
 ```python
 import instructor
+from openai import OpenAI
 from pydantic import BaseModel
 
 
-# Simpler approach
-class YourModel(BaseModel):
-    message: str
+class User(BaseModel):
+    name: str
+    age: int
 
 
-client = instructor.from_provider("openai/gpt-6-luna")
-_response = client.create(
-    response_model=YourModel,
-    messages=[{"role": "user", "content": "Say hello"}],
-)
+with OpenAI(timeout=10.0, max_retries=0) as sdk:
+    client = instructor.from_openai(sdk, model="gpt-6-luna")
+    user = client.create(
+        response_model=User,
+        messages=[{"role": "user", "content": "John is 30 years old."}],
+        max_retries=0,
+    )
 ```
 
-## What Gets Patched?
+The two retry settings disable different work. The SDK can retry HTTP
+requests. By default, the Instructor client allows three more validation
+attempts after an invalid answer. See [attempt counts and timeouts](retrying.md).
+For async calls, wrap an `AsyncOpenAI` client and await `client.create(...)`.
 
-Instructor adds these features to patched clients:
+## Default modes by provider
 
-### New Parameters
+`from_provider` chooses an initial mode from the provider prefix and, for
+some providers, the model ID. An explicit `mode` must be supported by that
+adapter. See [provider matching and defaults](from_provider.md) and the
+[mode compatibility list](../modes-comparison.md#mode-compatibility-list).
 
-- `response_model`: A Pydantic model or type that defines the expected output structure
-- `max_retries`: Number of retry attempts if validation fails (default: 0)
-- `context`: Additional context for validation hooks
+### JSON mode
 
-### Enhanced Methods
+Providers implement `Mode.JSON` differently. Some also offer
+`Mode.JSON_SCHEMA` for native schema constraints or `Mode.MD_JSON` for
+JSON in text. Instructor still validates the returned data locally.
 
-The patched client's `create()` method:
-- Accepts `response_model` parameter
-- Validates responses automatically
-- Retries on validation failures
-- Returns typed Pydantic objects instead of raw responses
+## Manual patching (advanced)
 
-## Provider-Specific Considerations
+`instructor.patch(create=...)` returns a wrapped callable.
+`instructor.patch(sdk)` replaces `sdk.chat.completions.create` **in place**.
+Both accept synchronous or asynchronous methods. The defaults are
+`Provider.OPENAI`, `Mode.TOOLS` and one validation retry. Supply the
+model on the call.
 
-### OpenAI
+```python
+import instructor
+from openai import OpenAI
+from pydantic import BaseModel
 
-- Default mode: `TOOLS` (function calling)
-- Supports streaming with structured outputs
 
-### Anthropic
+class User(BaseModel):
+    name: str
+    age: int
 
-- Default mode: `Mode.TOOLS` (tool use)
-- Uses Claude's native tool calling API
 
-### Google Gemini
+with OpenAI(max_retries=0) as sdk:
+    create = instructor.patch(create=sdk.chat.completions.create)
+    user = create(
+        model="gpt-6-luna",
+        response_model=User,
+        messages=[{"role": "user", "content": "John is 30 years old."}],
+        max_retries=0,
+    )
+```
 
-- Default mode: `Mode.TOOLS` (function calling)
-- Install `instructor[google-genai]` for both the Gemini and Vertex backends.
-- Use `Mode.PARALLEL_TOOLS` for several named response types.
-
-### Ollama (Local Models)
-
-- Default mode: `TOOLS` (if model supports it) or `JSON`
-- Models like llama3.1, llama3.2, mistral-nemo support tools
-- Older models fall back to JSON mode
-
-## When to Use Manual Patching
-
-Manual patching is rarely needed. Use it only if:
-
-1. You need fine-grained control over the patching process
-2. You're working with a custom client implementation
-3. You're debugging patching behavior
-
-For 99% of use cases, `from_provider` is the better choice.
-
-## Related Documentation
-
-- [from_provider Guide](./from_provider.md) - Recommended way to create patched clients
-- [Migration Guide](./migration.md) - Migrating from manual patching to from_provider
-- [Modes Comparison](../modes-comparison.md) - Detailed comparison of different modes
-- [Integrations](../integrations/index.md) - Provider-specific documentation
+A direct patch stays on the supplied SDK method. Use the OpenAI wrapper
+for [automatic model routing](../integrations/model-selection.md#openai-request-defaults).
+For a custom callable, choose a registered `provider` and `mode` matching
+its request and response format. See the [migration guide](migration.md).

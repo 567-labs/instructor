@@ -1,85 +1,57 @@
 ---
-title: SambaNova
-description: Use Instructor with SambaNova's LLM API for structured outputs.
+title: Use SambaNova with Instructor
+description: Send Chat Completions to SambaNova with the OpenAI SDK and validate a typed Python result.
 ---
 
-## See Also
+# SambaNova integration
 
-- [Getting Started](../getting-started.md) - Quick start guide
-- [from_provider Guide](../concepts/from_provider.md) - Detailed client configuration
-- [Provider Examples](../index.md#provider-examples) - Quick examples for all providers
-- [Examples](../examples/index.md) - Browse extraction examples
-
-# SambaNova Integration
-
-Instructor supports SambaNova's LLM API, allowing you to use structured outputs with their models.
+Use the `openai/` prefix with [SambaNova's Chat Completions endpoint](https://docs.sambanova.ai/docs/en/get-started/api-keys-urls).
+There is no `sambanova/` prefix. Pass the SambaNova key explicitly so
+the SDK doesn't use an OpenAI key from your environment. Check
+[which SDK settings carry over](openai-compatible-gateways.md#which-openai-settings-carry-over).
 
 ## Installation
 
-```bash
-pip install "instructor[openai]"
-```
+Install `instructor[openai]`. Set `SAMBANOVA_API_KEY` and set
+`SAMBANOVA_MODEL` to an ID from the
+[SambaCloud catalog](https://docs.sambanova.ai/docs/en/models/sambacloud-models).
 
-## Basic Usage
+## Basic usage
 
 ```python
+import os
+
 import instructor
 from pydantic import BaseModel
-
-client = instructor.from_provider("sambanova/Meta-Llama-3.1-405B-Instruct")
 
 
 class User(BaseModel):
     name: str
     age: int
 
-
-user = client.create(
-    messages=[
-        {"role": "user", "content": "Ivan is 28"},
-    ],
-    response_model=User,
-)
-
-print(user)
-#> User(name='Ivan', age=28)
-```
-
-## Async Usage
-
-```python
-import instructor
-from pydantic import BaseModel
 
 client = instructor.from_provider(
-    "sambanova/Meta-Llama-3.1-405B-Instruct",
-    async_client=True,
+    f"openai/{os.environ['SAMBANOVA_MODEL']}",
+    base_url="https://api.sambanova.ai/v1",
+    api_key=os.environ["SAMBANOVA_API_KEY"],
+    mode=instructor.Mode.MD_JSON,
 )
-
-
-class User(BaseModel):
-    name: str
-    age: int
-
-
-async def get_user():
-    user = await client.create(
-        messages=[
-            {"role": "user", "content": "Ivan is 28"},
-        ],
-        response_model=User,
-    )
-    return user
-
-
-# Run with asyncio
-import asyncio
-
-user = asyncio.run(get_user())
+user = client.create(
+    response_model=User,
+    messages=[{"role": "user", "content": "Ivan is 28 years old."}],
+)
 print(user)
-#> User(name='Ivan', age=28)
 ```
 
-## Available Models
+This example asks for JSON in the prompt. If your deployment supports
+tool calling or JSON Schema, use `Mode.TOOLS` or `Mode.JSON_SCHEMA`
+to send the schema through that protocol.
 
-Check the [SambaNova documentation](https://docs.sambanova.ai/cloud/docs/get-started/supported-models) for the latest model offerings and capabilities.
+## Async usage
+
+Set `async_client=True` and [await the request](../concepts/from_provider.md#async-clients).
+
+## Available models
+
+The SambaCloud catalog lists preview models. For a private SambaStack
+deployment, use your deployment's URL, token and model ID.

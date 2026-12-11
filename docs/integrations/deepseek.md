@@ -21,7 +21,9 @@ class User(BaseModel):
 
 
 client = instructor.from_provider("deepseek/deepseek-flash")
-messages = [{"role": "user", "content": "Extract the user. Jason is 25 years old."}]
+messages: list[instructor.Message] = [
+    {"role": "user", "content": "Extract the user. Jason is 25 years old."}
+]
 user = client.create(response_model=User, messages=messages)
 print(user.model_dump())
 ```

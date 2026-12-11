@@ -1,16 +1,8 @@
-"""OpenRouter v2 mode handlers."""
+"""Compatibility names for the shared Chat Completions handlers."""
 
-from instructor.v2.core.decorators import _publish
-from instructor.v2.providers.openai.handlers import _HANDLERS as _CHAT
-from instructor.v2.providers.openai.handlers import OpenAIJSONSchemaHandler, reask_default
+from instructor.v2.providers.openai.handlers import OpenAIJSONSchemaHandler as OpenRouterJSONSchemaHandler
 from instructor.v2.providers.openai.handlers import (
     handle_openrouter_structured_outputs as handle_openrouter_structured_outputs,
 )
 
-
-class OpenRouterJSONSchemaHandler(OpenAIJSONSchemaHandler):
-    _reask = staticmethod(reask_default)
-
-
-_HANDLERS, __all__ = _publish(OpenRouterJSONSchemaHandler)
-_HANDLERS = _CHAT | _HANDLERS
+__all__ = ["OpenRouterJSONSchemaHandler"]

@@ -25,10 +25,14 @@ def extract_json_from_codeblock(content: str) -> str:
     return _last_json_span(content) or content
 
 
-def _last_json_span(content: str) -> str | None:
-    size = len(content)
+def _checked_size(size: int) -> int:
     if size > MAX_JSON_EXTRACTION_CHARS:
         raise ValueError("JSON extraction input exceeds the 1 MiB character limit")
+    return size
+
+
+def _last_json_span(content: str) -> str | None:
+    size = _checked_size(len(content))
     # Each ancestor contributes a distinct "[" or a colon before a container.
     # At depth > limit at least one of these markers lies at index >= limit - 1.
     late = MAX_JSON_DEPTH - 1
@@ -142,9 +146,7 @@ class _JSONStream:
         return (candidate,) if self.group_candidates else candidate
 
     def feed(self, chunk: str) -> Iterable[str]:
-        self.size += len(chunk)
-        if self.size > MAX_JSON_EXTRACTION_CHARS:
-            raise ValueError("JSON extraction input exceeds the 1 MiB character limit")
+        self.size = _checked_size(self.size + len(chunk))
         if not chunk:
             return ()
         if self.single_model or (self.quoted and '"' not in chunk and "\\" not in chunk):

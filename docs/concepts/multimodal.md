@@ -1,550 +1,141 @@
 ---
-title: Seamless Multimodal Interactions with Instructor
-description: Learn how the Image, PDF and Audio class in Instructor enables seamless handling of multimodal content across different AI models.
----
-
----
-title: Multimodal Processing with Instructor - Vision and Audio
-description: Process images, audio, and video with Instructor for multimodal structured outputs. Extract data from visual content using GPT-6 Luna and Gemini models.
+title: Images, PDFs and audio
+description: Send media alongside text, select a compatible provider and reuse files without unnecessary downloads.
 ---
 
 # Multimodal
 
-> We've provided a few different sample files for you to use to test out these new features. All examples below use these files.
->
-> - (Image) : An image of some blueberry plants [image.jpg](https://raw.githubusercontent.com/instructor-ai/instructor/main/tests/assets/image.jpg)
-> - (Audio) : A Recording of the Original Gettysburg Address : [gettysburg.wav](https://raw.githubusercontent.com/instructor-ai/instructor/main/tests/assets/gettysburg.wav)
-> - (PDF) : A sample PDF file which contains a fake invoice [invoice.pdf](https://raw.githubusercontent.com/instructor-ai/instructor/main/tests/assets/invoice.pdf)
->   Instructor provides a unified, provider-agnostic interface for working with multimodal inputs like images and PDFs.
+Put an `Image`, `PDF` or `Audio` object next to your instructions in the
+message's `content` list. Instructor translates it to the selected API's
+format. Check that the [model and endpoint](../integrations/model-selection.md)
+support the input type and the requested output mode.
 
-Instructor provides a unified, provider-agnostic interface for working with multimodal inputs like images, PDFs, and audio files.
+The local examples use files in the repository's
+[`tests/assets` directory](https://github.com/567-labs/instructor/tree/main/tests/assets).
+Run them from the repository root or substitute your own paths.
+Install `instructor[openai]` and set `OPENAI_API_KEY` for the two OpenAI examples.
 
-With Instructor's multimodal objects, you can easily load media from URLs, Google Cloud Storage URLs, local files, or base64 strings using a consistent API that works across different AI providers (OpenAI, Anthropic, Mistral, etc.).
-
-Instructor handles all the provider-specific formatting requirements behind the scenes, ensuring your code remains clean and future-proof as provider APIs evolve. Let's see how to use the Image, Audio and PDF classes.
-
-## `Image`
-
-This class represents an image that can be loaded from a URL or file path. It provides a set of methods to create `Image` instances from different sources (Eg. URLs, paths and base64 strings). The following shows which methods are supported for the individual providers.
-
-| Method            | OpenAI | Anthropic | Google GenAI |
-| ----------------- | ------ | --------- | ------------ |
-| `from_url()`      | ✅     | ✅        | ✅           |
-| `from_gs_url()`   | ✅     | ✅        | ✅           |
-| `from_path()`     | ✅     | ✅        | ✅           |
-| `from_base64()`   | ✅     | ✅        | ✅           |
-| `autodetect()`    | ✅     | ✅        | ✅           |
-
-We also support Anthropic Prompt Caching for images with the `ImageWith
-
-### Usage
-
-By using the `Image` class, we can abstract away the differences between the different formats, allowing you to work with a unified interface.
-
-You can create an `Image` instance from a URL, Google Cloud Storage (GCS) URL, or file path using the `from_url`, `from_gs_url`, or `from_path` methods. The `Image` class will automatically convert the image to a base64-encoded string and include it in the API request.
+## Image
 
 ```python
 import instructor
-from instructor.processing.multimodal import Image
 from pydantic import BaseModel
 
 
-class ImageDescription(BaseModel):
-    description: str
-    items: list[str]
+class Scene(BaseModel):
+    objects: list[str]
 
 
-# Use our sample image provided above.
-url = "https://raw.githubusercontent.com/instructor-ai/instructor/main/tests/assets/image.jpg"
-
+image = instructor.Image.from_path("tests/assets/image.jpg")
 client = instructor.from_provider("openai/gpt-6-luna")
-
-response = client.create(
-    response_model=ImageDescription,
-    messages=[
-        {
-            "role": "user",
-            "content": [
-                "What is in this image?",
-                Image.from_url(url),
-            ],
-        }
-    ],
+scene = client.create(
+    response_model=Scene,
+    messages=[{"role": "user", "content": ["List the visible objects.", image]}],
 )
-
-print(response)
-"""
-description='Blueberry bushes with clusters of ripe and unripe blueberries. The berries are blue to purplish in color, and the leaves are green. The sky in the background is cloudy.' items=['blueberry bushes', 'ripe blueberries', 'unripe blueberries', 'green leaves', 'cloudy sky']
-"""
 ```
 
-### Google Cloud Storage Support
+Local image formats include JPEG, PNG, GIF and WebP. Individual models
+may impose further limits on dimensions, size or format.
 
-Instructor now supports loading images directly from Google Cloud Storage URLs. This is particularly useful when working with images stored in GCS buckets.
+### Choose a source
+
+All three media classes accept the following inputs.
+
+| Constructor | Input |
+| --- | --- |
+| `from_path(path)` | A local file |
+| `from_base64(data_uri)` | A data URI with the MIME type and base64 payload |
+| `from_url(url)` | An HTTP or HTTPS URL |
+| `from_gs_url(uri)` | A publicly readable Google Cloud Storage object |
+| `autodetect(source)` | A trusted input whose source type can vary |
+
+Install the `media` extra when Instructor must download a file or check a
+remote content type. For example, use `instructor[openai,media]`. For
+local files, prefer `from_path()` to avoid remote lookups.
+
+OpenAI can receive image URLs directly. Instructor downloads remote PDFs
+for OpenAI, while Anthropic can receive a PDF URL. A signed URL may reveal
+credentials to the provider. Keep URLs, files and logs private as needed.
+
+!!! warning "Use explicit inputs for untrusted text"
+
+    With `autodetect_images=True`, strings that look like paths or URLs can
+    cause file reads or network requests. Validate the source first and pass
+    an explicit media object if the surrounding text comes from a user.
+
+### Google Cloud Storage support
+
+`from_gs_url("gs://bucket/object")` fetches the object over HTTPS. This
+helper uses public access. For a private object, read it with your
+application's credentials and pass the data or a local path. Keep the
+object private.
+
+## Audio
+
+OpenAI Chat Completions accepts WAV or MP3 inputs with a compatible audio
+model. Set `modalities=["text"]` for a text result. Instructor's OpenAI
+Responses adapter rejects audio input. Google GenAI can include audio as
+inline bytes. See the [complete audio extraction example](../examples/audio_extraction.md).
+
+## PDF
 
 ```python
-import instructor
-from instructor.processing.multimodal import Image
-from pydantic import BaseModel
+from decimal import Decimal
 
-
-class ImageDescription(BaseModel):
-    description: str
-    items: list[str]
-
-
-# Load image from GCS URL (must be publicly accessible)
-gs_url = "gs://my-bucket/path/to/image.jpg"
-
-client = instructor.from_provider("openai/gpt-6-luna")
-
-response = client.create(
-    response_model=ImageDescription,
-    messages=[
-        {
-            "role": "user",
-            "content": [
-                "What is in this image?",
-                Image.from_gs_url(gs_url),
-            ],
-        }
-    ],
-)
-
-print(response)
-"""
-description='A sample image loaded from Google Cloud Storage.' items=['sample image']
-"""
-```
-
-> **Note**: GCS URLs must point to publicly accessible objects. The `from_gs_url` method converts `gs://` URLs to `https://storage.googleapis.com/` URLs for access.
-
-We also provide an `autodetect_images` keyword argument that allows you to provide URLs, GCS URLs, or file paths as normal strings when you set it to true. The system will automatically detect and handle different media types including images, audio, and PDFs.
-
-You can see an example below.
-
-```python
 import instructor
 from pydantic import BaseModel
 
 
-class ImageDescription(BaseModel):
-    description: str
-    items: list[str]
-
-
-# Download a sample image for demonstration
-url = "https://raw.githubusercontent.com/instructor-ai/instructor/main/tests/assets/image.jpg"
-
-client = instructor.from_provider("openai/gpt-6-luna")
-
-response = client.create(
-    response_model=ImageDescription,
-    autodetect_images=True,  # Set this to True
-    messages=[
-        {
-            "role": "user",
-            "content": ["What is in this image?", url],
-        }
-    ],
-)
-
-print(response)
-"""
-description='The image shows a close-up of a blueberry bush with ripe blueberries and green leaves. The background includes more blueberry bushes and a cloudy sky.' items=['Blueberry bush', 'Ripe blueberries', 'Green leaves', 'Cloudy sky']
-"""
-```
-
-If you'll like to support Anthropic prompt caching with images, we provide the `ImageWithCacheControl` Object to do so. Simply use the `from_image_params` method and you'll be able to leverage Anthropic's prompt caching.
-
-```python
-import instructor
-from instructor.processing.multimodal import ImageWithCacheControl
-from pydantic import BaseModel
-
-
-class ImageDescription(BaseModel):
-    description: str
-    items: list[str]
-
-
-# Download a sample image for demonstration
-url = "https://raw.githubusercontent.com/instructor-ai/instructor/main/tests/assets/image.jpg"
-
-client = instructor.from_provider("anthropic/claude-haiku-5-5")
-
-response, completion = client.create_with_completion(
-    response_model=ImageDescription,
-    autodetect_images=True,  # Set this to True
-    messages=[
-        {
-            "role": "user",
-            "content": [
-                "What is in this image?",
-                ImageWithCacheControl.from_image_params(
-                    {
-                        "source": url,
-                        "cache_control": {
-                            "type": "ephemeral",
-                        },
-                    }
-                ),
-            ],
-        }
-    ],
-    max_tokens=1000,
-)
-
-print(response)
-"""
-description='A bush with numerous clusters of blueberries surrounded by green leaves, under a cloudy sky.' items=['blueberries', 'green leaves', 'cloudy sky']
-"""
-
-print(completion.usage.cache_creation_input_tokens)
-#> 1820
-```
-
-By leveraging Instructor's multimodal capabilities, you can focus on building your application logic without worrying about the intricacies of each provider's image handling format. This not only saves development time but also makes your code more maintainable and adaptable to future changes in AI provider APIs.
-
-## `Audio`
-
-> Note : Only OpenAI and Gemini support audio files at the moment. For Gemini, we're passing in the raw bytes as bytes for this feature. If you'd like to use the `Files` API instead, we also support it, [read more at](../integrations/genai.md) to see how to do so.
-
-Similar to the Image class, we provide methods to create `Audio` instances.
-
-| Method          | OpenAI | Google GenAI |
-| --------------- | ------ | ------------ |
-| `from_url()`    | ✅     | ✅           |
-| `from_gs_url()` | ✅     | ✅           |
-| `from_path()`   | ✅     | ✅           |
-| `from_base64()` | ✅     | ✅           |
-| `autodetect()`  | ✅     | ✅           |
-
-The `Audio` class represents an audio file that can be loaded from a URL, Google Cloud Storage URL, or file path. It provides methods to create `Audio` instances using the `from_path`, `from_url`, `from_gs_url`, `from_base64`, and `autodetect` methods.
-
-The `Audio` class will automatically convert it to the right format and include it in the API request.
-
-```python
-from pydantic import BaseModel
-import instructor
-from instructor.processing.multimodal import Audio
-
-# Initialize the client
-client = instructor.from_provider("openai/gpt-audio-1.5")
-
-
-# Define our response model
-class AudioDescription(BaseModel):
-    summary: str
-    transcript: str
-
-
-url = "https://raw.githubusercontent.com/instructor-ai/instructor/main/tests/assets/gettysburg.wav"
-
-# Make the API call with the audio file
-resp = client.create(
-    response_model=AudioDescription,
-    modalities=["text"],
-    audio={"voice": "alloy", "format": "wav"},
-    messages=[
-        {
-            "role": "user",
-            "content": [
-                "Extract the following information from the audio:",
-                Audio.from_url(url),
-            ],
-        },
-    ],
-)
-
-print(resp)
-"""
-summary='This excerpt is from a famous historical speech discussing the founding principles of equality and liberty, and the ongoing civil war testing the endurance of those principles.' transcript='Four score and seven years ago our fathers brought forth on this continent a new nation, conceived in Liberty, and dedicated to the proposition that all men are created equal. Now we are engaged in a great civil war, testing whether that nation, or any nation so conceived and so dedicated, can long endure.'
-"""
-```
-
-### Google Cloud Storage Support
-
-You can also load audio files directly from Google Cloud Storage:
-
-```python
-from pydantic import BaseModel
-import instructor
-from instructor.processing.multimodal import Audio
-
-# Initialize the client
-client = instructor.from_provider("openai/gpt-audio-1.5")
-
-
-# Define our response model
-class AudioDescription(BaseModel):
-    summary: str
-    transcript: str
-
-
-# Load audio from GCS URL (must be publicly accessible)
-gs_url = "gs://my-bucket/path/to/audio.wav"
-
-# Make the API call with the GCS audio file
-resp = client.create(
-    response_model=AudioDescription,
-    modalities=["text"],
-    audio={"voice": "alloy", "format": "wav"},
-    messages=[
-        {
-            "role": "user",
-            "content": [
-                "Extract the following information from the audio:",
-                Audio.from_gs_url(gs_url),
-            ],
-        },
-    ],
-)
-
-print(resp)
-"""
-summary='A short historical speech about equality and liberty.' transcript='Four score and seven years ago our fathers brought forth...'
-"""
-```
-
-## `PDF`
-
-The `PDF` class represents a PDF file that can be loaded from a URL or file path.
-
-It provides methods to create `PDF` instances and is currently supported for OpenAI, Mistral, GenAI, Anthropic, and Bedrock client integrations.
-
-| Method            | OpenAI | Anthropic | Google GenAI | Mistral | Bedrock |
-| ----------------- | ------ | --------- | ------------ | ------- | ------- |
-| `from_url()`      | ✅     | ✅        | ✅           | ✅      | ✅      |
-| `from_gs_url()`   | ✅     | ✅        | ✅           | ✅      | ✅      |
-| `from_path()`     | ✅     | ✅        | ✅           | ❎      | ✅      |
-| `from_base64()`   | ✅     | ✅        | ✅           | ❎      | ✅      |
-| `autodetect()`    | ✅     | ✅        | ✅           | ✅      | ✅      |
-
-For Gemini, we also provide two additional methods that make working with the google-genai files package easy which you can access in the `PDFWithGenaiFile` object.
-
-For Anthropic, you can enable caching with the `PDFWithCacheControl` object. Note that this has caching configured by default for easy usage.
-
-We provide examples of how to use all three object classes below.
-
-For Bedrock, you can convert a `PDF` into the Bedrock-native document format with `PDF.to_bedrock()` and include the result in the message content list.
-
-If a source cannot be queried as a file path, such as a long raw Base64 string, the default document name is `document`. Pass `name="Invoice"` to choose a name.
-
-`PDF.to_bedrock(name=...)` removes unsupported characters, including underscores, collapses whitespace, and limits the document name to 200 characters. If no characters remain, it uses `document`. Unicode letters and numbers are preserved.
-
-### Usage
-
-```python
-import instructor
-from pydantic import BaseModel
-from instructor.processing.multimodal import PDF
-
-# Set up the client
-url = "https://raw.githubusercontent.com/instructor-ai/instructor/main/tests/assets/invoice.pdf"
-client = instructor.from_provider("openai/gpt-6-luna")
-
-
-# Create a model for analyzing PDFs
 class Invoice(BaseModel):
-    total: float
+    total: Decimal
     items: list[str]
 
 
-# Load and analyze a PDF
-response = client.create(
-    response_model=Invoice,
-    messages=[
-        {
-            "role": "user",
-            "content": [
-                "Analyze this document",
-                PDF.from_url(url),
-            ],
-        }
-    ],
-)
-
-print(response)
-"""
-total=220.0 items=['English Tea - 2 units at $100 each', 'Tofu - 10 units at $2 each']
-"""
-```
-
-### Google Cloud Storage Support
-
-You can load PDF files directly from Google Cloud Storage URLs:
-
-```python
-import instructor
-from pydantic import BaseModel
-from instructor.processing.multimodal import PDF
-
-# Set up the client
-gs_url = "gs://my-bucket/path/to/document.pdf"
+pdf = instructor.PDF.from_path("tests/assets/invoice.pdf")
 client = instructor.from_provider("openai/gpt-6-luna")
-
-
-# Create a model for analyzing PDFs
-class Invoice(BaseModel):
-    total: float
-    items: list[str]
-
-
-# Load and analyze a PDF from GCS (must be publicly accessible)
-response = client.create(
+invoice = client.create(
     response_model=Invoice,
-    messages=[
-        {
-            "role": "user",
-            "content": [
-                "Analyze this document",
-                PDF.from_gs_url(gs_url),
-            ],
-        }
-    ],
+    messages=[{"role": "user", "content": ["Extract the total and item names.", pdf]}],
 )
-
-print(f"Total = {response.total:.0f}, items = {response.items}")
-#> Total = 220, items = ['English Tea', 'Tofu']
 ```
+
+Check provider limits for file size and page count. A large document may
+increase input token use, including on validation retries.
 
 ### Caching
 
-If you'd like to cache the PDF for Anthropic, we provide the `PDFWithCacheControl` class which has caching configured by default.
+To mark a stable file as an Anthropic [prompt cache](prompt_caching.md)
+breakpoint, use these variants in the same `content` list. Put any
+changing question after the cached block.
 
 ```python
-import instructor
-from pydantic import BaseModel
-from instructor.processing.multimodal import PDFWithCacheControl
+from instructor import ImageWithCacheControl, PDFWithCacheControl
 
-# Set up the client
-url = "https://raw.githubusercontent.com/instructor-ai/instructor/main/tests/assets/invoice.pdf"
-client = instructor.from_provider("anthropic/claude-haiku-5-5")
-
-
-# Create a model for analyzing PDFs
-class Invoice(BaseModel):
-    total: float
-    items: list[str]
-
-
-# Load and analyze a PDF
-response, completion = client.create_with_completion(
-    response_model=Invoice,
-    messages=[
-        {
-            "role": "user",
-            "content": [
-                "Analyze this document",
-                PDFWithCacheControl.from_url(url),
-            ],
-        }
-    ],
-    max_tokens=1000,
+pdf = PDFWithCacheControl.from_path("tests/assets/invoice.pdf")
+image = ImageWithCacheControl.from_image_params(
+    {
+        "type": "image",
+        "source": "tests/assets/image.jpg",
+        "cache_control": {"type": "ephemeral"},
+    }
 )
-
-print(f"Total = {response.total:.0f}, items = {response.items}")
-#> Total = 220, items = ['English Tea', 'Tofu']
-
-print(completion.usage.cache_creation_input_tokens)
-#> 2091
 ```
 
-### Using Files
+Use `create_with_completion()` to check cache-write and cache-read counts.
+For repeated identical extractions, consider a [response cache](caching.md).
+Request preparation can still fetch remote media even on a response-cache
+hit.
 
-We also provide a convenient wrapper around the Files API - allowing you to use both uploaded files and to block the main thread while your file is uploading.
+### Using files
 
-In this example below, we download the sample PDF and then upload it using the `Files` api provided by the `google.genai` sdk.
+For repeated use with the Gemini Files API, install
+`instructor[google-genai]` and configure Google credentials. Pass
+`instructor.PDFWithGenaiFile.from_existing_genai_file(file_name)` for a
+previously uploaded, active file.
 
-```python
-import instructor
-from pydantic import BaseModel
-from instructor.processing.multimodal import PDFWithGenaiFile
-import requests
-
-# Set up the client
-url = "https://raw.githubusercontent.com/instructor-ai/instructor/main/tests/assets/invoice.pdf"
-client = instructor.from_provider("google/gemini-3.8-flash")
-
-
-# Create a model for analyzing PDFs
-class Invoice(BaseModel):
-    total: float
-    items: list[str]
-
-
-# Load and analyze a PDF
-with requests.get(url) as download_response:
-    pdf_data = download_response.content
-    with open("./invoice.pdf", "wb") as f:
-        f.write(pdf_data)
-
-response = client.create(
-    response_model=Invoice,
-    messages=[
-        {
-            "role": "user",
-            "content": [
-                "Analyze this document",
-                PDFWithGenaiFile.from_new_genai_file(
-                    file_path="./invoice.pdf",
-                    retry_delay=10,
-                    max_retries=20,
-                ),
-            ],
-        }
-    ],
-)
-
-print(response)
-#> total=220.0 items=['English Tea', 'Tofu']
-```
-
-If you've already uploaded your file ahead of time, we also support it. Just provide us with the file name as seen below
-
-```python
-import instructor
-from pydantic import BaseModel
-from instructor.processing.multimodal import PDFWithGenaiFile
-import requests
-
-# Set up the client
-url = "https://raw.githubusercontent.com/instructor-ai/instructor/main/tests/assets/invoice.pdf"
-client = instructor.from_provider("google/gemini-3.8-flash")
-
-
-# Create a model for analyzing PDFs
-class Invoice(BaseModel):
-    total: float
-    items: list[str]
-
-
-# Load and analyze a PDF
-with requests.get(url) as download_response:
-    pdf_data = download_response.content
-    with open("./invoice.pdf", "wb") as f:
-        f.write(pdf_data)
-
-file = client.files.upload(
-    file="invoice.pdf",
-)
-
-response = client.create(
-    response_model=Invoice,
-    messages=[
-        {
-            "role": "user",
-            "content": [
-                "Analyze this document",
-                PDFWithGenaiFile.from_existing_genai_file(file_name=file.name),
-            ],
-        }
-    ],
-)
-
-print(response)
-#> total=220.0 items=['English Tea', 'Tofu']
-```
-
-This way you have more granular control over how the file is uploaded, potentially also processing multiple file uploads at once too.
+`PDFWithGenaiFile.from_new_genai_file(path)` uploads a local PDF and polls
+until it is active. Its `retry_delay` and `max_retries` settings control
+**polling**, separately from extraction retries. A polling timeout can
+leave an upload pending. Check its state before uploading again. Both
+helpers open their own Google SDK client, so check which account your
+environment selects. See the [Google GenAI integration](../integrations/genai.md).

@@ -40,10 +40,6 @@ class RecursiveNode(BaseModel):
     children: list["RecursiveNode"] = Field(
         default_factory=list, description="List of child nodes"
     )
-
-
-# Required for recursive Pydantic models
-RecursiveNode.model_rebuild()
 ```
 
 ## Example Usage
@@ -59,7 +55,6 @@ client = instructor.from_provider("openai/gpt-6-luna")
 def parse_hierarchy(text: str) -> RecursiveNode:
     """Parse text into a hierarchical structure."""
     return client.create(
-        model="gpt-6-luna",
         messages=[
             {
                 "role": "system",
@@ -96,7 +91,7 @@ Company: Acme Corp
 
 When working with recursive schemas:
 
-1. Always call `model_rebuild()` after defining the model
+1. Pydantic resolves a direct self-reference automatically. Use `model_rebuild()` if forward references remain unresolved
 2. Consider adding validation for maximum depth to prevent infinite recursion
 3. Use type hints properly to maintain code clarity
 4. Consider implementing custom validators for specific business rules
@@ -108,7 +103,7 @@ from pydantic import model_validator
 class RecursiveNodeWithDepth(RecursiveNode):
     @model_validator(mode='after')
     def validate_depth(self) -> "RecursiveNodeWithDepth":
-        def check_depth(node: "RecursiveNodeWithDepth", current_depth: int = 0) -> int:
+        def check_depth(node: RecursiveNode, current_depth: int = 0) -> int:
             if current_depth > 10:  # Maximum allowed depth
                 raise ValueError("Maximum depth exceeded")
             return max(

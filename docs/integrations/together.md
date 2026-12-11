@@ -22,8 +22,10 @@ class User(BaseModel):
 
 
 client = instructor.from_provider("together/Qwen/Qwen3.8-Flash")
-messages = [{"role": "user", "content": "Jason is 25 years old."}]
-user = client.create(response_model=User, messages=messages)
+user = client.create(
+    response_model=User,
+    messages=[{"role": "user", "content": "Jason is 25 years old."}],
+)
 print(user.model_dump())
 ```
 
@@ -33,18 +35,8 @@ project, pass its `base_url` explicitly.
 
 ## Async example
 
-Reuse `User` and `messages` from the first example.
-
-```python
-import asyncio
-
-
-async def extract():
-    client = instructor.from_provider("together/Qwen/Qwen3.8-Flash", async_client=True)
-    return await client.create(response_model=User, messages=messages)
-
-
-print(asyncio.run(extract()))
-```
+Set `async_client=True` and [await the request](../concepts/from_provider.md#async-clients).
+To reuse a configured OpenAI SDK client pointing at Together, call
+`instructor.from_together(sdk, model="Qwen/Qwen3.8-Flash")`.
 
 See [model selection](model-selection.md) and [retry behavior](../concepts/retrying.md).

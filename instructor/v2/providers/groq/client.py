@@ -10,5 +10,5 @@ if TYPE_CHECKING:
 
 __getattr__ = client_exports(globals(), groq="groq")
 from_groq: SDKFactory[Groq, AsyncGroq] = sdk_factory(
-    Provider.GROQ, lambda: (sdk.Groq, sdk.AsyncGroq) if (sdk := __getattr__("groq")) else (None, None), "groq"
+    Provider.GROQ, lambda: (sdk.Groq, sdk.AsyncGroq) if (sdk := __getattr__("groq")) else (None, None)
 )

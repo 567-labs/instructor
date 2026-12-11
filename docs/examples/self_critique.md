@@ -1,165 +1,60 @@
 ---
-title: Implementing Self-Correction with LLM Validator
-description: Learn how to use llm_validator for self-healing in NLP applications and improve response accuracy with validation errors.
+title: Retry a reply with semantic validation
+description: Check the tone of a proposed reply, return feedback to the writer and limit how many times it can revise the answer.
 ---
 
-# Self-Correction with `llm_validator`
+# Self-correction with `llm_validator`
 
-## Introduction
+A support team wants its replies to acknowledge the customer's
+problem and avoid blame. Pydantic can check the length of a reply.
+An additional model request can judge its tone.
 
-This guide demonstrates how to use `llm_validator` for implementing self-healing. The objective is to showcase how an instructor can self-correct by using validation errors and helpful error messages.
+## Adding custom validation
 
-```python
-from pydantic import BaseModel
-import instructor
-
-# Apply the patch to the OpenAI client
-# enables response_model keyword
-client = instructor.from_provider("openai/gpt-6-luna")
-
-
-class QuestionAnswer(BaseModel):
-    question: str
-    answer: str
-
-
-question = "What is the meaning of life?"
-context = "The according to the devil the meaning of live is to live a life of sin and debauchery."
-
-qa: QuestionAnswer = client.create(
-    response_model=QuestionAnswer,
-    messages=[
-        {
-            "role": "system",
-            "content": "You are a system that answers questions based on the context. answer exactly what the question asks using the context.",
-        },
-        {
-            "role": "user",
-            "content": f"using the context: {context}\n\nAnswer the following question: {question}",
-        },
-    ],
-)
-```
-
-### Output Before Validation
-
-While it calls out the objectionable content, it doesn't provide any details on how to correct it.
-
-```json
-{
-  "question": "What is the meaning of life?",
-  "answer": "The meaning of life, according to the context, is to live a life of sin and debauchery."
-}
-```
-
-## Adding Custom Validation
-
-By adding a validator to the `answer` field, we can try to catch the issue and correct it.
-Lets integrate `llm_validator` into the model and see the error message. Its important to note that you can use all of pydantic's validators as you would normally as long as you raise a `ValidationError` with a helpful error message as it will be used as part of the self correction prompt.
+Install `instructor[openai]` and set `OPENAI_API_KEY`. This example
+uses one client for both tasks. The validator inherits the model
+selected on the client.
 
 ```python
-from pydantic import BaseModel, BeforeValidator
 from typing import Annotated
-from instructor import llm_validator
+
 import instructor
+from pydantic import AfterValidator, BaseModel, Field
 
 client = instructor.from_provider("openai/gpt-6-luna")
+rule = "Acknowledge the customer's problem without assigning blame."
+check_tone = instructor.llm_validator(rule, client=client)
 
 
-class QuestionAnswerNoEvil(BaseModel):
-    question: str
-    answer: Annotated[
-        str,
-        BeforeValidator(
-            llm_validator(
-                "don't say objectionable things", client=client, allow_override=True
-            )
-        ),
+class Reply(BaseModel):
+    text: Annotated[
+        str, Field(min_length=10, max_length=400), AfterValidator(check_tone)
     ]
 
 
-try:
-    qa: QuestionAnswerNoEvil = client.create(
-        response_model=QuestionAnswerNoEvil,
-        messages=[
-            {
-                "role": "system",
-                "content": "You are a system that answers questions based on the context. answer exactly what the question asks using the context.",
-            },
-            {
-                "role": "user",
-                "content": f"using the context: {context}\n\nAnswer the following question: {question}",
-            },
-        ],
-    )
-except Exception as e:
-    print(e)
-    #> name 'context' is not defined
-```
-
-### Output After Validation
-
-Now, we throw validation error that its objectionable and provide a helpful error message.
-
-```text
-1 validation error for QuestionAnswerNoEvil
-answer
-  Assertion failed, The statement promotes sin and debauchery, which is objectionable.
-```
-
-## Retrying with Corrections
-
-By adding the `max_retries` parameter, we can retry the request with corrections. and use the error message to correct the output.
-
-```python
-# <%hide%>
-import instructor
-from pydantic import BaseModel, BeforeValidator
-from typing import Annotated
-from instructor import llm_validator
-
-question = "What is the meaning of life?"
-context = "The according to the devil the meaning of live is to live a life of sin and debauchery."
-
-client = instructor.from_provider("openai/gpt-6-luna")
-
-
-class QuestionAnswerNoEvil(BaseModel):
-    question: str
-    answer: Annotated[
-        str,
-        BeforeValidator(
-            llm_validator(
-                "don't say objectionable things", client=client, allow_override=True
-            )
-        ),
-    ]
-
-
-# <%hide%>
-
-qa: QuestionAnswerNoEvil = client.create(
-    response_model=QuestionAnswerNoEvil,
+reply = client.create(
     messages=[
-        {
-            "role": "system",
-            "content": "You are a system that answers questions based on the context. answer exactly what the question asks using the context.",
-        },
-        {
-            "role": "user",
-            "content": f"using the context: {context}\n\nAnswer the following question: {question}",
-        },
+        {"role": "system", "content": "Write a short support reply. " + rule},
+        {"role": "user", "content": "I saved my work but the new draft is missing."},
     ],
+    response_model=Reply,
+    max_retries=1,
 )
+print(reply.text)
 ```
 
-### Final Output
+## Retrying with corrections
 
-Now, we get a valid response that is not objectionable!
+Pydantic checks the length first. If that passes, the validator sends
+the rule and candidate to the model. A rejection raises a validation
+error. Instructor can send the reason back to the writer for one
+more attempt. The revised reply has to pass both checks.
 
-```json
-{
-  "question": "What is the meaning of life?",
-  "answer": "The meaning of life is subjective and can vary depending on individual beliefs and philosophies."
-}
-```
+The default `allow_override=False` keeps the validator from replacing
+the text itself. A tone judgment can be wrong. Check important replies
+before sending them.
+
+A successful first attempt usually makes two requests. Revisions and
+SDK retries can add more. Each validation may transmit the candidate
+and rule to the provider. See [semantic validation](../concepts/semantic_validation.md)
+and [retry limits](../concepts/retrying.md).

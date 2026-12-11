@@ -23,7 +23,8 @@ call with a result. Undeclared calls are omitted. A text-only retry omits
 tool calls altogether. Instructor does not execute application tools.
 
 Check the tool name in custom gateways and saved replies. Chat and Messages
-use the JSON schema title. Google, Bedrock and native xAI use the class name.
+use the JSON schema title. Google and Bedrock use the class name. Native
+xAI uses the class name for a single tool and the schema title for parallel tools.
 Responses can also return structured text. In tool mode it reads the first
 matching call with arguments. Use a parallel mode when you expect multiple
 named results. A single unnamed call still works in older Chat recordings.
@@ -72,14 +73,16 @@ Other Vertex AI services are unaffected.
 | Old integration | Instructor 2.0 |
 | --- | --- |
 | `from_gemini`, `from_vertexai` and their `GenerativeModel` SDKs | Use `from_provider` or pass a `google.genai.Client` to `from_genai`. The two retired factories and their SDK-specific handlers are gone. |
-| `gemini/` and `vertexai/` | The prefixes still work. Both use `google-genai`. The Vertex prefix uses a Cloud project and credentials. |
+| `gemini/` and `vertexai/` | The prefixes still work. Both use `google-genai`. The Gemini prefix starts in `Mode.JSON`. Vertex starts in `Mode.TOOLS` and uses a Cloud project and credentials. |
 | `instructor[vertexai]` | Installs the same SDK as `instructor[google-genai]`. Projects using other Vertex services can install `google-cloud-aiplatform` directly. |
 | `Mode.GEMINI_JSON` and `Mode.VERTEXAI_JSON` | Select native `Mode.JSON`. Google also accepts the old `Mode.MD_JSON` spelling for this mode. |
 | Google schema helpers | `generate_gemini_schema` returns the Gen AI SDK's `FunctionDeclaration`. Invalid or nonlocal schema references raise `ConfigurationError`. `update_gemini_kwargs` and the no-op `verify_no_unions` are gone. |
 | Google safety defaults | Explicit settings are forwarded. Omitted categories use Google's defaults, even if a response model or an image is present. |
+| Google system instructions | An explicit text `system=` comes first. Existing system turns follow in message order. With `cached_content`, the cached resource supplies the instructions. |
+| Google native JSON | Instructor sends the schema to the SDK and validates a record once with the caller's context. Use the first value returned by `create_with_completion`. The raw SDK response's `parsed` field can be a dictionary. |
 
 For examples, see the [Gemini API](google.md) and [Vertex AI](vertex.md).
-The older `generative-ai/` spelling still warns and selects the Gemini API.
+The older `generative-ai/` spelling still warns. Use `google/` to keep its tool mode.
 
 ## Warnings from optional dependencies
 
@@ -124,6 +127,14 @@ later. Update Pydantic in the environment that uses LiteLLM.
   still take precedence. Choose a model with function calling from the
   [current catalog](https://docs.together.ai/docs/serverless/models).
 
+- The `hubris/` prefix sends requests and `HUBRIS_API_KEY` to
+  [Hubris's current endpoint](https://hubris.pro/docs/api/chat-completions)
+  at `https://api.hubris.pro/v1`. The URL helper still recognizes
+  `api.hubris.pw`. An explicit `base_url` or an existing SDK client
+  keeps its configured destination.
+- [Databricks](databricks.md) now reports the same provider identity
+  through `databricks/` and `from_databricks`. Both use the OpenAI SDK
+  and keep the request on the configured workspace.
 - [Private Anyscale services](anyscale.md) require a deployment `base_url`.
   Instructor no longer supplies the old shared endpoint or falls back to OpenAI.
 - Use Cohere 5.14 or later. Earlier releases may lack V2 clients or warn about

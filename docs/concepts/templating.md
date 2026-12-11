@@ -1,34 +1,23 @@
 ---
-title: Prompt Templating with Jinja - Dynamic Prompt Generation
-description: Create dynamic prompts using Jinja templating with Instructor. Build reusable, versioned prompts with Pydantic validation and security.
+title: Prompt templates and validation context
+description: Render a reusable Jinja template and pass the same request context to Pydantic validators.
 ---
 
-# Prompt Templating
+# Prompt templating
 
-With Instructor's Jinja templating, you can:
-
-- Dynamically adapt prompts to any context
-- Easily manage and version your prompts better
-- Integrate seamlessly with validation processes
-- Handle sensitive information securely
-
-Our solution offers:
-
-- Separation of prompt structure and content
-- Complex logic implementation within prompts
-- Template reusability across scenarios
-- Enhanced prompt versioning and logging
-- Pydantic integration for validation and type safety
+Install `instructor[openai,templates]` for these examples and set
+`OPENAI_API_KEY`. For another provider, choose its
+[SDK extra](../installation.md) alongside `templates`. Plain Pydantic
+validation context works without Jinja.
 
 ## Context is available to the templating engine
 
-The `context` parameter is a dictionary that is passed to the templating engine. It is used to pass in the relevant variables to the templating engine. This single `context` parameter will be passed to jinja to render out the final prompt.
+Pass a nonempty `context` dictionary to render template expressions
+in message text. Keep the template fixed and pass changing text as data.
 
-```python hl_lines="14-15 19-22"
+```python
 import instructor
 from pydantic import BaseModel
-
-client = instructor.from_provider("openai/gpt-6-luna")
 
 
 class User(BaseModel):
@@ -36,208 +25,78 @@ class User(BaseModel):
     age: int
 
 
-resp = client.create(
-    messages=[
-        {
-            "role": "user",
-            "content": """Extract the information from the
-        following text: `{{ data }}`""",  # (1)!
-        },
-    ],
+client = instructor.from_provider("openai/gpt-6-luna")
+messages: list[instructor.Message] = [{"role": "user", "content": "{{ biography }}"}]
+user = client.create(
+    messages=messages,
     response_model=User,
-    context={"data": "John Doe is thirty years old"},  # (2)!
+    context={"biography": "John is 30 years old."},
 )
-
-print(resp)
-#> name='John Doe' age=30
+print(user.name, user.age)
 ```
 
-1. Declare jinja style template variables inside the prompt itself (e.g. `{{ name }}`)
-2. Pass in the variables to be used in the `context` parameter
+You can reuse `messages` and supply a different biography on the next
+call. The template is rendered for each request. When rendering is
+enabled, using an undefined variable raises an error. An absent or empty
+context skips rendering.
 
 ### Context is available to Pydantic validators
 
-In this example, we demonstrate how to leverage the `context` parameter with Pydantic validators to enhance our validation and data processing capabilities. By passing the `context` to the validators, we can implement dynamic validation rules and data transformations based on the input context. This approach allows for flexible and context-aware validation, such as checking for banned words or applying redaction patterns to sensitive information.
+A field or model validator can read `ValidationInfo.context`. This lets
+you check an answer against the same source the provider received.
+See [validating an exact quotation](reask_validation.md#using-context-for-dynamic-validation).
 
-```python hl_lines="15-16 26-30"
-import instructor
-from pydantic import BaseModel, ValidationInfo, field_validator
-import re
+### Jinja syntax
 
-client = instructor.from_provider("openai/gpt-6-luna")
+Use a loop to include a variable number of references. Keep the
+reference text and question in the context.
 
-
-class Response(BaseModel):
-    text: str
-
-    @field_validator('text')
-    @classmethod
-    def redact_regex(cls, v: str, info: ValidationInfo):
-        context = info.context
-        if context:
-            redact_patterns = context.get('redact_patterns', [])
-            for pattern in redact_patterns:
-                v = re.sub(pattern, '****', v)
-        return v
-
-
-response = client.create(
-    response_model=Response,
-    messages=[
-        {
-            "role": "user",
-            "content": """
-                Write about a {{ topic }}
-
-                {% if banned_words %}
-                You must not use the following banned words:
-
-                <banned_words>
-                {% for word in banned_words %}
-                * {{ word }}
-                {% endfor %}
-                </banned_words>
-                {% endif %}
-              """,
-        },
-    ],
-    context={
-        "topic": "jason and now his phone number is 123-456-7890",
-        "redact_patterns": [
-            r"\b\d{3}[-.]?\d{3}[-.]?\d{4}\b",  # Phone number pattern
-            r"\b\d{3}-\d{2}-\d{4}\b",  # SSN pattern
-        ],
-    },
-    max_retries=3,
-)
-
-print(response.text)
-"""
-Jason is a young man who loves technology and enjoys staying connected with his friends and family. He is known for his friendly demeanor and his passion for learning new things. Recently, he got a new phone, and his contact number is ****. Jason uses his phone not only to communicate but also to explore various apps, stay organized, and capture moments through photography.
-"""
-```
-
-1. Access the variables passed into the `context` variable inside your Pydantic validator
-
-2. Pass in the variables to be used for validation and/or rendering into the `context` parameter
-
-### Jinja Syntax
-
-Jinja is used to render the prompts, allowing the use of familiar Jinja syntax. This enables rendering of lists, conditionals, and more. It also allows calling functions and methods within Jinja.
-
-This makes formatting of prompts and rendering logic extremely easy.
-
-```python hl_lines="29-34 37-43"
+```python
 import instructor
 from pydantic import BaseModel
 
-client = instructor.from_provider("openai/gpt-6-luna")
 
-
-class Citation(BaseModel):
-    source_ids: list[int]
+class Answer(BaseModel):
     text: str
+    source_ids: list[int]
 
 
-class Response(BaseModel):
-    answer: list[Citation]
+template = """
+Answer using only these sources and return the IDs you used.
+{% for source in sources %}
+[{{ source.id }}] {{ source.text }}
+{% endfor %}
+{{ question }}
+"""
 
-
-resp = client.create(
-    messages=[
-        {
-            "role": "user",
-            "content": """
-                You are a {{ role }} tasks with the following question
-
-                <question>
-                {{ question }}
-                </question>
-
-                Use the following context to answer the question, make sure to return [id] for every citation:
-
-                <context>
-                {% for chunk in context %}
-                  <context_chunk>
-                    <id>{{ chunk.id }}</id>
-                    <text>{{ chunk.text }}</text>
-                  </context_chunk>
-                {% endfor %}
-                </context>
-
-                {% if rules %}
-                Make sure to follow these rules:
-
-                {% for rule in rules %}
-                  * {{ rule }}
-                {% endfor %}
-                {% endif %}
-            """,
-        },
-    ],
-    response_model=Response,
+client = instructor.from_provider("openai/gpt-6-luna")
+answer = client.create(
+    response_model=Answer,
+    messages=[{"role": "user", "content": template}],
     context={
-        "role": "professional educator",
-        "question": "What is the capital of France?",
-        "context": [
-            {"id": 1, "text": "Paris is the capital of France."},
-            {"id": 2, "text": "France is a country in Europe."},
+        "sources": [
+            {"id": 1, "text": "Membership renews every year."},
+            {"id": 2, "text": "Renewal costs $20."},
         ],
-        "rules": ["Use markdown."],
+        "question": "How often does membership renew?",
     },
 )
-
-print(resp)
-#> answer=[Citation(source_ids=[1], text='The capital of France is Paris.')]
-# answer=[Citation(source_ids=[1], text='The capital of France is Paris.')]
 ```
-
-### Working with Secrets
-
-Your prompts might need to include sensitive user information when they're sent to your model provider. This is probably something you don't want to hard code into your prompt or captured in your logs. An easy way to get around this is to use the `SecretStr` type from `Pydantic` in your model definitions.
-
-```python
-from pydantic import BaseModel, SecretStr
-import instructor
-
-
-class UserContext(BaseModel):
-    name: str
-    address: SecretStr
-
-
-class Address(BaseModel):
-    street: SecretStr
-    city: str
-    state: str
-    zipcode: str
-
-
-client = instructor.from_provider("openai/gpt-6-luna")
-context = UserContext(name="scolvin", address="secret address")
-
-address = client.create(
-    messages=[
-        {
-            "role": "user",
-            "content": "{{ user.name }} is `{{ user.address.get_secret_value() }}`, normalize it to an address object",
-        },
-    ],
-    context={"user": context},
-    response_model=Address,
-)
-print(context)
-#> name='scolvin' address=SecretStr('**********')
-print(address)
-"""
-street=SecretStr('**********') city='secret address' state='secret address' zipcode='secret address'
-"""
-```
-
-This allows you to preserve your sensitive information while still using it in your prompts.
 
 ## Security
 
-We use the `jinja2.sandbox.SandboxedEnvironment` to prevent security issues with the templating engine. This means that you can't use arbitrary python code in your prompts. But this doesn't mean that you should pass untrusted input to the templating engine, as this could still be abused for things like Denial of Service attacks.
+Instructor uses Jinja's
+[SandboxedEnvironment](https://jinja.palletsprojects.com/en/stable/sandbox/#security-considerations).
+Use templates you control. Exposing objects with callable methods or
+allowing untrusted users to supply template code can expose data or
+consume excessive resources. A sandbox cannot prevent a model from
+following misleading instructions in the rendered text.
 
-You should [always sanitize](https://jinja.palletsprojects.com/en/stable/sandbox/#security-considerations) any input that you pass to the templating engine.
+### Working with secrets
+
+Values interpolated into a prompt are sent to the provider. Calling
+`SecretStr.get_secret_value()` in a template reveals the plaintext.
+Keep secrets out of the prompt and check what your hooks and logs record.
+
+[Decision mode](decisions.md) has its own rules for sending context.
+Review the selected route before including private validation data.

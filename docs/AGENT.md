@@ -7,8 +7,15 @@ description: Internal guide for maintaining and improving Instructor documentati
 
 ## Commands
 
-From the repository root, run `uv sync --locked --extra dev --extra docs`.
-Run `uv run --no-sync pytest tests/docs` to check examples.
+Use the [documentation test environment](contributing.md) in the repository root.
+Check the generated provider tables and run the examples against local fixtures.
+
+```bash
+uv sync --locked --extra dev --extra docs --extra google-genai --extra sqlmodel --extra writer
+uv run --no-sync python -m scripts.provider_reference
+uv run --no-sync pytest tests/docs
+```
+
 Preview with `uv run --no-sync mkdocs serve`. See the
 [contributor guide](contributing.md) for the full checks.
 

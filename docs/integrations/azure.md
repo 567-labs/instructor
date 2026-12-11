@@ -5,7 +5,9 @@ description: Configure a deployment name, endpoint, and authentication for struc
 
 # Azure OpenAI and Microsoft Foundry
 
-Use the deployment name from your Azure resource as the model. To run the live Azure tests, also set `AZURE_OPENAI_DEPLOYMENT` to that name. The installed OpenAI SDK supports both the dated Azure OpenAI API and the Foundry v1 API.
+Install `instructor[openai]`. Use the deployment name from your Azure resource
+as the model. The same extra supports the dated Azure OpenAI API and the
+Foundry v1 API.
 
 ## Connect to an Azure OpenAI deployment
 
@@ -70,6 +72,6 @@ client = instructor.from_provider(
 
 ## Choose a mode
 
-Instructor defaults to `Mode.TOOLS`. It also provides `JSON`, `JSON_SCHEMA`, `MD_JSON`, `PARALLEL_TOOLS` and `RESPONSES_TOOLS`. Available service features depend on the deployment and API version. For example, choose a Foundry v1 deployment that supports the Responses API before using `RESPONSES_TOOLS`.
+Instructor defaults to `Mode.TOOLS`. See the [registered Azure modes](../modes-comparison.md). Available service features depend on the deployment and API version. For example, choose a Foundry v1 deployment that supports the Responses API before using `RESPONSES_TOOLS`.
 
 Microsoft documents the supported endpoints, API versions and identity setup. [API version lifecycle](https://learn.microsoft.com/azure/ai-foundry/openai/api-version-lifecycle) · [Keyless connections](https://learn.microsoft.com/azure/developer/ai/keyless-connections)

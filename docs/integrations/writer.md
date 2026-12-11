@@ -25,26 +25,18 @@ class Customer(BaseModel):
 
 
 client = instructor.from_provider("writer/palmyra-x6")
-messages = [{"role": "user", "content": "John is 30 years old."}]
+messages: list[instructor.Message] = [
+    {"role": "user", "content": "John is 30 years old."}
+]
 customer = client.create(response_model=Customer, messages=messages)
 print(customer.name)
 ```
 
 ## Async example
 
-To reuse the model and messages above with an async client, await the request.
-
-```python
-import asyncio
-
-
-async def extract():
-    client = instructor.from_provider("writer/palmyra-x6", async_client=True)
-    return await client.create(response_model=Customer, messages=messages)
-
-
-print(asyncio.run(extract()))
-```
+Set `async_client=True` and [await the request](../concepts/from_provider.md#async-clients).
+To reuse a configured Writer SDK client, call
+`instructor.from_writer(sdk, model="palmyra-x6")`.
 
 ## Streaming support
 

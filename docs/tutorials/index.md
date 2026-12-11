@@ -50,32 +50,19 @@ Our tutorials follow a carefully designed learning path from basic concepts to a
 
 ## Running Options {#running-options}
 
-Choose your preferred environment to work through these interactive Jupyter notebooks:
+The saved outputs illustrate previous runs. To run a notebook yourself, start Jupyter in a checkout with the OpenAI extra.
 
-<div class="grid cards" markdown>
+```bash
+git clone https://github.com/567-labs/instructor.git
+cd instructor
+uv venv
+uv pip install -e ".[openai]" notebook
+uv run --no-sync jupyter notebook docs/tutorials/
+```
 
-- :material-laptop: **Run Locally**
+You can also open a notebook from the repository in a hosted Jupyter environment such as Google Colab. Install `instructor[openai]` in the active kernel and use the environment's secret store for your API key. Check any extra packages or downloads listed in the notebook before running it.
 
-    ```bash
-    git clone https://github.com/jxnl/instructor.git
-    cd instructor
-    pip install -e ".[all]"
-    jupyter notebook docs/tutorials/
-    ```
-
-- :material-google: **Google Colab**
-
-    Look for the "Open in Colab" button at the top of each notebook
-
-    Perfect for cloud execution without local setup
-
-- :simple-mybinder: **Binder**
-
-    Click the "Launch Binder" button to run instantly in your browser
-
-    No installation or API keys required for basic examples
-
-</div>
+Local schema and validation examples work without an API key. Generation, semantic validation and moderation send requests to the provider. Run those cells individually to control costs.
 
 ## Skills Gained {#skills-gained}
 
@@ -99,7 +86,7 @@ We're here to support your learning journey:
 - **Documentation**: Check the [core concepts](../concepts/index.md) for detailed explanations
 - **FAQ**: Browse our [frequently asked questions](../faq.md)
 - **Community**: Join our [Discord server](https://discord.gg/bD9YE9JArw) for real-time help
-- **Issues**: Report problems on [GitHub](https://github.com/jxnl/instructor/issues)
+- **Issues**: Report problems on [GitHub](https://github.com/567-labs/instructor/issues)
 - **Examples**: See [practical examples](../examples/index.md) of Instructor in action
 
 <div class="grid cards" markdown>
@@ -111,4 +98,3 @@ We're here to support your learning journey:
     [:octicons-arrow-right-16: Start Learning](./1-introduction.ipynb){: .md-button .md-button--primary }
 
 </div>
-

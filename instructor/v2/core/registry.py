@@ -90,7 +90,7 @@ class ModeHandlers:
 
 
 class ModeRegistry:
-    """Register, replace and resolve provider/model handlers on demand."""
+    """Register, replace and resolve provider/mode handlers on demand."""
 
     def __init__(self) -> None:
         self._handlers: dict[tuple[Provider, Mode], ModeHandlers] = {}
@@ -200,19 +200,26 @@ class ModeRegistry:
 
 
 mode_registry = ModeRegistry()
+# LiteLLM supplies a completion function without a client.responses endpoint.
+_NO_ENDPOINT = {(Provider.LITELLM, Mode.RESPONSES_TOOLS)}
+
+
+def client_modes(provider: Provider) -> list[Mode]:
+    """List usable modes without loading an SDK, including custom registrations."""
+    spec = PROVIDER_SPECS.get(provider)
+    modes = mode_registry.get_modes_for_provider(spec.client_provider if spec else provider)
+    return [m for m in modes if (provider, m) not in _NO_ENDPOINT]
 
 
 def require_mode(provider: Provider, mode: Mode) -> Mode:
-    """Validate the effective mode while reporting the caller's original choice."""
-    resolved = normalize_mode(provider, mode)
-    if not mode_registry.is_registered(provider, resolved):
+    """Resolve the client's registry key without importing its SDK or handlers."""
+    spec = PROVIDER_SPECS.get(provider)
+    owner = spec.client_provider if spec else provider
+    resolved = normalize_mode(owner, mode)
+    if (provider, resolved) in _NO_ENDPOINT or not mode_registry.is_registered(owner, resolved):
         from instructor.v2.core.errors import ModeError
 
-        raise ModeError(
-            mode=str(mode.value),
-            provider=provider.value,
-            valid_modes=[str(m.value) for m in mode_registry.get_modes_for_provider(provider)],
-        )
+        raise ModeError(mode.value, provider.value, [m.value for m in client_modes(provider)])
     return resolved
 
 

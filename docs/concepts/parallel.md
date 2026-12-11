@@ -1,150 +1,82 @@
 ---
-title: Parallel Tools
-description: Learn about parallel tools in OpenAI, Google, and Anthropic.
+title: Parallel tools
+description: Validate several named tool calls in a single response and choose between parallel tools and an array schema.
 ---
 
-## See Also
+# Parallel tools
 
-- [from_provider Guide](./from_provider.md#async-clients) - Async client setup
-- [Batch Processing](../examples/batch_job_oai.md) - Process multiple requests efficiently
-- [Iterable](./iterable.md) - Extract multiple objects
-- [Lists](./lists.md) - Working with collections
+Use `Mode.PARALLEL_TOOLS` when the model should choose among several
+named schemas in a single response. Instructor returns typed arguments
+in response order. Your application decides which actions to run.
 
-# Parallel Tools
+## Understanding parallel tool calling
 
-Parallel Tool Calling is a feature that allows you to call multiple functions in a single request.
+Set `response_model` to an `Iterable` of the possible Pydantic models.
+This example uses `instructor[openai]` and `OPENAI_API_KEY`.
 
-!!! warning "Experimental Feature"
+```python
+from collections.abc import Iterable
+from typing import Literal
 
-    Parallel Tool Calling is supported by Google, OpenAI, and Anthropic. Make sure to use the equivalent parallel tool `mode` for your client.
-
-## Understanding Parallel Tool Calling
-
-Parallel Function Calling helps you to significantly reduce the latency of your application without having to build a parent schema as a wrapper around these tool calls.
-
-=== "OpenAI"
-
-    ```python hl_lines="21 33"
-    from __future__ import annotations
-
-    import instructor
-
-    from typing import Literal
-    from collections.abc import Iterable
-    from pydantic import BaseModel
+import instructor
+from pydantic import BaseModel
 
 
-    class Weather(BaseModel):
-        location: str
-        units: Literal["imperial", "metric"]
+class Weather(BaseModel):
+    city: str
+    units: Literal["imperial", "metric"]
 
 
-    class GoogleSearch(BaseModel):
-        query: str
+class Search(BaseModel):
+    query: str
 
 
-    client = instructor.from_provider(
-        "openai/gpt-6-luna",
-        mode=instructor.Mode.PARALLEL_TOOLS,
-    )
-    function_calls = client.create(
-        messages=[
-            {"role": "system", "content": "You must always use tools"},
-            {
-                "role": "user",
-                "content": "What is the weather in toronto and dallas and who won the super bowl?",
-            },
-        ],
-        response_model=Iterable[Weather | GoogleSearch],
-    )
+client = instructor.from_provider(
+    "openai/gpt-6-luna", mode=instructor.Mode.PARALLEL_TOOLS
+)
+actions = client.create(
+    messages=[
+        {
+            "role": "user",
+            "content": "Get the temperature in Toronto in Celsius and search for train times.",
+        }
+    ],
+    response_model=Iterable[Weather | Search],
+    max_retries=1,
+)
 
-    for fc in function_calls:
-        print(fc)
-        #> location='Toronto' units='metric'
-        #> location='Dallas' units='metric'
-        #> query='who won the super bowl 2023'
-    ```
+for action in actions:
+    if isinstance(action, Weather):
+        print(action.city, action.units)
+    else:
+        print(action.query)
+```
 
-=== "Vertex AI"
+The same response type works with other adapters that register
+`PARALLEL_TOOLS`. Check the [mode table](../modes-comparison.md#mode-compatibility-list)
+and whether your model supports multiple calls. For
+[Anthropic](../integrations/anthropic.md) or
+[Vertex AI](../integrations/vertex.md), change the [provider and
+credentials](from_provider.md) and keep the mode and response type.
 
-    ```python
-    from typing import Literal
-    from collections.abc import Iterable
+## How names and arguments are matched
 
-    import instructor
-    from pydantic import BaseModel
+Instructor registers one tool per model. Keep the names distinct.
+Google uses the Python class name. In parallel mode, OpenAI,
+Anthropic and native xAI use the schema title, which defaults to
+the class name.
 
+For a non-streaming response, the shared parser looks up each tool by
+name and validates its arguments against the corresponding model.
+Missing calls, unknown names and invalid arguments fail validation. If
+the [retry policy](retrying.md) permits, Instructor asks for a correction.
+It validates the entire group before returning any results. If an empty
+collection is valid for your task, ask for a list. Check the returned
+calls against your application's requirements before executing them.
 
-    class Weather(BaseModel):
-        location: str
-        units: Literal["imperial", "metric"]
+## Choose a collection format
 
-
-    class GoogleSearch(BaseModel):
-        query: str
-
-
-    client = instructor.from_provider(
-        "vertexai/gemini-3.8-flash",
-        mode=instructor.Mode.PARALLEL_TOOLS,
-        project="your-project-id",
-        location="global",
-    )
-    function_calls = client.create(
-        messages=[
-            {
-                "role": "user",
-                "content": "What is the weather in toronto and dallas and who won the super bowl?",
-            },
-        ],
-        response_model=Iterable[Weather | GoogleSearch],
-    )
-
-    for fc in function_calls:
-        print(fc)
-        #> location='Toronto' units='metric'
-        #> location='Dallas' units='imperial'
-        #> query='who won the super bowl'
-    ```
-
-=== "Anthropic"
-
-    ```python hl_lines="21 33"
-    import instructor
-    from typing import Literal
-    from collections.abc import Iterable
-    from pydantic import BaseModel
-
-
-    class Weather(BaseModel):
-        location: str
-        units: Literal["imperial", "metric"]
-
-
-    class GoogleSearch(BaseModel):
-        query: str
-
-
-    client = instructor.from_provider(
-        "anthropic/claude-haiku-5-5",
-        mode=instructor.Mode.PARALLEL_TOOLS,
-    )
-    function_calls = client.create(
-        messages=[
-            {"role": "system", "content": "You must always use tools"},
-            {
-                "role": "user",
-                "content": "What is the weather in toronto and dallas and who won the super bowl?",
-            },
-        ],
-        response_model=Iterable[Weather | GoogleSearch],
-    )
-
-    for fc in function_calls:
-        print(fc)
-        #> location='Toronto' units='metric'
-    ```
-
-We need to set the response model to `Iterable[Weather | GoogleSearch]` to indicate that the response will be a list of `Weather` and `GoogleSearch` objects.
-
-This is necessary because the response will be a list of objects, and we need to specify the types of the objects in the list. This returns an iterable which you can then iterate over
+- Use [list extraction](lists.md) when one schema with an array describes
+  the whole answer.
+- Use [`create_iterable`](iterable.md) to stream records as they finish.
+- Use [batch processing](batch.md) for many independent requests.

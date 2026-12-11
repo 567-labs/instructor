@@ -1,8 +1,8 @@
 ---
-draft: False
+draft: false
 date: 2025-03-15
-title: "Google Gen AI SDK"
-description: "Wrap a google.genai.Client with Instructor, extract structured data from images, audio, and PDFs, and stream partial models or individual records."
+title: Google Gen AI SDK
+description: Wrap a Google SDK client, pass native messages and files, and stream Pydantic results from Gemini.
 slug: genai
 tags:
   - patching
@@ -12,683 +12,222 @@ authors:
 
 # Google Gen AI SDK examples for Gemini in Python
 
-Use these examples to pass native content and files to Gemini, handle validation failures, and stream results. For credentials and provider setup, start with the [Gemini API](google.md) or [Vertex AI](vertex.md) guide.
-
-- `Mode.TOOLS` extracts arguments from a function call and ignores parts marked as thoughts.
-- `Mode.JSON` sends a response schema and parses the returned JSON.
-- `Mode.PARALLEL_TOOLS` validates [multiple function calls](../concepts/parallel.md) before returning their results.
-
-!!! note "Backwards Compatibility"
-
-    The legacy provider-specific modes (`Mode.GENAI_TOOLS`, `Mode.GENAI_JSON`, `Mode.GENAI_STRUCTURED_OUTPUTS`) are still supported but emit deprecation warnings and automatically map to the generic modes (`Mode.TOOLS`, `Mode.JSON`).
+For a new client, start with the [Gemini API](google.md) or
+[Vertex AI](vertex.md) guide. If you already configure the SDK,
+`from_genai` keeps your client and uses the same Google adapter
+as `from_provider`.
 
 ## Installation
 
-```bash
-pip install "instructor[google-genai]"
-```
+Install `instructor[google-genai]`. The example below uses
+`GOOGLE_API_KEY` for the Gemini Developer API.
 
-## Basic Usage
-
-!!! warning "Union Types"
-
-    Gemini does not support Union types (except for `Optional`) in structured outputs and tool calling. Use separate response models or `Literal` types instead. `Optional` fields (i.e., `X | None`) work correctly.
-
-Getting started with Instructor and the genai SDK is straightforward. Just create a Pydantic model defining your output structure, patch the genai client, and make your request with a response_model parameter:
+## Basic usage
 
 ```python
 import instructor
-from pydantic import BaseModel
-
-
-# Define your Pydantic model
-class User(BaseModel):
-    name: str
-    age: int
-
-
-# Initialize and patch the client
-client = instructor.from_provider("google/gemini-3.8-flash")
-
-# Extract structured data
-response = client.create(
-    messages=[{"role": "user", "content": "Extract: Jason is 25 years old"}],
-    response_model=User,
-)
-
-print(response)  # User(name='Jason', age=25)
-```
-
-## Alternative: Using the v2 GenAI client
-
-!!! note "Recommended: Use `from_provider`"
-
-    The `from_provider` approach shown above is recommended for most use cases. The `from_genai` helper below is available if you need to work directly with the native `google.genai.Client` and keep the Google request format intact.
-
-```python
-from google.genai import Client
-from instructor import Mode
-from instructor import from_genai
-from pydantic import BaseModel
-
-
-class User(BaseModel):
-    name: str
-    age: int
-
-
-raw_client = Client(api_key="YOUR_KEY")
-client = from_genai(raw_client, model="gemini-3.8-flash", mode=Mode.TOOLS)
-
-result = client.chat.completions.create(
-    messages=[{"role": "user", "content": "Extract: Jason is 25 years old"}],
-    response_model=User,
-)
-
-print(result)
-```
-
-Behind the scenes the v2 client registers the correct mode handler, converts OpenAI-style messages to the GenAI `contents` format, and parses the response while filtering Gemini thought parts.
-
-## Message Formatting
-
-Genai supports multiple message formats, and Instructor seamlessly works with all of them. This flexibility allows you to use whichever format is most convenient for your application:
-
-```python
 from google import genai
-import instructor
 from pydantic import BaseModel
 
 
-# Define your Pydantic model
 class User(BaseModel):
     name: str
     age: int
 
 
-# Initialize and patch the client
-client = instructor.from_provider("google/gemini-3.8-flash")
-
-# Single string (converted to user message)
-response = client.create(
-    messages="Jason is 25 years old",
-    response_model=User,
-)
-
-print(response)
-#> name='Jason' age=25
-
-# Standard format
-response = client.create(
-    messages=[{"role": "user", "content": "Jason is 25 years old"}],
-    response_model=User,
-)
-
-print(response)
-#> name='Jason' age=25
-
-# Using genai's Content type
-response = client.create(
-    messages=[
-        genai.types.Content(
-            role="user",
-            parts=[genai.types.Part.from_text(text="Jason is 25 years old")],
-        )
-    ],
-    response_model=User,
-)
-
-print(response)
-#> name='Jason' age=25
+sdk = genai.Client()
+client = instructor.from_genai(sdk, model="gemini-3.8-flash")
+messages: list[instructor.Message] = [
+    {"role": "user", "content": "Jason is 25 years old."}
+]
+user = client.create(response_model=User, messages=messages)
+print(user)
 ```
 
-### System Messages
+`from_genai` defaults to `Mode.TOOLS`. For native JSON text, set
+`mode=instructor.Mode.JSON`. The client already selects your backend,
+so omit the Instructor provider prefix from the model ID.
+The examples below reuse `sdk`, `client` and `User`.
 
-System messages help set context and instructions for the model. With Gemini models, you can provide system messages in two different ways:
+## Message formatting
+
+Use chat dictionaries for typed, portable messages. Google also
+accepts native parts inside a message. For example, this is equivalent
+to the text input above.
 
 ```python
-import instructor
-from pydantic import BaseModel
-
-
-class User(BaseModel):
-    name: str
-    age: int
-
-
-client = instructor.from_provider("google/gemini-3.8-flash")
-
-# As a parameter
-response = client.create(
-    system="Jason is 25 years old",
-    messages=[{"role": "user", "content": "You are a data extraction assistant"}],
-    response_model=User,
-)
-
-print(response)
-#> name='Jason' age=25
-
-# Or as a message with role "system"
-response = client.create(
-    messages=[
-        {"role": "system", "content": "Jason is 25 years old"},
-        {"role": "user", "content": "You are a data extraction assistant"},
-    ],
-    response_model=User,
-)
-
-print(response)
-#> name='Jason' age=25
+part = genai.types.Part.from_text(text="Jason is 25 years old.")
+messages = [{"role": "user", "content": [part]}]
 ```
 
-## Template Variables
+At runtime this adapter also accepts a list of plain strings or
+`genai.types.Content` objects.
 
-Template variables make it easy to reuse prompts with different values. This is particularly useful for dynamic content or when testing different inputs:
+### System messages
+
+Pass `system="Extract the name and age."` to `create` or include a
+chat message with `role="system"`. If you supply both, Instructor puts
+the explicit instruction first, followed by the system turns in message
+order. Include a user turn with the data. When using Google's
+`cached_content`, the cached resource supplies the system instruction.
+
+## Template variables
+
+Install `instructor[google-genai,templates]` for Jinja prompts.
+Use a trusted template in the user turn and pass values in `context`.
+For a system message, supply the final instruction directly.
 
 ```python
-from google import genai
-import instructor
-from pydantic import BaseModel
-
-
-# Define your Pydantic model
-class User(BaseModel):
-    name: str
-    age: int
-
-
-# Initialize and patch the client
-client = instructor.from_provider("google/gemini-3.8-flash")
-
-# Single string (converted to user message)
-response = client.create(
-    messages=[{"role": "user", "content": "{{ name }} is {{ age }} years old"}],
+user = client.create(
     response_model=User,
-    context={
-        "name": "Jason",
-        "age": 25,
-    },
+    messages=[{"role": "user", "content": "Extract the person. {{ source }}"}],
+    context={"source": "Jason is 25 years old."},
 )
-
-print(response)
-#> name='Jason' age=25
-
-# Standard format
-response = client.create(
-    messages=[{"role": "user", "content": "{{ name }} is {{ age }} years old"}],
-    response_model=User,
-    context={
-        "name": "Jason",
-        "age": 25,
-    },
-)
-
-print(response)
-#> name='Jason' age=25
-
-# Using genai's Content type
-response = client.create(
-    messages=[
-        genai.types.Content(
-            role="user",
-            parts=[genai.types.Part.from_text(text="{{name}} is {{age}} years old")],
-        )
-    ],
-    response_model=User,
-    context={
-        "name": "Jason",
-        "age": 25,
-    },
-)
-
-print(response)
-#> name='Jason' age=25
 ```
 
-## Validation and Retries
+## Validation and retries
 
-Instructor can automatically retry requests when validation fails, ensuring you get properly formatted data. This is especially helpful when enforcing specific data requirements:
+In `Mode.JSON`, Instructor sends a schema to the SDK and validates
+the returned record with your `context`. If you use
+`create_with_completion`, the first return value is the validated
+record. The SDK's `completion.parsed` can be a plain dictionary.
+
+For purely local transformations, use Pydantic. This example uppercases
+the name without asking Gemini to correct the spelling or capitalization.
+`max_retries=0` disables Instructor's validation retries. SDK transport
+retries have separate settings.
 
 ```python
 from typing import Annotated
-from pydantic import AfterValidator, BaseModel
-import instructor
+
+from pydantic import StringConstraints
 
 
-def uppercase_validator(v: str) -> str:
-    if v.islower():
-        raise ValueError("Name must be ALL CAPS")
-    return v
-
-
-class UserDetail(BaseModel):
-    name: Annotated[str, AfterValidator(uppercase_validator)]
+class DirectoryEntry(BaseModel):
+    name: Annotated[str, StringConstraints(to_upper=True)]
     age: int
 
 
-client = instructor.from_provider("google/gemini-3.8-flash")
-
-response = client.create(
-    messages=[{"role": "user", "content": "Extract: jason is 25 years old"}],
-    response_model=UserDetail,
-    max_retries=3,
-)
-
-print(response)  # UserDetail(name='JASON', age=25)
+entry = client.create(response_model=DirectoryEntry, messages=messages, max_retries=0)
+print(entry.name)
 ```
 
-## Multimodal Capabilities
+See [validation and retries](../concepts/retrying.md) and
+[Google schema limitations](google.md#known-limitations).
 
-> We've provided a few different sample files for you to use to test out these new features. All examples below use these files.
->
-> - (Audio) : A Recording of the Original Gettysburg Address : [gettysburg.wav](https://raw.githubusercontent.com/instructor-ai/instructor/main/tests/assets/gettysburg.wav)
-> - (Image) : An image of some blueberry plants [image.jpg](https://raw.githubusercontent.com/instructor-ai/instructor/main/tests/assets/image.jpg)
-> - (PDF) : A sample PDF file which contains a fake invoice [invoice.pdf](https://raw.githubusercontent.com/instructor-ai/instructor/main/tests/assets/invoice.pdf)
+## Multimodal capabilities
 
-Instructor provides a unified, provider-agnostic interface for working with multimodal inputs like images, PDFs, and audio files. With Instructor's multimodal objects, you can easily load media from URLs, local files, or base64 strings using a consistent API that works across different AI providers (OpenAI, Anthropic, Mistral, etc.).
+Choose a model that supports the input type. For local files, put the
+media object alongside text in the user message. The Google adapter
+encodes the bytes in the request.
 
-Instructor handles all the provider-specific formatting requirements behind the scenes, ensuring your code remains clean and future-proof as provider APIs evolve.
-
-Let's see how to use the Image, Audio and PDF classes.
-
-### Image Processing
-
-!!! info "Autodetect Images"
-
-    For convenient handling of images, you can enable automatic image conversion using the `autodetect_images` parameter. When enabled, Instructor will automatically detect and convert file paths and HTTP URLs provided as strings into the appropriate format required by the Google GenAI SDK. This makes working with images seamless and straightforward. ( see examples below )
-
-Instructor makes it easy to analyse and extract semantic information from images using the Gemini series of models. [Click here](https://ai.google.dev/gemini-api/docs/models) to check if the model you'd like to use has vison capabilities.
-
-Let's see an example below with the sample image above where we'll load it in using our `from_url` method.
-
-Note that we support local files and base64 strings too with the `from_path` and the `from_base64` class methods.
+### Image processing
 
 ```python
-from instructor.processing.multimodal import Image
-from pydantic import BaseModel, Field
-import instructor
-
-
-class ImageDescription(BaseModel):
-    objects: list[str] = Field(..., description="The objects in the image")
-    scene: str = Field(..., description="The scene of the image")
-    colors: list[str] = Field(..., description="The colors in the image")
-
-
-client = instructor.from_provider("google/gemini-3.8-flash")
-url = "https://raw.githubusercontent.com/instructor-ai/instructor/main/tests/assets/image.jpg"
-# Multiple ways to load an image:
-response = client.create(
-    response_model=ImageDescription,
-    messages=[
-        {
-            "role": "user",
-            "content": [
-                "What is in this image?",
-                # Option 1: Direct URL with autodetection
-                Image.from_url(url),
-                # Option 2: Local file
-                # Image.from_path("path/to/local/image.jpg")
-                # Option 3: Base64 string
-                # Image.from_base64("base64_encoded_string_here")
-                # Option 4: Autodetect
-                # Image.autodetect(<url|path|base64>)
-            ],
-        },
-    ],
-)
-
-print(response)
-# Example output:
-# ImageDescription(
-#     objects=['blueberries', 'leaves'],
-#     scene='A blueberry bush with clusters of ripe blueberries and some unripe ones against a cloudy sky',
-#     colors=['green', 'blue', 'purple', 'white']
-# )
-```
-
-### Audio Processing
-
-Instructor makes it easy to analyse and extract semantic information from Audio files using the Gemini series of models. Let's see an example below with the sample Audio file above where we'll load it in using our `from_url` method.
-
-Note that we support local files and base64 strings too with the `from_path`
-
-```python
-from instructor.processing.multimodal import Audio
-from pydantic import BaseModel
-import instructor
-
-
-class AudioDescription(BaseModel):
-    transcript: str
+class Description(BaseModel):
     summary: str
-    speakers: list[str]
-    key_points: list[str]
 
 
-url = "https://raw.githubusercontent.com/instructor-ai/instructor/main/tests/assets/gettysburg.wav"
-
-client = instructor.from_provider("google/gemini-3.8-flash")
-
-response = client.create(
-    response_model=AudioDescription,
-    messages=[
-        {
-            "role": "user",
-            "content": [
-                "Please transcribe and analyze this audio:",
-                # Multiple loading options:
-                Audio.from_url(url),
-                # Option 2: Local file
-                # Audio.from_path("path/to/local/audio.mp3")
-            ],
-        },
-    ],
+image = instructor.Image.from_path("image.jpg")
+description = client.create(
+    response_model=Description,
+    messages=[{"role": "user", "content": ["Describe the image.", image]}],
 )
-
-print(response)
-#> transcript='Four score and seven years ago our fathers..."]
 ```
+
+### Audio processing
+
+For a recording, replace the image with
+`instructor.Audio.from_path("recording.wav")` and ask for a transcript
+or summary.
 
 ### PDF
 
-Instructor makes it easy to analyse and extract semantic information from PDFs using Gemini's new models.
+To include a PDF directly, use `instructor.PDF.from_path("invoice.pdf")`.
+Install `instructor[google-genai,media]` to download or probe a URL.
+See [multimodal input](../concepts/multimodal.md) for accepted formats.
 
-Let's see an example below with the sample PDF above where we'll load it in using our `from_url` method. With this integration that we're passing in the raw bytes to gemini itself, we also support using the Files api with the `PDFWithGenaiFile` class.
+## Using files
 
-Note that we support local files and base64 strings using this method too with the `from_path` and the `from_base64` class methods.
+For repeated requests with the Gemini Developer API, upload a file once
+through the [Files API](https://ai.google.dev/gemini-api/docs/files).
+After processing completes, reuse its URI in a native part.
 
 ```python
-from instructor.processing.multimodal import PDF
-from pydantic import BaseModel
-import instructor
+import os
 
+file = sdk.files.get(name=os.environ["GEMINI_FILE_NAME"])
+if file.state != genai.types.FileState.ACTIVE or not file.uri or not file.mime_type:
+    raise ValueError("Check the uploaded file and its processing state")
 
-class Receipt(BaseModel):
-    total: int
-    items: list[str]
-
-
-client = instructor.from_provider("google/gemini-3.8-flash")
-url = "https://raw.githubusercontent.com/instructor-ai/instructor/main/tests/assets/invoice.pdf"
-# Multiple ways to load an PDF:
-response = client.create(
-    response_model=Receipt,
-    messages=[
-        {
-            "role": "user",
-            "content": [
-                "Extract out the total and line items from the invoice",
-                # Option 1: Direct URL
-                PDF.from_url(url),
-                # Option 2: Local file
-                # PDF.from_path("path/to/local/invoice.pdf"),
-                # Option 3: Base64 string
-                # PDF.from_base64("base64_encoded_string_here")
-                # Option 4: Autodetect
-                # PDF.autodetect(<url|path|base64>)
-            ],
-        },
-    ],
+document = genai.types.Part.from_uri(file_uri=file.uri, mime_type=file.mime_type)
+description = client.create(
+    response_model=Description,
+    messages=[{"role": "user", "content": ["Summarize this document.", document]}],
 )
-
-print(response)
-#> Receipt(total=220, items=['English Tea', 'Tofu'])
 ```
 
-We also support the use of PDFs with the Gemini `Files` api with the `PDFWithGenaiFile` that allows you to use existing uploaded files or local files.
+Set `GEMINI_FILE_NAME` to an existing resource name such as `files/abc123`.
+To upload a new file, use `sdk.files.upload(file="invoice.pdf")`. Check
+that its state is `ACTIVE` before using it. The PDF helper
+`instructor.PDFWithGenaiFile.from_new_genai_file("invoice.pdf")` creates
+a separate client with default credentials and polls until the file is
+active. Its `retry_delay` and `max_retries` control polling.
 
-Note that the `PdfWithGenaiFile.from_new_genai_file` operation is blocking and you can set the timeout and retry delay that we'll call while we await the upload to be registered as completed.
+## Streaming responses
+
+In `Mode.JSON`, Instructor reads JSON text as it arrives. In
+`Mode.TOOLS`, it reads matching function arguments, which can arrive
+in a single chunk. `Mode.PARALLEL_TOOLS` doesn't support streaming.
+
+### Partial streaming
+
+Use `create_partial` for snapshots of one record. Fields can be
+incomplete until the stream ends.
 
 ```python
-PDFWithGenaiFile.from_new_genai_file(
-    "./invoice.pdf",
-    retry_delay=1,  # Time to wait before checking if file is ready to use
-    max_retries=20,  # Number of times to check before throwing an error
-),
+streaming = instructor.from_genai(
+    sdk, model="gemini-3.8-flash", mode=instructor.Mode.JSON
+)
+for snapshot in streaming.create_partial(response_model=User, messages=messages):
+    print(snapshot)
 ```
 
-This makes it easier for you to work with the Gemini files API. You can use this in a normal chat completion as seen below
+### Iterable streaming
+
+Use `create_iterable` to receive each validated record from one response.
 
 ```python
-from instructor.processing.multimodal import PDFWithGenaiFile
-from pydantic import BaseModel
-import instructor
-
-
-class Receipt(BaseModel):
-    total: int
-    items: list[str]
-
-
-client = instructor.from_provider("google/gemini-3.8-flash")
-url = "https://raw.githubusercontent.com/instructor-ai/instructor/main/tests/assets/invoice.pdf"
-# Multiple ways to load an PDF:
-response = client.create(
-    response_model=Receipt,
-    messages=[
-        {
-            "role": "user",
-            "content": [
-                "Extract out the total and line items from the invoice",
-                # Option 1: Direct URL
-                PDFWithGenaiFile.from_new_genai_file("./invoice.pdf"),
-                # Option 2 : Existing Genai File
-                # PDFWithGenaiFile.from_existing_genai_file("invoice.pdf"),
-            ],
-        },
-    ],
-)
-
-print(response)
-```
-
-If you'd like more fine-grained control over the files used, you can also use the `Files` api directly as seen below.
-
-## Using Files
-
-Our API integration also supports the use of files
-
-```python
-import instructor
-from pydantic import BaseModel
-
-
-class Summary(BaseModel):
-    summary: str
-
-
-client = instructor.from_provider("google/gemini-3.8-flash")
-
-file1 = client.files.upload(
-    file="./gettysburg.wav",
-)
-
-# As a parameter
-response = client.create(
-    messages=[
-        {
-            "role": "user",
-            "content": [
-                "Summarise the audio file.",
-                file1,
-            ],
-        }
-    ],
-    response_model=Summary,
-)
-
-print(response)
-#> summary="Abraham Lincoln's Gettysburg Address commences by stating that 87 years prior, the founding fathers created a new nation based on liberty and equality. It goes on to say that the Civil War is testing whether a nation so conceived can survive."
-```
-
-## Streaming Responses
-
-!!! warning "Streaming Limitations"
-
-    Google GenAI does not support streaming with tool/function calling (`Mode.TOOLS`) for regular models. To use streaming with Gemini:
-    
-    - Use `Mode.JSON` which supports streaming via `create_partial` and `create_iterable`
-    - Or use `Partial[YourModel]` explicitly with `Mode.JSON`
-    - Alternatively, set `stream=False` to disable streaming when using `Mode.TOOLS`
-
-Streaming allows you to process responses incrementally rather than waiting for the complete result. This is extremely useful for making UI changes feel instant and responsive.
-
-### Partial Streaming
-
-Receive a stream of complete, validated objects as they're generated:
-
-```python
-from pydantic import BaseModel
-import instructor
-
-client = instructor.from_provider(
-    "google/gemini-3.8-flash",
-    mode=instructor.Mode.JSON,
-)
-
-
-class Person(BaseModel):
-    name: str
-    age: int
-
-
-class PersonList(BaseModel):
-    people: list[Person]
-
-
-stream = client.create_partial(
-    model="gemini-3.8-flash",
-    response_model=PersonList,
-    stream=True,
-    messages=[
-        {
-            "role": "user",
-            "content": "Ivan is 20 years old, Jason is 25 years old, and John is 30 years old",
-        }
-    ],
-)
-
-for extraction in stream:
-    print(extraction)
-    #> people=[PartialPerson(name='Ivan', age=None)]
-    #> people=[PartialPerson(name='Ivan', age=20), PartialPerson(name='Jason', age=25), PartialPerson(name='John', age=None)]
-    #> people=[PartialPerson(name='Ivan', age=20), PartialPerson(name='Jason', age=25), PartialPerson(name='John', age=30)]
-```
-
-### Iterable Streaming
-
-For extracting multiple objects from a single response, use `create_iterable`:
-
-```python
-from pydantic import BaseModel
-import instructor
-
-client = instructor.from_provider("google/gemini-3.8-flash")
-
-
-class User(BaseModel):
-    name: str
-    age: int
-
-
-# Extract multiple users from a single response
-stream = client.create_iterable(
-    model="gemini-3.8-flash",
-    response_model=User,
-    stream=True,
-    messages=[
-        {
-            "role": "user",
-            "content": "Jason is 25 years old, Sarah is 30 years old, and Mike is 28 years old",
-        }
-    ],
-)
-
-for user in stream:
+people: list[instructor.Message] = [
+    {"role": "user", "content": "Jason is 25. Sarah is 30. Mike is 28."}
+]
+for user in streaming.create_iterable(response_model=User, messages=people):
     print(user)
-    #> User(name='Jason', age=25)
-    #> User(name='Sarah', age=30)
-    #> User(name='Mike', age=28)
 ```
 
-### Async Streaming
+### Async streaming
 
-Both partial and iterable streaming work with async clients:
-
-```python
-import asyncio
-from pydantic import BaseModel
-import instructor
-
-
-class User(BaseModel):
-    name: str
-    age: int
-
-
-async def async_partial_example():
-    client = instructor.from_provider("google/gemini-3.8-flash", async_client=True)
-
-    stream = client.create_partial(
-        model="gemini-3.8-flash",
-        response_model=User,
-        stream=True,
-        messages=[{"role": "user", "content": "Jason is 25 years old"}],
-    )
-
-    async for chunk in stream:
-        print(chunk)
-
-
-async def async_iterable_example():
-    client = instructor.from_provider("google/gemini-3.8-flash", async_client=True)
-
-    stream = client.create_iterable(
-        model="gemini-3.8-flash",
-        response_model=User,
-        stream=True,
-        messages=[{"role": "user", "content": "Jason is 25, Sarah is 30, Mike is 28"}],
-    )
-
-    async for user in stream:
-        print(user)
-
-
-# Run async examples
-asyncio.run(async_partial_example())
-asyncio.run(async_iterable_example())
-```
-
-## Async Support
-
-Instructor provides full async support for the genai SDK, allowing you to make non-blocking requests in async applications:
+On the async client, iterate directly over `create_iterable` or
+`create_partial`. Use `await` for a non-streaming `create` call.
 
 ```python
 import asyncio
 
-import instructor
-from pydantic import BaseModel
 
-
-class User(BaseModel):
-    name: str
-    age: int
-
-
-async def extract_user():
-    client = instructor.from_provider(
-        "google/gemini-3.8-flash",
-        async_client=True,
+async def extract_people() -> list[User]:
+    streaming = instructor.from_genai(
+        sdk, model="gemini-3.8-flash", mode=instructor.Mode.JSON, use_async=True
     )
-
-    response = await client.create(
-        messages=[{"role": "user", "content": "Extract: Jason is 25 years old"}],
-        response_model=User,
-    )
-    return response
+    stream = streaming.create_iterable(response_model=User, messages=people)
+    return [person async for person in stream]
 
 
-print(asyncio.run(extract_user()))
-#> name = Jason age= 25
+print(asyncio.run(extract_people()))
 ```
+
+## Async support
+
+For a new client, use [`from_provider(..., async_client=True)`](google.md#simple-user-example-async).
+When wrapping an SDK client, `from_genai(..., use_async=True)` selects
+its asynchronous methods. Keep that client in the same event loop
+across requests and close the SDK resources when you finish.

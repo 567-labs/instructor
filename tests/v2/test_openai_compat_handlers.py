@@ -15,6 +15,13 @@ from tests.v2._answers import Answer
 PROVIDERS = (Provider.GROQ, Provider.FIREWORKS, Provider.CEREBRAS, Provider.WRITER)
 
 
+def test_openrouter_schema_retries_ask_for_json():
+    handlers = mode_registry.get_handlers(Provider.OPENROUTER, Mode.JSON_SCHEMA)
+    request = handlers.reask_handler({"messages": []}, chat_completion(content="{}"), ValueError("Missing amount"))
+    feedback = request["messages"][-1]["content"]
+    assert "JSON" in feedback and "Missing amount" in feedback
+
+
 class Address(BaseModel):
     street: str
     city: str | None = None

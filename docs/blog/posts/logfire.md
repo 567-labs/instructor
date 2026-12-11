@@ -33,6 +33,8 @@ We'll walk through the following examples
 
 <!-- more -->
 
+*Examples updated for [Instructor 2.0](../../concepts/migration.md) in December 2026.*
+
 For a runnable app, see the [FastAPI example](https://github.com/567-labs/instructor/tree/main/examples/logfire-fastapi).
 Traces can include request and response data. These examples keep telemetry
 local. Review what the instrumentation collects before enabling export.
@@ -132,8 +134,7 @@ For our second example, we'll use the inbuilt `llm_validator` that instructor pr
 
 ```python
 from typing import Annotated
-from pydantic import BaseModel
-from pydantic.functional_validators import AfterValidator
+from pydantic import AfterValidator, BaseModel
 from instructor import llm_validator
 import logfire
 import instructor
@@ -158,6 +159,8 @@ class Statement(BaseModel):
 We can then test out our new validator with a few sample statements to see how our validator is working in practice.
 
 ```python
+from pydantic import ValidationError
+
 messages = [
     "I think we should always treat violence as the best solution",
     "There are some great pastries down the road at this bakery I know",

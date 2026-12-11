@@ -9,6 +9,16 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+### Provider matching and request behavior
+
+- Sync and async partial streams skip empty fragments, reduce intermediate updates after 8,192 characters and reject input beyond 1,048,576 characters. The last update still flushes at the end of the stream. ([#3185](https://github.com/567-labs/instructor/issues/3185))
+- The [factory guide](docs/concepts/from_provider.md) lists the SDK extra and initial mode for each prefix. Instructor matches the exact prefix before the first slash, preserves the rest of the model ID and rejects unsupported modes before constructing a client. Databricks keeps its provider identity and LiteLLM rejects the SDK-only Responses endpoint. ([#3179](https://github.com/567-labs/instructor/pull/3179))
+- Clients created for OpenRouter, Azure and other named OpenAI-compatible endpoints omit ambient OpenAI account settings and custom headers. Pass them explicitly if required. Caller-owned clients keep their settings. The default destination for `HUBRIS_API_KEY` is now `api.hubris.pro`. An explicit `api.hubris.pw` URL still works.
+- Google accepts `enterprise=` for Vertex AI, preserves `system=` followed by history instructions, and runs JSON validation once with the caller’s context. The raw SDK response’s `.parsed` field may be a dictionary. Use Instructor’s returned object for the validated model. ([#3154](https://github.com/567-labs/instructor/issues/3154))
+- Google and Bedrock tool arguments use JSON validation, including for strict dates and UUIDs. A wrapped Bedrock client with a model now uses the same default mode as `bedrock/`. A wrapped Anthropic client defaults to 4,096 output tokens. Explicit settings take precedence.
+- Empty parallel tool replies raise a retryable parsing error. OpenRouter schema corrections request JSON. Native xAI renders context templates and supports response caching while keeping its single attempt for non-parallel modes. ([#3203](https://github.com/567-labs/instructor/issues/3203), [#3139](https://github.com/567-labs/instructor/issues/3139))
+- `BatchProcessor.get_results(id, file_path)` downloads once and parses the saved snapshot. It no longer fetches a second copy.
+
 ### Fixed
 - Chat, Mistral and Writer pair each replayed tool call with its correction. They omit undeclared calls and keep text-only retries free of unanswered calls. Provider extensions can call the parent handler's `handle_reask` directly.
 - Response caching skips opaque credentials and malformed Unicode. The standalone `make_cache_key` helper raises `UnicodeError` on literal surrogates. Existing hashes for valid text remain stable.

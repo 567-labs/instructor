@@ -7,6 +7,7 @@ from contextlib import nullcontext
 from pathlib import Path
 from runpy import run_path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import Mock
 
 import pytest
@@ -168,28 +169,62 @@ async def test_arithmetic_examples_accept_only_bounded_operations(page, answer, 
 
 
 def test_sql_example_keeps_database_id_out_of_the_prompt():
-    sqlmodel = pytest.importorskip("sqlmodel")
-    example = run_path("examples/sqlmodel/run.py")
-    engine = sqlmodel.create_engine("sqlite://")
-    sqlmodel.SQLModel.metadata.create_all(engine)
-    try:
-        hero = example["Hero"](name="Nova", power_level=7)
-        assert "id" not in type(hero).model_json_schema()["properties"]
-        with sqlmodel.Session(engine) as session:
-            assert example["save"](hero, session).id == 1
-        with sqlmodel.Session(engine) as session:
-            assert session.get(example["HeroRow"], 1).name == "Nova"
-    finally:
-        engine.dispose()
+    pytest.importorskip("sqlmodel")
+    _, customer, database, _ = find_examples("docs/examples/sqlmodel.md")
+    scope: dict[str, Any] = {"__name__": "sqlmodel_guide"}
+    for block in (customer, database):
+        exec(compile(block.source, str(block.path), "exec"), scope)
+    with pytest.raises(ValidationError):
+        scope["Customer"](name="Mina", email="@example.org")
+    assert "id" not in scope["Hero"].model_json_schema()["properties"]
+    assert scope["stored"].name == "Nova" and scope["hero_id"] == 1
 
 
-def guide(name, monkeypatch, module, **exports):
+def guide(name, monkeypatch=None, module=None, **exports):
     """Load one documented example, substituting only its optional integration."""
-    monkeypatch.setitem(sys.modules, module, SimpleNamespace(**exports))
+    if monkeypatch is not None:
+        monkeypatch.setitem(sys.modules, module, SimpleNamespace(**exports))
     (example,) = find_examples(Path("docs/examples", name + ".md"))
     result = {"__name__": name}
     exec(compile(example.source, str(example.path), "exec"), result)
     return result
+
+
+@given(st.text(max_size=80), st.integers(1, 5))
+@example("intro\ntext\n", 2)
+def test_document_sections_preserve_every_line(text, size):
+    doc = guide("document_segmentation")["StructuredDocument"]
+    lines = text.split("\n")
+    n = len(lines)
+    sections = [dict(title="", start_index=i, end_index=min(i + size, n) - 1) for i in range(0, n, size)]
+    result = doc.model_validate({"sections": sections}, context={"count": n})
+    assert "\n".join(s.text(lines) for s in result.sections) == text
+    with pytest.raises(ValidationError):
+        doc.model_validate({"sections": sections[:-1]}, context={"count": n})
+
+
+def test_decimal_prices_and_receipt_totals():
+    price = guide("using_decimals")["Receipt"]
+    assert str(price(item="stamp", price="0.1000").price) == "0.1000"
+    with pytest.raises(ValidationError):
+        price(item="stamp", price="$0.10")
+    receipt = guide("extracting_receipts")["Receipt"]
+    items = [dict(name="stamp", price="0.10", quantity=3)]
+    assert str(receipt(items=items, total="0.30").total) == "0.30"
+    with pytest.raises(ValidationError):
+        receipt(items=items, total="0.31")
+
+
+def test_scrubbing_keeps_the_longest_literal_and_does_not_rescan_labels():
+    data = [dict(data_type="name", pii_value=v) for v in ("Mina", "Mina H.", "name", "", "Mina")]
+    assert guide("pii")["PIIDataExtraction"](private_data=data).scrub_data("Mina H. Mina Ha") == "<name_1> <name_0> Ha"
+
+
+def test_entity_labels_escape_all_model_text(monkeypatch):
+    scope = guide("entity_resolution", monkeypatch, "graphviz", Digraph=Mock())
+    prop = dict(key="<&>", value="", resolved_absolute_value="<&>")
+    entity = scope["Entity"](id=1, entity_title="<&>", subquote_string=[], properties=[prop], dependencies=[])
+    assert scope["generate_html_label"](entity).count("&lt;&amp;&gt;") == 3
 
 
 async def test_tracing_binds_the_original_async_client(monkeypatch):

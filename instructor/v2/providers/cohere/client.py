@@ -26,10 +26,7 @@ def from_cohere(
 
 def from_cohere(client: Any, mode: Mode = Mode.TOOLS, **kwargs: Any) -> api.Instructor | api.AsyncInstructor:
     """Bind the matching version of Cohere's chat and streaming API."""
-    from instructor.v2.core.registry import require_mode
-
-    cohere = require_sdk(__getattr__("cohere"), "cohere")
-    mode = require_mode(Provider.COHERE, mode)
+    cohere = require_sdk(__getattr__("cohere"), Provider.COHERE)
 
     check_type(client, (cohere.Client, cohere.AsyncClient, cohere.ClientV2, cohere.AsyncClientV2))
 

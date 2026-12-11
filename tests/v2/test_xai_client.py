@@ -4,16 +4,12 @@ from types import SimpleNamespace
 
 import pytest
 from hypothesis import given, strategies as st
-from pydantic import BaseModel
 
 from instructor import Mode
 from instructor.v2.core.errors import ClientError, ModeError
 from instructor.v2.providers.xai import client
 from tests.coverage._streams import async_items, collect_items, partition
-
-
-class Answer(BaseModel):
-    answer: float
+from tests.v2._answers import Answer
 
 
 def test_schema_and_raw_response():

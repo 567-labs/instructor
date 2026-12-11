@@ -7,6 +7,8 @@ description: Learn how to extract complex nested data structures from LLMs using
 
 This guide explains how to extract nested structured data using Instructor. Nested structures allow you to represent complex, hierarchical data relationships.
 
+[Install the OpenAI extra](../getting_started/installation.md) and set `OPENAI_API_KEY` to try the requests. Later examples reuse the client from the first example.
+
 ## Understanding Nested Structures
 
 Nested structures are objects that contain other objects as fields. They're useful for representing:
@@ -44,7 +46,6 @@ class Person(BaseModel):
 
 # Extract the nested data
 response = client.create(
-    model="gpt-6-luna",
     messages=[
         {
             "role": "user",
@@ -72,9 +73,6 @@ You can use multiple levels of nesting for more complex structures:
 
 ```python
 from pydantic import BaseModel
-import instructor
-
-client = instructor.from_provider("openai/gpt-6-luna")
 
 
 class EmployeeDetails(BaseModel):
@@ -105,7 +103,6 @@ class Person(BaseModel):
 
 # Extract deeply nested data
 response = client.create(
-    model="gpt-6-luna",
     messages=[
         {
             "role": "user",
@@ -132,9 +129,6 @@ You can combine nesting with lists to represent complex collections:
 
 ```python
 from pydantic import BaseModel
-import instructor
-
-client = instructor.from_provider("openai/gpt-6-luna")
 
 
 class Ingredient(BaseModel):
@@ -152,7 +146,6 @@ class Recipe(BaseModel):
 
 # Extract nested list data
 response = client.create(
-    model="gpt-6-luna",
     messages=[
         {
             "role": "user",
@@ -196,9 +189,6 @@ Sometimes parts of a nested structure might be missing. Use Optional to handle t
 
 ```python
 from pydantic import BaseModel
-import instructor
-
-client = instructor.from_provider("openai/gpt-6-luna")
 
 
 class SocialMedia(BaseModel):
@@ -226,10 +216,7 @@ You can add validation to nested structures at any level:
 
 ```python
 from pydantic import BaseModel, field_validator, model_validator
-import instructor
 import re
-
-client = instructor.from_provider("openai/gpt-6-luna")
 
 
 class EmailContact(BaseModel):
@@ -264,9 +251,6 @@ For more complex hierarchical data, you can use recursive structures:
 
 ```python
 from pydantic import BaseModel
-import instructor
-
-client = instructor.from_provider("openai/gpt-6-luna")
 
 
 class Comment(BaseModel):
@@ -288,7 +272,6 @@ class Post(BaseModel):
 
 # Extract recursive nested data
 response = client.create(
-    model="gpt-6-luna",
     messages=[
         {
             "role": "user",
@@ -319,9 +302,6 @@ Here's a more complete example extracting an organization structure:
 
 ```python
 from pydantic import BaseModel
-import instructor
-
-client = instructor.from_provider("openai/gpt-6-luna")
 
 
 class Employee(BaseModel):
@@ -348,7 +328,6 @@ class Organization(BaseModel):
 
 # Extract organization structure
 response = client.create(
-    model="gpt-6-luna",
     messages=[
         {
             "role": "user",
@@ -397,4 +376,3 @@ response = client.create(
 - [Optional Fields](./optional_fields.md) - Handling optional data
 - [Recursive Structures](../../examples/recursive.md) - Building more complex hierarchies
 - [Field Validation](./field_validation.md) - Adding validation to your fields
-

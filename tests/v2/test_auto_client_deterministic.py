@@ -35,19 +35,20 @@ def test_provider_dispatch_splits_only_once(provider: str, model: str, asynchron
             timeout=30,
         )
         assert result is builder.return_value
-        defaults = {"model": model} if provider == "litellm" else {}
         builder.assert_called_once_with(
             provider=provider,
             model_name=model,
             async_client=asynchronous,
             mode=Mode.JSON_SCHEMA,
             api_key="secret",
-            kwargs={"timeout": 30, "cache": cache, **defaults},
+            kwargs={"timeout": 30, "cache": cache},
             provider_info={"provider": provider, "operation": "initialize"},
         )
         for malformed in (provider, provider + "/", "/" + model):
             with pytest.raises(ConfigurationError, match="Model string must be in format"):
                 auto_client.from_provider(malformed)
+        with pytest.raises(ConfigurationError, match="Unsupported provider"):
+            auto_client.from_provider(f"{provider.upper()}/{model}")
         assert builder.call_count == 1
 
 

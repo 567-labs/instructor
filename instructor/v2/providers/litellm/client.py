@@ -40,4 +40,4 @@ def from_litellm(
         from instructor.v2.core.utils import is_async
 
         async_client = is_async(completion)
-    return bind(__getattr__, Provider.OPENAI, mode, None, completion, async_client, kwargs)
+    return bind(__getattr__, Provider.LITELLM, mode, None, completion, async_client, kwargs)

@@ -13,7 +13,7 @@ from instructor.v2.providers.genai.templating import _unsigned_text
 
 
 def _types() -> Any:
-    hint = "google-genai package is required for GenAI integration. Install with: pip install google-genai"
+    hint = 'google-genai package is required. Install it with `uv pip install "instructor[google-genai]"`.'
     return sdk_attribute("google.genai:types", required=hint)
 
 

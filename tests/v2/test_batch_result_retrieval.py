@@ -154,7 +154,7 @@ def test_delayed_files_are_joined_in_order(endpoint: BatchEndpoint, tmp_path: Pa
     endpoint.jsonl(_OK, [openai_success()])
     endpoint.jsonl(_ERR, [record(e) for e in errors])
     assert retrieve(tmp_path) == [_SUCCESS, *errors]
-    assert endpoint.requests == [_JOB] * bool(missing) + [_JOB, _OK, _ERR] * 2
+    assert endpoint.requests == [_JOB] * bool(missing) + [_JOB, _OK, _ERR]
 
 
 @pytest.mark.parametrize("counts", ["missing", "null"])
@@ -171,7 +171,7 @@ def test_unknown_counts_use_available_files(endpoint: BatchEndpoint, tmp_path: P
     endpoint.jsonl(_ERR, [record(bad)])
     expected = ([_SUCCESS] if output else []) + ([bad] if error else [])
     assert retrieve(tmp_path) == expected
-    assert endpoint.requests == ([_JOB] + ([_OK] if output else []) + ([_ERR] if error else [])) * 2
+    assert endpoint.requests == [_JOB] + ([_OK] if output else []) + ([_ERR] if error else [])
 
 
 @pytest.mark.parametrize("contents", ["empty", "no-newline", "trailing-newlines"])
@@ -182,7 +182,7 @@ def test_shared_file_is_fetched_once_per_operation(endpoint: BatchEndpoint, tmp_
     endpoint.jsonl(_OK, records, trailer="\n\n" if contents == "trailing-newlines" else "")
     expected = [_SUCCESS, bad] if records else []
     assert retrieve(tmp_path) == expected
-    assert endpoint.requests == [_JOB, _OK] * 2
+    assert endpoint.requests == [_JOB, _OK]
     endpoint.requests.clear()
 
     batch = BatchProcessor("openai/local", Person)
@@ -211,7 +211,7 @@ def test_all_failed_openai_rows_preserve_ids_order_and_raw_details(endpoint: Bat
     endpoint.json_states(_JOB, openai_batch(0, len(errors), None, "error"))
     endpoint.jsonl(_ERR, [record(e) for e in errors])
     assert retrieve(tmp_path) == errors
-    assert endpoint.requests == [_JOB, _ERR] * 2
+    assert endpoint.requests == [_JOB, _ERR]
 
 
 def test_all_failed_anthropic_rows_preserve_native_errors(endpoint: BatchEndpoint, tmp_path: Path):
@@ -239,7 +239,7 @@ def test_all_failed_anthropic_rows_preserve_native_errors(endpoint: BatchEndpoin
     endpoint.json_states(job, state)
     endpoint.jsonl(path, records)
     assert retrieve(tmp_path, "anthropic") == errors
-    assert endpoint.requests.count(path) == 2
+    assert endpoint.requests.count(path) == 1
 
 
 def test_list_anthropic_batches_preserves_cancellation_status(endpoint: BatchEndpoint) -> None:

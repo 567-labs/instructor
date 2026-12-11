@@ -1,6 +1,5 @@
 """Partial streams retain their first and final updates at any cadence."""
 
-import asyncio
 import json
 from collections.abc import AsyncGenerator, Generator
 from types import SimpleNamespace
@@ -14,7 +13,7 @@ from instructor import AsyncInstructor, Instructor, Mode, Partial, Provider
 from instructor.v2.core.errors import IncompleteOutputException
 from instructor.v2.core.patch import patch_v2
 from instructor.v2.dsl.iterable import _ToolCallStart
-from tests.coverage._streams import async_items
+from tests.coverage._streams import stream
 
 
 class Result(BaseModel):
@@ -25,23 +24,20 @@ partial = cast(Any, Partial[Result])
 
 
 @given(st.text(max_size=40), st.integers(1, 64))
-def test_grouping_preserves_selected_snapshots(text: str, interval: int) -> None:
+async def test_grouping_preserves_selected_snapshots(text: str, interval: int) -> None:
     chunks = list(json.dumps({"value": text}))
     baseline = list(partial.model_from_chunks(chunks))
     expected = baseline[::interval]
     if (len(chunks) - 1) % interval:
         expected.append(baseline[-1])
 
-    async def run() -> list[Result]:
-        return [v async for v in partial.model_from_chunks_async(async_items(chunks), snapshot_interval=interval)]
-
-    assert list(partial.model_from_chunks(chunks, snapshot_interval=interval)) == expected
-    assert asyncio.run(run()) == expected
+    for asynchronous in (False, True):
+        assert [v async for v in stream(Result, chunks, asynchronous, snapshot_interval=interval)] == expected
     assert expected[-1].value == text
 
 
 @given(st.integers(1, 64))
-def test_tool_boundaries_and_truncation_flush_before_error(interval: int) -> None:
+async def test_tool_boundaries_and_truncation_flush_before_error(interval: int) -> None:
     def source() -> Generator[str, None, None]:
         yield '{"value":"a'
         yield 'b"}'
@@ -49,21 +45,25 @@ def test_tool_boundaries_and_truncation_flush_before_error(interval: int) -> Non
         yield 'd"}'
         raise IncompleteOutputException()
 
-    expected = ["a", "ab", "c", "cd"]
-    result = []
-    with pytest.raises(IncompleteOutputException):
-        for value in partial.model_from_chunks(source(), snapshot_interval=interval):
-            result.append(value.value)
-    assert result == expected
-
-    async def run() -> None:
+    for asynchronous in (False, True):
         result = []
         with pytest.raises(IncompleteOutputException):
-            async for value in partial.model_from_chunks_async(async_items(source()), snapshot_interval=interval):
+            async for value in stream(Result, source(), asynchronous, snapshot_interval=interval):
                 result.append(value.value)
-        assert result == expected
+        assert result == ["a", "ab", "c", "cd"]
 
-    asyncio.run(run())
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_long_stream_bounds_work_and_counts_pending_input(asynchronous, monkeypatch):
+    """#3185. The final fragment flushes below the growth threshold. Empty updates cost no space."""
+    prefix = '{"value":"' + "a" * 8192
+    chunks = [prefix, "", *("b" * 128), 'c"}']
+    monkeypatch.setattr("instructor.v2.core.json.MAX_JSON_EXTRACTION_CHARS", sum(map(len, chunks)))
+    values = [v.value async for v in stream(Result, chunks, asynchronous)]
+    assert [len(v) for v in values] == [8192, 8320, 8321]
+    assert values[-1] == json.loads("".join(chunks))["value"]
+    with pytest.raises(ValueError, match="character limit"):
+        _ = [v async for v in stream(Result, [*chunks, " "], asynchronous, snapshot_interval=1000)]
 
 
 def events(**kwargs: Any) -> Generator[Any, None, None]:

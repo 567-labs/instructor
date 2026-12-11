@@ -279,7 +279,8 @@ def test_both_parallel_entry_points_apply_tool_selection(handler):
     assert {s["name"] for s in req["tools"]} == {"User", "Job"}
     assert req["tool_choice"] == {"type": "auto"}
     for reply in (None, object()):
-        assert list(handler.parse_response(reply, model)) == []
+        with pytest.raises(ResponseParsingError, match="No tool calls"):
+            handler.parse_response(reply, model)
     with pytest.raises(ConfigurationError, match="stream=True"):
         AnthropicParallelToolsHandler().prepare_request(_PARALLEL, dict(stream=True))
 

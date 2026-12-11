@@ -17,7 +17,7 @@ pytest.importorskip("xai_sdk")
 from pydantic import BaseModel, ValidationError
 from xai_sdk import chat
 
-from instructor.v2.core.errors import ConfigurationError
+from instructor.v2.core.errors import ConfigurationError, ResponseParsingError
 from instructor.v2.dsl.iterable import IterableModel
 from instructor.v2.dsl.parallel import ParallelBase
 from instructor.v2.dsl.partial import Partial
@@ -64,12 +64,8 @@ def test_optional_xai_sdk_import_has_a_clear_runtime_error(monkeypatch: pytest.M
 def test_client_and_legacy_requests_preserve_native_messages_and_schema(text: str):
     roles = ("user", "assistant", "system", "tool")
     messages = [{"role": role, "content": text} for role in roles]
-    expected = [
-        chat.user(chat.text(text)),
-        chat.assistant(chat.text(text)),
-        chat.system(chat.text(text)),
-        chat.tool_result(text),
-    ]
+    expected = [make(chat.text(text)) for make in (chat.user, chat.assistant, chat.system)]
+    expected.append(chat.tool_result(text))
     assert client._convert_messages(messages) == expected
     request = dict(messages=messages, max_retries=3, context={}, hooks=object(), temperature=0)
     clean = dict(messages=messages, x_messages=expected, temperature=0)
@@ -214,7 +210,8 @@ def test_parallel_reply_preserves_order_and_accepts_object_and_json_arguments(nu
     answer, user = handler.parse_response(reply, model, strict=True)
     assert type(answer) is Answer and answer.answer == number
     assert type(user) is User and (user.name, user.age) == (name, 31)
-    assert list(handler.parse_response(SimpleNamespace(tool_calls=None), model)) == []
+    with pytest.raises(ResponseParsingError, match="No tool calls"):
+        handler.parse_response(SimpleNamespace(tool_calls=None), model)
     with pytest.raises(ConfigurationError, match="stream=True is not supported"):
         handler.prepare_request(model, {"stream": True})
 

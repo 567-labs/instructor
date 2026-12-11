@@ -28,7 +28,7 @@ OPENAI_ENDPOINTS = {
         "https://open.bigmodel.cn/api/paas/v4/", ("ZHIPUAI_API_KEY", "BIGMODEL_API_KEY"), PARALLEL_CHAT
     ),
     Provider.ZAI: OpenAIEndpoint("https://api.z.ai/api/paas/v4/", ("ZAI_API_KEY",), PARALLEL_CHAT),
-    Provider.HUBRIS: OpenAIEndpoint("https://api.hubris.pw/v1", ("HUBRIS_API_KEY",), STRUCTURED_CHAT),
+    Provider.HUBRIS: OpenAIEndpoint("https://api.hubris.pro/v1", ("HUBRIS_API_KEY",), STRUCTURED_CHAT),
     Provider.ATLASCLOUD: OpenAIEndpoint("https://api.atlascloud.ai/v1", ("ATLASCLOUD_API_KEY",), STRUCTURED_CHAT),
     Provider.REQUESTY: OpenAIEndpoint("https://router.requesty.ai/v1", ("REQUESTY_API_KEY",), STRUCTURED_CHAT),
     Provider.SARVAM: OpenAIEndpoint("https://api.sarvam.ai/v2", ("SARVAM_API_KEY",), CHAT, Mode.MD_JSON),
@@ -40,6 +40,7 @@ OPENAI_ENDPOINTS = {
 }
 
 ENDPOINT_HOSTS = {urlsplit(endpoint.base_url).hostname: provider for provider, endpoint in OPENAI_ENDPOINTS.items()}
+ENDPOINT_HOSTS["api.hubris.pw"] = Provider.HUBRIS
 
 
 # Prefer Azure over OpenAI and specific Google services over the parent domain.

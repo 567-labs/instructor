@@ -8,7 +8,7 @@ from typing import Any, Literal, Protocol, TypeAlias, Union, cast, overload
 import instructor as api
 from instructor import _optional as sdk
 from instructor.v2.core.mode import RESPONSES_MODES
-from instructor.v2.core.openai_endpoints import OPENAI_ENDPOINTS
+from instructor.v2.core.provider_specs import PROVIDER_SPECS
 from instructor.v2.core.providers import Mode, Provider
 from instructor.v2.providers._clients import Async, SDKFactory, Sync, check_type, name_factory
 
@@ -65,7 +65,9 @@ def _structured_responses(owner: api.Instructor[Any]) -> Any:
     return endpoint
 
 
-def _openai_factory(provider: Provider, default: Mode = Mode.TOOLS) -> SDKFactory[_OpenAI, _AsyncOpenAI]:
+def _openai_factory(provider: Provider) -> SDKFactory[_OpenAI, _AsyncOpenAI]:
+    default = PROVIDER_SPECS[provider].default_mode()
+
     def factory(client: _Client, mode: Mode = default, model: str | None = None, **kwargs: Any):
         return _from_openai_compat(client, provider, mode, model, **kwargs)
 
@@ -129,8 +131,7 @@ class _GatewayFactory(Protocol):
 
 
 def _gateway_factory(provider: Provider, mode_default: Mode | None = None) -> _GatewayFactory:
-    endpoint = OPENAI_ENDPOINTS.get(provider)
-    default = endpoint.default_mode if endpoint else Mode.TOOLS
+    default = PROVIDER_SPECS[provider].default_mode()
 
     def factory(
         model_or_client: str | _Client,

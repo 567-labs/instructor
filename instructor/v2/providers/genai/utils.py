@@ -207,7 +207,8 @@ def convert_to_genai_messages(
 
 def _system(kwargs: Payload) -> str | None:
     prompt = kwargs.pop("system", None)
-    return extract_genai_system_message(kwargs["messages"]) if prompt is None and "messages" in kwargs else prompt
+    history = extract_genai_system_message(kwargs["messages"]) if "messages" in kwargs else None
+    return prompt + "\n\n" + history if prompt and history else prompt or history
 
 
 _RESERVED = {"generation_config", "safety_settings", "thinking_config", "cached_content", "response_model", "kwargs"}
@@ -267,7 +268,8 @@ def _handle_genai(
     model = _wrap_streaming_model(response_model, bool(new_kwargs.get("stream")))
     if model is None:
         return None, handle_genai_message_conversion(new_kwargs, autodetect_images=autodetect_images)
-    schema = {} if tools else {"response_mime_type": "application/json", "response_schema": model}
+    # Passing the class lets the SDK run validators before they receive Instructor's context.
+    schema = {} if tools else {"response_mime_type": "application/json", "response_schema": wire_schema(model)}
     return model, _configure_genai(new_kwargs, schema, autodetect_images, tools=(model,) if tools else ())
 
 

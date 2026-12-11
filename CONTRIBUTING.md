@@ -80,17 +80,21 @@ with `@example` when a property test can also vary the input.
 
 ### Updating supported modes and models
 
-After changing a gateway, a mode mapping or a model routing rule, refresh
+After changing a prefix, SDK extra, gateway, mode or model routing rule, refresh
 the generated Python exports and documentation. Run the command without
 `--write` to check for drift. It needs no provider SDK.
+Use the `sdk-tests` group to test the generated examples.
 
 ```bash
 uv run --no-sync python -m scripts.provider_reference --write
 uv run --no-sync pytest tests/v2/test_provider_specs.py tests/docs/test_current_provider_guides.py
 ```
 
-Keep example IDs, links and expected wire payloads independent of the
-implementation so a wrong default will fail a test.
+The [matching guide](https://python.useinstructor.com/concepts/from_provider/)
+and quick-start tables use the same declarations as the SDK. Keep expected
+hosts, credential names and wire payloads in the tests independent of
+those declarations. Check the string factory and caller-owned SDK in
+both sync and async mode.
 
 Prove payload and retry behavior locally with synthetic replies. For live
 coverage, update `tests/llm/shared_config.py`, `scripts/ci_test_plan.py`
@@ -172,8 +176,9 @@ for group in focused core v2; do
 done
 uv run --no-sync coverage combine .coverage.focused .coverage.core .coverage.v2
 uv run --no-sync coverage report
+uv sync --locked --extra dev --extra docs --extra google-genai --extra sqlmodel --extra writer
 uv run --no-sync pytest tests/docs
-uv run --locked --extra docs mkdocs build --strict
+uv run --no-sync mkdocs build --strict
 ```
 
 `scripts/check_types.sh` runs `uv run --no-sync ty check --error-on-warning`

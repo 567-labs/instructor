@@ -1,437 +1,114 @@
 ---
-title: Union Types in Instructor
-description: Learn how to use Union types to handle multiple possible response types in Instructor
+title: Use a union as a response type
+description: Choose among typed results, validate a discriminator, or stream a collection containing multiple record types.
 ---
 
-# Working with Union Types in Instructor
+# Working with union types in Instructor
 
-This guide explains how to work with union types in Instructor, allowing you to handle multiple possible response types from language models. Union types are particularly useful when you need the LLM to choose between different response formats or action types.
-
-On Python 3.10 and later, write `A | B`. Existing annotations using
+A union describes one value with several possible types. Use
+`A | B` on Python 3.10 and later. Existing annotations using
 `typing.Union[A, B]` continue to work.
 
-## Basic Union Types
+## Basic union types
 
-Union types let you specify that a field can be one of several types:
-
-```python
-from pydantic import BaseModel
-
-
-class Response(BaseModel):
-    value: str | int  # Can be either string or integer
-```
-
-## Discriminated Unions
-
-Use discriminated unions to handle different response types:
+Give alternatives distinct fields or labels so the model and the
+validator can tell them apart.
 
 ```python
 from typing import Literal
-from pydantic import BaseModel
-import instructor
 
-
-class UserQuery(BaseModel):
-    type: Literal["user"]
-    username: str
-
-
-class SystemQuery(BaseModel):
-    type: Literal["system"]
-    command: str
-
-
-Query = UserQuery | SystemQuery
-
-# Usage with Instructor
-client = instructor.from_provider("openai/gpt-6-luna")
-
-response = client.create(
-    response_model=Query,
-    messages=[{"role": "user", "content": "Parse: user lookup jsmith"}],
-)
-```
-
-## Optional Fields
-
-Combine Union with Optional for nullable fields:
-
-```python
-from pydantic import BaseModel
-
-
-class User(BaseModel):
-    name: str
-    email: str | None = None  # Same as Union[str, None]
-```
-
-## Best Practices
-
-1. **Type Hints**: Use proper type hints for clarity and better IDE support
-2. **Discriminators**: Add discriminator fields (like `type`) for complex unions to help the LLM choose correctly
-3. **Validation**: Add validators for union fields to ensure the data is valid
-4. **Documentation**: Document expected types clearly in your models with docstrings
-5. **Field Names**: Use descriptive field names to guide the model's output
-6. **Examples**: Include examples in your Pydantic models to help the LLM understand the expected format
-
-## Common Patterns
-
-### Multiple Response Types
-```python
-from typing import Literal
-from pydantic import BaseModel
-
-
-class SuccessResponse(BaseModel):
-    status: Literal["success"]
-    data: dict
-
-
-class ErrorResponse(BaseModel):
-    status: Literal["error"]
-    message: str
-
-
-Response = SuccessResponse | ErrorResponse
-```
-
-### Nested Unions
-```python
-from typing import Literal
-from pydantic import BaseModel
-
-
-class TextContent(BaseModel):
-    type: Literal["text"]
-    text: str
-
-
-class ImageContent(BaseModel):
-    type: Literal["image"]
-    url: str
-
-
-class Message(BaseModel):
-    content: list[TextContent | ImageContent]
-```
-
-## Dynamic Action Selection with Unions
-
-You can use Union types to write "agents" that dynamically choose actions by selecting an output class. For example, in a search and lookup function:
-
-```python
-from pydantic import BaseModel
-
-
-class Search(BaseModel):
-    query: str
-
-    def execute(self):
-        # Implementation for search
-        return f"Searching for: {self.query}"
-
-
-class Lookup(BaseModel):
-    key: str
-
-    def execute(self):
-        # Implementation for lookup
-        return f"Looking up key: {self.key}"
-
-
-class Action(BaseModel):
-    action: Search | Lookup
-
-    def execute(self):
-        return self.action.execute()
-```
-
-With this pattern, the LLM can decide whether to perform a search or a lookup based on the user's input:
-
-```python
 import instructor
 from pydantic import BaseModel
 
 
-class Search(BaseModel):
-    query: str
-
-    def execute(self):
-        # Implementation for search
-        return f"Searching for: {self.query}"
+class ProductLookup(BaseModel):
+    kind: Literal["product"]
+    sku: str
 
 
-class Lookup(BaseModel):
-    key: str
-
-    def execute(self):
-        # Implementation for lookup
-        return f"Looking up key: {self.key}"
+class OrderLookup(BaseModel):
+    kind: Literal["order"]
+    order_id: str
 
 
-class Action(BaseModel):
-    action: Search | Lookup
-
-    def execute(self):
-        return self.action.execute()
-
-
+Lookup = ProductLookup | OrderLookup
 client = instructor.from_provider("openai/gpt-6-luna")
-
-# Let the LLM decide what action to take
-result = client.create(
-    response_model=Action,
-    messages=[
-        {
-            "role": "system",
-            "content": "You're an assistant that helps search or lookup information.",
-        },
-        {"role": "user", "content": "Find information about climate change"},
-    ],
+lookup = client.create(
+    response_model=Lookup,
+    messages=[{"role": "user", "content": "Look up order A-1047."}],
 )
 
-# Execute the chosen action
-print(result.execute())  # Likely outputs: "Searching for: climate change"
-#> Searching for: climate change
-```
-
-## Integration with Instructor
-
-```python
-import instructor
-from typing import Literal
-from pydantic import BaseModel
-
-
-class SuccessResponse(BaseModel):
-    status: Literal["success"]
-    data: dict
-
-
-class ErrorResponse(BaseModel):
-    status: Literal["error"]
-    message: str
-
-
-Response = SuccessResponse | ErrorResponse
-
-client = instructor.from_provider("openai/gpt-6-luna")
-
-result = client.create(
-    response_model=Response,
-    messages=[
-        {
-            "role": "system",
-            "content": "You are a helpful assistant that processes requests and returns either a success or error response.",
-        },
-        {
-            "role": "user",
-            "content": "Process this request: Get user information for id 123",
-        },
-    ],
-)
-
-# Check the result type
-if isinstance(result, ErrorResponse):
-    print(f"Error: {result.message}")
-    #> Error: Request not supported: Get user information for id 123
+if isinstance(lookup, OrderLookup):
+    print(lookup.order_id)
 else:
-    print(f"Success: {result.data}")
+    print(lookup.sku)
 ```
 
-### Streaming with Unions
-```python
-import instructor
+A type checker can narrow the result in each branch. The model
+proposes a lookup. Your application checks access and decides whether
+to perform it.
 
+## Discriminated unions
 
-def stream_content():
-    response = client.create(
-        response_model=instructor.Partial[Message],
-        stream=True,
-        messages=[{"role": "user", "content": "Generate mixed content"}],
-    )
-    for partial in response:
-        if partial.content:
-            for item in partial.content:
-                if isinstance(item, TextContent):
-                    print(f"Text: {item.text}")
-                elif isinstance(item, ImageContent):
-                    print(f"Image: {item.url}")
-```
-
-### Validation Errors
+When several models have similar fields, use a shared tag with
+different `Literal` values. Declare a Pydantic discriminator to
+select one validator based on the tag.
 
 ```python
-from pydantic import ValidationError, BaseModel
-from typing import Literal
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, Field
 
 
-class SuccessResponse(BaseModel):
-    status: Literal["success"]
-    data: dict
+class Invoice(BaseModel):
+    kind: Literal["invoice"]
+    number: str
 
 
-class ErrorResponse(BaseModel):
-    status: Literal["error"]
-    message: str
+class Receipt(BaseModel):
+    kind: Literal["receipt"]
+    number: str
 
 
-Response = SuccessResponse | ErrorResponse
+Document = Annotated[Invoice | Receipt, Field(discriminator="kind")]
 
-try:
-    # This will fail because "invalid" is not a valid status
-    response = SuccessResponse(status="invalid", data={"key": "value"})
-except ValidationError as e:
-    print(f"Validation error: {e}")
-    """
-    Validation error: 1 validation error for SuccessResponse
-    status
-      Input should be 'success' [type=literal_error, input_value='invalid', input_type=str]
-    """
+
+class Folder(BaseModel):
+    documents: list[Document]
+
+
+folder = Folder.model_validate({"documents": [{"kind": "receipt", "number": "R-123"}]})
+assert isinstance(folder.documents[0], Receipt)
 ```
 
-## Type Checking
+This example checks the schema locally. When using `response_model=Folder`,
+check whether your [provider and mode](../modes-comparison.md) accept
+discriminated unions. Inspect `Folder.model_json_schema()` for
+`oneOf` and `discriminator`. Some endpoints support a plain union
+with `anyOf` but reject those keywords. Keep the distinct literal
+labels even if you omit the explicit discriminator.
 
-Use isinstance() for runtime type checking:
+## Optional fields
 
-```python
-from typing import Literal
-from pydantic import BaseModel
+Use `ProductLookup | None` to allow a null answer. For a field on a
+model, `value: str | None` means the key is required and can contain
+null. Adding `= None` permits omission. See [missing data](maybe.md).
 
+## Streaming with unions
 
-class SuccessResponse(BaseModel):
-    status: Literal["success"]
-    data: dict
+Choose the shape based on what one provider response should contain.
 
+- `response_model=ProductLookup | OrderLookup` returns one value.
+- `response_model=list[ProductLookup | OrderLookup]` returns a collection.
+- `client.create_iterable(response_model=ProductLookup | OrderLookup, ...)`
+  [streams validated items](iterable.md#asynchronous-usage).
+- For [parallel tools](parallel.md), use `Mode.PARALLEL_TOOLS` with
+  `response_model=Iterable[ProductLookup | OrderLookup]`. The tool
+  name selects the schema for each call.
 
-class ErrorResponse(BaseModel):
-    status: Literal["error"]
-    message: str
+## Validation errors
 
-
-Response = SuccessResponse | ErrorResponse
-
-
-def process_response(response: Response):
-    if isinstance(response, SuccessResponse):
-        # Handle success case
-        print(f"Success: {response.data}")
-    elif isinstance(response, ErrorResponse):
-        # Handle error case
-        print(f"Error: {response.message}")
-```
-
-For more information about union types, check out the [Pydantic documentation on unions](https://docs.pydantic.dev/latest/concepts/types/#unions).
-
-```python
-from typing import Literal
-from pydantic import BaseModel
-import instructor
-
-
-class SendMessage(BaseModel):
-    type: Literal["send_message"]
-    message: str
-    recipient: str
-
-
-class MakePayment(BaseModel):
-    type: Literal["make_payment"]
-    amount: float
-    recipient: str
-
-
-Action = SendMessage | MakePayment
-
-# Usage with Instructor
-client = instructor.from_provider("openai/gpt-6-luna")
-response = client.create(
-    response_model=Action,
-    messages=[{"role": "user", "content": "Send a payment of $50 to John."}],
-)
-```
-
-```python
-from typing import Literal
-from pydantic import BaseModel
-import instructor
-
-
-class SearchAction(BaseModel):
-    type: Literal["search"]
-    query: str
-
-
-class EmailAction(BaseModel):
-    type: Literal["email"]
-    to: str
-    subject: str
-    body: str
-
-
-Action = SearchAction | EmailAction
-
-# The model can choose which action to take
-client = instructor.from_provider("openai/gpt-6-luna")
-response = client.create(
-    response_model=Action,
-    messages=[{"role": "user", "content": "Find me information about climate change."}],
-)
-```
-
-```python
-from typing import Literal
-from pydantic import BaseModel
-import instructor
-
-
-class TextResponse(BaseModel):
-    type: Literal["text"]
-    content: str
-
-
-class ImageResponse(BaseModel):
-    type: Literal["image"]
-    url: str
-    caption: str
-
-
-Response = TextResponse | ImageResponse
-
-# Patched client
-client = instructor.from_provider("openai/gpt-6-luna")
-response = client.create(
-    response_model=Response,
-    messages=[{"role": "user", "content": "Tell me a joke about programming."}],
-)
-```
-
-```python
-from pydantic import BaseModel
-
-
-class Response(BaseModel):
-    """A more complex example showing nested Union fields."""
-
-    result: str | int | float | bool
-```
-
-```python
-from typing import Any
-from pydantic import BaseModel
-
-
-class Response(BaseModel):
-    """A more complex example showing nested Union fields."""
-
-    data: dict[str, str | int | list[Any]]
-```
-
-## See Also
-
-- [Types](./types.md) - Working with different data types in Instructor
-- [Enums](./enums.md) - Using enumerated types for structured choices
-- [Optional Fields](../learning/patterns/optional_fields.md) - Handling optional data
-- [Validation](./validation.md) - Validating union type responses
-- [Union Examples](../examples/index.md) - Practical union type examples
+A missing or invalid discriminator fails local validation.
+When extracting, the [retry policy](retrying.md) determines whether
+Instructor asks for a correction. For streaming results, also handle
+[errors during iteration](iterable.md#stopping-iteration-early).

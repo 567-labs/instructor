@@ -1,49 +1,28 @@
 ---
-title: "Structured outputs with Cortex, a complete guide w/ instructor"
-description: "Learn how to use Cortex with Instructor for structured outputs. Complete guide with examples and best practices."
+title: Use an existing local Cortex server
+description: Point the OpenAI SDK at a local Cortex Chat Completions endpoint and validate JSON with Instructor.
 ---
 
 # Structured outputs with Cortex
 
-Install the OpenAI extra to use this compatible endpoint.
+The [Cortex project](https://github.com/janhq/cortex.cpp) is archived.
+If you already run its local Chat Completions server, use the `openai/`
+prefix with the local URL. There is no `cortex/` prefix.
 
-## Quick Start
+## Quick start
 
-Instructor comes with support for the OpenAI client out of the box, so you don't need to install anything extra.
+Install `instructor[openai]` and set `CORTEX_MODEL` to the ID loaded by
+your server. Check the host and port before sending data. The example
+uses a placeholder key for a local server without authentication.
+Check [which SDK headers carry over](openai-compatible-gateways.md#which-openai-settings-carry-over).
 
-```bash
-pip install "instructor[openai]"
-```
-
-Once you've done so, make sure to pull the model that you'd like to use. In this example, we'll be using a quantized llama3.2 model.
-
-```bash
-cortex run llama3.2:3b-gguf-q4-km
-```
-
-Let's start by initializing the client below - note that we need to provide a base URL and an API key here. The API key isn't important, it's just so the OpenAI client doesn't throw an error.
+## Sync example {#simple-user-example-sync}
 
 ```python
-import instructor
+import os
 
-client = instructor.from_provider(
-    "cortex/llama3.2:3b-gguf-q4-km",
-    base_url="http://localhost:39281/v1",
-    api_key="this is a fake api key that doesn't matter",
-)
-```
-
-## Simple User Example (Sync)
-
-```python
 import instructor
 from pydantic import BaseModel
-
-client = instructor.from_provider(
-    "cortex/llama3.2:3b-gguf-q4-km",
-    base_url="http://localhost:39281/v1",
-    api_key="this is a fake api key that doesn't matter",
-)
 
 
 class User(BaseModel):
@@ -51,122 +30,30 @@ class User(BaseModel):
     age: int
 
 
-resp = client.create(
-    messages=[{"role": "user", "content": "Ivan is 27 and lives in Singapore"}],
-    response_model=User,
-)
-
-print(resp)
-#> name='Ivan', age=27
-```
-
-## Simple User Example (Async)
-
-```python
-import instructor
-from pydantic import BaseModel
-import asyncio
-
-# Initialize with API key
 client = instructor.from_provider(
-    "cortex/llama3.2:3b-gguf-q4-km",
-    async_client=True,
-    base_url="http://localhost:39281/v1",
-    api_key="this is a fake api key that doesn't matter",
+    f"openai/{os.environ['CORTEX_MODEL']}",
+    base_url="http://127.0.0.1:39281/v1",
+    api_key="local",
+    mode=instructor.Mode.MD_JSON,
 )
-
-
-class User(BaseModel):
-    name: str
-    age: int
-
-
-async def extract_user():
-    user = await client.create(
-        messages=[
-            {"role": "user", "content": "Extract: Jason is 25 years old"},
-        ],
-        response_model=User,
-    )
-    return user
-
-
-# Run async function
-user = asyncio.run(extract_user())
-print(user)
-#> User(name='Jason', age=25)
-```
-
-## Nested Example
-
-```python
-import instructor
-from pydantic import BaseModel
-
-client = instructor.from_provider(
-    "cortex/llama3.2:3b-gguf-q4-km",
-    base_url="http://localhost:39281/v1",
-    api_key="this is a fake api key that doesn't matter",
-)
-
-
-class Address(BaseModel):
-    street: str
-    city: str
-    country: str
-
-
-class User(BaseModel):
-    name: str
-    age: int
-    addresses: list[Address]
-
-
 user = client.create(
-    messages=[
-        {
-            "role": "user",
-            "content": """
-            Extract: Jason is 25 years old.
-            He lives at 123 Main St, New York, USA
-            and has a summer house at 456 Beach Rd, Miami, USA
-        """,
-        },
-    ],
     response_model=User,
+    messages=[{"role": "user", "content": "Ivan is 27 years old."}],
 )
-
 print(user)
-
-#> {
-#>     'name': 'Jason',
-#>     'age': 25,
-#>     'addresses': [
-#>         {
-#>             'street': '123 Main St',
-#>             'city': 'New York',
-#>             'country': 'USA'
-#>         },
-#>         {
-#>             'street': '456 Beach Rd',
-#>             'city': 'Miami',
-#>             'country': 'USA'
-#>         }
-#>     ]
-#> }
 ```
 
-In this tutorial we've seen how we can run local models with Cortex while simplifying a lot of the logic around managing retries and function calling with our simple interface.
+`Mode.MD_JSON` asks for JSON in the prompt and validates the reply
+locally. Choose `Mode.TOOLS` only if the server and model support
+function calling.
 
-We'll be publishing a lot more content on Cortex and how to work with local models moving forward so do keep an eye out for that.
+## Async example {#simple-user-example-async}
 
-## Related Resources
+Keep the same URL, key and mode. Pass `async_client=True` and
+[await the request](../concepts/from_provider.md#async-clients).
 
-- [Cortex Documentation](https://cortex.so/docs/)
-- [Instructor Core Concepts](../concepts/index.md)
-- [Type Validation Guide](../concepts/validation.md)
-- [Advanced Usage Examples](../examples/index.md)
+## Related resources
 
-## Updates and Compatibility
-
-Instructor maintains compatibility with the latest OpenAI API versions and models. Check the [changelog](https://github.com/jxnl/instructor/blob/main/CHANGELOG.md) for updates.
+- [Ollama](ollama.md)
+- [llama-cpp-python](llama-cpp-python.md)
+- [Nested response models](../concepts/models.md)

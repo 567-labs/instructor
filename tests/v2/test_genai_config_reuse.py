@@ -131,7 +131,9 @@ def test_request_owns_its_schema_but_never_changes_reusable_options(mode, model,
             assert native.tools is None and native.tool_config is None
         if mode == Mode.JSON and model is not None:
             assert schema is not None and issubclass(schema, Price)
-            assert native.response_schema is schema and native.response_mime_type == "application/json"
+            assert (
+                native.response_schema == schema.model_json_schema() and native.response_mime_type == "application/json"
+            )
 
 
 @given(st.integers(0, 6))
@@ -245,7 +247,7 @@ def test_native_aliases_do_not_compete_with_generated_schema_or_disable_safety()
     }
     _, result = utils.handle_genai_structured_outputs(Price, {"config": options})
     config = result["config"]
-    assert config.response_schema is Price and config.response_json_schema is None
+    assert config.response_schema == Price.model_json_schema() and config.response_json_schema is None
     assert config.cached_content == "caches/user" and config.system_instruction is None
     assert config.safety_settings[0].threshold == limit
     assert config.thinking_config.thinking_budget == 42

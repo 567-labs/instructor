@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-import re
 from collections.abc import Callable
 from functools import partial
 from os import environ
@@ -48,18 +47,14 @@ class _Builder(Protocol):
 
 def _missing_sdk(name: str, missing: str) -> str | None:
     """Recognize the SDK's own modules without masking missing transport dependencies."""
-    sdk = PROVIDER_SPECS[ALIAS_TO_PROVIDER[name]].sdk_module or name
+    spec = PROVIDER_SPECS[ALIAS_TO_PROVIDER[name]]
+    sdk = spec.sdk_module or name
     if name == "bedrock" and missing.partition(".")[0] == "boto3":
         sdk = "boto3"
     if not (missing == sdk or sdk.startswith(missing + ".") or missing.startswith(sdk + ".")):
         return None
-    if name == "xai":
-        return 'The xAI provider needs the optional dependency `xai-sdk`. Install it with `uv pip install "instructor[xai]"`.'
     label = _LABELS.get(name, name.capitalize())
-    package = {"writerai": "writer-sdk", "fireworks": "fireworks-ai"}.get(sdk, sdk.replace(".", "-"))
-    extra = name if name in ("writer", "vertexai", "bedrock", "mistral") else package
-    install = f"'instructor[{extra}]'"
-    return f"The {package} package is required to use the {label} provider. Install it with `pip install {install}`."
+    return f"Cannot initialize {label}. {spec.sdk_hint(sdk)}"
 
 
 _Create = Callable[[_BuilderOptions], InstructorType]
@@ -71,7 +66,12 @@ def _builder(*providers: str) -> Callable[[_Create], _Builder]:
 
     def register(create: _Create) -> _Builder:
         def build(**config: Unpack[_BuilderOptions]) -> InstructorType:
+            from .core.registry import require_mode
+
             name, info = config["provider"], config["provider_info"]
+            spec = PROVIDER_SPECS[ALIAS_TO_PROVIDER[name]]
+            mode = config["mode"] or config.get("default_mode") or spec.default_mode(config["model_name"])
+            config["mode"] = require_mode(spec.provider, mode)
             try:
                 client = create(config)
             except Exception as exc:
@@ -119,13 +119,8 @@ def _key(given: str | None, *variables: str, error: type[Exception] = Configurat
     return key
 
 
-def _bind(
-    factory: ProviderBuilder, client: Any, config: _BuilderOptions, default: Mode | None = Mode.TOOLS
-) -> InstructorType:
-    options = config["kwargs"]
-    if mode := config["mode"] or default:
-        options = dict(options, mode=mode)
-    return factory(client, model=config["model_name"], **options)
+def _bind(factory: ProviderBuilder, client: Any, config: _BuilderOptions) -> InstructorType:
+    return factory(client, model=config["model_name"], mode=config["mode"], **config["kwargs"])
 
 
 _OPENAI_KEYS = ("organization", "project", "admin_api_key", "workload_identity", "webhook_secret", "websocket_base_url")
@@ -139,6 +134,15 @@ def _http(kwargs: Payload, *keys: str) -> Payload:
     if (retries := kwargs.pop("max_retries", None)) is not None:
         options["max_retries"] = int(retries)
     return options
+
+
+def _isolate_gateway(client: Any, sdk: Payload) -> None:
+    """Keep ambient OpenAI credentials and headers off a newly constructed third-party client."""
+    for key in ("organization", "project", "admin_api_key", "webhook_secret"):
+        if sdk.get(key) is None and getattr(client, key, None) is not None:
+            setattr(client, key, None)
+    if environ.get("OPENAI_CUSTOM_HEADERS"):
+        client._custom_headers = dict(sdk.get("default_headers") or {})
 
 
 @_builder("azure_openai")
@@ -165,6 +169,7 @@ def _build_azure_openai(config: _BuilderOptions) -> InstructorType:
     cls = AsyncAzureOpenAI if config["async_client"] else AzureOpenAI
     version = kwargs.pop("api_version", None) or environ.get("OPENAI_API_VERSION") or "2024-10-21"
     client = cls(api_key=key, azure_endpoint=endpoint, api_version=version, **sdk)
+    _isolate_gateway(client, sdk)
     if (key or token_provider) and environ.get("AZURE_OPENAI_AD_TOKEN"):
         # OpenAI 2.x also reads this variable when another principal was selected.
         # Clear only the new client's ambient token. Never patch the process environment.
@@ -197,7 +202,6 @@ _LABELS = {
     "litellm": "LiteLLM",
     "vertexai": "VertexAI",
 }
-_OLLAMA_TOOLS = re.compile(r"llama(?:3\.[12]|4)|mistral-nemo|firefunction-v2|command-[ar]|qwen(?:2\.5|3)|devstral")
 
 
 def _workspace_url(url: Any) -> str:
@@ -220,28 +224,23 @@ def _build_openai_compatible(config: _BuilderOptions) -> InstructorType:
     url = kwargs.pop("base_url", None) or config.get("default_base_url") or _CHAT_URLS[name]
     if provider is Provider.ANYSCALE and not url:
         raise ConfigurationError("Pass base_url for your Anyscale deployment.")
-    default_mode = config.get("default_mode", endpoint.default_mode if endpoint else Mode.TOOLS)
     sdk = _http(kwargs, *_OPENAI_KEYS)
-    if name in ("openai", "databricks"):
-        factory: ProviderBuilder = api.from_openai
-        if name == "databricks":
-            key = _key(key, "DATABRICKS_TOKEN", "DATABRICKS_API_KEY")
-            url = _workspace_url(url)
-            sdk.update(_take(kwargs, "app_info"))
+    if name == "databricks":
+        key = _key(key, "DATABRICKS_TOKEN", "DATABRICKS_API_KEY")
+        url = _workspace_url(url)
+        sdk.update(_take(kwargs, "app_info"))
     elif name == "ollama":
         key = key or "ollama"
-        model = config["model_name"].lower()
-        default_mode = Mode.TOOLS if _OLLAMA_TOOLS.search(model) else Mode.JSON
-        factory = _factory("openai")
-    else:
+    elif name != "openai":
         env_var = config.get("env_var", endpoint.key_variables if endpoint else ())
         names = (env_var,) if isinstance(env_var, str) else env_var
         key = _key(key, *(names or (f"{name.upper()}_API_KEY",)))
-        factory = _factory(name, config.get("factory_name"))
-        if name == "perplexity":
-            default_mode = None
+    factory = api.from_openai if name in ("openai", "ollama") else _factory(name, config.get("factory_name"))
     cls = openai.AsyncOpenAI if config["async_client"] else openai.OpenAI
-    return _bind(factory, cls(api_key=key, base_url=url, **sdk), config, default_mode)
+    client = cls(api_key=key, base_url=url, **sdk)
+    if name != "openai":
+        _isolate_gateway(client, sdk)
+    return _bind(factory, client, config)
 
 
 def _native_options(name: str, kwargs: Payload) -> Payload:
@@ -267,7 +266,6 @@ def _native_options(name: str, kwargs: Payload) -> Payload:
         options.update(_take(kwargs, "auth_token", "credentials", "webhook_key", "profile"))
         headers = options.get("default_headers") or {}
         options["default_headers"] = {"User-Agent": f"instructor/{__version__}", **headers}
-        kwargs.setdefault("max_tokens", 4096)
     return options
 
 
@@ -287,8 +285,7 @@ def _build_native(config: _BuilderOptions) -> InstructorType:
     if client_type is None:
         raise ConfigurationError(f"Upgrade the {name} SDK. {module} does not expose {symbol}.")
     options = _native_options(name, config["kwargs"])
-    default = Mode.TOOLS if name in ("cohere", "anthropic", "xai") else None
-    return _bind(_factory(name), client_type(api_key=config["api_key"], **options), config, default)
+    return _bind(_factory(name), client_type(api_key=config["api_key"], **options), config)
 
 
 @_builder("genai", "generative-ai", "gemini", "vertexai")
@@ -298,7 +295,12 @@ def _build_google(config: _BuilderOptions) -> InstructorType:
         warn_deprecated("The 'generative-ai' provider is deprecated. Use 'google' instead.")
     import google.genai as genai
 
-    vertex = kwargs.pop("vertexai", name == "vertexai")
+    enterprise = kwargs.pop("enterprise", None)
+    vertex = kwargs.pop("vertexai", None)
+    if enterprise is not None and vertex is not None and enterprise != vertex:
+        raise ConfigurationError("Conflicting enterprise and vertexai options.")
+    if vertex is None:
+        vertex = enterprise if enterprise is not None else name == "vertexai"
     if name == "vertexai" and not vertex:
         raise ConfigurationError("The vertexai/ prefix requires the Vertex AI backend.")
     sdk = _take(kwargs, "debug_config", "http_options", "credentials", "project", "location")
@@ -309,9 +311,8 @@ def _build_google(config: _BuilderOptions) -> InstructorType:
     # Project-based Vertex requests use ADC. Never supply an ambient Developer API key.
     key = config["api_key"] or (None if vertex else environ.get("GOOGLE_API_KEY"))
     client = genai.Client(vertexai=vertex, api_key=key, **sdk)
-    config["model_name"] = kwargs.pop("model", config["model_name"])
     kwargs["use_async"] = config["async_client"]
-    return _bind(api.from_genai, client, config, Mode.JSON if name == "gemini" else Mode.TOOLS)
+    return _bind(api.from_genai, client, config)
 
 
 @_builder("mistral")
@@ -323,7 +324,7 @@ def _build_mistral(config: _BuilderOptions) -> InstructorType:
         raise ImportError("Mistral client class is unavailable", name="mistralai")
     key = _key(config["api_key"], "MISTRAL_API_KEY", error=ValueError)
     config["kwargs"]["use_async"] = config["async_client"]
-    return _bind(_factory("mistral"), cls(api_key=key), config, None)
+    return _bind(_factory("mistral"), cls(api_key=key), config)
 
 
 @_builder("bedrock")
@@ -337,9 +338,7 @@ def _build_bedrock(config: _BuilderOptions) -> InstructorType:
     sdk["region_name"] = kwargs.pop("region", environ.get("AWS_DEFAULT_REGION", "us-east-1"))
     client = _runtime_client(config["api_key"], sdk)
     kwargs["async_client"] = config["async_client"]
-    name = config["model_name"].lower()
-    default = Mode.TOOLS if "anthropic" in name or "claude" in name else Mode.MD_JSON
-    return _bind(from_bedrock, client, config, default)
+    return _bind(from_bedrock, client, config)
 
 
 @_builder("litellm")
@@ -349,7 +348,7 @@ def _build_litellm(config: _BuilderOptions) -> InstructorType:
     create = acompletion if config["async_client"] else completion
     if key := config["api_key"]:
         create = partial(create, api_key=key)
-    return _factory("litellm")(create, mode=config["mode"] or Mode.TOOLS, **config["kwargs"])
+    return _bind(_factory("litellm"), create, config)
 
 
 # Older integrations also import the individual builders. Keep the names and

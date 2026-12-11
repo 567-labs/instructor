@@ -31,9 +31,11 @@ logger = logging.getLogger("instructor")
 OPENAI_COMPAT_PROVIDERS = [
     p
     for p, spec in PROVIDER_SPECS.items()
-    if p not in OPENAI_ENDPOINTS and (spec.handler_module == __name__ or p in (Provider.DEEPSEEK, Provider.OPENROUTER))
+    if p not in OPENAI_ENDPOINTS and (spec.handler_module == __name__ or p is Provider.DEEPSEEK)
 ]
-OPENAI_JSON_SCHEMA_PROVIDERS = [p for p in OPENAI_COMPAT_PROVIDERS if p is not Provider.OPENROUTER]
+OPENAI_JSON_SCHEMA_PROVIDERS = [
+    p for p in OPENAI_COMPAT_PROVIDERS if Mode.JSON_SCHEMA in PROVIDER_SPECS[p].supported_modes
+]
 OPENAI_PARALLEL_TOOL_PROVIDERS = [
     p for p in OPENAI_COMPAT_PROVIDERS if Mode.PARALLEL_TOOLS in PROVIDER_SPECS[p].supported_modes
 ]

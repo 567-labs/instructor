@@ -10,6 +10,47 @@ uses that type twice. It describes the expected output to the model and
 validates the returned data locally. The provider adapter translates between
 that common contract and the provider's SDK.
 
+## How providers are matched
+
+Take `openrouter/google/gemini-3.8-flash` as an example.
+
+1. `from_provider()` splits at the first slash. The exact prefix `openrouter`
+   selects a registered builder. The model ID is `google/gemini-3.8-flash`.
+2. The builder looks up the prefix's `ProviderSpec`. It selects the initial
+   mode or normalizes and checks an explicit mode against the registry.
+   An unsupported choice fails before SDK construction.
+3. The builder configures the OpenAI SDK with OpenRouter's URL and key.
+   It binds the same adapter as `from_openrouter(sdk)`. The client identity
+   is `Provider.OPENROUTER` and the default mode is `Mode.TOOLS`.
+4. On a request, the registry uses the **provider and mode together** to
+   resolve the handlers for preparation, parsing and validation retries.
+   A `model=` override changes the model for that call only.
+
+Prefix matching requires no model lookup or test request. SDKs can still
+perform their own credential discovery. The separate `instructor.utils.providers.get_provider(url)`
+compatibility helper recognizes gateway hosts and legacy names in hosts
+or proxy paths. The factory never uses it to select credentials or change
+the provider.
+
+Google prefixes bind to `Provider.GENAI`. Azure, Databricks and OpenRouter
+retain their own identities while sharing OpenAI handlers. Ollama and
+LiteLLM use the OpenAI handler key with a local server or a completion
+function. See [prefixes and default modes](concepts/from_provider.md#supported-providers)
+and [which SDK settings carry over to a gateway](integrations/openai-compatible-gateways.md#which-openai-settings-carry-over).
+
+### When OpenAI switches endpoints
+
+A Chat request can switch to Responses when all of these conditions hold.
+
+- The OpenAI client uses `Mode.TOOLS` and has a `response_model` for this call.
+- The SDK host is `api.openai.com` or a subdomain of it.
+- The effective model ID or its dated snapshot has a [Responses rule](integrations/model-selection.md#openai-request-defaults).
+
+The Responses adapter selects structured text or a function according to
+that model's rule. The switch sets `store=False` unless the caller overrides
+it. Raw Chat requests, unrecognized model IDs and custom gateway hosts keep
+Chat. You can also [select Responses explicitly](integrations/openai-responses.md).
+
 ## High-level flow
 
 ```mermaid
@@ -31,18 +72,16 @@ flowchart TD
 ```
 
 This is the ordinary patched request path. A stream returns a lazy iterator.
-A call without a response model returns the SDK response. The native xAI
-adapter and the Decisions API have separate call paths.
+On routes that support raw output, `response_model=None` returns the SDK
+response. [Native xAI](integrations/xai.md) shares preparation, caching
+and parsing. Its single-schema modes skip the retry loop and raise errors
+directly. Its parallel mode uses the loop.
+[`Mode.DECISIONS`](concepts/decisions.md) selects a separate client
+before the factory looks up an extraction adapter.
 
 ## Minimal code paths
 
 ### Synchronous
-
-`from_provider()` loads the selected SDK and binds its call. You can also
-[wrap an existing client](concepts/from_provider.md). The wrapper merges
-client defaults with per-call options. Explicit call options take precedence.
-[Model defaults](integrations/model-selection.md) describe when a structured
-OpenAI call uses Responses and when Claude chooses a tool automatically.
 
 To inspect a single provider's prepared request without sending it, resolve
 its handlers directly. This bypasses client defaults and endpoint selection.
@@ -88,7 +127,10 @@ caller without replaying the stream.
 ### Parallel tools
 
 [Parallel tools](concepts/parallel.md) match each function call to its
-declared model. This is a separate mode from streaming a list of one type.
+declared model. [Tool name matching](integrations/deprecations.md#matching-a-tool-reply-to-the-request)
+also applies to single records. When an SDK has already decoded JSON
+arguments, the parser preserves JSON validation rules for types such
+as dates and UUIDs.
 
 ## Hooks and retry
 
@@ -121,9 +163,13 @@ See [error handling](concepts/error_handling.md) and
 ## Extensibility notes
 
 Built-in providers declare capabilities in `instructor/v2/core/provider_specs.py`.
-Their SDK and handlers load on demand. Keep provider payloads, stream events
-and correction formats inside the adapter. The shared runtime owns policy,
-resource cleanup and validation.
+The registry's `client_modes()` supplies the mode table and the choices
+reported in `ModeError`.
+Keep provider payloads, stream events and correction formats inside the
+adapter. Reuse an existing builder in `instructor/v2/auto_client.py` when
+the SDK setup is the same. Run `python -m scripts.provider_reference --write`
+to refresh the generated tables and public bindings. The docs tests flag
+stale entries.
 
 See the [repository map](repository-overview.md) and
 [contributor guide](contributing.md#adding-support-for-new-llm-providers).

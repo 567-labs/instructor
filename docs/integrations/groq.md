@@ -38,15 +38,9 @@ print(user)
 
 ## Async example
 
-Reuse the same model with an asynchronous client.
-
-```python
-async def extract(text: str) -> User:
-    client = instructor.from_provider("groq/openai/gpt-oss-20b", async_client=True)
-    return await client.create(
-        response_model=User, messages=[{"role": "user", "content": text}]
-    )
-```
+Set `async_client=True` and [await the request](../concepts/from_provider.md#async-clients).
+To reuse a configured Groq SDK client, call
+`instructor.from_groq(sdk, model="openai/gpt-oss-20b")`.
 
 The default uses tools. To request JSON Schema with the native SDK, see
 [extracting company facts](../examples/groq.md). Check [model access](https://console.groq.com/docs/models)

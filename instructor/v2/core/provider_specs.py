@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -29,7 +30,38 @@ class ProviderSpec:
     async_modes: tuple[Mode, ...] = ()
     missing_sdk_message: str | None = None
 
+    @property
+    def client_provider(self) -> Provider:
+        """Registry key of the bound client. A shared SDK need not imply a shared key."""
+        if self.provider is Provider.LITELLM:
+            return Provider.OPENAI
+        return self.provider if self.from_function else self.canonical_provider
 
+    @property
+    def extra(self) -> str:
+        if self.sdk_module in ("openai", "google.genai", "cerebras.cloud.sdk"):
+            return self.sdk_module.replace(".", "-")
+        return "fireworks-ai" if self.provider is Provider.FIREWORKS else self.provider.value
+
+    def sdk_hint(self, module: str | None = None) -> str:
+        sdk = (module or self.sdk_module or self.provider.value).replace(".", "-").replace("_", "-")
+        reason = self.missing_sdk_message or f"{sdk} is not installed"
+        return f'{reason}. Install it with `uv pip install "instructor[{self.extra}]"`.'
+
+    def default_mode(self, model: str | None = None) -> Mode:
+        """Choose the initial mode locally. No credentials or capability probes are needed."""
+        if self.provider is Provider.OLLAMA:
+            return Mode.TOOLS if model and _OLLAMA_TOOLS.search(model) else Mode.JSON
+        if self.provider is Provider.BEDROCK and model:
+            return Mode.TOOLS if re.search("anthropic|claude", model, re.I) else Mode.MD_JSON
+        if endpoint := OPENAI_ENDPOINTS.get(self.provider):
+            return endpoint.default_mode
+        return {Provider.GEMINI: Mode.JSON, Provider.PERPLEXITY: Mode.MD_JSON}.get(self.provider, Mode.TOOLS)
+
+
+_OLLAMA_TOOLS = re.compile(
+    r"llama(?:3\.[12]|4)|mistral-nemo|firefunction-v2|command-[ar]|qwen(?:2\.5|3)|devstral", re.I
+)
 _BASIC = STRUCTURED_CHAT[:-1]
 _OPENAI = (*PARALLEL_CHAT, Mode.RESPONSES_TOOLS)
 _BEDROCK = (Mode.TOOLS, Mode.TOOLS_STRICT, Mode.JSON_SCHEMA, Mode.MD_JSON)
@@ -95,7 +127,7 @@ _BUILTINS = (
     _spec(Provider.OPENAI, "openai", _OPENAI, basic=_BASIC),
     *map(_gateway, (Provider.ANYSCALE, Provider.TOGETHER, Provider.DATABRICKS)),
     _spec(Provider.DEEPSEEK, "openai", PARALLEL_CHAT, client="openai", checked=_OPENAI),
-    _spec(Provider.OPENROUTER, "openai", PARALLEL_CHAT),
+    _spec(Provider.OPENROUTER, "openai", PARALLEL_CHAT, handler="openai"),
     _spec(
         Provider.ANTHROPIC,
         "anthropic",

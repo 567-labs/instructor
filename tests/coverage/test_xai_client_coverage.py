@@ -4,7 +4,7 @@ import json
 from collections.abc import Iterable
 from functools import partial
 from types import SimpleNamespace
-from typing import Any, Union, cast
+from typing import Any, cast
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -89,31 +89,44 @@ def test_factory_rejects_unsupported_modes_and_invalid_client_types() -> None:
         xai_client.from_xai(cast(Any, object()), mode=Mode.TOOLS)
 
 
-async def test_unstructured_request_converts_messages_and_filters_instructor_args(asynchronous: bool) -> None:
+@pytest.mark.parametrize("mode", [Mode.TOOLS, Mode.PARALLEL_TOOLS])
+async def test_unstructured_request_converts_messages_and_filters_instructor_args(asynchronous: bool, mode: Mode):
     raw = SimpleNamespace(content="plain answer")
-    wrapped, factory = make_client(asynchronous, Mode.TOOLS, sampled=raw, defaults={"temperature": 0.25})
+    wrapped, factory = make_client(asynchronous, mode, sampled=raw, defaults={"temperature": 0.25})
     result = wrapped.create(
         response_model=None,
-        messages=MESSAGES,
+        messages=[MESSAGES[0], {"role": "user", "content": "{{ request }}"}],
         model="grok-test",
         max_retries=2,
-        context={"request": "coverage"},
-        validation_context={"ignored": True},
+        context={"request": "Return an answer"},
+        validation_context={"ignored": True} if mode is Mode.TOOLS else None,
     )
     assert await resolve(result, asynchronous) is raw
-    assert wrapped.mode is Mode.TOOLS
-    assert wrapped.provider is Provider.XAI
-    assert factory.calls == [
-        {
-            "model": "grok-test",
-            "messages": [xchat.system(xchat.text("Be precise")), xchat.user(xchat.text("Return an answer"))],
-            "temperature": 0.25,
-        }
+    assert wrapped.mode is mode and wrapped.provider is Provider.XAI
+    expected = [xchat.system(xchat.text("Be precise")), xchat.user(xchat.text("Return an answer"))]
+    assert factory.calls == [dict(model="grok-test", messages=expected, temperature=0.25)]
+
+
+@pytest.mark.parametrize("mode", [Mode.JSON_SCHEMA, Mode.TOOLS, Mode.MD_JSON])
+@given(seed=st.integers(-10, 10))
+async def test_native_renders_and_caches_one_request_per_context(asynchronous, mode, seed):
+    """#3139. Context renders native text before protobuf conversion and partitions the request cache."""
+    from instructor.cache import AutoCache
+
+    raw = SimpleNamespace(content='{"answer":2}')
+    wrapped, factory = make_client(asynchronous, mode, defaults={"model": "grok"}, sampled=raw)
+    turns: list[Message] = [
+        {"role": "system", "content": "Use {{ n }}"},
+        {"role": "user", "content": [{"type": "text", "text": "{{ n }}"}]},
     ]
-    with pytest.raises(ValueError, match="not supported for xAI"):
-        result = wrapped.create(response_model=Answer, messages=MESSAGES, model="grok-test", token_budget=100)
-        await resolve(result, asynchronous)
-    assert len(factory.calls) == 1
+    cache = AutoCache()
+    for n, calls in ((seed, 1), (seed, 1), (seed + 1, 2)):
+        result = await resolve(wrapped.create(Answer, turns, context={"n": n}, cache=cache), asynchronous)
+        assert result.answer == 2 and len(factory.calls) == calls
+        system, user, *_ = factory.calls[-1]["messages"]
+        assert system.content[0].text.startswith(f"Use {n}") and user.content[0].text == str(n)
+    assert turns[0]["content"] == "Use {{ n }}" and turns[1]["content"][0]["text"] == "{{ n }}"
+    assert wrapped.default_model == "grok"
 
 
 async def test_json_schema_parse_attaches_raw_response(asynchronous: bool) -> None:
@@ -150,12 +163,11 @@ async def test_native_schema_validates_once_with_caller_options(asynchronous):
     create = partial(wrapped.create_with_completion, MESSAGES, Scaled, model="grok", context={"scale": 3})
     with pytest.raises(ValidationError):
         await resolve(create(strict=True), asynchronous)
-    for call in (create, partial(create, strict=False)):
+    factory.sample.assert_called_once()
+    for call in (create, partial(create, strict=False), partial(create, validation_context=None)):
         answer, original = await resolve(call(), asynchronous)
         assert answer.answer == 12 and original is raw
     assert factory.proto.response_format.schema and not factory.parse.called
-    answer, _ = await resolve(create(validation_context=None), asynchronous)
-    assert answer.answer == 12
     with pytest.warns(DeprecationWarning, match="Use 'context'"):
         answer, _ = await resolve(create(context=None, validation_context={"scale": 3}), asynchronous)
         assert answer.answer == 12
@@ -182,19 +194,13 @@ async def test_native_stream_returns_items_or_snapshots(asynchronous, mode, many
     )
     wrapped, factory = make_client(asynchronous, mode, stream=stream_chunks(mode, *chunks))
     create = wrapped.create_iterable if many else wrapped.create_partial
-    output = await collect_items(create(response_model=Answer, messages=MESSAGES, model="grok"), asynchronous)
+    updates = create(response_model=Answer, messages=MESSAGES, model="grok")
+    assert hasattr(updates, "__anext__" if asynchronous else "__next__")
+    output = await collect_items(updates, asynchronous)
     assert [item.answer for item in output] == ([1, 2] if many else [None, 7])
     assert output[-1].model_dump() == {"answer": 2 if many else 7}
     if mode == Mode.JSON_SCHEMA:
         assert factory.proto.response_format.schema
-
-
-@pytest.mark.parametrize("mode", [Mode.JSON_SCHEMA, Mode.TOOLS])
-async def test_rejects_non_streamable_response_models(asynchronous: bool, mode: Mode) -> None:
-    wrapped, _ = make_client(asynchronous, mode)
-    with pytest.raises(ValueError, match="Unsupported response model.*Answer"):
-        result = wrapped.create_fn(response_model=Answer, messages=MESSAGES, model="grok", stream=True)
-        await resolve(result, asynchronous)
 
 
 @given(value=st.integers(), items=st.lists(st.integers(), max_size=6))
@@ -272,15 +278,8 @@ async def test_parallel_tools_register_each_schema_and_parse_known_calls(asynchr
         tool_calls=[tool_call("Answer", '{"answer":7}'), tool_call("Reason", '{"reason":"checked"}', "call-3")]
     )
     wrapped, factory = make_client(asynchronous, Mode.PARALLEL_TOOLS, sampled=response)
-    iterator = await resolve(
-        wrapped.create_fn(
-            response_model=Iterable[Union[Answer, Reason]],
-            messages=MESSAGES,
-            model="grok",
-            validation_feedback="compact",
-        ),
-        asynchronous,
-    )
+    result = wrapped.create(Iterable[Answer | Reason], MESSAGES, model="grok", validation_feedback="compact")
+    iterator = await resolve(result, asynchronous)
     assert [item.model_dump() for item in iterator] == [{"answer": 7}, {"reason": "checked"}]
     assert len(factory.calls) == 1
     assert "validation_feedback" not in factory.calls[0]
@@ -302,6 +301,10 @@ def test_deprecated_xai_modes_warn_and_normalize(deprecated_mode: Mode, replacem
     "mode,options,reason",
     [
         (Mode.TOOLS, {"validation_feedback": "compact"}, "requires PARALLEL_TOOLS"),
+        (Mode.JSON_SCHEMA, {"cache_namespace": ""}, "non-empty string"),
+        (Mode.JSON_SCHEMA, {"stream": True}, "Unsupported response model.*Answer"),
+        (Mode.TOOLS, {"stream": True}, "Unsupported response model.*Answer"),
+        (Mode.TOOLS, {"token_budget": 100}, "not supported for xAI"),
         (Mode.PARALLEL_TOOLS, {"token_budget": 42}, "not supported for xAI"),
     ],
 )
@@ -310,11 +313,3 @@ async def test_unsupported_policies_fail_before_native_call(asynchronous, mode, 
     with pytest.raises(ValueError, match=reason):
         await resolve(wrapped.create_fn(Answer, messages=MESSAGES, model="grok", **options), asynchronous)
     assert not factory.calls
-
-
-async def test_parallel_xai_without_a_schema_passes_the_raw_sample(asynchronous: bool) -> None:
-    response = object()
-    wrapped, factory = make_client(asynchronous, Mode.PARALLEL_TOOLS, sampled=response)
-    value = await resolve(wrapped.create_fn(response_model=None, messages=MESSAGES, model="grok"), asynchronous)
-    assert value is response
-    assert "tools" not in factory.calls[0]

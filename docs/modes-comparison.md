@@ -6,54 +6,58 @@ description: Compare tool calling, JSON Schema, Markdown JSON, and decision mode
 # Choose a mode for structured outputs in Python {#instructor-mode-comparison-guide}
 
 Start with `instructor.from_provider("provider/model")` and leave `mode`
-unset. Instructor applies the [provider and model defaults](integrations/model-selection.md).
-Use an explicit mode when your endpoint requires a particular wire format.
+unset. The [prefix table](concepts/from_provider.md#supported-providers) lists
+the initial modes. Set `mode=instructor.Mode.JSON_SCHEMA`, for example,
+when your endpoint expects a native schema.
 
 ## Core Modes
 
 | Mode | When to use it |
 | --- | --- |
 | `TOOLS` | Ask the model to fill one tool schema and validate its arguments. |
+| `TOOLS_STRICT` | Require strict tool schemas on supported Bedrock models. |
 | `JSON_SCHEMA` | Send the schema in the provider’s native structured-output format. |
 | `JSON` | Ask for JSON. On Google GenAI this uses its response schema. |
-| `MD_JSON` | Prompt for JSON and extract it from the returned text or code block. |
+| `MD_JSON` | Extract JSON from text or a code block. Most providers get a prompt. Perplexity gets a native schema. |
 | `PARALLEL_TOOLS` | Accept [several typed tool calls](concepts/parallel.md) in one response. |
 | `RESPONSES_TOOLS` | Explicitly extract OpenAI Responses function arguments. |
 | `DECISIONS` | [Classify or score an input](concepts/decisions.md) through a separate endpoint. |
 
 For native OpenAI structured text, use [`client.responses.create()`](integrations/openai-responses.md).
-Default structured Chat calls also switch to Responses for supported
-Responses-only models on OpenAI hosts. The return type stays the same.
+On OpenAI hosts, structured calls in `TOOLS` mode also switch to Responses
+for [specific model IDs](integrations/model-selection.md#openai-request-defaults).
+The return type stays the same.
 
 ## Mode Compatibility List
 
-These are the modes registered by each built-in adapter. Model capabilities
-and account access can narrow the choice. `DECISIONS` uses its own clients
-and is outside this table.
+These are the extraction modes available after resolving older mode names.
+An unsupported mode raises `ModeError` before SDK construction. A model
+or deployment may support fewer modes than its adapter. Instructor makes
+no test request to discover its capabilities.
 
 <!-- BEGIN generated modes -->
 
-| Provider prefixes | Registered modes |
+| Provider prefixes | Accepted modes |
 | --- | --- |
 | `anthropic` | `JSON`, `JSON_SCHEMA`, `PARALLEL_TOOLS`, `TOOLS` |
-| `anyscale`, `cerebras`, `databricks`, `deepseek`, `openrouter`, `together`, `zai`, `zhipuai` | `JSON`, `JSON_SCHEMA`, `MD_JSON`, `PARALLEL_TOOLS`, `TOOLS` |
+| `anyscale`, `cerebras`, `databricks`, `deepseek`, `litellm`, `openrouter`, `together`, `zai`, `zhipuai` | `JSON`, `JSON_SCHEMA`, `MD_JSON`, `PARALLEL_TOOLS`, `TOOLS` |
 | `atlascloud`, `hubris`, `orcarouter`, `requesty`, `xai` | `JSON_SCHEMA`, `MD_JSON`, `PARALLEL_TOOLS`, `TOOLS` |
-| `azure`, `azure_openai`, `openai` | `JSON`, `JSON_SCHEMA`, `MD_JSON`, `PARALLEL_TOOLS`, `RESPONSES_TOOLS`, `TOOLS` |
+| `azure`, `azure_openai`, `ollama`, `openai` | `JSON`, `JSON_SCHEMA`, `MD_JSON`, `PARALLEL_TOOLS`, `RESPONSES_TOOLS`, `TOOLS` |
 | `bedrock` | `JSON_SCHEMA`, `MD_JSON`, `TOOLS`, `TOOLS_STRICT` |
 | `cohere`, `mistral`, `writer` | `JSON_SCHEMA`, `MD_JSON`, `TOOLS` |
 | `fireworks`, `groq`, `sarvam` | `JSON`, `JSON_SCHEMA`, `MD_JSON`, `TOOLS` |
-| `gemini`, `google`, `vertexai` | `JSON`, `PARALLEL_TOOLS`, `TOOLS` |
+| `gemini`, `generative-ai`, `google`, `vertexai` | `JSON`, `PARALLEL_TOOLS`, `TOOLS` |
 | `manifest` | `JSON`, `MD_JSON`, `TOOLS` |
 | `minimax` | `MD_JSON`, `TOOLS` |
 | `perplexity` | `MD_JSON` |
 
 <!-- END generated modes -->
 
-- `ollama` uses the OpenAI adapter and selects tools or JSON by model.
-- `litellm` routes through the wrapped completion function.
-- `generative-ai` is an older alias for `google`. To call Vertex AI with
-  the current SDK, pass `vertexai=True` with a `google/` model ID.
-- For Azure, the part after the slash is your deployment name.
+`litellm/` wraps a Chat completion function without a Responses endpoint.
+`generative-ai/` is a deprecated alias for `google/`. For all Google
+prefixes, `MD_JSON` is an older spelling of `JSON`.
+[`Mode.DECISIONS`](concepts/decisions.md) uses separate clients for
+`openai/`, `openrouter/` and `typesafe/`.
 
 ## Legacy Modes (Deprecated)
 

@@ -1,31 +1,54 @@
 ---
 title: OpenAI-compatible gateways
-description: Select a provider and model ID or configure a custom gateway URL and credentials using the OpenAI Python SDK.
+description: Find the base URL, key variable and initial mode for a gateway. Use a provider prefix or configure an OpenAI SDK client yourself.
 ---
 
 # OpenAI-compatible gateways
 
-Install [`instructor[openai]`](../installation.md). Automatic switching to the
-Responses API is limited to known models on OpenAI hosts. Use the gateway's
-documented modes and model IDs.
+Install [`instructor[openai]`](../installation.md). The OpenAI SDK can send
+requests to other services. Use a key issued by the service receiving your
+messages and schema.
 
 ## Built-in provider clients
 
-Use `instructor.from_provider("provider/model")` with a key issued for that provider. Model IDs can contain additional slashes. The SDK sends each request to the selected endpoint.
+The [prefix](../concepts/from_provider.md#provider-string-format) selects the
+gateway. The rest of the string is the model or route ID, including any
+slashes. For these gateways, `api_key=` takes precedence over the listed
+environment variables. Instructor checks them in order.
 
-| Provider | Endpoint | Environment key | Default mode |
+<!-- BEGIN generated endpoints -->
+
+| Prefix | Default base URL | Key variables | Initial mode |
 | --- | --- | --- | --- |
-| [ZhipuAI](https://docs.bigmodel.cn/cn/best-practice/case/ai-search-engine) (`zhipuai`) | `https://open.bigmodel.cn/api/paas/v4/` | `ZHIPUAI_API_KEY`, `BIGMODEL_API_KEY` | `TOOLS` |
-| [Z.ai](https://docs.z.ai/guides/overview/quick-start) (`zai`) | `https://api.z.ai/api/paas/v4/` | `ZAI_API_KEY` | `TOOLS` |
-| [Hubris](https://hubris.pw/docs/api/chat-completions) (`hubris`) | `https://api.hubris.pw/v1` | `HUBRIS_API_KEY` | `TOOLS` |
-| [Atlas Cloud](https://www.atlascloud.ai/docs/llm-protocols) (`atlascloud`) | `https://api.atlascloud.ai/v1` | `ATLASCLOUD_API_KEY` | `TOOLS` |
-| [Requesty](https://docs.requesty.ai/) (`requesty`) | `https://router.requesty.ai/v1` | `REQUESTY_API_KEY` | `TOOLS` |
-| [Sarvam](https://docs.sarvam.ai/api/token-factory) (`sarvam`) | `https://api.sarvam.ai/v2` | `SARVAM_API_KEY` | `MD_JSON` |
-| [OrcaRouter](https://docs.orcarouter.ai/) (`orcarouter`) | `https://api.orcarouter.ai/v1` | `ORCAROUTER_API_KEY` | `TOOLS` |
-| [MiniMax](https://platform.minimax.io/docs/api-reference/text-openai-api) (`minimax`) | `https://api.minimax.io/v1` | `MINIMAX_API_KEY` | `TOOLS` |
-| [Manifest](https://manifest.build/llm-gateway/docs/introduction/) (`manifest`) | `https://app.manifest.build/v1` | `MANIFEST_API_KEY` | `TOOLS` |
+| [`zhipuai`][zhipuai] | `https://open.bigmodel.cn/api/paas/v4/` | `ZHIPUAI_API_KEY`, `BIGMODEL_API_KEY` | `TOOLS` |
+| [`zai`][zai] | `https://api.z.ai/api/paas/v4/` | `ZAI_API_KEY` | `TOOLS` |
+| [`hubris`][hubris] | `https://api.hubris.pro/v1` | `HUBRIS_API_KEY` | `TOOLS` |
+| [`atlascloud`][atlascloud] | `https://api.atlascloud.ai/v1` | `ATLASCLOUD_API_KEY` | `TOOLS` |
+| [`requesty`][requesty] | `https://router.requesty.ai/v1` | `REQUESTY_API_KEY` | `TOOLS` |
+| [`sarvam`][sarvam] | `https://api.sarvam.ai/v2` | `SARVAM_API_KEY` | `MD_JSON` |
+| [`orcarouter`][orcarouter] | `https://api.orcarouter.ai/v1` | `ORCAROUTER_API_KEY` | `TOOLS` |
+| [`minimax`][minimax] | `https://api.minimax.io/v1` | `MINIMAX_API_KEY` | `TOOLS` |
+| [`manifest`][manifest] | `https://app.manifest.build/v1` | `MANIFEST_API_KEY` | `TOOLS` |
 
-Set `INSTRUCTOR_MODEL` to your provider and model, for example `manifest/auto` or `requesty/openai/gpt-4o-mini`. Set the matching credential variable from the table.
+<!-- END generated endpoints -->
+
+[zhipuai]: https://docs.bigmodel.cn/cn/guide/start/quick-start
+[zai]: https://docs.z.ai/guides/overview/quick-start
+[hubris]: https://hubris.pro/docs/api/chat-completions
+[atlascloud]: https://www.atlascloud.ai/docs/llm-protocols
+[requesty]: https://docs.requesty.ai/quickstart
+[sarvam]: https://docs.sarvam.ai/api/token-factory
+[orcarouter]: https://docs.orcarouter.ai/introduction
+[minimax]: https://platform.minimax.io/docs/api-reference/text-openai-api
+[manifest]: https://manifest.build/llm-gateway/docs/introduction
+
+Z.ai and ZhipuAI use separate regional endpoints and keys. For Hubris,
+the default host changed from `api.hubris.pw` to `api.hubris.pro`.
+An explicit `base_url` overrides the destination and keeps the selected
+gateway's key. Only override it with a URL you trust.
+
+Set `INSTRUCTOR_MODEL` to a route your account can access, such as
+`manifest/auto`, and set the corresponding credential variable.
 
 ```python
 import os
@@ -39,95 +62,80 @@ class Contact(BaseModel):
 
 
 client = instructor.from_provider(os.environ["INSTRUCTOR_MODEL"])
-contact = client.chat.completions.create(
+contact = client.create(
     response_model=Contact,
     messages=[{"role": "user", "content": "My name is Ada."}],
 )
 print(contact.name)
 ```
 
-Pass `async_client=True` and await `client.chat.completions.create(...)` for asynchronous calls. Each provider also exposes `instructor.from_<provider>` for an existing `OpenAI` or `AsyncOpenAI` client. Use `extra_body` for router-specific request options.
+For async calls, pass `async_client=True` and await `client.create()`.
+Pass gateway-specific request options in `extra_body`. If you already have
+a configured SDK client, use a wrapper such as `instructor.from_requesty(sdk)`.
+The wrapper uses the SDK client's existing URL and credentials.
 
 ### Modes
 
-The available modes depend on the route and its upstream model. `MD_JSON` validates JSON returned in the message. `TOOLS` requires tool calling. `JSON_SCHEMA` requires native structured outputs. `PARALLEL_TOOLS` requires multiple tool calls in a single response.
+Check the [registered modes](../modes-comparison.md#mode-compatibility-list)
+and the gateway's model catalog. When a router can choose between models,
+use a mode supported by every possible destination. A gateway keeps
+Chat Completions even if the model ID would select Responses on OpenAI.
+To see the returned model ID, use `create_with_completion()` and inspect
+the SDK completion from that same call.
 
-| Provider | Registered modes |
+### Which OpenAI settings carry over?
+
+When `from_provider()` creates an OpenAI SDK client for a named gateway,
+OpenRouter, Azure or Ollama, it ignores these OpenAI environment defaults.
+
+| Environment variables | What they configure |
 | --- | --- |
-| `zhipuai` | `TOOLS`, `JSON`, `JSON_SCHEMA`, `MD_JSON`, `PARALLEL_TOOLS` |
-| `zai` | `TOOLS`, `JSON`, `JSON_SCHEMA`, `MD_JSON`, `PARALLEL_TOOLS` |
-| `hubris` | `TOOLS`, `JSON_SCHEMA`, `MD_JSON`, `PARALLEL_TOOLS` |
-| `atlascloud` | `TOOLS`, `JSON_SCHEMA`, `MD_JSON`, `PARALLEL_TOOLS` |
-| `requesty` | `TOOLS`, `JSON_SCHEMA`, `MD_JSON`, `PARALLEL_TOOLS` |
-| `sarvam` | `TOOLS`, `JSON`, `JSON_SCHEMA`, `MD_JSON` |
-| `orcarouter` | `TOOLS`, `JSON_SCHEMA`, `MD_JSON`, `PARALLEL_TOOLS` |
-| `minimax` | `TOOLS`, `MD_JSON` |
-| `manifest` | `TOOLS`, `JSON`, `MD_JSON` |
+| `OPENAI_ORG_ID`, `OPENAI_PROJECT_ID`, `OPENAI_CUSTOM_HEADERS` | Headers sent with requests |
+| `OPENAI_ADMIN_KEY`, `OPENAI_WEBHOOK_SECRET` | SDK credentials for administration and webhook verification |
 
-Z.ai and ZhipuAI have separate regional endpoints. Use the key for the selected region, or supply its key explicitly with `api_key=`. Sarvam uses its v2 Token Factory endpoint and defaults to `MD_JSON`. MiniMax reasoning models can include reasoning before the final JSON. Use `MD_JSON` for a fenced answer or `TOOLS` for a function call.
+Explicit SDK options such as `organization=`, `project=` or
+`default_headers=` still apply.
+
+**Using `openai/` with a custom URL keeps the OpenAI SDK defaults.**
+The same applies when you wrap an existing SDK client. Supply the
+gateway's key explicitly and check which headers the SDK will send.
+Use a separate environment if it contains settings for another account.
 
 ## Configure a gateway with the OpenAI SDK
 
-Runcrate, AI Stupid Level, and Tsubasa accept Chat Completions through the OpenAI Python SDK. Pass the gateway’s own key when you construct the SDK client. Each request sends its messages and response schema to the selected gateway.
+For an unlisted Chat Completions service, use the `openai/` prefix with
+an explicit base URL and key. For example, these services publish their
+own endpoint and model choices.
 
-| Gateway | Base URL | Credential | Model selection |
-| --- | --- | --- | --- |
-| Runcrate | `https://api.runcrate.ai/v1` | `RUNCRATE_API_KEY` | Use an enabled model ID, including its organization prefix. [Chat API](https://www.runcrate.ai/chat-api) |
-| AI Stupid Level | `https://aistupidlevel.info/v1` | `ASL_ROUTER_KEY` | Use a routing mode such as `auto-coding` or `auto-reasoning`. [Router API](https://aistupidlevel.info/router/docs) |
-| Tsubasa | `https://api.tsubasa.sh/v1` | `TSUBASA_API_KEY` | Use a model from the gateway’s catalog, such as `tsubasa-fast`. [OpenAI SDK integration](https://tsubasa.sh/integrations/openai-sdk) |
+| Service | Base URL | Model ID |
+| --- | --- | --- |
+| [Runcrate](https://www.runcrate.ai/chat-api) | `https://api.runcrate.ai/v1` | Include the organization prefix. |
+| [AI Stupid Level](https://aistupidlevel.info/router/docs) | `https://aistupidlevel.info/v1` | Choose a route such as `auto-coding`. |
+| [Tsubasa](https://tsubasa.sh/integrations/openai-sdk) | `https://api.tsubasa.sh/v1` | Use an enabled ID from `/v1/models`. |
 
-Install `instructor` and set the credential for your gateway. The following example pairs each base URL with its own credential variable. Set `INSTRUCTOR_GATEWAY` to `runcrate`, `asl`, or `tsubasa`, and `GATEWAY_MODEL` to the model or routing mode you want to call.
+Configure all three environment variables below together. The example uses
+tool calling. For a route that returns plain text, try `mode=instructor.Mode.MD_JSON`.
 
 ```python
 import os
 
 import instructor
-from openai import OpenAI
-from pydantic import BaseModel
 
+url = os.environ["GATEWAY_BASE_URL"].strip()
+key = os.environ["GATEWAY_API_KEY"].strip()
+if not url or not key:
+    raise ValueError("Set the gateway's base URL and API key.")
 
-class Contact(BaseModel):
-    name: str
-    team: str
-
-
-gateways = {
-    "runcrate": ("https://api.runcrate.ai/v1", "RUNCRATE_API_KEY"),
-    "asl": ("https://aistupidlevel.info/v1", "ASL_ROUTER_KEY"),
-    "tsubasa": ("https://api.tsubasa.sh/v1", "TSUBASA_API_KEY"),
-}
-base_url, key_variable = gateways[os.environ["INSTRUCTOR_GATEWAY"]]
-sdk_options = {"base_url": base_url, "api_key": os.environ[key_variable]}
-request = {
-    "model": os.environ["GATEWAY_MODEL"],
-    "messages": [{"role": "user", "content": "Ada works on the maps team."}],
-}
-
-with OpenAI(**sdk_options) as sdk:
-    client = instructor.from_openai(sdk, mode=instructor.Mode.TOOLS)
-    contact = client.chat.completions.create(response_model=Contact, **request)
-    print(contact.name, contact.team)
+client = instructor.from_provider(
+    f"openai/{os.environ['GATEWAY_MODEL']}", base_url=url, api_key=key
+)
+name = client.create(
+    response_model=str,
+    messages=[{"role": "user", "content": "Extract the name. Ada works on maps."}],
+)
+print(name)
 ```
 
-For asynchronous code, reuse `Contact`, `sdk_options`, and `request` from the example above.
-
-```python
-import asyncio
-from openai import AsyncOpenAI
-
-
-async def main() -> None:
-    async with AsyncOpenAI(**sdk_options) as sdk:
-        client = instructor.from_openai(sdk, mode=instructor.Mode.TOOLS)
-        contact = await client.chat.completions.create(
-            response_model=Contact, **request
-        )
-        print(contact.name, contact.team)
-
-
-asyncio.run(main())
-```
-
-`Mode.TOOLS` requires a model and route that support function calls. Choose `Mode.JSON_SCHEMA` when the route supports native structured outputs. For a text-only chat model, `Mode.MD_JSON` asks for JSON in the prompt and validates the response locally.
-
-AI Stupid Level can route a request to different upstream models. Its response headers identify the selected route. `create_with_completion` returns both the validated model and the SDK completion when you need the completion’s model identifier.
+Use [`from_openai(sdk, model=...)`](../concepts/from_provider.md#wrap-an-existing-sdk-client)
+to wrap your own `OpenAI` or `AsyncOpenAI` instance. Both approaches select
+the OpenAI adapter. Instructor never changes adapters based on the URL.

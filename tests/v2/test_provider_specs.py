@@ -19,6 +19,7 @@ from tests.v2._modes import mode_warning
 def test_manifest_and_compatibility_queries_agree() -> None:
     assert PROVIDER_SPECS[Provider.ANTHROPIC].legacy_modes[Mode.ANTHROPIC_REASONING_TOOLS] is Mode.TOOLS
     assert set(supported_providers) == set(ALIAS_TO_PROVIDER) == set(_PROVIDER_BUILDERS)
+    assert len(ALIAS_TO_PROVIDER) == sum(len(spec.aliases) for spec in PROVIDER_SPECS.values())
     declared = {(p, m) for p, spec in PROVIDER_SPECS.items() for m in spec.supported_modes}
     assert set(mode_registry.list_modes()) == declared
     with pytest.raises(ValueError, match="Invalid handler_type"):
@@ -32,6 +33,8 @@ def test_manifest_and_compatibility_queries_agree() -> None:
     }
     for p, spec in PROVIDER_SPECS.items():
         assert spec.canonical_provider is aliases.get(p, p)
+        for model in ("custom/id", "claude", "llama3.2"):
+            assert mode_registry.is_registered(spec.client_provider, spec.default_mode(model))
     for mode in Mode:
         assert set(endpoint_providers(mode)) == {
             p for p in OPENAI_ENDPOINTS if mode in PROVIDER_SPECS[p].supported_modes
@@ -46,7 +49,7 @@ def test_chat_compatibility_lists_include_specialized_gateways():
     )
 
     assert {Provider.OPENAI, Provider.DEEPSEEK, Provider.OPENROUTER} <= set(OPENAI_PARALLEL_TOOL_PROVIDERS)
-    assert set(OPENAI_JSON_SCHEMA_PROVIDERS) == set(OPENAI_COMPAT_PROVIDERS) - {Provider.OPENROUTER}
+    assert set(OPENAI_JSON_SCHEMA_PROVIDERS) == set(OPENAI_COMPAT_PROVIDERS)
 
 
 @pytest.mark.parametrize(

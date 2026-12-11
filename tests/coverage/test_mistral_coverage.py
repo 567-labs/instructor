@@ -192,7 +192,8 @@ def test_tools_handler_survives_prose_response_without_tool_calls() -> None:
         {"messages": [{"role": "user", "content": "Extract all results"}]},
     )
     assert parallel_model is not None
-    assert list(handler.parse_response(prose, parallel_model)) == []
+    with pytest.raises(ResponseParsingError, match="No tool calls"):
+        handler.parse_response(prose, parallel_model)
 
 
 async def test_tool_stream_unwraps_a_task_list(asynchronous):

@@ -10,7 +10,8 @@ made for specific models.
 | Change | Start here |
 | --- | --- |
 | Public factory, typing or optional dependencies | [Public API](../__init__.py), [type exports](../__init__.pyi), [extras](../../pyproject.toml) |
-| Provider names, modes and lazy registrations | [Provider specs](core/provider_specs.py), [registry](core/registry.py) |
+| Prefixes, SDK extras and initial modes | [Provider specs](core/provider_specs.py), [SDK constructors](auto_client.py) |
+| Binding an SDK and looking up handlers | [Shared SDK bindings](providers/_clients.py), [registry](core/registry.py) |
 | Client defaults and endpoint selection | [Client](core/client.py), [OpenAI routes](core/openai_endpoints.py), [Claude tool choices](providers/claude.py) |
 | Request preparation, validation retries or cost limits | [Patch](core/patch.py), [retry](core/retry.py), [budget](core/budget.py) |
 | Model compilation and incremental parsing | [Response types](core/response_model.py), [schema copies](core/wire_schema.py), [stream ownership](dsl/_stream.py) |
@@ -26,6 +27,8 @@ registrations apply to subsequent calls.
 1. Add an enum member to [Provider](core/providers.py) and an
    `OpenAIEndpoint` entry in [the endpoint map](core/openai_endpoints.py).
    Supply its exact base URL, key variables, supported modes and default.
+   Add a Markdown reference link for the prefix in the
+   [gateway guide](../../docs/integrations/openai-compatible-gateways.md).
 2. Add an independent expected host, key and default to
    [the gateway cases](../../tests/v2/test_gateway_clients.py). Check them
    against the provider reference. A gateway must never fall back to another
@@ -48,9 +51,11 @@ If the wire format differs, follow the native checklist below.
    For an OpenAI-compatible gateway, check the existing
    [endpoint declarations](core/openai_endpoints.py) and
    [client factories](providers/openai/client.py) first.
-2. Give a native SDK its own extra and a lazy factory. Declare its provider,
-   supported modes and public bindings in the [manifest](core/provider_specs.py).
-   Advertise only modes the adapter implements.
+2. Give a native SDK its own extra and a lazy factory. Declare its prefixes,
+   modes and public bindings in the [manifest](core/provider_specs.py).
+   Register its constructor in [auto_client.py](auto_client.py). Verify that
+   the prefix and a caller-owned SDK bind to the same `client_provider`.
+   Keep defaults local so selecting a mode never requires a test request.
 3. Implement the [handler contract](core/handler.py). Use
    [stream routing](core/streaming.py) when applicable. Built-in modules
    publish handlers through `_publish`. External extensions can use

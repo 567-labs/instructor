@@ -2,17 +2,23 @@
 
 import json
 import re
-from functools import partial
+import subprocess
+import sys
+from functools import partial, partialmethod
 from pathlib import Path
 from typing import get_args
+from unittest.mock import Mock
 
 import pytest
 from pydantic import BaseModel
 from pytest_examples import find_examples
 
+import instructor
 from instructor.models import _EXAMPLES, KnownModelName
 from instructor.v2.core.openai_endpoints import _PROTOCOLS
 from instructor.v2.providers.claude import _CHOICES
+
+GEMINI_HOST = "generativelanguage.googleapis.com"
 
 
 def test_guide_ids_and_routes_match_editor_suggestions():
@@ -26,66 +32,32 @@ def test_guide_ids_and_routes_match_editor_suggestions():
     assert known == examples | (routes - deprecated)
 
 
-@pytest.mark.parametrize(
-    ("path", "name", "age"),
-    [
-        ("README.md", "John", 25),
-        ("README.zh.md", "John", 25),
-        ("docs/index.md", "John", 30),
-        ("docs/concepts/migration.md", "John", 30),
-        ("docs/concepts/raw_response.md", "Jason", 25),
-        ("docs/concepts/usage.md", "Jason", 25),
-        ("docs/start-here.md", "John", 30),
-        ("docs/getting-started.md", "John Doe", 30),
-        ("docs/why.md", "Priya", 31),
-        ("docs/integrations/index.md", "Mina", 32),
-        ("docs/integrations/openai.md", "Jason", 25),
-        ("docs/integrations/anthropic.md", "Jason", 25),
-        ("docs/integrations/openai-responses.md", "Ivan", 28),
-    ],
-)
-def test_intro_sends_documented_sdk_request(path, name, age, monkeypatch):
-    import instructor
-    from tests import openai_http
-    from tests.coverage import _anthropic as claude
-    from tests.coverage._openai import chat_completion, tool_call
-
-    anthropic = path.endswith("anthropic.md")
-    http = claude.sdk_httpx if anthropic else openai_http
-    base = "https://api.anthropic.com" if anthropic else "https://api.openai.com/v1"
-    example = next(iter(find_examples(path)))
-    assert "reasoning_effort" not in example.source
-    calls = []
-    fields = dict(name=name, age=age, city="New York", occupation="software engineer")
-
-    def send(request):
-        body = json.loads(request.content)
-        calls.append(body)
-        if anthropic:
-            assert request.url.path == "/v1/messages" and body["model"] == "claude-haiku-5-5"
-            assert body["max_tokens"] == 4096 and "temperature" not in body
-            assert body["tool_choice"]["name"] == "User"
-            block = claude.tool("User", dict(name=name, age=age))
-            return http.Response(200, json=claude.message(block, stop_reason="tool_use").model_dump(exclude_none=True))
-        if path.endswith("openai-responses.md"):
-            assert request.url.path == "/v1/responses" and not body["store"]
-            assert body["model"] == "gpt-6.2-sol" and "tools" not in body and body["text"]["format"]["strict"]
-            content = [{"type": "output_text", "text": json.dumps(dict(name=name, age=age))}]
-            return http.Response(200, json={"status": "completed", "output": [{"type": "message", "content": content}]})
-        assert request.url.path == "/v1/chat/completions"
-        assert body["model"] == "gpt-6-luna" and body["reasoning_effort"] == "none"
-        fn = body["tools"][0]["function"]
-        result = {key: fields[key] for key in fn["parameters"]["properties"]}
-        reply = chat_completion(tool_calls=[tool_call(fn["name"], result)])
-        return http.Response(200, json=reply.model_dump(exclude_none=True))
-
+def run_guide(path, monkeypatch, http, send, payload, *, setup=None):
+    source = next(iter(find_examples(path))).source
+    assert "reasoning_effort" not in source
     scope = {}
-    with http.Client(transport=http.MockTransport(send), trust_env=False) as transport:
-        local = partial(instructor.from_provider, api_key="local-only", http_client=transport, base_url=base)
-        monkeypatch.setattr(instructor, "from_provider", local)
-        exec(compile(example.source, path, "exec"), scope)
-    assert len(calls) == 1
-    assert any(isinstance(obj, BaseModel) and obj.model_dump()["name"] == name for obj in scope.values())
+    request = Mock(side_effect=send)
+    with http.Client(transport=http.MockTransport(request), trust_env=False) as transport:
+        if setup:
+            setup(transport)
+        else:
+            monkeypatch.setattr(instructor, "from_provider", partial(instructor.from_provider, http_client=transport))
+        if path.endswith("/from_provider.md"):
+            nested = next(e for e in find_examples(path) if "openrouter/google/" in e.source)
+            exec(compile(nested.source, path, "exec"), {})
+            request.assert_not_called()
+        exec(compile(source, path, "exec"), scope)
+    request.assert_called_once()
+    if path.endswith("/caching.md"):
+        assert scope["first"] is not scope["second"]
+    if "ticket" in scope:
+        assert scope["ticket"].summary == "The calendar view shows Tuesday's meetings on Monday."
+        with pytest.raises(ValueError, match="at least 8 characters"):
+            scope["Ticket"](summary="short")
+    elif "quantity" in scope:
+        assert scope["quantity"] == payload["content"]
+    else:
+        assert any(isinstance(v, BaseModel) and v.model_dump(by_alias=True) == payload for v in scope.values())
 
 
 def test_batch_models_match_the_provider_guide():
@@ -100,61 +72,136 @@ def test_registration_tables_and_type_exports_are_current():
     assert not list(changes()), "Run python -m scripts.provider_reference --write"
 
 
-@pytest.mark.parametrize(
-    "page,host,model,payload",
-    [
-        ("integrations/deepseek", "api.deepseek.com", "deepseek-flash", dict(name="Jason", age=25)),
-        ("integrations/together", "api.together.ai", "Qwen/Qwen3.8-Flash", dict(name="Jason", age=25)),
-        ("integrations/ollama", "localhost", "llama3.2", dict(name="Mina", age=32)),
-        ("integrations/perplexity", "api.perplexity.ai", "sonar", dict(name="Jason", age=25)),
-        ("integrations/writer", "api.writer.com", "palmyra-x6", dict(name="John", age=30)),
-        ("concepts/alias", "api.openai.com", "gpt-6-luna", dict(invoiceId="INV-204")),
-        (
-            "concepts/semantic_validation",
-            "api.openai.com",
-            "gpt-6-luna",
-            dict(is_valid=True, reason=None, fixed_value=None),
-        ),
-        ("concepts/typeadapter", "api.openai.com", "gpt-6-luna", dict(content=12)),
-    ],
-)
-def test_guide_uses_the_default_host_and_declared_schema(monkeypatch, page, host, model, payload):
-    import instructor
-    from tests import openai_http
-    from tests.coverage._openai import chat_completion, tool_call
+def openai_chat(path, **payload):
+    return path, "api.openai.com", "gpt-6-luna", payload or dict(name="John", age=30)
 
-    writer = page.endswith("/writer")
-    if writer:
+
+GUIDES = [
+    openai_chat("README.md", name="John", age=25),
+    openai_chat("README.zh.md", name="John", age=25),
+    openai_chat("docs/index.md", name="John", age=30, occupation="software engineer"),
+    openai_chat("docs/start-here.md", name="John", age=30, city="New York"),
+    openai_chat("docs/getting-started.md", name="John Doe", age=30),
+    openai_chat("docs/why.md", name="Priya", age=31),
+    openai_chat("docs/blog/posts/whats-new-in-v2.md", name="Jason", age=36),
+    openai_chat("docs/concepts/alias.md", invoiceId="INV-204"),
+    openai_chat("docs/concepts/caching.md"),
+    openai_chat("docs/concepts/from_provider.md"),
+    openai_chat("docs/concepts/migration.md"),
+    openai_chat("docs/concepts/raw_response.md", name="Jason", age=25),
+    openai_chat("docs/concepts/retrying.md"),
+    openai_chat("docs/concepts/semantic_validation.md", is_valid=True, reason=None, fixed_value=None),
+    openai_chat("docs/concepts/typeadapter.md", content=12),
+    openai_chat("docs/concepts/usage.md", name="Jason", age=25),
+    openai_chat("docs/integrations/index.md", name="Mina", age=32),
+    openai_chat("docs/integrations/openai.md", name="Jason", age=25),
+    ("docs/blog/posts/google-openai-client.md", GEMINI_HOST, "gemini-3.8-flash", dict(name="Mina", age=32)),
+    ("docs/integrations/anthropic.md", "api.anthropic.com", "claude-haiku-5-5", dict(name="Jason", age=25)),
+    ("docs/integrations/openai-responses.md", "api.openai.com", "gpt-6.2-sol", dict(name="Ivan", age=28)),
+    ("docs/integrations/databricks.md", "workspace.example", "Team/Model", dict(name="Jason", age=25)),
+    ("docs/integrations/deepseek.md", "api.deepseek.com", "deepseek-flash", dict(name="Jason", age=25)),
+    ("docs/integrations/openrouter.md", "openrouter.ai", "google/gemini-3.8-flash", dict(name="Ivan", age=28)),
+    ("docs/integrations/together.md", "api.together.ai", "Qwen/Qwen3.8-Flash", dict(name="Jason", age=25)),
+    ("docs/integrations/ollama.md", "localhost", "llama3.2", dict(name="Mina", age=32)),
+    ("docs/integrations/perplexity.md", "api.perplexity.ai", "sonar", dict(name="Jason", age=25)),
+    ("docs/integrations/writer.md", "api.writer.com", "palmyra-x6", dict(name="John", age=30)),
+]
+
+
+def test_standalone_intros_type_check(tmp_path):
+    pytest.importorskip("ty")
+    paths = {Path(row[0]) for row in GUIDES} | set(Path("docs/integrations").glob("*.md"))
+    for path in paths:
+        if example := next(iter(find_examples(path)), None):
+            filename = re.sub(r"\W", "_", str(path.with_suffix(""))) + ".py"
+            (tmp_path / filename).write_text(example.source, encoding="utf-8")
+    cmd = [sys.executable, "-m", "ty", "check", "--project", str(tmp_path), "--python", sys.executable]
+    subprocess.run([*cmd, "--extra-search-path", ".", "--error", "deprecated", "--error-on-warning"], check=True)
+
+
+@pytest.mark.parametrize("path,host,model,payload", GUIDES)
+def test_intro_sends_documented_sdk_request(path, host, model, payload, monkeypatch):
+    from tests import openai_http
+    from tests.coverage import _anthropic as claude
+
+    http = claude.sdk_httpx if host == "api.anthropic.com" else openai_http
+    if host == "api.writer.com":
         pytest.importorskip("writerai")
-    http = pytest.importorskip("httpx") if writer else openai_http
-    for variable in ("WRITER_BASE_URL", "OPENAI_BASE_URL"):
-        monkeypatch.delenv(variable, raising=False)
+        http = pytest.importorskip("httpx")
+    for sdk in "OPENAI ANTHROPIC WRITER DATABRICKS GOOGLE OPENROUTER TOGETHER DEEPSEEK PERPLEXITY".split():
+        monkeypatch.delenv(f"{sdk}_BASE_URL", raising=False)
+        monkeypatch.setenv(f"{sdk}_API_KEY", f"local-{sdk}")
+    if host == "workspace.example":
+        monkeypatch.setenv("DATABRICKS_HOST", f"https://{host}")
+        monkeypatch.setenv("DATABRICKS_MODEL", model)
+        monkeypatch.setenv("DATABRICKS_TOKEN", "local-TOKEN")
 
     def send(request):
         body = json.loads(request.content)
         assert request.url.host == host and body["model"] == model
-        if model == "sonar":
-            schema = body["response_format"]["json_schema"]["schema"]
-            completion = chat_completion(content=json.dumps(payload))
-        else:
-            tool = body["tools"][0]["function"]
-            schema = tool["parameters"]
-            completion = chat_completion(tool_calls=[tool_call(tool["name"], payload)])
-        assert payload.keys() == schema["properties"].keys()
-        return http.Response(200, json=completion.model_dump(exclude_none=True))
+        if key := {GEMINI_HOST: "GOOGLE", "workspace.example": "TOKEN", "openrouter.ai": "OPENROUTER"}.get(host):
+            assert request.headers.get("authorization") == f"Bearer local-{key}"
+        if host == GEMINI_HOST:
+            assert request.url.path == "/v1beta/openai/chat/completions"
+        if host == "api.anthropic.com":
+            assert request.url.path == "/v1/messages" and body["max_tokens"] == 4096 and "temperature" not in body
+            assert body["tool_choice"]["name"] == "User"
+            block = claude.tool("User", payload)
+            return http.Response(200, json=claude.message(block, stop_reason="tool_use").model_dump(exclude_none=True))
+        if model == "gpt-6.2-sol":
+            assert request.url.path == "/v1/responses" and not body["store"]
+            assert "tools" not in body and body["text"]["format"]["strict"]
+            content = [{"type": "output_text", "text": json.dumps(payload)}]
+            return http.Response(200, json={"status": "completed", "output": [{"type": "message", "content": content}]})
+        return http.Response(200, json=chat_reply(request.url.path, body, payload))
 
-    path = f"docs/{page}.md"
-    source = next(iter(find_examples(path))).source
-    scope = {}
-    with http.Client(transport=http.MockTransport(send), trust_env=False) as transport:
-        local = partial(instructor.from_provider, api_key="local-only", http_client=transport)
-        monkeypatch.setattr(instructor, "from_provider", local)
-        exec(compile(source, path, "exec"), scope)
-    if "ticket" in scope:
-        assert scope["ticket"].summary == "The calendar view shows Tuesday's meetings on Monday."
-        with pytest.raises(ValueError, match="at least 8 characters"):
-            scope["Ticket"](summary="short")
-    elif "quantity" in scope:
-        assert scope["quantity"] == payload["content"]
+    run_guide(path, monkeypatch, http, send, payload)
+
+
+def chat_reply(path, body, payload):
+    from tests.coverage._openai import chat_completion, tool_call
+
+    if body["model"] == "gpt-6-luna":
+        assert path == "/v1/chat/completions" and body["reasoning_effort"] == "none"
+    if body["model"] == "sonar":
+        schema = body["response_format"]["json_schema"]["schema"]
+        completion = chat_completion(content=json.dumps(payload))
     else:
-        assert any(isinstance(v, BaseModel) and v.model_dump(by_alias=True) == payload for v in scope.values())
+        tool = body["tools"][0]["function"]
+        schema = tool["parameters"]
+        completion = chat_completion(tool_calls=[tool_call(tool["name"], payload)])
+    assert payload.keys() == schema["properties"].keys()
+    return completion.model_dump(exclude_none=True)
+
+
+@pytest.mark.parametrize("page", ["google", "vertex", "genai"])
+def test_google_guide_uses_the_selected_backend(page, monkeypatch):
+    genai = pytest.importorskip("google.genai")
+    import httpx
+    from google.oauth2.credentials import Credentials
+
+    vertex = page == "vertex"
+    payload = dict(name="Jason", age=25)
+    monkeypatch.setenv("GOOGLE_API_KEY", "local-key")
+    monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "project")
+    monkeypatch.setenv("GOOGLE_CLOUD_LOCATION", "global")
+    for key in ("GENAI_USE_VERTEXAI", "GENAI_USE_ENTERPRISE", "GEMINI_BASE_URL", "VERTEX_BASE_URL"):
+        monkeypatch.delenv(f"GOOGLE_{key}", raising=False)
+
+    def setup(transport):
+        opts = {"credentials": Credentials(token="local-token")} if vertex else {}
+        init = partialmethod(genai.Client.__init__, http_options={"httpx_client": transport}, **opts)
+        monkeypatch.setattr(genai.Client, "__init__", init)
+
+    def send(request):
+        assert request.url.host == ("aiplatform.googleapis.com" if vertex else GEMINI_HOST)
+        route = "/projects/project/locations/global/publishers/google" if vertex else ""
+        assert request.url.path.endswith(route + "/models/gemini-3.8-flash:generateContent")
+        assert request.headers.get("authorization") == ("Bearer local-token" if vertex else None)
+        assert request.headers.get("x-goog-api-key") == (None if vertex else "local-key")
+        tool = json.loads(request.content)["tools"][0]["functionDeclarations"][0]
+        assert tool["name"] == "User" and tool["parameters"]["properties"].keys() == payload.keys()
+        part = {"functionCall": {"name": "User", "args": payload}}
+        return httpx.Response(200, json={"candidates": [{"content": {"parts": [part]}, "finishReason": "STOP"}]})
+
+    run_guide(f"docs/integrations/{page}.md", monkeypatch, httpx, send, payload, setup=setup)

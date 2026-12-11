@@ -50,10 +50,7 @@ class ParallelBase(Generic[T]):
 
     def _calls(self, response: Any, mode: Mode, /) -> Iterable[_ToolInput]:
         message = first_message(response, "OpenAI", mode)
-        if not (calls := getattr(message, "tool_calls", None)):
-            label = mode.name if mode is Mode.PARALLEL_TOOLS else mode.value
-            raise malformed(response, label, "No tool calls in response")
-        return function_arguments(calls)
+        return function_arguments(getattr(message, "tool_calls", None) or ())
 
     def validate_calls(
         self, calls: Iterable[_ToolInput], response: Any, mode: Mode, context: Any, strict: bool | None
@@ -64,6 +61,9 @@ class ParallelBase(Generic[T]):
         for name, args in calls:
             model = model_for_tool_name(self.registry, name, mode=mode, raw_response=response)
             results.append(validate.json(model, args))
+        if not results:
+            label = mode.name if mode is Mode.PARALLEL_TOOLS else mode.value
+            raise malformed(response, label, "No tool calls in response")
         return results
 
     def from_response(

@@ -7,11 +7,11 @@ description: Learn to extract actionable items from meeting transcripts using Op
 
 In this guide, we'll walk through how to extract action items from meeting transcripts using OpenAI's API and Pydantic. This use case is essential for automating project management tasks, such as task assignment and priority setting.
 
-For multi-label classification, we introduce a new enum class and a different Pydantic model to handle multiple labels.
+Install `instructor[openai]` and set `OPENAI_API_KEY`.
 
 !!! tips "Motivation"
 
-    Significant amount of time is dedicated to meetings, where action items are generated as the actionable outcomes of these discussions. Automating the extraction of action items can save time and guarantee that no critical tasks are overlooked.
+    Significant amount of time is dedicated to meetings, where action items are generated as the actionable outcomes of these discussions. Automating the extraction of action items can save time. Check the tasks and owners against the transcript.
 
 ## Defining the Structures
 
@@ -19,7 +19,7 @@ We'll model a meeting transcript as a collection of **`Ticket`** objects, each r
 
 ## Extracting Action Items
 
-To extract action items from a meeting transcript, we use the **`generate`** function. It calls OpenAI's API, processes the text, and returns a set of action items modeled as **`ActionItems`**.
+To extract action items from a meeting transcript, we use the **`generate`** function. It calls OpenAI's API, processes the text, and returns an iterable of **`Ticket`** objects.
 
 ## Evaluation and Testing
 
@@ -57,14 +57,11 @@ class Ticket(BaseModel):
     dependencies: list[int] | None
 
 
-# Apply the patch to the OpenAI client
-# enables response_model keyword
 client = instructor.from_provider("openai/gpt-6-luna")
 
 
 def generate(data: str) -> Iterable[Ticket]:
     return client.create(
-        model="gpt-6-luna",
         response_model=Iterable[Ticket],
         messages=[
             {
@@ -143,4 +140,4 @@ In order to quickly visualize the data we used code interpreter to create a grap
 
 In this example, the **`generate`** function successfully identifies and segments the action items, assigning them priorities, assignees, subtasks, and dependencies as discussed in the meeting.
 
-By automating this process, you can ensure that important tasks and details are not lost in the sea of meeting minutes, making project management more efficient and effective.
+Before scheduling tasks, [check the dependency graph](planning-tasks.md).

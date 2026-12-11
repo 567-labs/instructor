@@ -10,7 +10,7 @@ Instructor prepares the request and validates the answer. You can keep using
 `client.create()` or `client.chat.completions.create()`. To use OpenAI's
 [Responses API](openai-responses.md) explicitly, call `client.responses.create()`.
 
-## Quick Start
+## Quick start
 
 Install the OpenAI extra and set `OPENAI_API_KEY` in your environment.
 
@@ -21,7 +21,7 @@ uv add "instructor[openai]"
 With pip, run `python -m pip install "instructor[openai]"`. See the
 [installation guide](../installation.md) to combine extras.
 
-## Simple User Example (Sync)
+## Sync example {#simple-user-example-sync}
 
 ```python
 import instructor
@@ -34,18 +34,18 @@ class User(BaseModel):
 
 
 client = instructor.from_provider("openai/gpt-6-luna")
-user = client.chat.completions.create(
+user = client.create(
     response_model=User,
     messages=[{"role": "user", "content": "Jason is 25 years old."}],
 )
 print(user)  # name='Jason' age=25
 ```
 
-The remaining examples reuse `User` and `client`. Instructor sets Luna's
-required reasoning option for Chat tool calls. Use `max_completion_tokens`
+The remaining examples reuse `User` and `client`. For Luna Chat tool calls,
+Instructor sets `reasoning_effort="none"` unless you choose an effort. Use `max_completion_tokens`
 to set an output limit. To use reasoning with tools, call Responses.
 
-## Simple User Example (Async)
+## Async example {#simple-user-example-async}
 
 ```python
 import asyncio
@@ -80,25 +80,19 @@ model groups and explicit overrides.
 
 ## OpenAI-compatible Chat Completions endpoints
 
-Set the gateway's base URL, credentials and model. Select a mode your server
-supports. Instructor keeps Chat calls on the supplied gateway.
+Use a registered prefix such as [OpenRouter](openrouter.md) when
+available. For a service without its own prefix, supply a trusted
+gateway URL and a key issued by that service. The `openai/` prefix
+keeps the OpenAI adapter and its SDK environment settings, even when
+you override the URL. See [custom gateway setup](openai-compatible-gateways.md#configure-a-gateway-with-the-openai-sdk)
+for a working example and [which settings carry over](openai-compatible-gateways.md#which-openai-settings-carry-over).
 
-```python
-import os
+To reuse an OpenAI SDK client, call
+`instructor.from_openai(sdk, model="gpt-6-luna")`. For a gateway with
+its own adapter, use the matching wrapper, such as `from_openrouter`.
+See [provider matching](../concepts/from_provider.md#provider-string-format).
 
-gateway = instructor.from_provider(
-    "openai/your-model-name",
-    base_url="https://your-server.example/v1",
-    api_key=os.environ["OPENAI_COMPATIBLE_API_KEY"],
-    mode=instructor.Mode.JSON,
-)
-```
-
-To reuse a configured SDK client, call `instructor.from_openai(sdk)`.
-See [compatible gateways](openai-compatible-gateways.md) for endpoint and
-credential settings.
-
-## Nested Example
+## Nested example
 
 Nested models become schema fields. A nullable type lets a caller distinguish
 missing data from a valid value.
@@ -160,7 +154,7 @@ user = client.create(
 )
 ```
 
-## Streaming Support
+## Streaming support
 
 ### Partials
 
@@ -175,7 +169,7 @@ for snapshot in client.create_partial(
     print(snapshot)
 ```
 
-### Iterable Example
+### Iterable example
 
 Pass one element type to receive complete records as they arrive.
 
@@ -187,7 +181,7 @@ for user in client.create_iterable(
     print(user)
 ```
 
-## Instructor Modes
+## Instructor modes
 
 The default, `Mode.TOOLS`, adapts structured calls to the selected OpenAI
 model. Use `Mode.JSON_SCHEMA` to request a Chat schema explicitly.
@@ -201,26 +195,27 @@ legacy aliases.
 [BatchProcessor](../concepts/batch.md) writes requests as JSONL and submits
 a job to the appropriate endpoint. Check that the model supports batch jobs.
 
-## Best Practices
+## Best practices
 
 Evaluate extraction accuracy and total latency on your own inputs. Stream when
-you need early results. Set a [token budget](../concepts/usage.md) if retries
-need a limit.
+you need early results. [Disable SDK and Instructor retries](../concepts/from_provider.md#limit-provider-calls)
+for a single attempt, or set a [token budget](../concepts/usage.md)
+to limit validation retries.
 
-## Common Use Cases
+## Common use cases
 
 For classification, predicates or numeric scoring, see
 [OpenAI Decisions](../concepts/decisions.md). For document extraction, see
 [multimodal inputs](../concepts/multimodal.md).
 
-## Related Resources
+## Related resources
 
 - [OpenAI models and request defaults](model-selection.md#openai-request-defaults)
 - [OpenAI Responses](openai-responses.md)
 - [Validation and retries](../concepts/validation.md)
 - [OpenAI Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs)
 
-## Updates and Compatibility
+## Updates and compatibility
 
 The OpenAI extra accepts SDK 2.x and 3.x. A model's availability and
 supported options depend on your account and endpoint.

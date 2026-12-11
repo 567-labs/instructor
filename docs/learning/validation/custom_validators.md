@@ -5,7 +5,7 @@ description: Learn to build custom validators for LLM outputs using rule-based a
 
 # Custom LLM Validators Tutorial: Advanced Data Quality Control
 
-Learn how to build custom validators for LLM outputs in this advanced tutorial. Master both rule-based and semantic validation techniques to ensure GPT-6 Luna, Claude, and other language models produce data that meets your exact requirements.
+Learn how to build custom validators for LLM outputs in this advanced tutorial. Use local rules for facts you can check in Python. Use a second model call when you need an opinion about style or tone.
 
 ## Basic Custom Validator
 
@@ -33,18 +33,17 @@ class Person(BaseModel):
 
 # Extract data with validation
 response = client.create(
-    model="gpt-6-luna",
     messages=[
         {
             "role": "user",
-            "content": "The person's name is John and they are 150 years old.",
+            "content": "The person's name is John and they are 50 years old.",
         }
     ],
     response_model=Person,
 )
 ```
 
-If the model returns an age outside the valid range, Instructor will retry the request with specific feedback about the validation failure.
+If the model returns an age outside the valid range, Instructor can request a correction. If the source itself gives an invalid age, allow an unknown value or flag the record for review.
 
 For more information on how Instructor handles validation and retries, see [Validation Basics](../../concepts/validation.md) and the [Retrying](../../concepts/retrying.md) concepts page.
 
@@ -54,10 +53,7 @@ You can create more complex validators that check multiple fields or have condit
 
 ```python
 from pydantic import BaseModel, field_validator, model_validator
-import instructor
 from datetime import date
-
-client = instructor.from_provider("openai/gpt-6-luna")
 
 
 class Employee(BaseModel):
@@ -88,10 +84,7 @@ Custom validators can also process more complex data types and perform transform
 
 ```python
 from pydantic import BaseModel, field_validator
-import instructor
 import re
-
-client = instructor.from_provider("openai/gpt-6-luna")
 
 
 class Contact(BaseModel):
@@ -121,13 +114,10 @@ For a practical example of extraction with validation, see the [Contact Informat
 
 ## Using External Services for Validation
 
-You can also use external services or APIs for validation:
+The rule below checks the ZIP code format locally. To verify that a code exists, use a trusted lookup. An external lookup inside a validator can run again on every retry.
 
 ```python
 from pydantic import BaseModel, field_validator
-import instructor
-
-client = instructor.from_provider("openai/gpt-6-luna")
 
 
 class Address(BaseModel):
@@ -139,8 +129,6 @@ class Address(BaseModel):
     @field_validator('zip_code')
     @classmethod
     def validate_zip_code(cls, value):
-        # Example of validation using an external service (simplified)
-        # In a real app, you might use a postal code validation API
         if not (value.isdigit() and len(value) == 5):
             raise ValueError("Zip code must be 5 digits")
         return value
@@ -148,15 +136,12 @@ class Address(BaseModel):
 
 ## Semantic Validation with LLMs
 
-For complex validation scenarios where rule-based validation is difficult, Instructor provides semantic validation capabilities using LLMs via the `llm_validator` function. For a comprehensive guide on this topic, see the dedicated [Semantic Validation](../../concepts/semantic_validation.md) page:
+The [`llm_validator`](../../concepts/semantic_validation.md) function sends the field value to the model each time Pydantic validates it. The example uses the model configured on the client above, even when you construct a `ProductDescription` locally.
 
 ```python
 from typing import Annotated
 from pydantic import BaseModel, BeforeValidator
-import instructor
 from instructor import llm_validator
-
-client = instructor.from_provider("openai/gpt-6-luna")
 
 
 class ProductDescription(BaseModel):
@@ -173,7 +158,7 @@ class ProductDescription(BaseModel):
     ]
 
 
-# This would fail validation because it uses excessive hyperbole
+# The model may flag the hyperbole in this description.
 try:
     product = ProductDescription(
         product_name="SuperClean 3000",

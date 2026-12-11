@@ -11,12 +11,15 @@ For a uv project, use `uv add` in place of `python -m pip install`.
 | Use | Install command |
 | --- | --- |
 | Local models, schemas and validation | `python -m pip install instructor` |
-| OpenAI, Azure OpenAI or compatible gateways | `python -m pip install "instructor[openai]"` |
+| OpenAI, OpenRouter, Azure OpenAI or compatible gateways | `python -m pip install "instructor[openai]"` |
 | Anthropic Claude | `python -m pip install "instructor[anthropic]"` |
-| Both SDKs | `python -m pip install "instructor[openai,anthropic]"` |
+| Google Gemini or Vertex AI | `python -m pip install "instructor[google-genai]"` |
+| OpenAI and Anthropic together | `python -m pip install "instructor[openai,anthropic]"` |
 | The 1.x default dependencies | `python -m pip install "instructor[legacy]"` |
 
-For Gemini and other integrations, see [provider SDKs and API keys](./learning/getting_started/installation.md).
+Check [the extra for your provider prefix](./concepts/from_provider.md#supported-providers)
+and [how to set the API key](./learning/getting_started/installation.md).
+For example, `openrouter/google/gemini-3.8-flash` uses only the OpenAI SDK and an OpenRouter key.
 To try this development branch from a checkout, run `python -m pip install ".[openai,anthropic]"`.
 
 ## Upgrade from 1.x

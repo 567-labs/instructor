@@ -11,7 +11,7 @@ Streaming allows you to receive parts of a structured response as they're genera
 
 Streaming offers several benefits:
 
-1. **Faster Perceived Response**: Users see results immediately
+1. **Earlier previews** when the provider sends partial content
 2. **Progressive UI Updates**: Update your interface as data arrives
 3. **Processing While Generating**: Start using data before the complete response is ready
 
@@ -47,74 +47,49 @@ class UserProfile(BaseModel):
 client = instructor.from_provider("openai/gpt-6-luna")
 
 # Enable streaming
-for partial in client.create(
-    model="gpt-6-luna",
+for partial in client.create_partial(
     messages=[{"role": "user", "content": "Generate a profile for Alex Chen"}],
     response_model=UserProfile,
-    stream=True,  # This enables streaming
 ):
     # Print each update as it arrives
     print("\nUpdate received:")
 
     # Access available fields
-    if hasattr(partial, "name") and partial.name:
+    if partial.name:
         print(f"Name: {partial.name}")
-    if hasattr(partial, "bio") and partial.bio:
+    if partial.bio:
         print(f"Bio: {partial.bio[:30]}...")
-    if hasattr(partial, "interests") and partial.interests:
+    if partial.interests:
         print(f"Interests: {', '.join(partial.interests)}")
 ```
 
 ## How Streaming Works
 
-When streaming with Instructor:
-
-1. Enable streaming with `stream=True`
-2. The method returns an iterator of partial responses
-3. Each partial contains fields that have been completed so far
-4. You check for fields using `hasattr()` since they appear incrementally
-5. The final iteration contains the complete response
+`create_partial` yields snapshots of one record. Missing fields can be `None` or take their defaults. Strings can grow as more text arrives. Use these values for previews and handle validation or interruption errors during iteration. See [partial responses](../../concepts/partial.md) for mode-specific behavior.
 
 ## Progress Tracking Example
 
-Here's a simple way to track progress:
+Reuse the client to count fields that have appeared. The count measures presence only. Even after all fields appear, their values can still change.
 
 ```python
-import instructor
-from pydantic import BaseModel
-
-client = instructor.from_provider("openai/gpt-6-luna")
-
-
 class Report(BaseModel):
     title: str
     summary: str
     conclusion: str
 
 
-# Track completed fields
-completed = set()
-total_fields = 3  # Number of fields in our model
-
-for partial in client.create(
-    model="gpt-6-luna",
-    messages=[{"role": "user", "content": "Generate a report on climate change"}],
+seen: set[str] = set()
+for draft in client.create_partial(
+    messages=[{"role": "user", "content": "Write a brief report on climate change."}],
     response_model=Report,
-    stream=True,
 ):
-    # Check which fields are complete
-    for field in ["title", "summary", "conclusion"]:
-        if (
-            hasattr(partial, field)
-            and getattr(partial, field)
-            and field not in completed
-        ):
-            completed.add(field)
-            percent = (len(completed) / total_fields) * 100
-            print(f"Received: {field} - {percent:.0f}% complete")
+    for field in Report.model_fields:
+        if getattr(draft, field) is not None and field not in seen:
+            seen.add(field)
+            print(f"{field} appeared ({len(seen)}/{len(Report.model_fields)})")
 ```
 
 ## Next Steps
 
 - Explore [Streaming Lists](lists.md) for handling collections
-- Learn about [Validation with Streaming](../validation/basics.md)
+- Learn about [handling interrupted streams](../../concepts/retrying.md#provider-stops)

@@ -12,7 +12,6 @@ This guide explains how to stream lists of structured data with Instructor. Stre
 Here's how to stream a list of structured objects:
 
 ```python
-from collections.abc import Iterable
 import instructor
 from pydantic import BaseModel, Field
 
@@ -27,30 +26,25 @@ class Book(BaseModel):
 
 
 # Stream a list of books
-for book in client.create(
-    model="gpt-6-luna",
+for book in client.create_iterable(
     messages=[{"role": "user", "content": "List 5 classic science fiction books"}],
-    response_model=Iterable[Book],
+    response_model=Book,
 ):
     print(f"Received: {book.title} by {book.author} ({book.year})")
 ```
 
 This example shows how to:
 1. Define a Pydantic model for each list item
-2. Use Python's typing system to specify a list
+2. Pass the item type to `create_iterable`
 3. Process each item as it arrives in the stream
 
 ## Real-world Example: Task Generation
 
-Here's a practical example of streaming a list of tasks with progress tracking:
+Reuse the client to count tasks as they arrive. A requested count is a prompt instruction. Check the final count in Python if you require exactly five tasks.
 
 ```python
-from collections.abc import Iterable
-import instructor
 from pydantic import BaseModel, Field
 import time
-
-client = instructor.from_provider("openai/gpt-6-luna")
 
 
 class Task(BaseModel):
@@ -61,19 +55,17 @@ class Task(BaseModel):
 
 
 print("Generating project tasks...")
-start_time = time.time()
+start_time = time.monotonic()
 received_tasks = 0
 
-for task in client.create(
-    model="gpt-6-luna",
+for task in client.create_iterable(
     messages=[
         {
             "role": "user",
             "content": "Generate a list of 5 tasks for building a personal website",
         }
     ],
-    response_model=Iterable[Task],
-    stream=True,
+    response_model=Task,
 ):
     received_tasks += 1
     print(f"\nTask {received_tasks}: {task.title} (Priority: {task.priority})")
@@ -84,7 +76,7 @@ for task in client.create(
     progress = (received_tasks / 5) * 100
     print(f"Progress: {progress:.0f}%")
 
-elapsed_time = time.time() - start_time
+elapsed_time = time.monotonic() - start_time
 print(f"\nAll {received_tasks} tasks generated in {elapsed_time:.2f} seconds")
 ```
 
@@ -93,7 +85,7 @@ print(f"\nAll {received_tasks} tasks generated in {elapsed_time:.2f} seconds")
 - [Streaming Basics](./basics.md) - Fundamentals of streaming structured outputs
 - [List Extraction](../../learning/patterns/list_extraction.md) - Core concepts for working with lists
 - [Validation Basics](../../learning/validation/basics.md) - Understanding validation for streaming
-- [Streaming API](../../concepts/partial.md) - Technical details on the streaming implementation
+- [Stream complete records](../../concepts/iterable.md) - Handle interrupted streams and close the iterator if you stop early
 
 ## Next Steps
 

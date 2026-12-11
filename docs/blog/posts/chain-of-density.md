@@ -25,6 +25,8 @@ check each rewrite. The example code is in `examples/chain-of-density`.
 
 <!-- more -->
 
+*Examples updated for [Instructor 2.0](../../concepts/migration.md) in December 2026.*
+
 ## Chain of Density
 
 Summarizing extensive texts with AI can be challenging, often relying on inconsistent techniques. Their novel method, Chain Of Density prompting, enhances AI-based text summarization, outperforming human-generated summaries.
@@ -95,7 +97,9 @@ We can break down the original process into smaller api calls. This allows us to
 Before we begin modelling the data, let's make sure we install all of our dependencies
 
 ```
-pip install instructor aiohttp rich
+pip install "instructor[openai]" nltk spacy
+python -m spacy download en_core_web_sm
+python -m nltk.downloader punkt_tab
 ```
 
 #### Initial Summary
@@ -290,14 +294,13 @@ Now that we have our models and the rough flow figured out, let's implement a fu
 ```python hl_lines="4 9-24 38-68"
 import instructor
 
-client = instructor.from_provider("openai/gpt-5-nano")  # (1)!
+client = instructor.from_provider("openai/gpt-6-luna")  # (1)!
 
 
 def summarize_article(article: str, summary_steps: int = 3):
     summary_chain = []
     # We first generate an initial summary
     summary: InitialSummary = client.create(  # (2)!
-        model="gpt-5.4-mini",
         response_model=InitialSummary,
         messages=[
             {
@@ -326,7 +329,6 @@ def summarize_article(article: str, summary_steps: int = 3):
             ]
         )
         new_summary: RewrittenSummary = client.create(  # (3)!
-            model="gpt-5.4-mini",
             messages=[
                 {
                     "role": "system",

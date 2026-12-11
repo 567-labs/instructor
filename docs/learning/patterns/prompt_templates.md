@@ -5,7 +5,9 @@ description: Learn how to create reusable prompt templates for consistent struct
 
 # Prompt Templates
 
-This guide covers how to use prompt templates with Instructor to create reusable, parameterized prompts for structured data extraction.
+These examples use Python string formatting. For Jinja expressions rendered from the request's `context`, install `instructor[openai,templates]` and see the [templating guide](../../concepts/templating.md).
+
+[Install the OpenAI extra](../getting_started/installation.md) and set `OPENAI_API_KEY` to try the requests. Later examples reuse the client from the first example.
 
 ## Why Prompt Templates Matter
 
@@ -50,7 +52,6 @@ prompt = prompt_template.format(document_type=document_type, content=content)
 
 # Extract structured data using the formatted prompt
 response = client.create(
-    model="gpt-6-luna",
     messages=[{"role": "user", "content": prompt}],
     response_model=Person,
 )
@@ -71,7 +72,6 @@ def extract_person(content, document_type="text"):
     """
 
     return client.create(
-        model="gpt-6-luna",
         messages=[{"role": "user", "content": prompt}],
         response_model=Person,
     )
@@ -90,9 +90,6 @@ For more complex templates, create dedicated template functions:
 
 ```python
 from pydantic import BaseModel
-import instructor
-
-client = instructor.from_provider("openai/gpt-6-luna")
 
 
 class ProductReview(BaseModel):
@@ -108,7 +105,7 @@ def create_review_extraction_prompt(
 ) -> str:
     sentiment_instruction = (
         """
-    Also include a brief sentiment analysis of the review.
+    Include the reviewer's overall sentiment in the summary.
     """
         if include_sentiment
         else ""
@@ -142,7 +139,6 @@ prompt = create_review_extraction_prompt(
 )
 
 review = client.create(
-    model="gpt-6-luna",
     messages=[{"role": "user", "content": prompt}],
     response_model=ProductReview,
 )

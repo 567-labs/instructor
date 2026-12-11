@@ -19,7 +19,7 @@ class User(BaseModel):
 
 # 从自然语言中直接提取
 client = instructor.from_provider("openai/gpt-6-luna")
-user = client.chat.completions.create(
+user = client.create(
     response_model=User,
     messages=[{"role": "user", "content": "John is 25 years old"}],
 )
@@ -95,7 +95,7 @@ if "name" not in user_data:
 ```python
 client = instructor.from_provider("openai/gpt-6-luna")
 
-user = client.chat.completions.create(
+user = client.create(
     response_model=User,
     messages=[{"role": "user", "content": "..."}],
 )
@@ -126,40 +126,24 @@ uv add "instructor[openai]"
 poetry add "instructor[openai]"
 ```
 
-## 支持所有主流模型提供商
+<a id="支持所有主流模型提供商"></a>
 
-使用完全相同的代码对接任意 LLM 提供商：
+## 选择模型提供商
 
-```python
-import os
+安装所需的扩展包，设置对应的 API 密钥，然后选择一个模型。上面的 `client.create()` 调用保持不变，也可使用 `client.chat.completions.create()`。
 
-# OpenAI
-client = instructor.from_provider("openai/gpt-6-luna")
+<!-- BEGIN generated quick starts -->
 
-# Anthropic
-client = instructor.from_provider("anthropic/claude-haiku-5-5")
+| 服务提供商 | 模型标识 | 安装包 | API 密钥环境变量 |
+| --- | --- | --- | --- |
+| [OpenAI](docs/integrations/openai.md) | `openai/gpt-6-luna` | `instructor[openai]` | `OPENAI_API_KEY` |
+| [Anthropic](docs/integrations/anthropic.md) | `anthropic/claude-haiku-5-5` | `instructor[anthropic]` | `ANTHROPIC_API_KEY` |
+| [Google](docs/integrations/google.md) | `google/gemini-3.8-flash` | `instructor[google-genai]` | `GOOGLE_API_KEY` |
+| [OpenRouter](docs/integrations/openrouter.md) | `openrouter/google/gemini-3.8-flash` | `instructor[openai]` | `OPENROUTER_API_KEY` |
 
-# Google
-client = instructor.from_provider("google/gemini-3.8-flash")
+<!-- END generated quick starts -->
 
-# Ollama（本地模型）
-client = instructor.from_provider("ollama/llama3.2")
-
-# 直接传入 API 密钥（无需配置环境变量）
-client = instructor.from_provider(
-    "openai/gpt-6-luna", api_key=os.environ["OPENAI_API_KEY"]
-)
-client = instructor.from_provider(
-    "anthropic/claude-haiku-5-5", api_key=os.environ["ANTHROPIC_API_KEY"]
-)
-client = instructor.from_provider("groq/llama-3.1-8b-instant", api_key="gsk_...")
-
-# 所有提供商均使用完全一致的 API！
-user = client.chat.completions.create(
-    response_model=User,
-    messages=[{"role": "user", "content": "..."}],
-)
-```
+第一个斜杠前的前缀决定使用哪个提供商。例如，`openrouter/google/gemini-3.8-flash` 会把完整的模型标识 `google/gemini-3.8-flash` 发给 OpenRouter，无需安装 Google SDK 或配置 Google 密钥。参见[所有前缀、默认模式和 SDK 客户端用法](docs/concepts/from_provider.md)。
 
 ## 生产就绪的核心特性
 
@@ -183,7 +167,7 @@ class User(BaseModel):
 
 
 # 当验证失败时，Instructor 会自动进行重试
-user = client.chat.completions.create(
+user = client.create(
     response_model=User,
     messages=[{"role": "user", "content": "..."}],
     max_retries=3,
@@ -197,7 +181,7 @@ user = client.chat.completions.create(
 ```python
 from instructor import Partial
 
-for partial_user in client.chat.completions.create(
+for partial_user in client.create(
     response_model=Partial[User],
     messages=[{"role": "user", "content": "..."}],
     stream=True,
@@ -226,7 +210,7 @@ class User(BaseModel):
 
 
 # Instructor 会自动处理嵌套对象
-user = client.chat.completions.create(
+user = client.create(
     response_model=User,
     messages=[{"role": "user", "content": "..."}],
 )
@@ -261,7 +245,7 @@ class Product(BaseModel):
     in_stock: bool
 
 
-product = client.chat.completions.create(
+product = client.create(
     response_model=Product,
     messages=[{"role": "user", "content": "iPhone 15 Pro, $999, available now"}],
 )

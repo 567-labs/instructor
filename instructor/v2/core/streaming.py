@@ -90,6 +90,7 @@ class StreamingResponseHandler(StreamingModelState, CompletionHandler):
     """Dispatch request-local streams and finalize provider-parsed completions."""
 
     _bare_streams = False
+    _lazy = False
     _unwrap = True
 
     @abstractmethod
@@ -141,8 +142,9 @@ class StreamingResponseHandler(StreamingModelState, CompletionHandler):
         if not stream and self._bare_streams:
             stream = False if hasattr(response, "choices") else None
         if self._should_parse_streaming(model, stream):
+            lazy = self._lazy and stream is True
             return self._parse_streaming_response(
-                model, response, validate.context, validate.strict, tool_name=validate.tool_name
+                model, response, validate.context, validate.strict, tool_name=validate.tool_name, lazy_partial=lazy
             )
         if self._truncated(response):
             raise IncompleteOutputException(last_completion=response)
@@ -155,6 +157,7 @@ class StreamingResponseHandler(StreamingModelState, CompletionHandler):
 class JSONPromptHandler(StreamingModelState):
     """Inject a schema prompt into chat messages without mutating the caller's list."""
 
+    _instruction: Callable[[Model], str] = staticmethod(schema_instruction)
     _markdown = True
     _merge_messages = True
 
@@ -167,7 +170,7 @@ class JSONPromptHandler(StreamingModelState):
             prepared["response_format"] = {"type": "json_object"}
         prepared["messages"] = with_instruction(
             kwargs.get("messages", []),
-            schema_instruction(response_model),
+            self._instruction(response_model),
             markdown=self._markdown,
             merge=self._merge_messages,
         )
@@ -202,7 +205,6 @@ class TextStream(StreamingResponseHandler):
         if last is not None:
             raise IncompleteOutputException(last_completion=last)
 
-    _lazy = False
     _markdown = False
     _optional_fence = False
     _stream_name: Callable[[Model], str] | None = None

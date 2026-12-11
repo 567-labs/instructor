@@ -15,6 +15,12 @@ In Instructor 2.0, install `instructor[decisions]` for direct HTTP calls or
 `instructor[openai]` to wrap an OpenAI SDK client. Add the `templates` extra
 if your questions use Jinja. See [installation](../installation.md).
 
+With this mode, [`from_provider`](from_provider.md) selects the Decisions
+endpoint by the exact prefix `openai/`, `openrouter/` or `typesafe/`.
+The model ID after the first slash stays intact. The chat adapter and its
+validation retry loop are bypassed. Set `endpoint=` only for a trusted
+service because it receives the selected provider's API key.
+
 ## Classify a message with the OpenAI Decisions API
 
 Set `OPENAI_API_KEY` in your environment. The field description tells the model
@@ -57,7 +63,8 @@ for supported models and caching controls.
 
 ## Content moderation
 
-This example uses Jev through OpenRouter to evaluate a post against a policy.
+Set `OPENROUTER_API_KEY` to use Jev through OpenRouter. This example
+evaluates a post against a policy.
 It combines a reusable choice enum, an inline choice, a yes/no probability,
 and a score mapped to 0–10. The comments show illustrative values.
 
@@ -132,24 +139,21 @@ class ModerationDecision(BaseModel):
     ) = Field(description="Who is the post directed at?")
 
 
-# Set OPENROUTER_API_KEY in your environment.
-client = instructor.from_provider(
-    "openrouter/typesafe/jev-1.13",
-    mode=instructor.Mode.DECISIONS,
-)
-
-decision, raw = client.create_with_completion(
-    response_model=ModerationDecision,
-    context={
-        "post": {
-            "text": "You're worthless and nobody wants you here.",
-            "format": "text",
+with instructor.from_provider(
+    "openrouter/typesafe/jev-1.13", mode=instructor.Mode.DECISIONS
+) as client:
+    decision, raw = client.create_with_completion(
+        response_model=ModerationDecision,
+        context={
+            "post": {
+                "text": "You're worthless and nobody wants you here.",
+                "format": "text",
+            },
+            "policy": ["No harassment", "No attacks on protected groups"],
         },
-        "policy": ["No harassment", "No attacks on protected groups"],
-    },
-)
+    )
 
-# Illustrative results, not a live model response.
+# Illustrative values.
 print(decision.category)  # Category.HARASSMENT
 print(decision.policy_violation)  # 0.84, probability of a violation
 print(decision.severity)  # 7.0, on the requested 0–10 scale
@@ -173,21 +177,17 @@ validators. Do not include validator-only values that should not be sent. Use
 `create()` for the validated model alone, or `create_with_completion()` to also
 inspect the unchanged provider response and its probabilities and confidence.
 
-For direct TypeSafe access, set `TYPESAFE_API_KEY` and use:
+For direct TypeSafe access, set `TYPESAFE_API_KEY` and replace the
+provider string with `typesafe/jev-latest`.
 
-```python
-client = instructor.from_provider("typesafe/jev-latest", mode=instructor.Mode.DECISIONS)
-```
-
-Both providers use the same decision model and `context`. To switch routes,
-change the provider/model string and configure that provider's API key; the
-question annotations and validated result do not change. Raw response metadata
-remains provider-specific. For example, OpenRouter includes a monetary `cost`
-in `usage`; do not infer a direct TypeSafe cost from token counts.
+Both Jev routes use the same decision model and `context`. To switch routes,
+change the provider/model string and configure the provider's API key.
+You can keep the question annotations and return type. OpenRouter includes
+a monetary `cost` in `usage`. Do not infer a TypeSafe cost from token counts.
 
 For async use, pass `async_client=True`, await `create` or
 `create_with_completion`, and call `await client.close()` when done. Synchronous
-clients also support `with`; asynchronous clients support `async with`.
+clients support `with`. Asynchronous clients support `async with`.
 
 An owned HTTP client defaults to a 60-second timeout. When supplying
 `http_client`, its timeout is preserved unless you pass `timeout=...` to
@@ -197,18 +197,10 @@ HTTP client it created. Pass `timeout=None` explicitly to disable timeouts.
 
 ## OpenAI Decisions
 
-Set `OPENAI_API_KEY` and use the same typed decision model:
-
-```python
-client = instructor.from_provider("openai/gpt-6-luna", mode=instructor.Mode.DECISIONS)
-decision, raw = client.create_with_completion(
-    response_model=ModerationDecision,
-    context={
-        "post": {"text": "I disagree with your argument."},
-        "policy": ["No harassment"],
-    },
-)
-```
+Set `OPENAI_API_KEY` and change the provider string to `openai/gpt-6-luna`
+to reuse the `ModerationDecision` model above. Read the raw result using
+OpenAI's array of answers. The Jev example indexes a dictionary by question
+name, which does not work on that array.
 
 With `context` alone, Instructor serializes the dictionary as text for
 `POST /v1/decisions`. It maps `Noul` to a predicate and translates choices,
@@ -221,15 +213,27 @@ distributions, confidence, and usage alongside the validated model.
 To reuse an OpenAI SDK client's credentials, base URL, timeout, and transport,
 pass it to `instructor.from_openai()`. The default Decisions model is
 `gpt-6-luna`. A supplied `AsyncOpenAI` client gives you an async Decisions
-client. Your application owns the supplied SDK client.
+client. Instructor disables SDK retries for these requests without changing
+the original SDK client. Your application owns that client.
 
 ```python
+from typing import Literal
+
+import instructor
 from openai import OpenAI
+from pydantic import BaseModel, Field
+
+
+class Review(BaseModel):
+    action: Literal["allow", "flag"] = Field(
+        description="Flag the post if it violates the supplied policy."
+    )
+
 
 with OpenAI() as sdk:
     client = instructor.from_openai(sdk, mode=instructor.Mode.DECISIONS)
     decision = client.create(
-        response_model=ModerationDecision,
+        response_model=Review,
         input=[
             {
                 "role": "user",
@@ -259,13 +263,13 @@ See the [OpenAI Decisions guide](https://developers.openai.com/api/docs/guides/d
 
 Use a `Literal` for a short list, a string-valued Python `Enum` for a reusable
 type, or `Choices` when options need descriptions and examples. `Choices`
-returns enum members; names become lowercase values unless `Choice(value=...)`
+returns enum members. Names become lowercase values unless `Choice(value=...)`
 sets an explicit value. Inline `Annotated[Literal[...], Choice(...)]` branches
 return literal values.
 
-Every question needs instructions: use `Question(instructions=...)`,
-`Field(description=...)`, or a `Choices`/enum docstring, in that order. The
-field name is an answer key, not a question. For structured instructions:
+Every question needs instructions. Instructor uses `Question(instructions=...)`,
+`Field(description=...)`, or a `Choices`/enum docstring, in that order.
+The field name identifies the answer. Instructions can be structured.
 
 ```python
 from typing import Annotated, Literal
@@ -288,33 +292,34 @@ class Route(BaseModel):
 ## Probabilities and scores
 
 `Noul` annotates a `float` with a yes/no question. The result is the probability
-of true, from 0 to 1. `when_true` and `when_false` clarify the boundary; examples
+of true, from 0 to 1. `when_true` and `when_false` clarify the boundary. Examples
 are `(input, bool)` pairs. For the native shape, use
 `criteria={"true": ..., "false": ...}` instead of `when_true` and `when_false`.
 
 `Score` annotates a `float` with 2–10 ordered levels. Jev returns a weighted value
-on the levels' zero-based indexes. Three levels span 0–2; `scale=(0, 10)` maps
-them to 0, 5, and 10. A result of 7 is an intermediate weighted value, not an
-additional defined level. Bounds must be finite and increasing. Score examples
-are `(input, level_index)` pairs; a `Level` can also carry examples.
+on the levels' zero-based indexes. Three levels span 0–2. `scale=(0, 10)` maps
+them to 0, 5, and 10. Intermediate results such as 7 are possible. Bounds
+must be finite and increasing. Score examples are `(input, level_index)`
+pairs. A `Level` can also carry examples.
 
-The raw score, probabilities, and legend remain in provider units. Choice and
-Score confidence describe the distribution, not the probability of correctness;
-choose any moderation thresholds using labeled data.
+The raw score, probabilities and legend remain in provider units. Confidence
+describes the distribution of answers. Measure accuracy and choose moderation
+thresholds using labeled data.
 
 ## Structured criteria and examples
 
 Instructions and criteria accept JSON-compatible strings, objects, or arrays.
 Choice descriptions can also be `None`. Instructions can use Instructor's
-Jinja templates with `context`; the context itself is sent unchanged.
+Jinja templates with `context`. Jev receives that context in full. OpenAI
+uses the context as input when you omit `input`.
 
-Examples are an Instructor convenience: inputs are converted with `str()` and
-combined with the relevant meaning as `{"meaning": ..., "examples": [...]}`.
+Instructor converts example inputs with `str()` and combines them with
+the relevant meaning as `{"meaning": ..., "examples": [...]}`.
 Without examples, the meaning passes through unchanged.
 
 Unsupported field types, invalid labels, missing instructions, and invalid scales
-fail before the request. Missing, mismatched, or out-of-range answers fail rather
-than being replaced with defaults. Decision mode currently does not support
-streaming, retries, caching, or completion hooks; HTTP errors propagate to the
-caller. See the [TypeSafe API reference](https://docs.typesafe.ai/api) and
+fail before the request. Missing, mismatched or out-of-range answers fail
+validation. Decision mode does not support streaming, validation retries,
+response caching or completion hooks. HTTP errors propagate to the caller.
+See the [TypeSafe API reference](https://docs.typesafe.ai/api) and
 [OpenRouter's Jev guide](https://openrouter.ai/blog/tutorials/how-to-use-jev/).

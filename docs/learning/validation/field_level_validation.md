@@ -16,7 +16,7 @@ Field-level validation in Instructor uses Pydantic's validation features to:
 3. Apply business rules to specific fields
 4. Give clear feedback when values are invalid
 
-Validation happens when your model is being processed, and if it fails, Instructor will retry with better instructions.
+You can run these examples locally with Pydantic. When you pass the class as `response_model` to Instructor, a failed validation can trigger a [correction](retry_mechanisms.md).
 
 ## Basic Field Validation
 
@@ -24,9 +24,6 @@ You can apply simple validation using Pydantic's Field constraints:
 
 ```python
 from pydantic import BaseModel, Field
-import instructor
-
-client = instructor.from_provider("openai/gpt-6-luna")
 
 
 class User(BaseModel):
@@ -47,10 +44,7 @@ For more complex rules, use the `field_validator` decorator:
 
 ```python
 from pydantic import BaseModel, field_validator
-import instructor
 import re
-
-client = instructor.from_provider("openai/gpt-6-luna")
 
 
 class Product(BaseModel):
@@ -82,10 +76,7 @@ Sometimes one field's validity depends on other fields. Use `model_validator` fo
 
 ```python
 from pydantic import BaseModel, model_validator
-import instructor
 from datetime import date
-
-client = instructor.from_provider("openai/gpt-6-luna")
 
 
 class Reservation(BaseModel):
@@ -107,7 +98,7 @@ class Reservation(BaseModel):
 
 ## How Validation Errors Are Handled
 
-When validation fails, Instructor adds error details to help the AI fix the problem:
+When a correction is allowed, Instructor includes validation feedback. The exact wording depends on the adapter and the feedback setting. Here is an illustrative message.
 
 ```
 The following errors occurred during validation:
@@ -119,7 +110,7 @@ Please fix these errors and ensure the response is valid.
 
 ## Best Practices
 
-1. **Order matters**: Validators run in the order they're defined
+1. **Order matters**: A field validator can inspect fields validated earlier in the model
 2. **Clear messages**: Write specific error messages
 3. **Clean first**: Handle data cleaning before validation
 4. **Validate early**: Check fields before model-level validation
@@ -133,4 +124,3 @@ Please fix these errors and ensure the response is valid.
 - [Retry Mechanisms](../../concepts/retrying.md) - How validation retries work
 - [Fallback Strategies](../../concepts/error_handling.md) - Handling persistent validation failures
 - [Types](../../concepts/types.md) - Understanding data types in Pydantic models
-

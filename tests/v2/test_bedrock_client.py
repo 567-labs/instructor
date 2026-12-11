@@ -11,7 +11,7 @@ def test_from_provider_constructs_real_bedrock_sdk_client_without_network(monkey
     pytest.importorskip("boto3")
     from botocore.client import BaseClient
 
-    from instructor import AsyncInstructor, from_provider
+    from instructor import AsyncInstructor, from_bedrock, from_provider
 
     monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "environment-access")
@@ -32,6 +32,9 @@ def test_from_provider_constructs_real_bedrock_sdk_client_without_network(monkey
     assert wrapped.client.meta.service_model.service_name == "bedrock-runtime"
     assert wrapped.client.meta.region_name == "us-west-2"
     assert wrapped.mode is Mode.TOOLS
+    assert from_bedrock(wrapped.client).mode is Mode.TOOLS
+    assert from_bedrock(wrapped.client, model="amazon.nova-pro-v1:0").mode is Mode.MD_JSON
+    assert from_bedrock(wrapped.client, Mode.TOOLS, model="amazon.nova-pro-v1:0").mode is Mode.TOOLS
     credentials = wrapped.client._request_signer._credentials
     assert credentials.access_key == "explicit-access"
     assert credentials.secret_key == "explicit-secret"

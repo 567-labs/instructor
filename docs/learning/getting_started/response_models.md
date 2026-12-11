@@ -148,9 +148,8 @@ import instructor
 client = instructor.from_provider("openai/gpt-6-luna")
 
 forecast = client.create(
-    model="gpt-6-luna",
     response_model=WeatherForecast,
-    messages=[{"role": "user", "content": "What's the weather in New York today?"}],
+    messages=[{"role": "user", "content": "New York is sunny at 21°C, with 62% humidity."}],
 )
 
 print(forecast.model_dump_json(indent=2))
@@ -190,6 +189,7 @@ class Reservation(BaseModel):
     guests: int = Field(ge=1)
 
     @field_validator("check_out")
+    @classmethod
     def check_dates(cls, v, values):
         if "check_in" in values.data and v <= values.data["check_in"]:
             raise ValueError("check_out must be after check_in")

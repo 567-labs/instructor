@@ -19,7 +19,7 @@ class User(BaseModel):
 
 # Extract it from natural language
 client = instructor.from_provider("openai/gpt-6-luna")
-user = client.chat.completions.create(
+user = client.create(
     response_model=User,
     messages=[{"role": "user", "content": "John is 25 years old"}],
 )
@@ -102,7 +102,7 @@ if "name" not in user_data:
 ```python
 client = instructor.from_provider("openai/gpt-6-luna")
 
-user = client.chat.completions.create(
+user = client.create(
     response_model=User,
     messages=[{"role": "user", "content": "..."}],
 )
@@ -133,40 +133,24 @@ uv add "instructor[openai]"
 poetry add "instructor[openai]"
 ```
 
-## Works with every major provider
+<a id="works-with-every-major-provider"></a>
 
-Use the same code with any LLM provider:
+## Choose a provider
 
-```python
-import os
+Install one extra, set the corresponding key and choose one model string. The `client.create()` call above stays the same. `client.chat.completions.create()` also works.
 
-# OpenAI
-client = instructor.from_provider("openai/gpt-6-luna")
+<!-- BEGIN generated quick starts -->
 
-# Anthropic
-client = instructor.from_provider("anthropic/claude-haiku-5-5")
+| Provider | Model string | Package | API key variable |
+| --- | --- | --- | --- |
+| [OpenAI](docs/integrations/openai.md) | `openai/gpt-6-luna` | `instructor[openai]` | `OPENAI_API_KEY` |
+| [Anthropic](docs/integrations/anthropic.md) | `anthropic/claude-haiku-5-5` | `instructor[anthropic]` | `ANTHROPIC_API_KEY` |
+| [Google](docs/integrations/google.md) | `google/gemini-3.8-flash` | `instructor[google-genai]` | `GOOGLE_API_KEY` |
+| [OpenRouter](docs/integrations/openrouter.md) | `openrouter/google/gemini-3.8-flash` | `instructor[openai]` | `OPENROUTER_API_KEY` |
 
-# Google
-client = instructor.from_provider("google/gemini-3.8-flash")
+<!-- END generated quick starts -->
 
-# Ollama (local)
-client = instructor.from_provider("ollama/llama3.2")
-
-# With API keys directly (no environment variables needed)
-client = instructor.from_provider(
-    "openai/gpt-6-luna", api_key=os.environ["OPENAI_API_KEY"]
-)
-client = instructor.from_provider(
-    "anthropic/claude-haiku-5-5", api_key=os.environ["ANTHROPIC_API_KEY"]
-)
-client = instructor.from_provider("groq/llama-3.1-8b-instant", api_key="gsk_...")
-
-# All use the same API!
-user = client.chat.completions.create(
-    response_model=User,
-    messages=[{"role": "user", "content": "..."}],
-)
-```
+Only the prefix before the first slash selects the provider. For example, `openrouter/google/gemini-3.8-flash` sends the full `google/gemini-3.8-flash` ID to OpenRouter. It needs no Google SDK or Google key. See [all prefixes, defaults and SDK wrappers](docs/concepts/from_provider.md).
 
 ## Production-ready features
 
@@ -190,7 +174,7 @@ class User(BaseModel):
 
 
 # Instructor automatically retries when validation fails
-user = client.chat.completions.create(
+user = client.create(
     response_model=User,
     messages=[{"role": "user", "content": "..."}],
     max_retries=3,
@@ -204,7 +188,7 @@ Stream partial objects as they're generated:
 ```python
 from instructor import Partial
 
-for partial_user in client.chat.completions.create(
+for partial_user in client.create(
     response_model=Partial[User],
     messages=[{"role": "user", "content": "..."}],
     stream=True,
@@ -233,7 +217,7 @@ class User(BaseModel):
 
 
 # Instructor handles nested objects automatically
-user = client.chat.completions.create(
+user = client.create(
     response_model=User,
     messages=[{"role": "user", "content": "..."}],
 )
@@ -268,7 +252,7 @@ class Product(BaseModel):
     in_stock: bool
 
 
-product = client.chat.completions.create(
+product = client.create(
     response_model=Product,
     messages=[{"role": "user", "content": "iPhone 15 Pro, $999, available now"}],
 )

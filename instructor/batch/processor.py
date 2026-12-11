@@ -143,11 +143,8 @@ class BatchProcessor(Generic[T]):
         return self.provider.list_batches(limit)
 
     def get_results(self, batch_id: str, file_path: str | None = None) -> list[BatchSuccess[T] | BatchError]:
-        """Get batch results, optionally saving raw results to a file"""
-        results = self.retrieve_results(batch_id)
-        if file_path is not None:
-            self.provider.download_results(batch_id, file_path)
-        return results
+        """Fetch once. When saving a file, validate exactly the rows written to it."""
+        return self.retrieve_results(batch_id) if file_path is None else list(self.iter_results(batch_id, file_path))
 
     def iter_results(self, batch_id: str, file_path: str) -> Iterator[BatchSuccess[T] | BatchError]:
         """Download once on first iteration, then validate each row of the saved file."""

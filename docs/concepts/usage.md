@@ -1,20 +1,18 @@
 ---
 title: Track token usage across retries
-description: Read token usage for Chat Completions, Responses and Messages, including the cost of failed validation attempts.
+description: Read token usage from the same request as the structured result, including failed validation attempts.
 ---
 
 # Track token usage across retries
 
-With [`create_with_completion`](raw_response.md), the second return value
-contains the SDK's usage when available. An interrupted request can
-raise [`IncompleteOutputException`](retrying.md#provider-stops) before
-the provider reports any usage. Treat missing counts as unknown.
+Call [`create_with_completion()`](raw_response.md) to get the validated
+answer and provider metadata in one request. A [provider
+stop](retrying.md#provider-stops) can occur before any usage is available.
 
 ```python
 import instructor
-from pydantic import BaseModel
-
 from instructor.core import IncompleteOutputException
+from pydantic import BaseModel
 
 
 class User(BaseModel):
@@ -26,12 +24,10 @@ client = instructor.from_provider("openai/gpt-6-luna")
 try:
     user, completion = client.create_with_completion(
         response_model=User,
-        messages=[
-            {"role": "user", "content": "Extract the user. Jason is 25 years old."}
-        ],
+        messages=[{"role": "user", "content": "Jason is 25 years old."}],
     )
-except IncompleteOutputException as exc:
-    print(getattr(exc.last_completion, "usage", None))
+except IncompleteOutputException as error:
+    print(getattr(error.last_completion, "usage", None))
     raise
 
 print(completion.usage)
@@ -39,66 +35,64 @@ print(completion.usage)
 
 ## Retry totals and provider differences
 
-Set a [retry token budget](retrying.md#limit-validation-retry-cost) to stop another
-validation attempt when cumulative usage reaches a limit. Missing or
-contradictory counts cannot authorize another budgeted attempt. A valid
-answer can still cross the budget on the last request.
+For compatible structured responses, Instructor accumulates usage over
+validation attempts and updates the latest `completion.usage` in place.
+Successful Pydantic models and `ListResponse` objects also expose
+`_total_usage` when all observed responses have compatible metadata.
+**Do not sum successive cumulative records.**
 
-For structured responses from OpenAI Chat Completions, native Groq and
-standard or beta Anthropic Messages, Instructor adds usage across validation
-retries and updates `completion.usage` in place. This value includes earlier
-attempts. Do not sum usage from multiple retained retry
-completions. Successful Pydantic models and `ListResponse` results also expose
-`_total_usage` when all observed responses have compatible usage metadata.
+| API | How to read usage |
+| --- | --- |
+| OpenAI Chat Completions | `prompt_tokens` and `completion_tokens` are included in `total_tokens`. Cached and reasoning tokens are breakdowns of these counts. |
+| OpenAI Responses | The raw object keeps `input_tokens` and `output_tokens`. Instructor maps them to `prompt_tokens` and `completion_tokens` in `_total_usage`, including available cache and reasoning details. |
+| Anthropic Messages, standard and beta | Add `cache_read_input_tokens` and `cache_creation_input_tokens` to uncached `input_tokens` to count all input tokens. |
+| Native Groq | Instructor accumulates the SDK's Chat Completions counters. |
+| OpenRouter | The prompt and completion amounts in `cost_details` are components of the upstream inference cost. Instructor accumulates each reported amount separately. |
+| Google GenAI | Inspect `usage_metadata` on the raw response. |
+| Other SDKs | Check the raw response. A cumulative total may be unavailable. |
 
-This accounting is not available for every SDK or API. OpenAI Responses uses a
-different usage type. For the non-streaming Responses API, Instructor now
-projects `ResponseUsage` onto the shared Chat Completions shape so that input,
-output, and total tokens accumulate across retries, with `cached_tokens` and
-`reasoning_tokens` echoed back when present. Other native provider SDKs
-may expose raw usage without a cumulative `_total_usage`. An absent
-optional field does not establish zero consumption. Current
-accumulation can fill some absent fields with zero or carry forward a known
-subtotal. Streaming parsed results do not provide a final cumulative usage
-record, and an interrupted stream may never receive final usage.
+Missing counts are **unknown**. An accumulator can carry forward a
+subtotal or fill an absent optional field with zero. Parsed streams
+do not provide a final cumulative record. An interrupted stream may
+never receive final usage.
 
-Token categories have different relationships across providers. OpenAI cached
-prompt tokens and reasoning completion tokens are breakdowns of the enclosing
-totals. Anthropic cache-read and cache-creation input tokens must be added to
-its uncached `input_tokens` to get inclusive input. Do not sum every numeric
-usage field or derive a bill from total tokens alone.
+A [response-cache hit](caching.md) can return historical usage without
+another extraction request. [Prompt caching](prompt_caching.md) still
+sends a request. Pricing depends on the provider and token category.
 
-For OpenRouter, `cost_details` adds reported upstream inference, prompt and
-completion costs independently. The prompt and completion amounts are
-components of the inference cost. Other entries carry the latest metadata.
+## Observe attempts
 
-Each `BatchSuccess.usage` contains that row's provider usage dictionary or
-`None` if unavailable. The attribute is excluded from `model_dump()` to
-preserve the existing batch result format.
-
-Use [`completion:usage`](hooks.md#cumulative-usage) for copied cumulative
-snapshots. Replace the previous snapshot instead of summing these events.
-To preserve per-attempt provider metadata, copy it immediately inside a
-`completion:response` hook, before Instructor updates the response.
+Use a [`completion:usage` hook](hooks.md#cumulative-usage) for a copied
+cumulative snapshot. For individual responses, copy usage inside a
+`completion:response` hook before Instructor adds earlier attempts.
+Pass a fresh hook set on one call to keep concurrent records separate.
 
 ```python
 from copy import deepcopy
 
+from instructor.core import Hooks
+
 attempt_usage = []
+hooks = Hooks()
 
 
 def record_attempt(response):
     attempt_usage.append(deepcopy(getattr(response, "usage", None)))
 
 
-client.on("completion:response", record_attempt)
+hooks.on("completion:response", record_attempt)
 ```
 
-A response hook that changes the reported token charge makes that charge
-unverifiable. With a token budget, a failed extraction then raises
-`TokenUsageUnavailableError` before another request can be sent.
+Pass `hooks=hooks` to a non-streaming request that reports `usage`.
+This captures responses visible to Instructor. SDK transport retries
+and separate calls from [LLM validators](semantic_validation.md) can
+add work outside the extraction loop.
 
-This example applies to non-streaming responses with a `usage` attribute.
-Google responses use `usage_metadata`, and native xAI follows a separate path.
-A local response-cache hit can restore historical completion usage without a
-new provider request. It is different from provider prompt caching.
+A [token budget](retrying.md#limit-validation-retry-cost) can prevent
+another validation attempt. A response hook that changes the reported
+token charge makes it unverifiable. After a failed budgeted extraction,
+Instructor then raises `TokenUsageUnavailableError`.
+
+For [batch jobs](batch.md), each `BatchSuccess.usage` contains that
+row's usage dictionary or `None`. This attribute is excluded from
+`model_dump()` to preserve the batch result format.

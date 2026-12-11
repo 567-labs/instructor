@@ -9,23 +9,24 @@ Large language models (LLMs) are powerful tools for generating text, but extract
 
 ## The Problem with Unstructured Outputs
 
-Let's look at what happens when we ask an LLM to extract information without any structure:
+The OpenAI SDK can return free-form text. To try the examples, [install the dependencies](#installation) and set `OPENAI_API_KEY`. Call `extract_text()` only if you want to compare the unstructured and structured responses.
 
 ```python
 from openai import OpenAI
 
-client = OpenAI()
-response = client.create(
-    model="gpt-6-luna",
-    messages=[
-        {
-            "role": "user",
-            "content": "Extract customer: John Doe, age 35, email: john@example.com",
-        }
-    ],
-)
 
-print(response.choices[0].message.content)
+def extract_text() -> str | None:
+    with OpenAI() as sdk:
+        response = sdk.chat.completions.create(
+            model="gpt-6-luna",
+            messages=[
+                {
+                    "role": "user",
+                    "content": "Extract customer: John Doe, age 35, email: john@example.com",
+                }
+            ],
+        )
+    return response.choices[0].message.content
 ```
 
 The output might look like:
@@ -62,7 +63,6 @@ class Customer(BaseModel):
 
 client = instructor.from_provider("openai/gpt-6-luna")
 customer = client.create(
-    model="gpt-6-luna",
     messages=[
         {
             "role": "user",
@@ -78,20 +78,17 @@ print(f"Name: {customer.name}, Age: {customer.age}, Email: {customer.email}")
 
 The benefits of this approach include:
 
-1. **Consistency**: Always get data in the same format
-2. **Validation**: Age must be between 0 and 120, email must be valid
+1. **Consistency**: On success, receive an instance of `Customer`
+2. **Validation**: Age must be between 0 and 120, `EmailStr` checks email syntax
 3. **Type Safety**: `age` is always an integer, not a string
 4. **Documentation**: Model fields are self-documenting with descriptions
 
 ## Complex Example: Nested Structures
 
-Instructor shines with complex data structures:
+Reuse the Instructor client from the previous example for nested records.
 
 ```python
 from pydantic import BaseModel, Field
-import instructor
-
-client = instructor.from_provider("openai/gpt-6-luna")
 
 
 class Address(BaseModel):
@@ -116,7 +113,6 @@ class Person(BaseModel):
 
 
 person = client.create(
-    model="gpt-6-luna",
     messages=[
         {
             "role": "user",
@@ -138,13 +134,13 @@ print(f"Skills: {', '.join(person.skills)}")
 
 ## Installation
 
-To get started with Instructor, install it via pip:
+Install the OpenAI SDK and Pydantic's email validation extra for `EmailStr`.
 
 ```shell
-pip install "instructor[openai]"
+uv add "instructor[openai]" "pydantic[email]"
 ```
 
-You'll also need to set up your API keys for the LLM provider you're using.
+See [provider setup](installation.md) for other SDKs and credentials.
 
 ## Next Steps
 

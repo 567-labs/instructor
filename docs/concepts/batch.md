@@ -1,36 +1,35 @@
 ---
-title: Batch Processing
-description: Process multiple LLM requests efficiently using batch processing for 50% cost savings.
+title: Prepare and process batches
+description: Prepare typed requests offline, submit one batch job and validate successful and failed rows by ID.
 ---
 
-# Batch Processing
+# Batch processing
 
-Batch processing lets you send multiple requests in a single operation, saving up to 50% on costs. Instructor supports batch processing across multiple providers.
+Use `BatchProcessor` for independent requests that can wait for a
+provider's batch service. Preparing rows and parsing saved results are
+local operations. Submission sends the inputs to the provider and can
+incur charges. Check model availability, pricing and completion windows
+before submitting.
 
-## Supported Providers
+## Supported providers
 
-| Provider | Models | Cost Savings |
-|----------|--------|--------------|
-| OpenAI | `gpt-6-luna` | 50% |
-| Anthropic | `claude-haiku-5-5` | 50% |
-| Mistral | mistral-small-latest, mistral-medium-latest, mistral-large-latest | 50% |
+Batches use the same [first-slash format](from_provider.md#provider-string-format)
+as ordinary requests. The batch API has its own set of supported
+providers. Install the [extra](../installation.md) for your provider
+before submitting a job.
 
-`BatchProcessor` supports OpenAI, Anthropic, and Mistral. Other providers supported
-by `instructor.from_provider`, including Google GenAI, are not available through
-`BatchProcessor`.
+| Prefix | Example | SDK extra | Credentials |
+| --- | --- | --- | --- |
+| `openai/` | `openai/gpt-6-luna` | `openai` | `OPENAI_API_KEY` |
+| `anthropic/` | `anthropic/claude-haiku-5-5` | `anthropic` | `ANTHROPIC_API_KEY` |
+| `mistral/` | `mistral/mistral-small-latest` | `mistral` | `MISTRAL_API_KEY` |
 
-Install the [extra](../installation.md) for each provider you call. Add
-`cli` to use the command line. Parsing saved results works offline.
+Google GenAI and Vertex AI are currently outside `BatchProcessor`.
 
-For OpenAI, the processor uses the [model defaults](../integrations/model-selection.md#openai-request-defaults)
-to keep the endpoint in each JSONL row and the submitted job consistent.
-Responses-only models use `/v1/responses`, omit temperature and map
-`max_tokens` to `max_output_tokens`. Other models use Chat Completions with
-a JSON schema. Use the same model when creating and submitting the file.
-Check [model availability for Batch](https://developers.openai.com/api/docs/guides/batch)
-before submitting it.
+## Basic usage
 
-## Basic Usage
+Prepare two rows in memory. Running this example makes no provider
+requests.
 
 ```python
 from instructor.batch import BatchProcessor
@@ -43,258 +42,111 @@ class User(BaseModel):
 
 
 processor = BatchProcessor("openai/gpt-6-luna", User)
-
-messages_list = [
+requests = processor.create_batch_from_messages(
     [
-        {"role": "system", "content": "Extract user information from text."},
-        {"role": "user", "content": "Hi, I'm Alice and I'm 28 years old."},
+        [{"role": "user", "content": "John is 30 years old."}],
+        [{"role": "user", "content": "Mina is 32 years old."}],
     ],
-    [
-        {"role": "system", "content": "Extract user information from text."},
-        {"role": "user", "content": "Hello, I'm Bob, 35 years old."},
-    ],
-]
-
-# Create batch file
-processor.create_batch_from_messages(
-    file_path="batch_requests.jsonl",
-    messages_list=messages_list,
-    max_tokens=200,
-    temperature=0.1,
+    custom_ids=["row-1", "row-2"],
+    temperature=None,
 )
-
-# Submit batch job
-batch_id = processor.submit_batch("batch_requests.jsonl")
-print(f"Batch job submitted: {batch_id}")
-
-# Check status and retrieve results
-status = processor.get_batch_status(batch_id)
-if status["status"] == "completed":
-    from instructor.batch import extract_results
-
-    all_results = processor.retrieve_results(batch_id)
-    for user in extract_results(all_results):
-        print(f"Name: {user.name}, Age: {user.age}")
+print(requests.getvalue().decode())
 ```
 
-## Process a large result file
-
-Use `processor.iter_results(batch_id, "results.jsonl")` to download once and
-validate one record at a time. The first iteration downloads the file. Built-in
-providers replace an existing file only after the transfer succeeds. A local
-file is required, and OpenAI and Mistral may buffer the download in their SDKs.
-
-Each row is a `BatchSuccess[User]` or a `BatchError` when the response model is
-`User`. Check `isinstance(row, BatchError)` to handle failures. In the other
-branch, `row.result` is a `User`. Both branches expose `row.custom_id`.
-
-## In-Memory Processing
-
-For serverless deployments, use in-memory mode by setting `file_path=None`:
-
-```python
-import time
-from instructor.batch import BatchProcessor
-from pydantic import BaseModel
-
-
-class User(BaseModel):
-    name: str
-    age: int
-
-
-processor = BatchProcessor("openai/gpt-6-luna", User)
-
-messages_list = [
-    [{"role": "user", "content": "Extract: John is 25 years old"}],
-    [{"role": "user", "content": "Extract: Jane is 30 years old"}],
-]
-
-# Create in-memory buffer (no file_path)
-buffer = processor.create_batch_from_messages(
-    messages_list,
-    file_path=None,
-    max_tokens=150,
-)
-
-# Submit and poll for results
-batch_id = processor.submit_batch(buffer)
-
-while True:
-    status = processor.get_batch_status(batch_id)
-    if status.get("status") in ["completed", "failed", "cancelled"]:
-        break
-    time.sleep(10)
-
-if status.get("status") == "completed":
-    results = processor.get_results(batch_id)
-    for r in results:
-        if hasattr(r, "result"):
-            print(f"{r.result.name}, {r.result.age}")
-```
-
-### When to Use Each Approach
-
-| Use Case | Approach |
-|----------|----------|
-| Serverless (Lambda, Cloud Functions) | In-memory |
-| Large batch jobs | File-based |
-| Security-sensitive environments | In-memory |
-| Debugging/audit requirements | File-based |
-
-## Provider Setup
-
-### OpenAI
-
-```bash
-export OPENAI_API_KEY="your-openai-key"
-```
-
-```python
-processor = BatchProcessor("openai/gpt-6-luna", User)
-```
-
-### Anthropic
-
-```bash
-export ANTHROPIC_API_KEY="your-anthropic-key"
-```
-
-```python
-processor = BatchProcessor("anthropic/claude-haiku-5-5", User)
-```
-
-### Mistral
-
-```bash
-export MISTRAL_API_KEY="your-mistral-key"
-```
-
-```python
-processor = BatchProcessor("mistral/mistral-small-latest", User)
-```
-
-Mistral sets the model on the batch job rather than on each request, so the model
-you pass to `BatchProcessor` is applied to the whole job. The supported Mistral SDK range starts at `mistralai>=1.5.1`.
-Deleting a job needs `mistralai>=2.0.0`, because version 1.x has no delete
-endpoint.
-
-Mistral batch jobs report their own status values, so poll for `SUCCESS`:
-
-```python
-import time
-
-batch_id = processor.submit_batch("batch_requests.jsonl")
-
-status = processor.get_batch_status(batch_id)
-while status["status"] not in ["SUCCESS", "FAILED", "CANCELLED", "TIMEOUT_EXCEEDED"]:
-    time.sleep(10)
-    status = processor.get_batch_status(batch_id)
-
-results = processor.retrieve_results(batch_id)
-```
-
-## Processing Results
-
-OpenAI batch requests use strict JSON schemas. All named fields are required in
-the output, even when the Pydantic model has defaults. Nullable fields still
-allow `null`. Arbitrary-key dictionaries are not supported by this strict batch
-path; use named model fields or a list of key/value objects instead. Anthropic
-batch requests keep their provider-specific tool schema, including mapping
-value types.
-
-Results use a Maybe/Result pattern for type-safe handling:
-
-For completed or expired OpenAI batches, retrieval reads both the output and error
-files. Expiration does not discard responses that finished within the time window;
-unfinished requests are recorded in the error file.
-For ended Anthropic batches, it reads every result, including errors. A batch
-where every request failed returns `BatchError` records rather than raising
-because no requests succeeded. Errors retain the request's `custom_id`, provider
-error details, and original record in `raw_data`. Jobs that are still running
-cannot be retrieved.
-
-```python
-from instructor.batch import (
-    filter_successful,
-    filter_errors,
-    extract_results,
-    get_results_by_custom_id,
-)
-
-all_results = processor.retrieve_results(batch_id)
-
-# Filter by type
-successful = filter_successful(all_results)  # List[BatchSuccess[T]]
-errors = filter_errors(all_results)  # List[BatchError]
-objects = extract_results(all_results)  # List[T]
-
-# Access by custom_id
-by_id = get_results_by_custom_id(all_results)
-if "request-1" in by_id:
-    result = by_id["request-1"]
-    if result.success:
-        print(f"Success: {result.result}")
-    else:
-        print(f"Error: {result.error_message}")
-```
-
-Responses that hit the token limit return `BatchError` with `error_type="incomplete_output"`.
-This also applies when the partial JSON is valid or missing fields have defaults.
-The error keeps the request's `custom_id` and raw response so you can retry it with a higher token limit.
+The example prints the request contents for inspection. Keep private
+inputs out of logs. Pass `file_path="requests.jsonl"` to write the rows
+to a file and receive its path instead of a buffer.
 
 ### Custom IDs
 
-By default, requests get the IDs `request-0`, `request-1`, and so on. Pass `custom_ids` to use your own IDs. This makes it easier to match results, including failed ones, back to your data:
+The defaults are `request-0`, `request-1` and so on. If you supply
+`custom_ids`, provide one unique ID per conversation in the same order.
+Anthropic IDs must match `[a-zA-Z0-9_-]{1,64}`. Identify a result by
+`custom_id` because providers can return rows in a different order.
+
+## Provider setup
+
+- **OpenAI** uses [model-specific endpoint defaults](../integrations/model-selection.md#openai-request-defaults).
+  Use the same model for preparation and submission so the job and rows
+  target the same endpoint. Responses rows omit temperature and map
+  `max_tokens` to `max_output_tokens`. See [Batch availability](https://developers.openai.com/api/docs/guides/batch).
+- **Anthropic** sends a native tool schema. The provider ignores job metadata.
+- **Mistral** sets the model on the whole job. Use a separate job for
+  each model.
+
+OpenAI uses strict schemas by default. Every named field is required
+in the output, including fields with defaults. Nullable fields allow
+`null`. Use a list of key/value records for arbitrary keys in strict
+schemas. If the endpoint supports it, you can pass `strict=False`
+to `create_batch_from_messages()`.
+
+## Submit and check a job
+
+After inspecting the rows, use `batch_id = processor.submit_batch(requests)`
+to submit the buffer or file path **once**. Save the returned ID. When
+checking progress, reuse that ID.
+
+`processor.get_batch_status(batch_id)["status"]` returns the provider's
+own status. A job that has finished can contain both successful and
+failed rows.
+
+| Provider | When to retrieve results |
+| --- | --- |
+| OpenAI | `completed`, `expired` or `cancelled`. Retrieval reads the available output and error files. |
+| Anthropic | `ended`. A batch can contain only errors. |
+| Mistral | `SUCCESS`. Retrieval requires an output file. |
+
+If you poll, set a delay and a deadline. An application timeout can
+leave the remote job running. Check its status before resubmitting.
+
+## Processing results
+
+Pass the processor, job ID and destination path to this function to
+download and check the results of a finished job.
 
 ```python
-processor.create_batch_from_messages(
-    messages_list,
-    file_path="batch_requests.jsonl",
-    custom_ids=["user_1", "user_2", "user_3"],  # one per conversation, same order
-)
+from instructor.batch import BatchError, BatchProcessor
+
+
+def report(processor: BatchProcessor, batch_id: str, path: str) -> None:
+    for row in processor.iter_results(batch_id, path):
+        if isinstance(row, BatchError):
+            print(row.custom_id, row.error_type)
+        else:
+            print(row.custom_id, row.usage)
 ```
 
-IDs must be unique and match the length of `messages_list`. Anthropic also requires IDs to match `^[a-zA-Z0-9_-]{1,64}$`. Invalid IDs raise a `ValueError` before any request is written.
+### Process a large result file
 
-## API Reference
+`iter_results` downloads on first iteration and validates one row at a
+time. `processor.get_results(batch_id, "results.jsonl")` uses that same
+single download and returns a list parsed from the saved file. Built-in
+providers replace an existing file only after a successful transfer. Use
+a private path. OpenAI and Mistral SDKs may buffer the download internally.
 
-| Method | Description |
-|--------|-------------|
-| `create_batch_from_messages(messages_list, file_path=None, ..., custom_ids=None)` | Create batch file or buffer |
-| `submit_batch(file_path_or_buffer, metadata=None)` | Submit batch job, returns job ID |
-| `get_batch_status(batch_id)` | Get job status |
-| `retrieve_results(batch_id)` | Download and parse results |
-| `parse_results(content)` | Parse raw results content |
+### In-memory processing
 
-## CLI Commands
+`processor.retrieve_results(batch_id)` returns all results without
+writing a local file. For already downloaded JSONL, pass the **contents**
+to `processor.parse_results(content)` to avoid another download.
+The [in-memory example](../examples/batch_in_memory.md) also shows how to
+build a request buffer.
 
-```bash
-# List batch jobs
-instructor batch list --provider openai
+### Inspect failures
 
-# Create batch from file
-instructor batch create-from-file --file-path batch.jsonl --model "openai/gpt-6-luna"
+A `BatchSuccess` contains the validated `result` and any reported
+`usage`. A `BatchError` contains `error_type`, `error_message` and
+the original record in `raw_data` when available. Output cut off by a
+token limit produces `error_type="incomplete_output"` even when part
+of the answer parses successfully.
 
-# Get batch results
-instructor batch results --batch-id "batch_abc123" --output-file results.jsonl
-```
+For a materialized collection, `get_results_by_custom_id()` indexes
+rows, `filter_errors()` and `filter_successful()` keep matching rows,
+and `extract_results()` returns just the successful values. Import these
+helpers from `instructor.batch`. Inspect failures before deciding which
+rows to resubmit.
 
-## Best Practices
+## CLI commands
 
-1. **Batch size**: Check the model and provider limits before splitting large inputs
-2. **Cost optimization**: Use batch processing for non-urgent workloads
-3. **Error handling**: Always check both successful and error results
-4. **Timeouts**: Check the provider's batch completion window. OpenAI submissions
-   use a 24-hour window by default.
-
-## Troubleshooting
-
-For OpenAI request failures, `BatchError.error_type` contains the provider type when present, then its code. `raw_data` preserves the complete record, including both fields. String errors retain their message. An unsuccessful HTTP response without an error body reports its status code.
-
-| Issue | Solution |
-|-------|----------|
-| Unsupported provider: google | `BatchProcessor` supports only OpenAI, Anthropic, and Mistral |
-| Invalid Model Name | Use format `provider/model-name` |
-| Authentication Error | Verify API keys are set correctly |
-| Delete not supported (Mistral) | Upgrade to `mistralai>=2.0.0` |
+Install `cli` alongside your provider extra. See the [batch CLI](../cli/batch.md)
+for preparing a file, checking job status and downloading results.

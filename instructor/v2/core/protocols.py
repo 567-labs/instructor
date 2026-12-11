@@ -6,6 +6,7 @@ from collections.abc import AsyncGenerator, Generator, Iterable
 from typing import Any, NamedTuple, Protocol, TypeVar
 
 from pydantic import BaseModel
+from pydantic_core import to_json
 
 from instructor._types import AsyncRetry as AsyncRetry
 from instructor._types import Context as Context
@@ -22,7 +23,7 @@ RequestModel = TypeVar("RequestModel")
 
 
 class Validation(NamedTuple):
-    """Apply the request's validation settings in either Pydantic input mode."""
+    """Apply the same JSON validation rules to text and SDK-decoded values."""
 
     context: Context
     strict: bool | None
@@ -31,8 +32,9 @@ class Validation(NamedTuple):
     def json(self, model: type[T], value: str | bytes) -> T:
         return model.model_validate_json(value, context=self.context, strict=self.strict)
 
-    def python(self, model: type[T], value: object) -> T:
-        return model.model_validate(value, context=self.context, strict=self.strict)
+    def decoded(self, model: type[T], value: object) -> T:
+        """SDKs may decode JSON first. Preserve JSON validation for dates, UUIDs and tuples."""
+        return self.json(model, to_json(value))
 
 
 class RequestHandler(Protocol):

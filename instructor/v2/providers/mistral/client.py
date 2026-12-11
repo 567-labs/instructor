@@ -33,10 +33,7 @@ def from_mistral(
     client: _MistralClient, mode: Mode = Mode.TOOLS, use_async: bool = False, model: str | None = None, **kwargs: Any
 ) -> api.Instructor | api.AsyncInstructor:
     """Wrap a Mistral SDK client for structured output."""
-    from instructor.v2.core.registry import require_mode
-
-    sdk_type = require_sdk(__getattr__("Mistral"), "mistralai")
-    mode = require_mode(Provider.MISTRAL, mode)
+    sdk_type = require_sdk(__getattr__("Mistral"), Provider.MISTRAL)
     check_type(client, sdk_type, "mistralai.Mistral")
 
     def chat(*args: Any, **options: Any):

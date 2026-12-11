@@ -1,79 +1,45 @@
 ---
-title: "LLM providers"
-description: "Find the Python SDK, credentials, and model ID for your LLM provider."
+title: LLM providers
+description: Choose the hosting service, install its SDK, and select a model for structured outputs.
 ---
 
 # LLM provider integrations for structured outputs in Python
 
-Choose the service that hosts your model to find its SDK and credentials. For the string to pass to `from_provider`, see [model IDs by provider](model-selection.md).
+Choose the service that should receive your request. In `provider/model`,
+the first slash separates the service from its model ID. For example,
+`google/gemini-3.8-flash` calls Google directly, while
+`openrouter/google/gemini-3.8-flash` sends `google/gemini-3.8-flash`
+to OpenRouter.
 
 <div class="grid cards" markdown>
 
-- :material-cloud: **Major Cloud Providers**
+- **[OpenAI](openai.md)**
 
-    Leading AI providers with comprehensive features
+    Install `instructor[openai]` and set `OPENAI_API_KEY`.
+    Use Chat Completions or [Responses](openai-responses.md).
 
-    [:octicons-arrow-right-16: OpenAI Chat Completions](./openai.md) ·
-    [:octicons-arrow-right-16: OpenAI-compatible gateways](./openai-compatible-gateways.md) ·
-    [:octicons-arrow-right-16: OpenAI Responses](./openai-responses.md) ·
-    [:octicons-arrow-right-16: Azure OpenAI](./azure.md) ·
-    [:octicons-arrow-right-16: Anthropic Claude](./anthropic.md) ·
-    [:octicons-arrow-right-16: Google Gemini API](./google.md) ·
-    [:octicons-arrow-right-16: Vertex AI](./vertex.md) ·
-    [:octicons-arrow-right-16: AWS Bedrock](./bedrock.md) ·
-    [:octicons-arrow-right-16: Google Gen AI SDK](./genai.md) ·
-    [:octicons-arrow-right-16: xAI](./xai.md)
+- **[Anthropic Claude](anthropic.md)**
 
-- :material-cloud-outline: **Additional Cloud Providers**
+    Install `instructor[anthropic]` and set `ANTHROPIC_API_KEY`.
+    Use Messages for tool calls or native structured text.
 
-    Other commercial AI providers with specialized offerings
+- **[Google Gemini](google.md)**
 
-    [:octicons-arrow-right-16: Cohere](./cohere.md) ·
-    [:octicons-arrow-right-16: Mistral](./mistral.md) ·
-    [:octicons-arrow-right-16: DeepSeek](./deepseek.md) ·
-    [:octicons-arrow-right-16: Together AI](./together.md) ·
-    [:octicons-arrow-right-16: Groq](./groq.md) ·
-    [:octicons-arrow-right-16: Fireworks](./fireworks.md) ·
-    [:octicons-arrow-right-16: Cerebras](./cerebras.md) ·
-    [:octicons-arrow-right-16: Writer](./writer.md) ·
-    [:octicons-arrow-right-16: Perplexity](./perplexity.md) ·
-    [:octicons-arrow-right-16: SambaNova](./sambanova.md)
+    Install `instructor[google-genai]`. Use `GOOGLE_API_KEY`
+    or [Vertex AI](vertex.md) with a Cloud project.
 
-- :material-open-source-initiative: **Open Source**
+- **[OpenRouter](openrouter.md)**
 
-    Run open-source models locally or in the cloud
-
-    [:octicons-arrow-right-16: Ollama](./ollama.md) ·
-    [:octicons-arrow-right-16: llama-cpp-python](./llama-cpp-python.md)
-
-- :material-router-wireless: **Routing**
-
-    Unified interfaces for multiple providers
-
-    [:octicons-arrow-right-16: LiteLLM](./litellm.md) ·
-    [:octicons-arrow-right-16: OpenRouter](./openrouter.md)
+    Install `instructor[openai]` and set `OPENROUTER_API_KEY`.
+    OpenRouter chooses the upstream endpoint for your model ID.
 
 </div>
 
-## Common Features
+## Getting started
 
-| Feature | Description | Documentation |
-|---------|-------------|---------------|
-| **Model Patching** | Enhance provider clients with structured output capabilities | [Patching](../concepts/patching.md) |
-| **Response Models** | Define expected response schema with Pydantic | [Models](../concepts/models.md) |
-| **Validation** | Ensure responses match your schema definition | [Validation](../concepts/validation.md) |
-| **Streaming** | Stream partial or iterative responses | [Partial](../concepts/partial.md), [Iterable](../concepts/iterable.md) |
-| **Hooks** | Add callbacks for monitoring and debugging | [Hooks](../concepts/hooks.md) |
-
-## Provider Modes
-
-Use the [mode comparison](../modes-comparison.md) to check whether your provider accepts tool calls, a JSON schema, or JSON instructions in the prompt.
-
-## Getting Started
-
-### 1. Using Provider Initialization (Recommended)
-
-Install `instructor[openai]` and set `OPENAI_API_KEY` to run this example.
+Install just the SDK you use, then pass the provider and model to
+[`from_provider`](../concepts/from_provider.md). To run this example,
+install `instructor[openai]` and set `OPENAI_API_KEY`.
 
 ```python
 import instructor
@@ -90,25 +56,47 @@ response = client.create(
     response_model=UserInfo,
     messages=[{"role": "user", "content": "Extract the name and age. Mina is 32."}],
 )
+print(response)
 ```
 
-### Provider Checklist
+Change the client string to switch services and keep the same request.
+For async calls, pass `async_client=True` and await `client.create(...)`.
 
-1. Install the SDK and configure credentials as shown in your provider's guide.
-2. Choose a [model ID](model-selection.md) and pass `"provider/model"` to [`from_provider`](../concepts/from_provider.md).
-3. For asynchronous requests, set `async_client=True` and await `client.create(...)`.
+### Manual client setup
 
-### 2. Manual Client Setup
-
-If you already have an SDK client, use the matching Instructor factory. For example, wrap an OpenAI client with `from_openai`.
+To keep your SDK client's existing credentials, connection pool and
+endpoint, use the matching wrapper. Pass the model ID as the SDK
+expects it, without the Instructor prefix.
 
 ```python
-import instructor
 from openai import OpenAI
 
-client = instructor.from_openai(OpenAI(), model="gpt-6-luna")
+sdk = OpenAI()
+client = instructor.from_openai(sdk, model="gpt-6-luna")
 ```
 
-## Need Help?
+## Provider modes
 
-Browse the [examples](../examples/index.md), search [GitHub issues](https://github.com/567-labs/instructor/issues), or join the [Discord community](https://discord.gg/bD9YE9JArw).
+The [prefix and extra table](../concepts/from_provider.md#supported-providers)
+lists initial modes. The [mode comparison](../modes-comparison.md) shows
+what each adapter implements. Check [model-specific defaults](model-selection.md)
+and your provider's catalog for the features of your deployment.
+
+## More integration guides
+
+- **Cloud platforms** — [Azure OpenAI](azure.md), [Bedrock](bedrock.md), [Databricks](databricks.md), [Anyscale](anyscale.md), [Google Gen AI SDK](genai.md)
+- **Native SDKs** — [Cerebras](cerebras.md), [Cohere](cohere.md), [Fireworks](fireworks.md), [Groq](groq.md), [Mistral](mistral.md), [Writer](writer.md), [xAI](xai.md)
+- **OpenAI-compatible APIs and routers** — [DeepSeek](deepseek.md), [Together AI](together.md), [Perplexity](perplexity.md), [SambaNova](sambanova.md), [TrueFoundry](truefoundry.md), [LiteLLM](litellm.md), [other gateways](openai-compatible-gateways.md)
+- **Local servers** — [Ollama](ollama.md), [llama-cpp-python](llama-cpp-python.md), [Cortex](cortex.md)
+
+## Common features
+
+Use [response models](../concepts/models.md) and [validation](../concepts/validation.md)
+to describe the result. For incremental output, see [partial](../concepts/partial.md)
+and [iterable](../concepts/iterable.md) streaming. Monitor calls with
+[hooks](../concepts/hooks.md) and control [retry costs](../concepts/usage.md).
+
+## Need help?
+
+Check [deprecated APIs](deprecations.md), browse the [examples](../examples/index.md)
+or search [GitHub issues](https://github.com/567-labs/instructor/issues).

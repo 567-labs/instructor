@@ -196,8 +196,8 @@ def test_anthropic_parallel_schema_and_response_filtering() -> None:
     ]
     with pytest.raises(ResponseParsingError, match="Unknown"):
         list(parser.from_response(response, Mode.PARALLEL_TOOLS, validation_context={"bonus": 3}, strict=True))
-    assert list(parser.from_response(None, Mode.PARALLEL_TOOLS)) == []
-    assert list(parser.from_response(object(), Mode.PARALLEL_TOOLS)) == []
+    with pytest.raises(ResponseParsingError, match="No tool calls"):
+        parser.from_response(SimpleNamespace(content=blocks[:1]), Mode.PARALLEL_TOOLS)
 
 
 def test_anthropic_template_preserves_non_text_blocks():

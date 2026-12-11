@@ -24,11 +24,8 @@ def from_genai(
     client: _Client, mode: Mode = Mode.TOOLS, *, use_async: bool = False, model: str | None = None, **kwargs: Any
 ) -> api.Instructor | api.AsyncInstructor:
     """Create a v2 Instructor client from a google.genai.Client instance."""
-    from instructor.v2.core.registry import require_mode
-
-    sdk_type = require_sdk(__getattr__("Client"), "google-genai")
+    sdk_type = require_sdk(__getattr__("Client"), Provider.GENAI)
     check_type(client, sdk_type, "google.genai.Client")
-    mode = require_mode(Provider.GENAI, mode)
 
     def generate(*_args: Any, **options: Any):
         models = client.aio.models if use_async else client.models

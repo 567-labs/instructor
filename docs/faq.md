@@ -15,68 +15,27 @@ Instructor is a library that makes it easy to get structured data from Large Lan
 
 ### How does Instructor work?
 
-Instructor "patches" LLM clients to add a `response_model` parameter that accepts a Pydantic model. When you make a request, Instructor:
-
-1. Converts your Pydantic model to a schema the LLM can understand
-2. Formats the prompt appropriately for the provider
-3. Validates the LLM's response against your model
-4. Retries automatically if validation fails
-5. Returns a properly typed Pydantic object
+Pass a Python type to `response_model`. Instructor describes the type to the provider, parses the answer and validates it with Pydantic. If validation fails and another attempt is allowed, Instructor sends feedback so the model can correct its answer.
 
 ### Which LLM providers does Instructor support?
 
-Instructor supports many providers, including:
-
-- OpenAI (GPT models)
-- Anthropic (Claude models)
-- Google (Gemini models)
-- Cohere
-- Mistral AI
-- Groq
-- LiteLLM (meta-provider)
-- TrueFoundry AI Gateway
-- Various open-source models via Ollama, llama.cpp, etc.
-
-See the [Integrations](./integrations/index.md) section for the complete list.
+See the [registered prefixes and install extras](concepts/from_provider.md#supported-providers). The [integration guides](integrations/index.md) also cover services that require a custom endpoint or a caller-owned SDK client.
 
 ### What's the difference between various modes?
 
-Instructor supports generic modes across providers:
+The mode controls how Instructor requests structured output. For example, `Mode.TOOLS` uses tool calls and `Mode.MD_JSON` asks for JSON in the prompt. Native schema support varies. OpenAI calls it through `Mode.JSON_SCHEMA` and Google Gen AI through `Mode.JSON`.
 
-- `Mode.TOOLS` - Tool/function calling when supported
-- `Mode.JSON` - JSON generation for providers that support it (GenAI)
-- `Mode.JSON_SCHEMA` - JSON schema enforcement (OpenAI, Mistral, Cohere)
-- `Mode.MD_JSON` - JSON embedded in markdown
-- `Mode.PARALLEL_TOOLS` - Parallel tool calls where supported
-
-The optimal mode depends on your provider and use case. See [Patching](./concepts/patching.md) for details.
+Start with the [provider and model default](concepts/from_provider.md#default-modes). Before overriding it, check the [mode table](modes-comparison.md) and the model's capabilities.
 
 ## Installation and Setup
 
 ### How do I install Instructor?
 
-Install the core library without provider SDKs.
-```bash
-pip install instructor
-```
-
-Choose the extra for your provider.
-
-```bash
-pip install "instructor[openai]"
-pip install "instructor[anthropic]"  # For Anthropic
-pip install "instructor[google-genai]"  # For Google/Gemini
-```
+Install the [extra](installation.md) for the provider you call. For example, run `uv add "instructor[openai]"` to use OpenAI or OpenRouter. To use OpenAI and Anthropic, run `uv add "instructor[openai,anthropic]"`. The base package ships without provider SDKs.
 
 ### What environment variables do I need?
 
-This depends on your provider:
-
-- OpenAI: `OPENAI_API_KEY`
-- Anthropic: `ANTHROPIC_API_KEY`
-- Google: `GOOGLE_API_KEY`
-
-Each provider has specific requirements documented in their integration guide.
+For the [OpenAI](integrations/openai.md), [Anthropic](integrations/anthropic.md), [Google](integrations/google.md) and [OpenRouter](integrations/openrouter.md) quickstarts, set `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY` or `OPENROUTER_API_KEY`, respectively. Only the provider before the first slash needs credentials. For example, `openrouter/google/gemini-3.8-flash` uses an OpenRouter key.
 
 ## Common Issues
 
@@ -93,70 +52,61 @@ Try simplifying your schema or providing clearer instructions in your prompt.
 
 ### How do I handle validation errors?
 
-Instructor automatically retries when validation fails. You can customize this behavior:
+Set `max_retries` on the extraction call. In this example, the OpenAI SDK sends each request once. Instructor allows one more attempt if the answer fails validation.
 
 ```python
-from tenacity import stop_after_attempt
+import instructor
+from pydantic import BaseModel, Field
 
-result = client.create(
-    response_model=MyModel,
-    max_retries=stop_after_attempt(5),  # Retry up to 5 times
-    messages=[...],
-)
+
+class Person(BaseModel):
+    name: str
+    age: int = Field(ge=0)
+
+
+client = instructor.from_provider("openai/gpt-6-luna", max_retries=0)
+messages: list[instructor.Message] = [{"role": "user", "content": "John is 30."}]
+person = client.create(response_model=Person, messages=messages, max_retries=1)
 ```
+
+See [handling failed attempts](learning/validation/retry_mechanisms.md#handling-retry-failures) for how to catch `InstructorRetryException`.
 
 ### Can I see the raw response from the LLM?
 
-Yes, use `create_with_completion`:
+Replace the last line above with `create_with_completion`. It returns the validated value and the [provider response](concepts/raw_response.md) from the same call.
 
 ```python
-result, completion = client.create_with_completion(
-    response_model=MyModel, messages=[...]
+person, completion = client.create_with_completion(
+    response_model=Person, messages=messages, max_retries=1
 )
 ```
 
-`result` is your Pydantic model, and `completion` is the raw response.
-
 ### How do I stream large responses?
 
-Use `create_partial` for partial updates as the response is generated:
+Use [`create_partial`](concepts/partial.md) for previews of one record. Fields may be missing or change as the response arrives.
 
 ```python
-stream = client.create_partial(response_model=MyModel, messages=[...])
-
-for partial in stream:
-    print(partial)  # Partial model with fields filled in as they're generated
+for partial in client.create_partial(response_model=Person, messages=messages):
+    print(partial.name)
 ```
+
+For a stream of validated records, use [`create_iterable`](concepts/iterable.md).
 
 ## Performance and Costs
 
 ### How can I optimize token usage?
 
-1. Use concise prompts
-2. Use smaller models for simpler tasks
-3. Use the `MD_JSON` or `JSON` mode for simple schemas
-4. Cache responses for repeated queries
+Keep descriptions and prompts concise. Inspect [usage across attempts](concepts/usage.md) and use `validation_feedback="compact"` for shorter corrections. A [token budget](concepts/retrying.md#limit-validation-retry-cost) can stop additional attempts after a failed validation. For repeated inputs, consider [response caching](concepts/caching.md).
 
 ### How do I handle rate limits?
 
-Instructor uses the `tenacity` library for retries, which you can configure:
-
-```python
-from tenacity import retry_if_exception_type
-from openai.error import RateLimitError
-
-result = client.create(
-    response_model=MyModel,
-    max_retries=retry_if_exception_type(RateLimitError),
-    messages=[...],
-)
-```
+For OpenAI and Anthropic, the SDK already retries eligible HTTP errors. Configure that limit on `from_provider` or on your own SDK client. Instructor's integer limit on `create` controls validation retries. To manage rate limits within Instructor, disable SDK retries and pass a complete [Tenacity policy](concepts/retrying.md#error-specific-retries) to the call.
 
 ## Advanced Usage
 
 ### How do I use Instructor with FastAPI?
 
-Instructor works seamlessly with FastAPI:
+Reuse an async client across requests and await the extraction in your endpoint. Install `fastapi` alongside `instructor[openai]`.
 
 ```python
 from fastapi import FastAPI
@@ -164,7 +114,7 @@ from pydantic import BaseModel
 import instructor
 
 app = FastAPI()
-client = instructor.from_provider("openai/gpt-6-luna")
+client = instructor.from_provider("openai/gpt-6-luna", async_client=True)
 
 
 class UserInfo(BaseModel):
@@ -174,8 +124,7 @@ class UserInfo(BaseModel):
 
 @app.post("/extract")
 async def extract_user_info(text: str) -> UserInfo:
-    return client.create(
-        model="gpt-6-luna",
+    return await client.create(
         response_model=UserInfo,
         messages=[{"role": "user", "content": text}],
     )
@@ -183,25 +132,10 @@ async def extract_user_info(text: str) -> UserInfo:
 
 ### How do I use Instructor with async code?
 
-Use the async client:
-
-```python
-import instructor
-import asyncio
-
-client = instructor.from_provider("openai/gpt-6-luna", async_client=True)
-
-
-async def extract_data():
-    result = await client.create(response_model=MyModel, messages=[...])
-    return result
-
-
-asyncio.run(extract_data())
-```
+Use `async_client=True` and `await client.create(...)` as in the FastAPI example. For a standalone script, see the [async quickstart](concepts/from_provider.md#async-clients).
 
 ### Where can I get more help?
 
 - [Discord community](https://discord.gg/bD9YE9JArw)
-- [GitHub issues](https://github.com/jxnl/instructor/issues)
+- [GitHub issues](https://github.com/567-labs/instructor/issues)
 - [Twitter @jxnl](https://twitter.com/jxnlco)

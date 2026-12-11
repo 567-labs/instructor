@@ -16,24 +16,21 @@ __getattr__ = client_exports(globals(), BaseClient="botocore.client:BaseClient")
 
 @overload
 def from_bedrock(
-    client: _Client, mode: Mode = ..., async_client: Sync = False, model: str | None = None, **kw: Any
+    client: _Client, mode: Mode | None = ..., async_client: Sync = False, model: str | None = None, **kw: Any
 ) -> api.Instructor: ...
 
 
 @overload
 def from_bedrock(
-    client: _Client, mode: Mode = ..., async_client: Async = ..., model: str | None = None, **kw: Any
+    client: _Client, mode: Mode | None = ..., async_client: Async = ..., model: str | None = None, **kw: Any
 ) -> api.AsyncInstructor: ...
 
 
 def from_bedrock(
-    client: _Client, mode: Mode = Mode.TOOLS, async_client: bool = False, model: str | None = None, **kwargs: Any
+    client: _Client, mode: Mode | None = None, async_client: bool = False, model: str | None = None, **kwargs: Any
 ) -> api.Instructor | api.AsyncInstructor:
     """Wrap boto3 Converse. Async calls run outside the event loop."""
-    from instructor.v2.core.registry import require_mode
-
-    sdk_type = require_sdk(__getattr__("BaseClient"), "botocore", "boto3")
-    mode = require_mode(Provider.BEDROCK, mode)
+    sdk_type = require_sdk(__getattr__("BaseClient"), Provider.BEDROCK)
     check_type(client, sdk_type, "botocore.client.BaseClient")
 
     async def converse(**options: Any) -> Any:
@@ -42,7 +39,7 @@ def from_bedrock(
 
         return await to_thread(client.converse, **options)
 
-    create = converse if async_client else client.converse
+    create = converse if async_client else "converse"
     return bind(__getattr__, Provider.BEDROCK, mode, client, create, async_client, kwargs, default_model=model)
 
 

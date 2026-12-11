@@ -1,159 +1,75 @@
 ---
-title: Receipt Data Extraction with GPT-6 Luna - Expense Tracking
-description: Extract and validate receipt data from images using GPT-6 Luna and Instructor. Automate expense tracking with structured receipt parsing.
+title: Check the total on a receipt image
+description: Extract items from a receipt and check their sum using decimal arithmetic.
 ---
 
-# Extracting Receipt Data using GPT-6 Luna and Python
+# Extracting receipt data
 
-This post demonstrates how to use Python's Pydantic library and OpenAI's GPT-6 Luna model to extract receipt data from images and validate the total amount. This method is particularly useful for automating expense tracking and financial analysis tasks.
+The model reads the image. Your code checks the arithmetic using
+[decimal prices](using_decimals.md). A matching total cannot verify that
+the model read each item correctly.
 
-## Defining the Item and Receipt Classes
+## Defining the item and receipt classes
 
-First, we define two Pydantic models, `Item` and `Receipt`, to structure the extracted data. The `Item` class represents individual items on the receipt, with fields for name, price, and quantity. The `Receipt` class contains a list of `Item` objects and the total amount.
+This example assumes a single currency with two decimal places, whole
+quantities and nonnegative prices. The total must equal the sum of the line
+items. If receipts include tax, tips or discounts, model them separately
+and include them in the calculation.
 
-```python
-from pydantic import BaseModel
+## Validating the total amount
 
+A decimal unit price of `0.10` times three is exactly `0.30`. A different
+total triggers a validation error. Instructor can then ask the model to
+read the receipt again under your [retry policy](../concepts/retrying.md).
 
-class Item(BaseModel):
-    name: str
-    price: float
-    quantity: int
+## Extracting receipt data from images
 
-
-class Receipt(BaseModel):
-    items: list[Item]
-    total: float
-```
-
-## Validating the Total Amount
-
-To ensure the accuracy of the extracted data, we use Pydantic's `model_validator` decorator to define a custom validation function, `check_total`. This function calculates the sum of item prices and compares it to the extracted total amount. If there's a discrepancy, it raises a `ValueError`.
+Install `instructor[openai]` and set `OPENAI_API_KEY`. Use a receipt
+image URL the provider can access and that you have permission to share.
 
 ```python
-from pydantic import model_validator
+from decimal import Decimal
+from typing import Annotated
 
-
-@model_validator(mode="after")
-def check_total(self):
-    items = self.items
-    total = self.total
-    calculated_total = sum(item.price * item.quantity for item in items)
-    if calculated_total != total:
-        raise ValueError(
-            f"Total {total} does not match the sum of item prices {calculated_total}"
-        )
-    return self
-```
-
-## Extracting Receipt Data from Images
-
-The `extract_receipt` function uses OpenAI's GPT-6 Luna model to process an image URL and extract receipt data. We utilize the `instructor` library to configure the OpenAI client for this purpose.
-
-```python
 import instructor
+from pydantic import BaseModel, Field, model_validator
 
-# <%hide%>
-from pydantic import BaseModel, model_validator
+Amount = Annotated[Decimal, Field(ge=0, decimal_places=2)]
 
 
 class Item(BaseModel):
     name: str
-    price: float
-    quantity: int
+    price: Amount
+    quantity: int = Field(ge=1)
 
 
 class Receipt(BaseModel):
     items: list[Item]
-    total: float
+    total: Amount
 
     @model_validator(mode="after")
     def check_total(self) -> "Receipt":
-        total = round(sum(item.price * item.quantity for item in self.items), 2)
-        if self.total != total:
-            raise ValueError(
-                f"Total {self.total} does not match the sum of item prices {total}"
-            )
+        subtotal = sum(item.price * item.quantity for item in self.items)
+        if self.total != subtotal:
+            raise ValueError(f"Total {self.total} differs from item sum {subtotal}")
         return self
 
 
-# <%hide%>
-
-client = instructor.from_provider("openai/gpt-6-luna")
-
-
 def extract(url: str) -> Receipt:
+    client = instructor.from_provider("openai/gpt-6-luna")
     return client.create(
-        model="gpt-6-luna",
-        max_completion_tokens=4000,
         response_model=Receipt,
         messages=[
             {
                 "role": "user",
                 "content": [
-                    {
-                        "type": "image_url",
-                        "image_url": {"url": url},
-                    },
+                    {"type": "image_url", "image_url": {"url": url}},
                     {
                         "type": "text",
-                        "text": "Analyze the image and return the items in the receipt and the total amount.",
-                    },
-                ],
-            }
-        ],
-    )
-```
-
-## Practical Examples
-
-In these examples, we apply the method to extract receipt data from two different images. The custom validation function ensures that the extracted total amount matches the sum of item prices.
-
-```python
-# <%hide%>
-from pydantic import BaseModel, model_validator
-import instructor
-
-
-class Item(BaseModel):
-    name: str
-    price: float
-    quantity: int
-
-
-class Receipt(BaseModel):
-    items: list[Item]
-    total: float
-
-    @model_validator(mode="after")
-    def check_total(self) -> "Receipt":
-        total = round(sum(item.price * item.quantity for item in self.items), 2)
-        if self.total != total:
-            raise ValueError(
-                f"Total {self.total} does not match the sum of item prices {total}"
-            )
-        return self
-
-
-client = instructor.from_provider("openai/gpt-6-luna")
-
-
-def extract(url: str) -> Receipt:
-    return client.create(
-        model="gpt-6-luna",
-        max_completion_tokens=4000,
-        response_model=Receipt,
-        messages=[
-            {
-                "role": "user",
-                "content": [
-                    {
-                        "type": "image_url",
-                        "image_url": {"url": url},
-                    },
-                    {
-                        "type": "text",
-                        "text": "Analyze the image and return the items in the receipt and the total amount.",
+                        "text": (
+                            "Read the items, unit prices, quantities and printed total. "
+                            "Return amounts as decimal strings without currency symbols."
+                        ),
                     },
                 ],
             }
@@ -161,15 +77,18 @@ def extract(url: str) -> Receipt:
     )
 
 
-# <%hide%>
-url = "https://templates.mediamodifier.com/645124ff36ed2f5227cbf871/supermarket-receipt-template.jpg"
-
-
-receipt = extract(url)
-print(receipt)
-"""
-items=[Item(name='Lorem ipsum', price=9.2, quantity=1), Item(name='Lorem ipsum dolor sit', price=19.2, quantity=1), Item(name='Lorem ipsum dolor sit amet', price=15.0, quantity=1), Item(name='Lorem ipsum', price=15.0, quantity=1), Item(name='Lorem ipsum', price=15.0, quantity=1), Item(name='Lorem ipsum dolor sit', price=15.0, quantity=1), Item(name='Lorem ipsum', price=19.2, quantity=1)] total=107.6
-"""
+if __name__ == "__main__":
+    print(extract(input("Receipt image URL: ")).model_dump_json())
 ```
 
-By combining the power of GPT-6 Luna and Python's Pydantic library, we can accurately extract and validate receipt data from images, streamlining expense tracking and financial analysis tasks.
+## Practical examples
+
+Try validating this JSON locally with `Receipt.model_validate_json(...)`.
+Changing the total to `"0.31"` should fail.
+
+```json
+{
+  "items": [{"name": "Stamp", "price": "0.10", "quantity": 3}],
+  "total": "0.30"
+}
+```

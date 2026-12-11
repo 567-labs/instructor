@@ -1,312 +1,119 @@
 ---
-title: Error Handling
-description: Learn how to handle errors and exceptions when using Instructor for structured outputs.
+title: Error handling
+description: Distinguish invalid configuration, interrupted output, validation failures and exhausted requests.
 ---
 
-# Error Handling
+# Error handling
 
-Instructor provides a comprehensive exception hierarchy to help you handle errors gracefully. All Instructor exceptions inherit from `InstructorError`.
+An invalid provider name fails during setup. A parse error occurs after the
+provider answers and may trigger a [validation retry](retrying.md).
+An explicit refusal or an interrupted answer stops extraction.
 
-## Exception Reference
+## Exception reference
 
-| Exception | Description | Key Attributes |
-|-----------|-------------|----------------|
-| `InstructorError` | Base exception for all Instructor errors | - |
-| `IncompleteOutputException` | Output truncated due to token limit | `last_completion` |
-| `InstructorRetryException` | All retry attempts exhausted | `n_attempts`, `failed_attempts`, `total_usage` |
-| `ValidationError` | Response validation failed | - |
-| `ResponseParsingError` | Cannot parse LLM response | `mode`, `raw_response` |
-| `ProviderError` | Provider-specific error | `provider` |
-| `ConfigurationError` | Invalid configuration | - |
-| `ModeError` | Invalid mode for provider | `mode`, `provider`, `valid_modes` |
-| `ClientError` | Client initialization failed | - |
-| `MultimodalError` | Processing image/audio/PDF failed | `content_type`, `file_path` |
-| `AsyncValidationError` | Async validation failed | `errors` |
+Import these exceptions from `instructor.core`. They inherit from
+`InstructorError`. SDK setup errors and Pydantic's own `ValidationError`
+can also reach the caller.
 
-## Common Exceptions
+| Exception | What to check |
+| --- | --- |
+| `ConfigurationError` | Check the provider prefix, model ID and SDK installation. |
+| `ModeError` | Check `provider`, `mode` and `valid_modes`. |
+| `IncompleteOutputException` | Check `last_completion` for a refusal, block, interruption or limit. |
+| `InstructorRetryException` | Check `n_attempts`, `failed_attempts`, `total_usage` and the chained cause. |
+| `TokenBudgetExceeded` | Cumulative usage reached the validation retry budget. |
+| `TokenUsageUnavailableError` | Usage could not be verified before another budgeted attempt. |
+| `ResponseParsingError` | Inspect `mode` and `raw_response` for an unexpected provider payload. |
+| `MultimodalError` | Check `content_type` and `file_path`. |
+| `ProviderError`, `ClientError` | Check the SDK and client configuration. |
+| `ValidationError`, `AsyncValidationError` | Check the validation rules. The latter exposes `errors`. |
 
-### Incomplete Output
+Both budget exceptions inherit from `InstructorRetryException`. Catch them
+first if your application handles them separately.
 
-Raised when the LLM output is truncated due to reaching the token limit:
+## Common exceptions
+
+### Provider and configuration errors
+
+Both of these examples fail before Instructor makes a provider request.
+See the [prefix guide](from_provider.md) and
+[registered modes](../modes-comparison.md#mode-compatibility-list).
 
 ```python
 import instructor
-from pydantic import BaseModel
-from instructor.core.exceptions import (
-    IncompleteOutputException,
-    InstructorRetryException,
-)
-
-
-class Report(BaseModel):
-    content: str
-
-
-client = instructor.from_provider("openai/gpt-6-luna", mode=instructor.Mode.JSON)
+from instructor.core import ConfigurationError, ModeError
 
 try:
-    response = client.create(
-        response_model=Report,
-        messages=[{"role": "user", "content": "Write a long report..."}],
-        max_completion_tokens=50,
-        max_retries=0,
-    )
-except (IncompleteOutputException, InstructorRetryException) as e:
-    print(f"Output truncated: {e}")
-    print(f"Last completion: {e.last_completion}")
+    instructor.from_provider("invalid-format")
+except ConfigurationError as error:
+    print(error)
+
+try:
+    instructor.from_provider("perplexity/sonar", mode=instructor.Mode.TOOLS)
+except ModeError as error:
+    print(error.provider, error.valid_modes)
 ```
 
-### Retry Exhausted
+### Incomplete output
 
-Raised when all retry attempts fail:
+A provider may refuse the request, block the content, reach an output limit
+or stop mid-response. The shared retry loop raises
+`IncompleteOutputException` without asking again. Inspect the provider's
+reason before deciding whether another request would help. For streaming,
+catch the exception around iteration too.
+
+### Retry exhausted
+
+A failed extraction may have received several invalid answers, or no answer
+at all. The following example permits at most one validation retry and
+disables OpenAI SDK transport retries.
 
 ```python
 import instructor
-from pydantic import BaseModel
-from instructor.core.exceptions import InstructorRetryException
+from instructor.core import IncompleteOutputException, InstructorRetryException
+from pydantic import BaseModel, Field
 
 
 class User(BaseModel):
     name: str
-    age: int
+    age: int = Field(ge=0)
 
 
-client = instructor.from_provider("openai/gpt-6-luna")
-
+client = instructor.from_provider("openai/gpt-6-luna", max_retries=0)
 try:
-    response = client.create(
+    user = client.create(
         response_model=User,
-        messages=[{"role": "user", "content": "Extract user info..."}],
-        max_retries=3,
-    )
-except InstructorRetryException as e:
-    print(f"Failed after {e.n_attempts} attempts")
-    for attempt in e.failed_attempts:
-        print(f"  Attempt {attempt.attempt_number}: {attempt.exception}")
-```
-
-### Validation Error
-
-Raised when the response fails validation:
-
-```python
-import instructor
-from pydantic import BaseModel, field_validator
-from instructor.core.exceptions import ValidationError
-
-
-class StrictModel(BaseModel):
-    value: int
-
-    @field_validator("value")
-    @classmethod
-    def validate_value(cls, v: int) -> int:
-        if v < 0:
-            raise ValueError("Value must be positive")
-        return v
-
-
-client = instructor.from_provider("openai/gpt-6-luna")
-
-try:
-    response = client.create(
-        response_model=StrictModel,
-        messages=[{"role": "user", "content": "Extract data..."}],
-    )
-except ValidationError as e:
-    print(f"Validation failed: {e}")
-```
-
-### Provider and Configuration Errors
-
-Raised for provider-specific issues or invalid configuration:
-
-```python
-import instructor
-from instructor.core.exceptions import ConfigurationError, ModeError
-
-# Invalid provider format
-try:
-    client = instructor.from_provider("invalid-format")
-except ConfigurationError as e:
-    print(f"Configuration error: {e}")
-
-# Wrong mode for provider
-try:
-    client = instructor.from_provider(
-        "openai/gpt-6-luna",
-        mode=instructor.Mode.TOOLS,
-    )
-except ModeError as e:
-    print(f"Invalid mode. Valid modes: {e.valid_modes}")
-```
-
-## Best Practices
-
-### Catch Specific Exceptions
-
-```python
-import logging
-import instructor
-from pydantic import BaseModel
-from instructor.core.exceptions import (
-    IncompleteOutputException,
-    InstructorRetryException,
-    ValidationError,
-)
-
-logger = logging.getLogger(__name__)
-
-
-class User(BaseModel):
-    name: str
-    age: int
-
-
-client = instructor.from_provider("openai/gpt-6-luna")
-
-try:
-    response = client.create(
-        response_model=User,
-        messages=[{"role": "user", "content": "Extract: Sam is 34"}],
+        messages=[{"role": "user", "content": "John is 30 years old."}],
+        max_retries=1,
     )
 except IncompleteOutputException:
-    logger.warning("Output truncated, retrying with more tokens")
-    response = client.create(
-        response_model=User,
-        messages=[{"role": "user", "content": "Extract: Sam is 34"}],
-        max_completion_tokens=2000,
-    )
-except InstructorRetryException as e:
-    logger.error(f"Failed after {e.n_attempts} attempts")
-    response = None
-except ValidationError as e:
-    logger.error(f"Validation failed: {e}")
+    print("The provider stopped before returning a complete answer.")
+    raise
+except InstructorRetryException as error:
+    print(f"Extraction failed after {error.n_attempts} attempts.")
+    for attempt in error.failed_attempts or []:
+        print(attempt.attempt_number, type(attempt.exception).__name__)
     raise
 ```
 
-### Use Base Exception for General Handling
+### Validation error
 
-```python
-import instructor
-from pydantic import BaseModel
-from instructor.core.exceptions import InstructorError
+On the shared structured request path, inspect `failed_attempts` for the
+original parsing or Pydantic exceptions. A terminal SDK error can leave this
+list empty. Check `error.__cause__` for the failure that ended the request.
 
+Validating a model yourself or revalidating a [cached answer](caching.md) can
+raise `pydantic.ValidationError` directly. It is a different class from
+`instructor.core.ValidationError`.
 
-class Data(BaseModel):
-    value: str
+## Integration with hooks
 
+Use [hooks](hooks.md) to observe individual attempts. `parse:error` receives
+the original validation or parsing error. `completion:error` reports a
+failure to obtain a response. These events cannot count SDK-internal HTTP
+retries.
 
-client = instructor.from_provider("openai/gpt-6-luna")
-
-try:
-    response = client.create(
-        response_model=Data,
-        messages=[{"role": "user", "content": "Extract data"}],
-    )
-except InstructorError as e:
-    # Catches any Instructor-specific error
-    print(f"Instructor error: {type(e).__name__}: {e}")
-```
-
-### Graceful Degradation
-
-```python
-import instructor
-from pydantic import BaseModel, field_validator
-from instructor.core.exceptions import ValidationError, InstructorRetryException
-
-
-class StrictData(BaseModel):
-    value: int
-
-    @field_validator("value")
-    @classmethod
-    def validate_value(cls, v: int) -> int:
-        if v < 0:
-            raise ValueError("Value must be positive")
-        return v
-
-
-class RelaxedData(BaseModel):
-    value: str
-
-
-client = instructor.from_provider("openai/gpt-6-luna")
-
-
-def extract_with_fallback(content: str):
-    try:
-        return client.create(
-            response_model=StrictData,
-            messages=[{"role": "user", "content": content}],
-        )
-    except ValidationError:
-        # Fall back to less strict model
-        return client.create(
-            response_model=RelaxedData,
-            messages=[{"role": "user", "content": content}],
-        )
-    except InstructorRetryException:
-        return None
-```
-
-## Backwards Compatibility
-
-New exceptions inherit from both `ValueError` and `InstructorError`, so existing code continues to work:
-
-```python
-import instructor
-from pydantic import BaseModel
-from instructor.core.exceptions import ResponseParsingError
-
-
-class User(BaseModel):
-    name: str
-    age: int
-
-
-client = instructor.from_provider("openai/gpt-6-luna")
-
-# Old code still works
-try:
-    response = client.create(
-        response_model=User,
-        messages=[{"role": "user", "content": "Extract: Kai is 41"}],
-    )
-except ValueError as e:
-    print(f"Error: {e}")
-
-# New code can access additional context
-try:
-    response = client.create(
-        response_model=User,
-        messages=[{"role": "user", "content": "Extract: Kai is 41"}],
-    )
-except ResponseParsingError as e:
-    print(f"Mode: {e.mode}, Raw: {e.raw_response}")
-```
-
-## Integration with Hooks
-
-Monitor errors using the hooks system:
-
-```python
-import instructor
-from instructor.core.exceptions import ValidationError
-
-
-def on_parse_error(error: Exception):
-    if isinstance(error, ValidationError):
-        print(f"Validation error: {error}")
-
-
-client = instructor.from_provider("openai/gpt-6-luna")
-client.hooks.on("parse:error", on_parse_error)
-```
-
-## See Also
-
-- [Retrying](./retrying.md) - Retry strategies with Tenacity
-- [Validation](./validation.md) - Validation patterns
-- [Hooks](./hooks.md) - Error monitoring with hooks
+Exception messages, completions and request arguments can contain private
+input. Prefer logging the exception type and attempt number. Avoid
+automatically restarting a failed extraction with a looser schema or a fresh
+budget.

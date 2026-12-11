@@ -33,199 +33,36 @@ By the end of this article, you'll be able to build an application as per the vi
 
 <!-- more -->
 
-Let's first install the required packages.
+*Revised for [Instructor 2.0](../../concepts/migration.md) in December 2026.*
+
+Install the OpenAI extra, the transcript client and Rich. Set
+`OPENAI_API_KEY` and choose a video with captions you have permission
+to send to the API.
 
 ```bash
-pip install openai instructor pydantic youtube_transcript_api
+pip install "instructor[openai]" "youtube-transcript-api>=1" rich
 ```
 
-!!! info "Quick Note"
-
-    The video that we'll be using in this tutorial is [A Hacker's Guide To Language Models](https://www.youtube.com/watch?v=jkrNMKz9pWU) by Jeremy Howard. It has the video id of `jkrNMKz9pWU`.
-
-Next, let's start by defining a Pydantic Model for the structured chapter information that we want.
+The example reads a YouTube video ID, fetches the captions and joins
+their start times to the original text. Run this from the repository
+root to print partial results. The [full script](https://github.com/567-labs/instructor/blob/main/examples/youtube/run.py)
+shows them in a live terminal table.
 
 ```python
-from pydantic import BaseModel, Field
+from openai import OpenAI
 
+from examples.youtube.run import extract_chapters, get_youtube_transcript
 
-class Chapter(BaseModel):
-    start_ts: float = Field(
-        ...,
-        description="Starting timestamp for a chapter.",
-    )
-    end_ts: float = Field(
-        ...,
-        description="Ending timestamp for a chapter",
-    )
-    title: str = Field(
-        ..., description="A concise and descriptive title for the chapter."
-    )
-    summary: str = Field(
-        ...,
-        description="A brief summary of the chapter's content, don't use words like 'the speaker'",
-    )
+transcript = get_youtube_transcript(input("Video ID: ").strip())
+if transcript:
+    with OpenAI() as sdk:
+        for snapshot in extract_chapters(transcript, sdk):
+            print(snapshot)
 ```
 
-We can take advantage of `youtube-transcript-api` to extract out the transcript of a video using the following function
-
-```python
-from youtube_transcript_api import YouTubeTranscriptApi
-
-
-def get_youtube_transcript(video_id: str) -> str:
-    try:
-        transcript = YouTubeTranscriptApi.get_transcript(video_id)
-        return " ".join(
-            [f"ts={entry['start']} - {entry['text']}" for entry in transcript]
-        )
-    except Exception as e:
-        print(f"Error fetching transcript: {e}")
-        return ""
-```
-
-Once we've done so, we can then put it all together into the following functions.
-
-```python hl_lines="30-31 38-48"
-import instructor
-from pydantic import BaseModel, Field
-from youtube_transcript_api import YouTubeTranscriptApi
-
-# Set up OpenAI client
-client = instructor.from_provider("openai/gpt-5-nano")
-
-
-class Chapter(BaseModel):
-    start_ts: float = Field(
-        ...,
-        description="The start timestamp indicating when the chapter starts in the video.",
-    )
-    end_ts: float = Field(
-        ...,
-        description="The end timestamp indicating when the chapter ends in the video.",
-    )
-    title: str = Field(
-        ..., description="A concise and descriptive title for the chapter."
-    )
-    summary: str = Field(
-        ...,
-        description="A brief summary of the chapter's content, don't use words like 'the speaker'",
-    )
-
-
-def get_youtube_transcript(video_id: str) -> str:
-    try:
-        transcript = YouTubeTranscriptApi.get_transcript(video_id)
-        return [f"ts={entry['start']} - {entry['text']}" for entry in transcript]
-    except Exception as e:
-        print(f"Error fetching transcript: {e}")
-        """
-        Error fetching transcript: type object 'YouTubeTranscriptApi' has no attribute 'get_transcript'
-        """
-        return ""
-
-
-def extract_chapters(transcript: str):
-    return client.create_iterable(
-        model="gpt-4o",  # You can experiment with different models
-        response_model=Chapter,
-        messages=[
-            {
-                "role": "system",
-                "content": "Analyze the given YouTube transcript and extract chapters. For each chapter, provide a start timestamp, end timestamp, title, and summary.",
-            },
-            {"role": "user", "content": transcript},
-        ],
-    )
-
-
-if __name__ == "__main__":
-    transcripts = get_youtube_transcript("jkrNMKz9pWU")
-
-    for transcript in transcripts[:2]:
-        print(transcript)
-        #> ts=0.539 - hi I am Jeremy Howard from fast.ai and
-        #> ts=4.62 - this is a hacker's guide to language
-
-    formatted_transcripts = ''.join(transcripts)
-    chapters = extract_chapters(formatted_transcripts)
-
-    for chapter in chapters:
-        print(chapter.model_dump_json(indent=2))
-        """
-        {
-          "start_ts": 0.0,
-          "end_ts": 30.0,
-          "title": "Introduction and Topic Overview",
-          "summary": "Introduction to the video, outlining the main topic of discussion."
-        }
-        """
-        """
-        {
-          "start_ts": 31.0,
-          "end_ts": 60.0,
-          "title": "Background Information",
-          "summary": "Background information relevant to the topic."
-        }
-        """
-        """
-        {
-          "start_ts": 61.0,
-          "end_ts": 120.0,
-          "title": "Key Concept Explanation",
-          "summary": "Detailed explanation of the key concepts."
-        }
-        """
-        """
-        {
-          "start_ts": 121.0,
-          "end_ts": 165.0,
-          "title": "Critical Analysis",
-          "summary": "Analysis and discussion of the critical aspects of the topic."
-        }
-        """
-        """
-        {
-          "start_ts": 166.0,
-          "end_ts": 210.0,
-          "title": "Examples and Case Studies",
-          "summary": "Presentation of examples and case studies related to the topic."
-        }
-        """
-        """
-        {
-          "start_ts": 211.0,
-          "end_ts": 240.0,
-          "title": "Conclusion and Final Thoughts",
-          "summary": "Conclusion of the video with final thoughts on the topic."
-        }
-        """
-        """
-        {
-          "start_ts": 9.72,
-          "end_ts": 65.6,
-          "title": "Understanding Language Models",
-          "summary": "Explains the code-first approach to using language models, suggesting prerequisites such as prior deep learning knowledge and recommends the course.fast.ai for in-depth learning."
-        }
-        """
-        """
-        {
-          "start_ts": 65.6,
-          "end_ts": 250.68,
-          "title": "Basics of Language Models",
-          "summary": "Covers the concept of language models, demonstrating how they predict the next word in a sentence, and showcases OpenAI's text DaVinci for creative brainstorming with examples."
-        }
-        """
-        """
-        {
-          "start_ts": 250.68,
-          "end_ts": 459.199,
-          "title": "How Language Models Work",
-          "summary": "Dives deeper into how language models like ULMfit and others were developed, their training on datasets like Wikipedia, and the importance of learning various aspects of the world to predict the next word effectively."
-        }
-        """
-        # ... other chapters
-```
+The model estimates chapter boundaries. To look up exact timestamps
+from the captions, see [finding clip boundaries](../../examples/youtube_clips.md).
+Split transcripts that exceed your model's input limit.
 
 ## Alternative Ideas
 

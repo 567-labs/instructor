@@ -7,6 +7,8 @@ description: Learn the fundamental pattern of extracting simple objects from tex
 
 Learn how to extract structured objects from text using LLMs in this comprehensive tutorial. We'll cover the fundamental pattern of transforming unstructured text into validated Python objects using Instructor with GPT-6 Luna, Claude, and other language models.
 
+[Install the OpenAI extra](../getting_started/installation.md) and set `OPENAI_API_KEY` to try the requests. Later examples reuse the client from the first example.
+
 ## Basic LLM Object Extraction Tutorial
 
 ```python
@@ -24,7 +26,6 @@ class Person(BaseModel):
 # Extract structured data from LLM
 client = instructor.from_provider("openai/gpt-6-luna")
 person = client.create(
-    model="gpt-6-luna",  # Works with GPT-6 Luna, Claude, Gemini
     messages=[
         {"role": "user", "content": "John Smith is a 35-year-old software engineer."}
     ],
@@ -117,9 +118,7 @@ class ContactInfo(BaseModel):
 
 
 # Extract structured data
-client = instructor.from_provider("openai/gpt-6-luna")
 contact = client.create(
-    model="gpt-6-luna",
     messages=[
         {
             "role": "user",

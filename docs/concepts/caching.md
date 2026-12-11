@@ -1,292 +1,158 @@
 ---
 title: Response caching
-description: Reuse validated responses in memory, on disk, or in Redis. Configure cache namespaces to control which Instructor clients share results.
+description: Reuse validated responses in memory, on disk or in Redis. Choose which clients and tenants can share entries.
 ---
 
 # Cache validated responses
 
-## See Also
+A response-cache hit skips the provider request and validates the stored answer again.
+Use it when the same input should produce the same answer. [Provider prompt
+caching](prompt_caching.md) reuses work on the input while still generating a new answer.
 
-- [Prompt Caching](./prompt_caching.md) - Cache prompts for cost optimization
-- [Performance Optimization](../examples/sqlmodel.md#performance-optimization) - Performance best practices
-- [Cost Optimization](../examples/batch_job_oai.md) - Reduce API costs
-- [Hooks](./hooks.md) - Monitor cache hits and misses
+## Built-in caching
 
-For more details on caching concepts, see our [blog](../blog/posts/caching.md).
-
-## Built-in Caching (v1.9.1 and later)
-
-### Cache isolation in 1.17
-
-Each patched client has its own cache namespace by default. Repeated calls through
-that client can reuse entries; a newly constructed client gets a separate namespace,
-even when it uses the same disk cache. This prevents accidental reuse across
-endpoints or accounts that use the same model name.
-
-For intentional reuse across client instances or process restarts, pass a stable
-`cache_namespace` string alongside `cache` when calling `client.create`. Choose a
-namespace that identifies the endpoint, account or tenant, and application policy.
-Never use credentials as namespace values or share one namespace between tenants.
-Change the namespace when switching endpoints, accounts, or validation policy.
-
-Provider and SDK client identity, the complete prepared request, positional
-arguments, validation context, and strictness contribute to cache keys.
-Cached models are revalidated using the current call's context and strictness.
-Instructor skips caching when credentials are opaque or a request contains
-malformed Unicode. It never uses the masked display value of an SDK credential
-as an account identifier.
-
-Instructor supports caching for every client. Pass a cache adapter when you create the client. The cache parameter flows through to all provider implementations via **kwargs:
+Install `instructor[openai]` and set `OPENAI_API_KEY` for this example.
+`AutoCache` needs no extra package. Keep the same client and cache for both calls.
 
 ```python
-from instructor import from_provider
-from instructor.cache import AutoCache, DiskCache
-
-# Works with any provider - cache flows through **kwargs automatically
-client = from_provider("openai/gpt-6-luna", cache=AutoCache(maxsize=1000))
-client = from_provider("anthropic/claude-haiku-5-5", cache=AutoCache(maxsize=1000))
-client = from_provider("google/gemini-3.8-flash", cache=DiskCache(directory=".cache"))
-
-# Your normal calls are now cached automatically
-from pydantic import BaseModel
-
-
-class User(BaseModel):
-    name: str
-
-
-first = client.create(
-    messages=[{"role": "user", "content": "Hi."}], response_model=User
-)
-second = client.create(
-    messages=[{"role": "user", "content": "Hi."}], response_model=User
-)
-assert first.name == second.name  # second call was served from cache
-```
-
-### `cache_ttl` per-call override
-
-Pass `cache_ttl=<seconds>` alongside `cache=` if you want a result to
-expire automatically:
-
-```python
-from instructor import from_provider
-from instructor.cache import DiskCache
-from pydantic import BaseModel
-
-
-class User(BaseModel):
-    name: str
-
-
-cache = DiskCache(directory=".cache")
-client = from_provider("openai/gpt-6-luna")
-
-client.create(
-    messages=[{"role": "user", "content": "Hi"}],
-    response_model=User,
-    cache=cache,
-    cache_ttl=3600,  # 1 hour
-)
-```
-
-If the underlying cache backend supports TTL (e.g. `DiskCache` does), the
-entry will be evicted after the specified duration.  For `AutoCache` the
-parameter is ignored.
-
-DiskCache stores strings, bytes, and JSON-compatible values directly in SQLite.
-It preserves TTLs and existing inline scalar entries. Older pickled or file-backed
-records become cache misses. Use a private directory for cached responses.
-
-### Cache-key design
-
-The built-in cache uses `instructor.cache.make_request_cache_key` for the complete
-prepared request. It includes client identity, namespace, validation context and
-strictness in addition to the components below. Unsupported values bypass caching.
-
-Components that influence the key:
-
-| Part                        | Why it matters                               |
-|-----------------------------|----------------------------------------------|
-| `model`                     | Different model names can yield different answers |
-| `messages` / `contents`     | The full chat history is hashed              |
-| `mode`                      | JSON vs. TOOLS vs. RESPONSES changes formatting |
-| `response_model` schema     | The entire `model_json_schema()` is included so **any** change in field names, types or *descriptions* busts the cache automatically |
-
-Keys are SHA-256 hex digests of constant length. The lower-level
-`make_cache_key` helper remains available for custom integrations, as shown below;
-callers must supply all relevant identity and policy inputs themselves.
-
-```python
-from instructor.cache import make_cache_key
-from pydantic import BaseModel
-
-
-class User(BaseModel):
-    name: str
-
-
-key = make_cache_key(
-    messages=[{"role": "user", "content": "hello"}],
-    model="gpt-6-luna",
-    response_model=User,
-    mode="TOOLS",
-)
-print(key)  # → 9b8f5e2c8c9e…
-#> 2e2a9521bd269d62ee9a8559d7deacba0025c1f6da0ec1fc63d472788be096fe
-```
-
-If you need custom behaviour (e.g. ignoring certain prompt fields) you can
-write your own helper and pass a derived key into a bespoke cache adapter.
-
-### Raw Response Reconstruction
-
-For raw completion objects (used with `create_with_completion`), we use a `SimpleNamespace` trick to reconstruct the original object structure:
-
-```python
-from pydantic import BaseModel
-
-
-class Completion(BaseModel):
-    content: str
-    usage: dict
-
-
-# Example completion object
-completion = Completion(content="Hello", usage={"tokens": 10})
-
-# When caching:
-raw_json = completion.model_dump_json()  # Serialize to JSON
-
-# When restoring from cache:
-import json
-from types import SimpleNamespace
-
-restored = json.loads(raw_json, object_hook=lambda d: SimpleNamespace(**d))
-```
-
-This approach allows us to restore the original dot-notation access patterns (e.g., `completion.usage.total_tokens`) without requiring the original class definitions. The `SimpleNamespace` objects behave identically to the original completion objects for attribute access while being much simpler to reconstruct from JSON.
-
-## 1. `functools.cache` for Simple In-Memory Caching
-
-**When to Use**: Good for functions with immutable arguments, called repeatedly with the same parameters in small to medium-sized applications. Use this when reusing the same data within a single session.
-
-```python
-import time
-import functools
 import instructor
+from instructor.cache import AutoCache
 from pydantic import BaseModel
 
-client = instructor.from_provider("openai/gpt-6-luna")
 
-
-class UserDetail(BaseModel):
+class User(BaseModel):
     name: str
     age: int
 
 
-@functools.cache
-def extract(data) -> UserDetail:
-    return client.create(
-        response_model=UserDetail,
-        messages=[
-            {"role": "user", "content": data},
-        ],
-    )
+client = instructor.from_provider("openai/gpt-6-luna", cache=AutoCache())
+messages: list[instructor.Message] = [{"role": "user", "content": "John is 30."}]
 
-
-start = time.perf_counter()  # (1)
-model = extract("Extract jason is 25 years old")
-print(f"Time taken: {time.perf_counter() - start}")
-#> Time taken: 0.43337099999189377
-
-start = time.perf_counter()
-model = extract("Extract jason is 25 years old")  # (2)
-print(f"Time taken: {time.perf_counter() - start}")
-#> Time taken: 1.166015863418579e-06
+first = client.create(response_model=User, messages=messages)
+second = client.create(response_model=User, messages=messages)
+assert first.model_dump() == second.model_dump()
 ```
 
-1. Using `time.perf_counter()` to measure the time taken to run the function is better than using `time.time()` because it's more accurate and less susceptible to system clock changes.
-2. The second time we call `extract`, the result is returned from the cache, and the function is not called.
+If the first call succeeds and its entry is still present, the second makes no
+SDK call. `AutoCache()` keeps the 128 most recently used entries in this
+process. Set `maxsize` to change the limit. To cache selected calls, pass
+`cache=cache` to `create()` instead of the factory. Pass `cache=None` on a
+call to bypass a client default.
 
-!!! warning "Changing the Model does not Invalidate the Cache"
+To confirm a hit, enable `DEBUG` on the `instructor.cache` logger. Look for
+`cache store` followed by `cache hit` with the same key. Two answers can
+have the same values even when both were generated.
 
-    Note that changing the model does not invalidate the cache. This is because the cache key is based on the function's name and arguments, not the model. This means that if we change the model, the cache will still return the old result.
+## Which calls can reuse an answer?
 
-Call `extract` multiple times with the same argument, and the result will be cached in memory for faster access.
+The cache stores non-streaming records, including Pydantic models,
+[dataclasses and nullable records](maybe.md), and [TypedDicts](typeddicts.md).
+A validated `None` from `response_model=User | None` can be a hit.
+Raw calls with `response_model=None` bypass the cache.
 
-**Benefits**: Easy to implement, fast access due to in-memory storage, and requires no additional libraries.
+To cache a scalar or a list, declare it as a field on a model. Bare scalar
+and list results, streams and [Decision mode](decisions.md) results aren't
+stored. Concurrent misses can each send a request. [Remote media](multimodal.md) and
+[LLM validators](semantic_validation.md) can still make their own requests
+during preparation or revalidation.
 
-??? question "What is a decorator?"
+### Cache-key design
 
-    A decorator is a function that takes another function and extends the behavior of the latter function without explicitly modifying it. In Python, decorators are functions that take a function as an argument and return a closure.
+The key includes the provider, mode, available SDK endpoint and account settings,
+prepared request (including the model and messages), positional arguments,
+response schema, validation context, strictness and cache namespace.
+Opaque credentials or context values and malformed Unicode can prevent safe
+key generation. Instructor then sends the request without using the cache.
 
-    ```python hl_lines="3-5 9"
-    def decorator(func):
-        def wrapper(*args, **kwargs):
-            print("Do something before")  # (1)
-            #> Do something before
-            result = func(*args, **kwargs)
-            print("Do something after")  # (2)
-            #> Do something after
-            return result
+A changed schema produces a new key. A change to a validator's implementation
+can leave the schema unchanged. A stored answer that fails the current
+validator raises a validation error. Change your namespace when you change
+validation rules. The lower-level `instructor.cache.make_cache_key` helper
+does not reproduce the full key used by the wrapper.
 
-        return wrapper
+### Cache isolation {#cache-isolation-in-117}
 
+Each patched client has a private namespace by default, even if clients use the
+same storage. To share entries across clients or restarts, choose a stable,
+nonempty `cache_namespace` for the same endpoint, account, tenant and policy.
+Never put credentials in the namespace or reuse it across tenants or
+environments. Some SDKs, including native xAI, hide endpoint and credential
+settings inside their transport. A shared namespace must distinguish accounts
+and endpoints even when Instructor cannot see those settings.
 
-    @decorator
-    def say_hello():
-        #> Hello!
-        print("Hello!")
-        #> Hello!
+### Raw response reconstruction
 
+A hit bypasses SDK attempt hooks. The raw result of
+[`create_with_completion`](raw_response.md) may be a reconstructed object
+with attribute access and historical usage. SDK methods may be unavailable.
+Do not count cached usage as another provider charge.
 
-    say_hello()
-    #> "Do something before"
-    #> "Hello!"
-    #> "Do something after"
-    ```
+## Persistent disk caching
 
-    1. The code is executed before the function is called
-    2. The code is executed after the function is called
-
-## 2. Persistent disk caching
-
-Use the same `DiskCache` directory for persistent storage. To share entries
-across clients serving the same account and endpoint, pass the same stable
-`cache_namespace` on each request.
+Install `instructor[openai,diskcache]`. Store the cache in a private directory.
+Its SQLite database contains serialized results and can include raw responses.
+Here, two separately constructed clients can share the same entry.
 
 ```python
-from instructor import from_provider
+from contextlib import closing
+
+import instructor
 from instructor.cache import DiskCache
+from openai import OpenAI
+from pydantic import BaseModel
 
-cache = DiskCache("./my_cache_directory")
-client = from_provider("openai/gpt-6-luna", cache=cache)
-async_client = from_provider("openai/gpt-6-luna", async_client=True, cache=cache)
+
+class User(BaseModel):
+    name: str
+    age: int
+
+
+def extract() -> User:
+    with OpenAI() as sdk, closing(DiskCache(directory=".instructor_cache")) as cache:
+        client = instructor.from_openai(sdk, model="gpt-6-luna")
+        return client.create(
+            response_model=User,
+            messages=[{"role": "user", "content": "John is 30 years old."}],
+            cache=cache,
+            cache_namespace="openai:demo-account:tenant-a:users-v1",
+            cache_ttl=3600,
+        )
+
+
+first = extract()
+second = extract()
+assert first.model_dump() == second.model_dump()
 ```
 
-## 3. Shared Redis caching
+### `cache_ttl` per-call override
 
-Implement `BaseCache.get` and `BaseCache.set` to store Instructor's serialized
-responses in Redis. Passing the TTL to Redis lets each request choose its expiry.
+`cache_ttl` sets the lifetime in seconds when writing an entry. Reading an
+existing entry with a different TTL does not change its expiry. `AutoCache`
+ignores TTL. `DiskCache` supports expiry and treats old pickled or file-backed
+records as misses.
+
+## Shared Redis caching
+
+For other storage, implement thread-safe, synchronous `BaseCache.get` and
+`set` methods. Return `None` on a miss. With the optional `redis` package and
+an application-managed connection, an adapter can look like this.
 
 ```python
-from instructor import from_provider
 from instructor.cache import BaseCache
 from redis import Redis
 
 
 class RedisCache(BaseCache):
-    def __init__(self, store):
+    def __init__(self, store: Redis):
         self.store = store
 
-    def get(self, key):
+    def get(self, key: str):
         return self.store.get(key)
 
-    def set(self, key, value, ttl=None):
+    def set(self, key: str, value, ttl: int | None = None) -> None:
         self.store.set(key, value, ex=ttl)
-
-
-store = Redis(host="localhost", decode_responses=True)
-client = from_provider("openai/gpt-6-luna", cache=RedisCache(store))
 ```
+
+Configure Redis with `decode_responses=True` and pass `RedisCache(store)` as
+`cache`. Restrict access to the store and apply the same namespace rules as
+for disk storage. Cache operations are synchronous even with an async client.

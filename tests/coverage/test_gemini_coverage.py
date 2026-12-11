@@ -64,7 +64,7 @@ def test_genai_prepares_raw_and_streaming_requests(tools, limit, explicit):
         messages=[dict(role="user", content="hello")], generation_config={"max_tokens": limit}
     )
     if explicit:
-        options["messages"].insert(0, dict(role="system", content="ignored"))
+        options["messages"].append(dict(role="system", content="history"))
         options["system"] = "explicit"
     handler = GenAIToolsHandler() if tools else GenAIStructuredOutputsHandler()
     for make in (prepare, handler.prepare_request):
@@ -72,7 +72,7 @@ def test_genai_prepares_raw_and_streaming_requests(tools, limit, explicit):
         assert model is None and raw["contents"][0].parts[0].text == "hello"
         assert "system" not in raw and "temperature" not in raw
         assert raw["config"].max_output_tokens == limit
-        assert raw["config"].system_instruction == ("explicit" if explicit else None)
+        assert raw["config"].system_instruction == ("explicit\n\nhistory\n\n" if explicit else None)
     model, req = prepare(Answer, dict(stream=True, messages=[], config={"thinking_config": {"thinking_budget": limit}}))
     config = req["config"]
     assert model and issubclass(model, PartialBase)
@@ -84,7 +84,7 @@ def test_genai_prepares_raw_and_streaming_requests(tools, limit, explicit):
         )
         assert config.tool_config.function_calling_config.mode is types.FunctionCallingConfigMode.ANY
     else:
-        assert config.response_mime_type == "application/json" and config.response_schema is model
+        assert config.response_mime_type == "application/json" and config.response_schema == model.model_json_schema()
 
 
 def test_genai_tools_preserve_native_models_and_raw_conversion_hook(monkeypatch):

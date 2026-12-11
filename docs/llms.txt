@@ -9,18 +9,25 @@ provider SDK. Choose `instructor[openai]`, `instructor[anthropic]`,
 `instructor[openai,anthropic]` or `instructor[google-genai]`.
 `instructor[legacy]` restores the 1.x default dependencies.
 
+The case-sensitive prefix before the first slash selects the provider.
+For `openrouter/google/gemini-3.8-flash`, install `instructor[openai]`
+and set `OPENROUTER_API_KEY`. OpenRouter receives `google/gemini-3.8-flash`.
+
 ## Start here
 
 - [Installation and optional features](https://python.useinstructor.com/installation/)
 - [Client methods and async usage](https://python.useinstructor.com/api/)
 - [First extraction](https://python.useinstructor.com/getting-started/)
 - [Provider SDKs and credentials](https://python.useinstructor.com/learning/getting_started/installation/)
+- [Provider matching, aliases and defaults](https://python.useinstructor.com/concepts/from_provider/)
 - [Provider model IDs and defaults](https://python.useinstructor.com/integrations/model-selection/)
 - [Deprecated APIs and supported replacements](https://python.useinstructor.com/integrations/deprecations/)
 - [Supported providers](https://python.useinstructor.com/integrations/)
 - [OpenAI Chat Completions](https://python.useinstructor.com/integrations/openai/)
 - [OpenAI Responses](https://python.useinstructor.com/integrations/openai-responses/)
 - [Anthropic Claude](https://python.useinstructor.com/integrations/anthropic/)
+- [Google Gemini](https://python.useinstructor.com/integrations/google/)
+- [OpenRouter](https://python.useinstructor.com/integrations/openrouter/)
 - [Output modes and legacy names](https://python.useinstructor.com/modes-comparison/)
 
 ## Choose a response type

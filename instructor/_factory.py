@@ -57,10 +57,9 @@ def from_provider(
     mode: api.Mode | None = None,
     **kwargs: Any,
 ) -> api.Instructor | api.AsyncInstructor | api.DecisionsClient | api.AsyncDecisionsClient:
-    """Bind a provider/model name to a sync or async client.
+    """Split at the first slash. The case-sensitive prefix selects the SDK and the rest is its model ID.
 
-    Choose a provider extra such as instructor[openai] or instructor[anthropic].
-    Mode.DECISIONS selects a decision endpoint. Other modes support caching.
+    An explicit mode overrides the provider default. Mode.DECISIONS uses a separate endpoint.
     """
     from .v2.auto_client import _PROVIDER_BUILDERS, logger, supported_providers
     from .v2.core.errors import ConfigurationError
@@ -85,9 +84,6 @@ def from_provider(
         )
         raise ConfigurationError(f"Unsupported provider: {provider}. Supported providers are: {supported_providers}")
 
-    # With LiteLLM the model is a per-completion default. There is no SDK client.
-    if provider == "litellm":
-        kwargs["model"] = model_name
     return builder(
         provider=provider,
         model_name=model_name,

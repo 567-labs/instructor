@@ -1,29 +1,19 @@
 ---
-title: Using from_provider for Unified Client Creation
-description: Learn how to use from_provider to create Instructor clients for any LLM provider.
+title: Choose a provider and model
+description: See how from_provider matches a model string to an SDK, credentials and an output mode. Find the install extra for each prefix.
 ---
 
 # Using from_provider
 
-The `from_provider` function creates Instructor clients for any LLM provider. It uses the same interface across all providers, making it easy to switch between models.
+<!-- These IDs preserve links to sections merged in the 2.0 guide. -->
+<div id="why-use-from_provider"></div>
 
-!!! note "V2 Preview"
+`instructor.from_provider("provider/model")` creates a client for one provider.
+Pass a Python type to `client.create()` to describe the result and validate it.
 
-    `from_provider` routes to the v2 implementation by default for supported providers. Legacy provider-specific modes are deprecated, emit warnings, and map to generic modes (`Mode.TOOLS`, `Mode.JSON`, `Mode.JSON_SCHEMA`, `Mode.MD_JSON`).
+## Basic usage
 
-## Why Use from_provider?
-
-`from_provider` provides:
-
-- Simple syntax: One function works for all providers
-- Automatic setup: Handles provider-specific configuration automatically
-- Consistent interface: Same code works across different providers
-- Type safety: Full IDE support with proper type inference
-- Easy switching: Change providers with a single string change
-
-## Basic Usage
-
-The basic syntax is simple: `instructor.from_provider("provider/model-name")`
+Run `uv pip install "instructor[openai]"` and set `OPENAI_API_KEY`.
 
 ```python
 import instructor
@@ -35,333 +25,180 @@ class User(BaseModel):
     age: int
 
 
-# Create a client for any provider
 client = instructor.from_provider("openai/gpt-6-luna")
-# Or: instructor.from_provider("anthropic/claude-haiku-5-5")
-# Or: instructor.from_provider("google/gemini-3.8-flash")
-
-# Use the client as usual
 user = client.create(
     response_model=User,
-    messages=[{"role": "user", "content": "Extract: John is 30 years old"}],
+    messages=[{"role": "user", "content": "John is 30 years old."}],
 )
+print(user.name, user.age)
 ```
+
+<div id="switching-between-providers"></div>
+
+To use Claude, install `instructor[anthropic]`, set `ANTHROPIC_API_KEY` and
+change the string to `anthropic/claude-haiku-5-5`. The `create()` call stays
+the same. [Install both SDKs](../installation.md) with
+`uv pip install "instructor[openai,anthropic]"`.
+
+## Provider string format
+
+Instructor splits the string at the **first slash**. The prefix must match a
+registered name exactly, including case. Everything after it becomes the
+default model ID, including any capital letters and additional slashes.
+
+For example, set `OPENROUTER_API_KEY` and inspect this client without sending
+a prompt.
+
+```python
+import instructor
+
+client = instructor.from_provider("openrouter/google/gemini-3.8-flash")
+assert client.provider is instructor.Provider.OPENROUTER
+assert client.default_model == "google/gemini-3.8-flash"
+```
+
+Here the OpenAI SDK sends requests to OpenRouter using the OpenRouter key.
+The `google/` inside the model ID stays part of that ID. You don't need the
+Google SDK or a Google API key.
+
+Pass `model=` to `create()` to override the ID for one request. Use the ID
+as the provider expects it, such as `google/gemini-3.8-flash` on OpenRouter.
+The client keeps its provider, credentials and initial mode. To switch
+providers, create another client.
 
 ## Supported providers
 
-See the [model IDs](../integrations/model-selection.md) for current examples
-and [supported modes](../modes-comparison.md) for the full list of provider
-prefixes. For [Anyscale](../integrations/anyscale.md), supply the deployment's
-`base_url` with `anyscale/<model>`.
+Install the extra for your prefix, for example `uv pip install "instructor[google-genai]"`.
+Instructor loads the selected SDK on demand. A shared SDK can serve several providers,
+each with its own endpoint, credentials and [registered modes](../modes-comparison.md#mode-compatibility-list).
 
-## Provider String Format
+<!-- BEGIN generated prefixes -->
 
-The provider string follows the format: `"provider/model-name"`. The first slash
-separates the provider from the model name. Both parts must be non-empty, but the
-model name can contain more slashes, as in Together and OpenRouter identifiers.
-A valid format does not guarantee that a model is available from the provider.
+| Provider prefixes | SDK extra | Initial mode |
+| --- | --- | --- |
+| `anthropic` | `anthropic` | `TOOLS` |
+| `anyscale`, `atlascloud`, `azure`, `azure_openai`, `databricks`, `deepseek`, `hubris`, `manifest`, `minimax`, `openai`, `openrouter`, `orcarouter`, `requesty`, `together`, `zai`, `zhipuai` | `openai` | `TOOLS` |
+| `bedrock` | `bedrock` | [By model](#default-modes) |
+| `cerebras` | `cerebras-cloud-sdk` | `TOOLS` |
+| `cohere` | `cohere` | `TOOLS` |
+| `fireworks` | `fireworks-ai` | `TOOLS` |
+| `gemini` | `google-genai` | `JSON` |
+| `generative-ai`, `google`, `vertexai` | `google-genai` | `TOOLS` |
+| `groq` | `groq` | `TOOLS` |
+| `litellm` | `litellm` | `TOOLS` |
+| `mistral` | `mistral` | `TOOLS` |
+| `ollama` | `openai` | [By model](#default-modes) |
+| `perplexity`, `sarvam` | `openai` | `MD_JSON` |
+| `writer` | `writer` | `TOOLS` |
+| `xai` | `xai` | `TOOLS` |
 
-```python
-# Correct formats
-"openai/gpt-6-luna"
+<!-- END generated prefixes -->
 
-"anthropic/claude-haiku-5-5"
-"google/gemini-3.8-flash"
-"together/Qwen/Qwen3.8-Flash"
-"openrouter/google/gemini-3.8-flash"
+- [Azure](../integrations/azure.md) accepts `azure/` and `azure_openai/`. The model ID is your deployment name.
+- [Google](../integrations/google.md) starts in `TOOLS` with `google/` and in `JSON` with `gemini/`, even for the same model. Use `google/` in place of the deprecated `generative-ai/` prefix.
+- [Vertex AI](../integrations/vertex.md) uses the same SDK. Use `vertexai/` with a project or pass `vertexai=True` (also spelled `enterprise=True`) with `google/`.
+- [Anyscale](../integrations/anyscale.md) needs your deployment's `base_url`. [Databricks](../integrations/databricks.md) needs your workspace URL.
+- [Decisions](decisions.md) has a separate client. With `mode=instructor.Mode.DECISIONS`, use `openai/`, `openrouter/` or `typesafe/` and install `instructor[decisions]`.
 
-# Incorrect formats (will raise errors)
-"gpt-6-luna"  # Missing provider prefix
-"openai/"  # Empty model name
-"/gpt-6-luna"  # Empty provider
-```
+<div id="mode-overrides"></div>
 
-## Async Clients
+## Default modes
 
-Create async clients by setting `async_client=True`:
+The initial mode tells Instructor how to request structured data. Set
+`mode=` on `from_provider()` to override it. The factory checks an explicit
+mode locally before creating the SDK client. Instructor doesn't probe models
+or try another provider.
+
+Two prefixes use the model ID to choose the initial mode.
+
+- [Bedrock](../integrations/bedrock.md) uses `TOOLS` if the ID contains `anthropic` or `claude`, ignoring case. Other IDs use `MD_JSON`. The same rule applies to `from_bedrock(sdk, model=...)`. Without a model, the wrapper starts in `TOOLS`.
+- [Ollama](../integrations/ollama.md#mode-selection) uses `TOOLS` for names it recognizes, including Llama 3.2 and Qwen3. Other names use `JSON`. Set the mode explicitly for a custom alias.
+
+Some defaults apply **per request**. For example, an OpenAI structured call
+in `TOOLS` mode can use Responses for a recognized model on an OpenAI API
+host. A gateway URL keeps Chat Completions. See the [exact model rules](../integrations/model-selection.md)
+and [how the handlers are selected](../architecture.md#how-providers-are-matched).
+
+## Async clients
+
+Set `async_client=True` and await `create()`. The matching rules stay the same.
 
 ```python
 import asyncio
+
 import instructor
-from pydantic import BaseModel
-
-
-class User(BaseModel):
-    name: str
-    age: int
 
 
 async def main() -> None:
-    # Create async client
-    async_client = instructor.from_provider("openai/gpt-6-luna", async_client=True)
-
-    # Use with await
-    await async_client.create(
-        response_model=User,
-        messages=[{"role": "user", "content": "Extract: Alice is 25"}],
+    client = instructor.from_provider("openai/gpt-6-luna", async_client=True)
+    age = await client.create(
+        response_model=int,
+        messages=[{"role": "user", "content": "How old is John? John is 30."}],
     )
+    print(age)
 
 
 asyncio.run(main())
 ```
 
-## Advanced Configuration
+## Advanced configuration
 
-### Custom API Keys
+<div id="custom-api-keys"></div>
+<div id="environment-variables"></div>
+<div id="provider-specific-options"></div>
 
-Pass API keys directly or use environment variables:
+Use the [provider's environment variables](../integrations/index.md) or
+pass `api_key=` when creating a client. For a custom gateway, use its
+trusted `base_url` and its own key. The `openai/` prefix keeps the OpenAI
+SDK's [environment settings](../integrations/openai-compatible-gateways.md#which-openai-settings-carry-over)
+even with a custom URL.
+
+<div id="comparison-with-other-methods"></div>
+<div id="from_provider-vs-manual-patching"></div>
+<div id="from_provider-vs-provider-specific-functions"></div>
+
+### Wrap an existing SDK client
+
+Use a provider factory such as `from_anthropic`, `from_genai` or
+`from_openai` when you already manage the SDK client. Keep it open for
+the lifetime of the wrapper. Pass the model ID without the Instructor prefix.
 
 ```python
+from openai import OpenAI
+
 import instructor
 
-# Pass API key directly
-client = instructor.from_provider("openai/gpt-6-luna", api_key="sk-your-key-here")
-
-# Or use environment variables (recommended)
-# export OPENAI_API_KEY=sk-your-key-here
-client = instructor.from_provider("openai/gpt-6-luna")
+with OpenAI() as sdk:
+    client = instructor.from_openai(sdk, model="gpt-6-luna")
+    assert client.client is sdk
 ```
 
-### Mode Overrides
+`from_openai` selects the OpenAI adapter even if the SDK's URL points
+elsewhere. The SDK keeps its own methods. See [patching](patching.md) to
+modify a Chat Completions method in place.
 
-Override the default mode for a provider:
+<div id="best-practices"></div>
+<div id="caching"></div>
 
-```python
-import instructor
+### Limit provider calls
 
-# OpenAI defaults to TOOLS mode, but you can override
-client = instructor.from_provider(
-    "openai/gpt-6-luna", mode=instructor.Mode.JSON  # Use JSON mode instead
-)
-```
+- Reuse the client. Call `create_with_completion()` to get the parsed value and the SDK response together.
+- With OpenAI or Anthropic, set `max_retries=0` on `from_provider()` to disable SDK transport retries. Set it on `create()` to disable additional Instructor attempts. Use both for a single attempt.
+- Use [caching](caching.md) for repeated requests. If you allow retries, use [compact feedback](reask_validation.md#shorter-corrections) to shorten corrections and a [token budget](retrying.md#limit-validation-retry-cost) to decide when to stop.
 
-### Caching
+<div id="troubleshooting"></div>
+<div id="provider-not-found"></div>
+<div id="import-errors"></div>
+<div id="invalid-model-string"></div>
 
-Enable response caching:
+## Error handling
 
-```python
-from instructor.cache import AutoCache
-import instructor
+An empty prefix, a missing model ID or an unknown prefix raises
+`ConfigurationError`. If it names a missing SDK, install the suggested
+extra. An unsupported mode raises `ModeError` with the registered choices.
+The provider can still reject a model or mode your account cannot use.
 
-cache = AutoCache(maxsize=1000)
+<div id="related-documentation"></div>
 
-client = instructor.from_provider("openai/gpt-6-luna", cache=cache)
-```
-
-### Provider-Specific Options
-
-Pass provider-specific options through `**kwargs`:
-
-```python
-import instructor
-
-# For OpenAI
-client = instructor.from_provider(
-    "openai/gpt-6-luna", organization="org-your-org-id", timeout=30.0
-)
-
-# OpenAI-compatible multi-model gateways (same client pattern via base_url)
-# Example: DaoXE at https://api.daoxe.com/v1
-client = instructor.from_provider(
-    "openai/gpt-6-luna",
-    api_key="YOUR_GATEWAY_KEY",
-    base_url="https://api.daoxe.com/v1",
-)
-
-# For Anthropic
-client = instructor.from_provider("anthropic/claude-haiku-5-5", max_tokens=4096)
-
-# For Google with Vertex AI
-client = instructor.from_provider(
-    "google/gemini-3.8-flash",
-    vertexai=True,
-    project="your-project-id",
-    location="us-central1",
-)
-```
-
-## Default Modes
-
-Each provider uses a recommended default mode:
-
-- OpenAI: `Mode.TOOLS`
-- Anthropic: `Mode.TOOLS`
-- Google: `Mode.TOOLS` or `Mode.JSON` based on the model
-- Ollama: `Mode.TOOLS` (if supported) or `Mode.JSON`
-- Others: `Mode.TOOLS` or `Mode.MD_JSON` depending on capability
-
-Legacy provider-specific modes still work but are deprecated. See the [Mode Migration Guide](./mode-migration.md) for details.
-
-Override these defaults with the `mode` parameter.
-
-## Error Handling
-
-`from_provider` raises clear errors for common issues:
-
-```python
-import instructor
-from instructor.core.exceptions import ConfigurationError
-
-try:
-    # Invalid provider format
-    client = instructor.from_provider("invalid-format")
-except ConfigurationError as e:
-    print(f"Configuration error: {e}")
-    """
-    Configuration error: Model string must be in format "provider/model-name" (e.g. "openai/gpt-6-luna" or "anthropic/claude-haiku-5-5")
-    """
-
-try:
-    # Unsupported provider
-    client = instructor.from_provider("unsupported/provider")
-except ConfigurationError as e:
-    print(f"Unsupported provider: {e}")
-
-try:
-    # Missing required package
-    client = instructor.from_provider("anthropic/claude-haiku-5-5")
-except ImportError as e:
-    print(f"Missing package: {e}")
-    # Install with: pip install "instructor[anthropic]"
-```
-
-## Environment Variables
-
-Most providers support environment variables for configuration:
-
-```bash
-# OpenAI
-export OPENAI_API_KEY=sk-your-key
-
-# Anthropic
-export ANTHROPIC_API_KEY=sk-ant-your-key
-
-# Google
-export GOOGLE_API_KEY=your-key
-
-# Azure OpenAI
-export AZURE_OPENAI_API_KEY=your-key
-export AZURE_OPENAI_ENDPOINT=https://your-resource.openai.azure.com/
-
-# AWS Bedrock
-export AWS_DEFAULT_REGION=us-east-1
-export AWS_ACCESS_KEY_ID=your-key
-export AWS_SECRET_ACCESS_KEY=your-secret
-
-# Others
-export MISTRAL_API_KEY=your-key
-export COHERE_API_KEY=your-key
-export GROQ_API_KEY=your-key
-export DEEPSEEK_API_KEY=your-key
-export OPENROUTER_API_KEY=your-key
-```
-
-## Switching Between Providers
-
-One of the biggest advantages of `from_provider` is easy provider switching:
-
-```python
-import instructor
-from pydantic import BaseModel
-
-
-class User(BaseModel):
-    name: str
-    age: int
-
-
-# Easy to switch providers
-PROVIDER = "openai/gpt-6-luna"  # Change this to switch
-# PROVIDER = "anthropic/claude-haiku-5-5"
-# PROVIDER = "google/gemini-3.8-flash"
-
-client = instructor.from_provider(PROVIDER)
-
-# Same code works for all providers
-user = client.create(
-    response_model=User,
-    messages=[{"role": "user", "content": "Extract: Bob is 40"}],
-)
-```
-
-## Best Practices
-
-1. Use environment variables: Store API keys in environment variables, not in code
-2. Use type hints: Let your IDE help with autocomplete and type checking
-3. Handle errors: Wrap provider creation in try-except blocks
-4. Cache when appropriate: Use caching for repeated requests
-5. Choose the right mode: Let defaults work, but override when needed
-
-## Comparison with Other Methods
-
-### from_provider vs. Manual Patching
-
-```python
-# Old way (still works, but more verbose)
-import openai
-import instructor
-
-openai_client = openai.OpenAI()
-client = instructor.patch(openai_client)
-
-# New way (recommended)
-client = instructor.from_provider("openai/gpt-6-luna")
-```
-
-### from_provider vs. Provider-Specific Functions
-
-Provider-specific helpers were removed. Use `from_provider` for all clients:
-
-```python
-import instructor
-
-openai_client = instructor.from_provider("openai/gpt-6-luna")
-anthropic_client = instructor.from_provider("anthropic/claude-haiku-5-5")
-```
-
-## Troubleshooting
-
-### Provider Not Found
-
-If you get an error about an unsupported provider:
-
-1. Check the provider name spelling
-2. Verify the provider is in the supported list
-3. Choose an [SDK extra](../learning/getting_started/installation.md) for your provider.
-
-### Import Errors
-
-If you get import errors:
-
-```bash
-# Install the required package
-# For Anthropic
-uv pip install "instructor[anthropic]"
-
-# For Google
-uv pip install "instructor[google-genai]"
-
-# For others, see integration docs
-```
-
-### Invalid Model String
-
-The model string must be in format `"provider/model-name"`:
-
-```python
-# Correct
-"openai/gpt-6-luna"
-
-# Incorrect
-"gpt-6-luna"  # Missing provider
-"openai"  # Missing model
-```
-
-## Related Documentation
-
-- [Getting Started](../getting-started.md) - Quick start guide
-- [Patching](./patching.md) - How Instructor enhances clients
-- [Integrations](../integrations/index.md) - Provider-specific documentation
-- [Migration Guide](./migration.md) - Migrating from old patterns
-
-See [OpenAI-compatible provider clients](../integrations/openai-compatible-gateways.md#built-in-provider-clients) for gateway endpoints, credential variables, and model-specific modes.
+See [error handling](error_handling.md) and the [provider guides](../integrations/index.md)
+for credentials and endpoint-specific options.

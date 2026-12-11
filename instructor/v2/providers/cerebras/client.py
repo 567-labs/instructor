@@ -12,5 +12,5 @@ __getattr__ = client_exports(
     globals(), Cerebras="cerebras.cloud.sdk:Cerebras", AsyncCerebras="cerebras.cloud.sdk:AsyncCerebras"
 )
 from_cerebras: SDKFactory[Cerebras, AsyncCerebras] = sdk_factory(
-    Provider.CEREBRAS, lambda: (__getattr__("Cerebras"), __getattr__("AsyncCerebras")), "cerebras-cloud-sdk"
+    Provider.CEREBRAS, lambda: (__getattr__("Cerebras"), __getattr__("AsyncCerebras"))
 )

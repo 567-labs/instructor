@@ -65,12 +65,11 @@ client = instructor.from_provider("openai/gpt-6-luna")
 
 def extract_df(data: str) -> pd.DataFrame:
     return client.create(
-        model="gpt-6-luna",
         response_model=MarkdownDataFrame,
         messages=[
             {
                 "role": "system",
-                "content": "You are a data extraction system, table of writing perfectly formatted markdown tables.",
+                "content": "Write a Markdown table with a header, a divider row and data rows.",
             },
             {
                 "role": "user",
@@ -87,12 +86,11 @@ class Table(BaseModel):
 
 def extract_table(data: str) -> Table:
     return client.create(
-        model="gpt-6-luna",
         response_model=Table,
         messages=[
             {
                 "role": "system",
-                "content": "You are a data extraction system, table of writing perfectly formatted markdown tables.",
+                "content": "Write a Markdown table with a header, a divider row and data rows.",
             },
             {
                 "role": "user",
@@ -103,38 +101,10 @@ def extract_table(data: str) -> Table:
 
 
 if __name__ == "__main__":
-    df = extract_df("""Create a table of the last 5 presidents of the United States,
-        including their party and the years they served.""")
-    assert isinstance(df, pd.DataFrame)
-    print(df)
-    """
-                         Party          Years Served
-     President
-    Joe Biden                  Democrat  2021 - Present
-    Donald Trump             Republican     2017 - 2021
-    Barack Obama               Democrat     2009 - 2017
-    George W. Bush           Republican     2001 - 2009
-    Bill Clinton               Democrat     1993 - 2001
-    """
-
-    table = extract_table(
-        """Create a table of the last 5 presidents of the United States,
-        including their party and the years they served."""
-    )
-    assert isinstance(table, Table)
-    assert isinstance(table.data, pd.DataFrame)
+    table = extract_table("Oslo had three orders. Paris had five orders.")
     print(table.title)
-    #> Last 5 Presidents of the United States
     print(table.data)
-    """
-                         Party  Years Served
-     President
-    Joe Biden        Democratic     2021-2025
-    Donald Trump     Republican     2017-2021
-    Barack Obama     Democratic     2009-2017
-    George W. Bush   Republican     2001-2009
-    Bill Clinton     Democratic     1993-2001
-    """
 ```
 
-Notice that you can extract both the raw `MarkdownDataFrame` or a more complex structure like `Table` which includes a title and the data as a DataFrame. You can even request `Iterable[Table]` to get multiple tables in a single response!
+Use `extract_df` when you only need the DataFrame. Use `extract_table`
+to keep a title with the data. Either function sends a request.

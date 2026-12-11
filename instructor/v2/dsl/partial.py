@@ -29,6 +29,7 @@ from typing_extensions import deprecated
 from instructor._deprecations import warn_deprecated
 from instructor.v2.core.errors import IncompleteOutputException
 from instructor.v2.core.function_calls import _ModelCache
+from instructor.v2.core.json import _checked_size
 from instructor.v2.core.protocols import Model, Payload
 from instructor.v2.core.utils import UNION_ORIGINS, _per_revision, is_model
 from instructor.v2.dsl import _stream
@@ -322,7 +323,7 @@ class _PartialStream(Generic[T_Model]):
             kwargs.pop("snapshot_interval", getattr(model, "__instructor_snapshot_interval__", 1))
         )
         self.pending: list[str] = []
-        self.first = True
+        self.size = self.next_size = 0
         self.kwargs = {k: v for k, v in kwargs.items() if k in _VALIDATION_OPTIONS}
         self.buffer = StringIO()
         self.sanitize = _JsonControlCharSanitizer()
@@ -340,15 +341,20 @@ class _PartialStream(Generic[T_Model]):
             self.buffer = StringIO()
             self.tail = None
             self.sanitize = _JsonControlCharSanitizer()
-            self.first = True
-        if self.interval > 1:
-            if not self.first:
-                self.pending.append(chunk)
-                if len(self.pending) == self.interval:
-                    yield from self.flush()
-                return
-            self.first = False
-        yield self._snapshot(chunk)
+            self.next_size = 0
+        if not chunk:
+            return
+        self.size = _checked_size(self.size + len(chunk))
+        if self.next_size and (self.size < self.next_size or len(self.pending) + 1 < self.interval):
+            self.pending.append(chunk)
+            return
+        # Geometric growth bounds repeated parsing of long prefixes, even with one-character chunks.
+        self.next_size = self.size + (self.size // 64 if self.size >= 8192 else 0)
+        if self.pending:
+            self.pending.append(chunk)
+            yield from self.flush()
+        else:
+            yield self._snapshot(chunk)
 
     def _snapshot(self, chunk: str) -> T_Model:
         if self.tail and self.build:
@@ -423,10 +429,7 @@ class PartialBase(_stream.Extract[T_Model]):
         stream = _start(cls, kwargs)
         try:
             for chunk in json_chunks:
-                if type(chunk) is str and stream.interval == 1:
-                    yield stream._snapshot(chunk)
-                else:
-                    yield from stream._sample(chunk)
+                yield from stream._sample(chunk)
         except IncompleteOutputException:
             yield from stream.flush()
             raise
@@ -439,11 +442,8 @@ class PartialBase(_stream.Extract[T_Model]):
         stream = _start(cls, kwargs)
         try:
             async for chunk in json_chunks:
-                if type(chunk) is str and stream.interval == 1:
-                    yield stream._snapshot(chunk)
-                else:
-                    for snapshot in stream._sample(chunk):
-                        yield snapshot
+                for snapshot in stream._sample(chunk):
+                    yield snapshot
         except IncompleteOutputException:
             for snapshot in stream.flush():
                 yield snapshot
