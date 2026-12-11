@@ -8,6 +8,7 @@ from pydantic import BaseModel
 
 from instructor.v2.core.decorators import _publish
 from instructor.v2.core.errors import ConfigurationError, ResponseParsingError, check_stop
+from instructor.v2.core.handler import CorrectionHandler
 from instructor.v2.core.protocols import Context, Model, Payload, Request, Validation
 from instructor.v2.core.providers import Mode
 from instructor.v2.core.response_model import _ensure_schema
@@ -47,7 +48,7 @@ def parse_genai_tools(
     raise _InvalidTool(f"Expected one call to {name}", mode="GENAI_TOOLS", raw_response=completion)
 
 
-class GenAIHandlerBase(TextStream):
+class GenAIHandlerBase(CorrectionHandler, TextStream):
     """Common utilities shared across GenAI mode handlers."""
 
     mode: Mode | None = None
@@ -87,7 +88,8 @@ class GenAIHandlerBase(TextStream):
             return parse_genai_tools(model, response, validate.context, validate.strict, name=validate.tool_name)
         return parse_genai_structured_outputs(model, response, validate.context, validate.strict)
 
-    def handle_reask(self, kwargs: Payload, response: Any, exception: Exception) -> Payload:  # noqa: ARG002
+    @staticmethod
+    def _reask(kwargs: Payload, response: Any, exception: Exception) -> Payload:  # noqa: ARG004
         return kwargs.copy()
 
 
@@ -108,12 +110,12 @@ class _GenAIRequestHandler(GenAIHandlerBase):
 class GenAIToolsHandler(_GenAIRequestHandler):
     _stream_name = attrgetter("__name__")
     mode = Mode.TOOLS
-    handle_reask = staticmethod(reask_genai_tools)
+    _reask = staticmethod(reask_genai_tools)
 
 
 class GenAIStructuredOutputsHandler(_GenAIRequestHandler):
     mode = Mode.JSON
-    handle_reask = staticmethod(reask_genai_structured_outputs)
+    _reask = staticmethod(reask_genai_structured_outputs)
 
 
 class GenAIParallelToolsHandler(GenAIToolsHandler):

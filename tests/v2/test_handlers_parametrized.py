@@ -6,6 +6,7 @@ import json
 from collections.abc import Iterable
 from copy import deepcopy
 from importlib import import_module
+from inspect import signature
 from types import GenericAlias, SimpleNamespace
 from typing import Any
 
@@ -16,6 +17,7 @@ from instructor import Mode, Provider
 from instructor.processing import handle_reask_kwargs
 from instructor.processing.function_calls import response_schema
 from instructor.v2.core.errors import ConfigurationError
+from instructor.v2.core.handler import ModeHandler
 from instructor.v2.core.provider_specs import PROVIDER_SPECS
 from instructor.v2.core.registry import mode_registry, normalize_mode
 from tests.coverage._bedrock import text_response, tool_response
@@ -40,7 +42,9 @@ def test_registered_handlers(provider, mode):
     assert mode_registry.is_registered(provider, mode)
     assert provider in mode_registry.get_providers_for_mode(mode)
     owner = mode_registry.get_handler_class(provider, mode)
-    assert getattr(owner, "mode", None) is mode
+    assert owner and issubclass(owner, ModeHandler) and getattr(owner, "mode", None) is mode
+    # Extensions may call the parent correction explicitly from an override.
+    signature(owner.handle_reask).bind(None, kwargs={}, response=None, exception=ValueError())
     if provider in (Provider.COHERE, Provider.MISTRAL, Provider.WRITER):
         # These named classes are also public imports.
         suffix = {Mode.TOOLS: "Tools", Mode.JSON_SCHEMA: "JSONSchema", Mode.MD_JSON: "MDJSON"}[mode]

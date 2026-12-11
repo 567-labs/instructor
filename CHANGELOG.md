@@ -10,6 +10,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 ## [Unreleased]
 
 ### Fixed
+- Chat, Mistral and Writer pair each replayed tool call with its correction. They omit undeclared calls and keep text-only retries free of unanswered calls. Provider extensions can call the parent handler's `handle_reask` directly.
 - Response caching skips opaque credentials and malformed Unicode. The standalone `make_cache_key` helper raises `UnicodeError` on literal surrogates. Existing hashes for valid text remain stable.
 - **CLI**: `instructor files download` uses `files.content` and writes raw bytes. `files list` reads every page, and `files delete` exits nonzero on failure. ([#2979](https://github.com/567-labs/instructor/issues/2979), [#2984](https://github.com/567-labs/instructor/issues/2984))
 - **CLI (Anthropic batch)**: `batch download-file` and `batch results` keep the existing file when the result stream fails.

@@ -9,7 +9,7 @@ from instructor.v2.providers.openai.handlers import (
 
 
 class OpenRouterJSONSchemaHandler(OpenAIJSONSchemaHandler):
-    handle_reask = staticmethod(reask_default)
+    _reask = staticmethod(reask_default)
 
 
 _HANDLERS, __all__ = _publish(OpenRouterJSONSchemaHandler)

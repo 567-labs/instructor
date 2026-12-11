@@ -116,7 +116,7 @@ _prepare_json_schema = handle_openrouter_structured_outputs
 
 
 class OpenAIHandlerBase(ChatHandler):
-    handle_reask = staticmethod(reask_md_json)
+    _reask = staticmethod(reask_md_json)
 
     def convert_messages(self, messages: list[Payload], autodetect_images: bool = False) -> list[Payload]:
         return convert_messages_v1(messages, self.mode, autodetect_images=autodetect_images)
@@ -140,7 +140,7 @@ class OpenAIToolsHandler(OpenAIHandlerBase):
         set_chat_tools(request, (model,), strict=strict)
         return model, request
 
-    handle_reask = staticmethod(reask_tools)
+    _reask = staticmethod(reask_tools)
 
 
 class OpenAIJSONSchemaHandler(OpenAIHandlerBase):
@@ -222,7 +222,7 @@ class _ResponsesSchema(OpenAIHandlerBase):
     def _schema(self, model: Model, request: Payload) -> Payload | None:
         return wire_schema(model, strict_json_schema) if request.get("strict", True) else wire_schema(model)
 
-    handle_reask = staticmethod(_reask_response_text)
+    _reask = staticmethod(_reask_response_text)
 
     def _parse_completion(self, response: Any, model: Model, validate: Validation) -> Any:
         name = None if self._text_only else validate.tool_name or model.__name__
@@ -236,7 +236,7 @@ class _ResponsesSchema(OpenAIHandlerBase):
 
 class OpenAIResponsesToolsHandler(_ResponsesSchema):
     _text_only = supports_schema_strict = False
-    handle_reask = staticmethod(reask_responses_tools)
+    _reask = staticmethod(reask_responses_tools)
 
     def _schema(self, model: Model, request: Payload) -> Payload | None:
         function_only = _protocol(request.get("model")) == "responses_function"

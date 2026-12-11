@@ -171,7 +171,7 @@ class XAIHandlerBase(ChatHandler):
     _stream = _Snapshots
     _truncated = staticmethod(_truncated)
 
-    handle_reask = staticmethod(reask_xai_json)
+    _reask = staticmethod(reask_xai_json)
 
     def _parse_completion(self, response: Any, model: Model, validate: Validation) -> Any:
         if self.mode is Mode.JSON_SCHEMA and isinstance(response, tuple) and len(response) == 2:
@@ -198,7 +198,7 @@ def _payload(response: Any, mode: Mode, name: str) -> str:
 
 class XAIToolsHandler(XAIHandlerBase):
     mode = Mode.TOOLS
-    handle_reask = staticmethod(reask_xai_tools)
+    _reask = staticmethod(reask_xai_tools)
 
     def prepare_request(self, response_model: Model | None, kwargs: Payload) -> Request:
         model = _ensure_schema(response_model)

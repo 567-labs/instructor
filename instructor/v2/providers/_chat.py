@@ -8,6 +8,7 @@ from functools import partial
 from typing import Any
 
 from instructor.v2.core.errors import IncompleteOutputException, check_stop, malformed
+from instructor.v2.core.handler import CorrectionHandler
 from instructor.v2.core.json import _JSONStream, extract_json_from_codeblock
 from instructor.v2.core.messages import ChatFamily, first_message, text_from_content_blocks
 from instructor.v2.core.mode import RESPONSES_MODES, Mode
@@ -167,7 +168,7 @@ class _ChatStream:
             raise IncompleteOutputException(last_completion=self.incomplete_chunk)
 
 
-class ChatHandler(StreamingResponseHandler):
+class ChatHandler(CorrectionHandler, StreamingResponseHandler):
     """Handle indexed calls, deltas and limits for chat-compatible completions."""
 
     _provider: ChatFamily = "OpenAI"

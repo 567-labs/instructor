@@ -6,8 +6,7 @@ from typing import Any
 
 from instructor.v2.core.decorators import _publish
 from instructor.v2.core.messages import convert_messages as convert_messages_v1
-from instructor.v2.core.messages import optional_message as _first_choice_message
-from instructor.v2.core.messages import reask_tools, tool_correction, with_messages
+from instructor.v2.core.messages import reask_tools, replay_chat, tool_correction, with_messages
 from instructor.v2.core.protocols import Model, Payload, Request, Validation
 from instructor.v2.core.providers import Mode
 from instructor.v2.core.streaming import JSONPromptHandler
@@ -21,12 +20,9 @@ _MEDIA_MODES = {Mode.TOOLS: Mode.MISTRAL_TOOLS, Mode.JSON_SCHEMA: Mode.MISTRAL_S
 
 
 class MistralHandlerBase(ChatHandler):
-    def handle_reask(self, kwargs: Payload, response: Any, exception: Exception) -> Payload:
-        message = _first_choice_message(response)
-        correction = {"role": "user", "content": tool_correction(exception)}
-        if message is None:
-            return with_messages(kwargs, correction)
-        return with_messages(kwargs, {"role": "assistant", "content": message.content}, correction)
+    @staticmethod
+    def _reask(kwargs: Payload, response: Any, exception: Exception) -> Payload:
+        return replay_chat(kwargs, response, tool_correction(exception))
 
     _provider = "Mistral"
     _require_choice_message = ChatHandler._message
@@ -38,9 +34,9 @@ class MistralHandlerBase(ChatHandler):
 
 
 class MistralToolsHandler(MistralHandlerBase):
-    """Handler for Mistral TOOLS mode."""
-
     mode = Mode.TOOLS
+    _reask = staticmethod(reask_tools)
+    _missing_tool = "No tool calls found in Mistral response"
 
     def prepare_request(self, response_model: Model | None, kwargs: Payload) -> Request:
         kwargs = with_messages(kwargs)
@@ -51,10 +47,6 @@ class MistralToolsHandler(MistralHandlerBase):
         set_chat_tools(kwargs, models, "any")
         return model, kwargs
 
-    handle_reask = staticmethod(reask_tools)
-
-    _missing_tool = "No tool calls found in Mistral response"
-
     def _parse_parallel(self, response: Any, model: Any, validate: Validation) -> Any:
         calls = getattr(self._message(response), "tool_calls", None) or []
         values = ParallelBase._resolve(model).validate_calls(
@@ -64,8 +56,6 @@ class MistralToolsHandler(MistralHandlerBase):
 
 
 class MistralJSONSchemaHandler(MistralHandlerBase):
-    """Handler for Mistral structured outputs (JSON_SCHEMA mode)."""
-
     mode = Mode.JSON_SCHEMA
 
     def prepare_request(self, response_model: Model | None, kwargs: Payload) -> Request:
@@ -82,8 +72,6 @@ class MistralJSONSchemaHandler(MistralHandlerBase):
 
 
 class MistralMDJSONHandler(JSONPromptHandler, MistralHandlerBase):
-    """Handler for MD_JSON mode - extract JSON from markdown code blocks."""
-
     _group_candidates = True
     mode = Mode.MD_JSON
 

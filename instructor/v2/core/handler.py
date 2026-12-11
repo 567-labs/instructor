@@ -21,14 +21,10 @@ class ModeHandler(ABC):
     supports_schema_strict: bool = False
 
     @abstractmethod
-    def prepare_request(self, response_model: Model | None, kwargs: Payload) -> Request:
-        """Prepare request kwargs for this mode."""
-        ...
+    def prepare_request(self, response_model: Model | None, kwargs: Payload) -> Request: ...
 
     @abstractmethod
-    def handle_reask(self, kwargs: Payload, response: Any, exception: Exception) -> Payload:
-        """Handle validation failure and prepare retry request."""
-        ...
+    def handle_reask(self, kwargs: Payload, response: Any, exception: Exception) -> Payload: ...
 
     @abstractmethod
     def parse_response(
@@ -39,9 +35,7 @@ class ModeHandler(ABC):
         strict: bool | None = None,
         stream: bool = False,
         is_async: bool = False,
-    ) -> BaseModel:
-        """Parse API response into validated Pydantic model."""
-        ...
+    ) -> BaseModel: ...
 
     def __repr__(self) -> str:
         return f"<{self.__class__.__name__}>"
@@ -49,6 +43,17 @@ class ModeHandler(ABC):
     @staticmethod
     def _finalize_parsed_result(response_model: Model | ParallelBase, response: Any, parsed: Any) -> Any:
         return _finish(parsed, response, wrapped=False, parallel=isinstance(response_model, ParallelBase))
+
+
+class CorrectionHandler(ABC):
+    """Expose the selected correction through the public instance method."""
+
+    @staticmethod
+    @abstractmethod
+    def _reask(kwargs: Payload, response: Any, exception: Exception) -> Payload: ...
+
+    def handle_reask(self, kwargs: Payload, response: Any, exception: Exception) -> Payload:
+        return self._reask(kwargs, response, exception)
 
 
 class CompletionHandler(ModeHandler):

@@ -20,6 +20,9 @@ CASES = [
     (Provider.MISTRAL, Mode.TOOLS),
     (Provider.MISTRAL, Mode.JSON_SCHEMA),
     (Provider.MISTRAL, Mode.MD_JSON),
+    (Provider.WRITER, Mode.TOOLS),
+    (Provider.WRITER, Mode.JSON_SCHEMA),
+    (Provider.WRITER, Mode.MD_JSON),
 ]
 
 

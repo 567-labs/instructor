@@ -49,6 +49,15 @@ class MistralClient(Protocol):
     chat: Any
 
 
+def check_correction_methods() -> None:
+    from instructor.v2.providers.openai.handlers import OpenAIToolsHandler
+
+    handler = OpenAIToolsHandler()
+    exc = ValueError()
+    assert_type(handler.handle_reask({}, None, exc), dict[str, Any])
+    assert_type(OpenAIToolsHandler.handle_reask(handler, kwargs={}, response=None, exception=exc), dict[str, Any])
+
+
 def check_response_helpers(sync_response: Response, async_response: AsyncResponse) -> None:
     assert_type(sync_response.create(response_model=User), User)
     assert_type(sync_response.create(response_model=User, token_budget=1_000), User)

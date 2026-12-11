@@ -18,6 +18,10 @@ An explicit refusal or content filter stops extraction even if the remaining
 JSON looks valid. These checks can turn a previously silent wrong answer into
 an error or a retry.
 
+On Chat Completions, Mistral and Writer, a tool retry pairs each replayed
+call with a result. Undeclared calls are omitted. A text-only retry omits
+tool calls altogether. Instructor does not execute application tools.
+
 Check the tool name in custom gateways and saved replies. Chat and Messages
 use the JSON schema title. Google, Bedrock and native xAI use the class name.
 Responses can also return structured text. In tool mode it reads the first

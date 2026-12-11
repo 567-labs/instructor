@@ -111,9 +111,17 @@ def replay_chat(kwargs: Payload, response: Any, text: str, *, tools: bool = Fals
         assistant: Payload = dict(dump_message(message))
         if tools and isinstance(reasoning := getattr(message, "reasoning_content", None), str):
             assistant["reasoning_content"] = reasoning
-        if tools and (calls := getattr(message, "tool_calls", None)):
-            replies = [{"role": "tool", "tool_call_id": c.id, "name": c.function.name, "content": text} for c in calls]
-            return with_messages(kwargs, assistant, *replies)
+        calls = assistant.pop("tool_calls", ())
+        if tools and calls:
+            names = {read_field(read_field(tool, "function"), "name") for tool in kwargs.get("tools") or ()}
+            selected = [c for c in calls if not names or c.get("function", {}).get("name") in names]
+            if selected:
+                assistant["tool_calls"] = selected
+                replies = [
+                    {"role": "tool", "tool_call_id": c["id"], "name": c["function"]["name"], "content": text}
+                    for c in selected
+                ]
+                return with_messages(kwargs, assistant, *replies)
     except (AttributeError, KeyError, TypeError):
         assistant = {"role": getattr(message, "role", "assistant"), "content": getattr(message, "content", "") or ""}
     return with_messages(kwargs, assistant, feedback)

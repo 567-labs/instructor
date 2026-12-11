@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from instructor.v2.core.decorators import _publish
-from instructor.v2.core.messages import dump_message, optional_message, with_messages
+from instructor.v2.core.messages import optional_message, replay_chat, with_messages
 from instructor.v2.core.protocols import Model, Payload, Request
 from instructor.v2.core.providers import Mode
 from instructor.v2.core.response_model import _ensure_schema
@@ -15,26 +15,22 @@ from instructor.v2.providers.openai.schema import prepare_gateway_schema as hand
 from instructor.v2.providers.openai.schema import set_chat_tools
 
 
-def _extract_reask_message(response: Any) -> Payload:
-    """Best-effort extraction of a message dict for Writer reask flows."""
-    if (message := optional_message(response)) is not None:
-        try:
-            return dict(dump_message(message))
-        except Exception:
-            return {"role": getattr(message, "role", "assistant"), "content": getattr(message, "content", "")}
-    if hasattr(response, "text"):
-        return {"role": "assistant", "content": response.text}
-    return {"role": "assistant", "content": getattr(response, "content", str(response))}
+def _replay(kwargs: Payload, response: Any, hint: str, *, tools: bool = False) -> Payload:
+    if optional_message(response) is None:
+        content = response.text if hasattr(response, "text") else getattr(response, "content", None)
+        if content is not None:
+            return with_messages(kwargs, {"role": "assistant", "content": content}, {"role": "user", "content": hint})
+    return replay_chat(kwargs, response, hint, tools=tools)
 
 
 def reask_writer_tools(kwargs: Payload, response: Any, exception: Exception) -> Payload:
     hint = f"Validation Error found:\n{exception}\nUse tool_calls to fill tool call arguments/name correctly."
-    return with_messages(kwargs, _extract_reask_message(response), {"role": "user", "content": hint})
+    return _replay(kwargs, response, hint, tools=True)
 
 
 def reask_writer_json(kwargs: Payload, response: Any, exception: Exception) -> Payload:
     hint = f"Correct your JSON response using these errors.\n{exception}"
-    return with_messages(kwargs, _extract_reask_message(response), {"role": "user", "content": hint})
+    return _replay(kwargs, response, hint)
 
 
 def handle_writer_tools(response_model: type[Any], new_kwargs: Payload) -> tuple[type[Any], Payload]:
@@ -61,11 +57,11 @@ class WriterHandlerBase(OpenAIHandlerBase):
         self._register_streaming_from_kwargs(response_model, kwargs)
         return prepare(response_model, with_messages(kwargs))
 
-    handle_reask = staticmethod(reask_writer_json)
+    _reask = staticmethod(reask_writer_json)
 
 
 class WriterToolsHandler(WriterHandlerBase):
-    handle_reask = staticmethod(reask_writer_tools)
+    _reask = staticmethod(reask_writer_tools)
     mode = Mode.TOOLS
 
     _missing_tool = "No tool calls in Writer response"

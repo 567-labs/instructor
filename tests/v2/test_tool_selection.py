@@ -211,3 +211,24 @@ def test_bedrock_rejects_ambiguous_or_blocked_output():
         bedrock.response_parser({"output": {"message": {"content": [block, block]}}}, Amount)
     with pytest.raises(IncompleteOutputException, match="guardrail"):
         bedrock.response_parser({"stopReason": "guardrail_intervened"}, Amount)
+
+
+@pytest.mark.parametrize("provider", [Provider.OPENAI, Provider.MISTRAL, Provider.WRITER])
+@given(value=st.integers(), target=st.booleans(), parallel=st.booleans())
+def test_chat_replays_only_declared_calls_and_pairs_every_reply(provider, value, target, parallel):
+    """A validation retry must never claim a foreign tool ran."""
+    calls = [tool_call("Search", {"cents": value}, "other")]
+    if target:
+        calls.append(tool_call("Total", {"cents": value}, "requested"))
+    raw = chat_completion(content="extract", tool_calls=calls)
+    for mode in (Mode.TOOLS, Mode.MD_JSON):
+        handler = mode_registry.get_handlers(provider, mode)
+        _, kwargs = handler.request_handler(Amount, {"messages": []})
+        if parallel and mode == Mode.TOOLS:
+            kwargs["tools"].append({"type": "function", "function": {"name": "Alternate"}})
+        turns = handler.reask_handler(kwargs, raw, ValueError("invalid amount"))["messages"]
+        sent = [call["id"] for turn in turns for call in turn.get("tool_calls", ())]
+        results = [turn["tool_call_id"] for turn in turns if turn["role"] == "tool"]
+        assert sent == results == (["requested"] if target and mode == Mode.TOOLS else [])
+        assert "invalid amount" in turns[-1]["content"]
+    assert raw.choices[0].message.tool_calls == calls

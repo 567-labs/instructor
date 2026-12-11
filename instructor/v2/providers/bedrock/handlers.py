@@ -12,7 +12,7 @@ from typing_extensions import override
 
 from instructor.v2.core.decorators import _publish
 from instructor.v2.core.errors import ConfigurationError, IncompleteOutputException, check_stop, malformed
-from instructor.v2.core.handler import CompletionHandler, Model, Payload, Request
+from instructor.v2.core.handler import CompletionHandler, CorrectionHandler, Model, Payload, Request
 from instructor.v2.core.json import extract_json_from_codeblock
 from instructor.v2.core.media_http import MAX_IMAGE_BYTES, fetch_remote_content
 from instructor.v2.core.messages import tool_correction, with_messages
@@ -268,7 +268,7 @@ def _extract_bedrock_tool_input(response: Any, response_model: Model, name: str 
     raise malformed(response, "BEDROCK_TOOLS", reason)
 
 
-class _Bedrock(CompletionHandler):
+class _Bedrock(CorrectionHandler, CompletionHandler):
     mode: Mode
 
     def prepare_request(self, response_model: Model | None, kwargs: Payload) -> Request:
@@ -279,7 +279,7 @@ class _Bedrock(CompletionHandler):
             return handle_bedrock_json_schema(model, kwargs)
         return handle_bedrock_tools(model, kwargs, strict=self.mode == Mode.TOOLS_STRICT)
 
-    handle_reask = staticmethod(reask_bedrock_json)
+    _reask = staticmethod(reask_bedrock_json)
 
     @override
     def _decode(
@@ -301,7 +301,7 @@ class _Bedrock(CompletionHandler):
 
 
 class BedrockToolsHandler(_Bedrock):
-    handle_reask = staticmethod(reask_bedrock_tools)
+    _reask = staticmethod(reask_bedrock_tools)
     mode = Mode.TOOLS
 
 
