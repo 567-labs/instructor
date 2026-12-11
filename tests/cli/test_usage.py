@@ -6,6 +6,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from click import unstyle
 from hypothesis import example, given, strategies as st
 from typer.testing import CliRunner
 
@@ -28,8 +29,9 @@ def test_project_credentials_never_escalate_or_leak(monkeypatch, admin, project)
         args = ["--project-id", project] if project is not None else []
         result = CliRunner().invoke(cli.app, ["usage", "list", *args])
         assert result.exit_code == 2
-        assert ("--project-id" if admin else "OPENAI_ADMIN_KEY") in result.output
-        assert "project-key" not in result.output and "secret" not in result.output
+        output = unstyle(result.output)
+        assert ("--project-id" if admin else "OPENAI_ADMIN_KEY") in output
+        assert "project-key" not in output and "secret" not in output
         connect.assert_not_called()
 
 

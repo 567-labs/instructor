@@ -5,7 +5,7 @@ inputs:
     description: Python version used for this test job.
     default: "3.11"
   provider-extra:
-    description: Optional SDK extra for a single-provider test job.
+    description: Comma-separated SDK extras for a live test job.
     default: ""
   baseline-run:
     description: Verified main run that produced this unchanged unit group's coverage.

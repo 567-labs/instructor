@@ -16,7 +16,11 @@ class ExtractedNumber(BaseModel):
 @pytest.mark.llm
 @pytest.mark.parametrize(
     "model,credential",
-    [(model, f"{key.upper()}_API_KEY") for key, model in _EXAMPLES.items() if key not in {"bedrock", "azure_openai"}],
+    [
+        pytest.param(model, f"{key.upper()}_API_KEY", id=key)
+        for key, model in _EXAMPLES.items()
+        if key not in {"bedrock", "azure_openai"}
+    ],
 )
 async def test_current_documented_model(own_sdk, model: str, credential: str) -> None:
     if not os.getenv(credential):

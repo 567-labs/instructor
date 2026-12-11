@@ -22,7 +22,7 @@ USER_EXTRACTION_PROMPT: ChatCompletionUserMessageParam = {
 PROVIDERS = [
     _EXAMPLES[key]
     for key in "anthropic google openai azure_openai mistral cohere perplexity groq writer cerebras deepseek fireworks".split()
-] + ["vertexai/gemini-3-flash"]  # Legacy Vertex SDK
+] + [_EXAMPLES["google"].replace("google/", "vertexai/", 1)]
 
 
 def should_skip_provider_exception(exc: Exception) -> bool:
@@ -96,21 +96,21 @@ def test_validation_error_with_api_key_is_not_skipped() -> None:
         skip_or_raise_provider_exception("provider/model", error.value)
 
 
-def require_provider(provider: str) -> None:
-    if os.getenv("INSTRUCTOR_ENV") == "CI" and provider.partition("/")[0] not in {"cohere", "google", "openai"}:
-        pytest.skip(f"Skipping {provider} on CI")
-
-
 @pytest.mark.parametrize("provider_string", PROVIDERS)
 @pytest.mark.llm
 async def test_user_extraction(own_sdk, provider_string, asynchronous):
-    require_provider(provider_string)
+    ci = os.getenv("INSTRUCTOR_ENV") == "CI"
+    key = provider_string.partition("/")[0].upper() + "_API_KEY"
+    if ci and not os.getenv(key):
+        pytest.skip(f"{key} is not configured")
     try:
         client = from_provider(provider_string, async_client=asynchronous)
         await own_sdk(client.client)
         call = client.chat.completions.create(messages=[USER_EXTRACTION_PROMPT], response_model=User)
         user = await resolve(call, asynchronous)
     except Exception as exc:
+        if ci:
+            raise
         skip_or_raise_provider_exception(provider_string, exc)
     assert isinstance(user, User)
     assert (user.name.lower(), user.age) == ("ivan", 28)

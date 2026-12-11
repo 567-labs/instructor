@@ -23,6 +23,9 @@ CASES = {
         ("tests/v2/test_provider_modes.py",), ("v2",), tuple(ci.LIVE_JOBS - {"auto-client-test"})
     ),
     "mixed-auto-client": PlanCase(("tests/providers/test_auto_client.py",), ("core",), ("auto-client-test",)),
+    "documented-models": PlanCase(
+        ("tests/llm/test_current_doc_models.py",), live=("core-openai", "core-anthropic", "core-other")
+    ),
     "one-live-provider": PlanCase(("tests/llm/test_anthropic/test_tools.py",), providers=("Anthropic",)),
     "shared-live-tests": PlanCase(
         ("tests/llm/test_core_providers/test_client.py",), live=tuple(ci.LIVE_JOBS - {"auto-client-test"})

@@ -9,36 +9,6 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
-### Instructor 2.0 development
-
-- Deprecated aliases report the calling line. The [migration guide](docs/integrations/deprecations.md) lists the replacements.
-- Anthropic `Mode.JSON_SCHEMA` always uses `output_config.format` on supported SDKs. An old `output_format` keyword warns and is replaced by the response schema. Use `Mode.JSON` to request prompt-based JSON. An obsolete SDK without a schema transformer now raises an import error.
-- The dated Azure factory now uses `2024-10-21` by default. Pass `api_version` or set `OPENAI_API_VERSION` to override it. An explicit credential takes precedence over both Azure credential variables. Passing conflicting credentials now raises an error.
-- `llm_validator` now inherits the bound model and sampling options. An unbound OpenAI client still uses `gpt-6-luna`. For other unbound clients, specify a model. Pass `temperature=0` for the previous sampling setting if your model accepts it.
-- Chat-compatible and Anthropic tool modes now preserve an explicit `tool_choice`, including for parallel calls. Omitting it keeps the model default.
-- Cohere, xAI and Vertex AI parallel tools raise `IncompleteOutputException` on token limits even if a partial response has valid JSON. An xAI iterable yields completed items before raising. Partial streams retain their latest snapshot.
-
-- **Breaking change.** Instructor no longer provides `instructor jobs`, `instructor.cli.jobs`, `instructor.distil`, `Instructions`, or `FinetuneFormat`. This includes the `distil(mode="dispatch")` shortcut. Use the normal structured inference API with your model ID. [File uploads](docs/cli/files.md) default to `user_data` and reject the training purpose. This change does not modify existing provider resources.
-- The OpenAI client uses the current Responses API for supported models that require it, including in batch jobs. Explicit settings take precedence. Extracted results exclude model commentary and unrelated tools.
-- Anthropic, Bedrock and batch jobs share tool defaults for current Claude families. The [model guide](docs/integrations/model-selection.md), type suggestions and test fixtures use the same model IDs.
-- A token budget stops validation retries when reported usage contradicts known input and output counts. Strict schema conversion rejects cyclic Python wrappers and preserves recursive references.
-- Decisions reuses the SDK or an available HTTPX transport. Anthropic-only installs omit the unused XML parser. OpenAI 3 installs do not need a second HTTPX generation.
-- Scaled decision scores stay inside narrow floating-point bounds. Oversized integer scores and bounds raise validation errors.
-- Native and gateway factories use the provider registry. Custom connection settings for Anthropic and OpenAI gateways stay on the SDK client. Missing transports retain their original import error.
-- `create_with_completion` can return the latest raw completion alongside scalars and parallel iterators.
-- `validation_feedback="compact"` limits retry corrections to schema fields and built-in error codes. Full feedback remains the default.
-- Patched functions infer scalar and collection results as well as models. Async stream extractors expose generators directly.
-- The first OpenAI Chat response seeds token totals. Retry totals and usage hooks keep independent copies of nested SDK records and metadata.
-- CLI batch refreshes keep the selected provider. OpenAI batch downloads now use the same atomic export and error files as the Python API. Upload polling stops checking files as soon as they finish.
-- Batch writers compile one schema per batch and stream rows to the destination. `BatchProcessor.iter_results` downloads one copy and yields typed successes or errors.
-- Provider adapters validate parallel calls before exposing results. Cohere V1 preserves native history, and Anthropic avoids rebuilding a validator for each successful tool response.
-- Shared JSON prompts keep the full schema and shorten the instructions around it.
-- The core install has no provider SDK. Choose `instructor[openai]`, `instructor[anthropic]` or both. `instructor[legacy]` restores the previous default dependencies.
-- CLI, remote media, templates, fuzzy citations and direct HTTP decision clients are optional. See the [installation guide](docs/installation.md).
-- xAI iterable streams yield each completed record immediately, close the source on early exit and report an unfinished record. Native streaming validation receives the request context.
-- Bedrock's asynchronous wrapper runs blocking boto3 calls in a worker thread.
-- Loading the public factory defers provider setup. Chat, Responses and Messages usage accounting runs without importing an unrelated SDK.
-
 ### Fixed
 - **CLI**: `instructor files download` uses `files.content` and writes raw bytes. `files list` reads every page, and `files delete` exits nonzero on failure. ([#2979](https://github.com/567-labs/instructor/issues/2979), [#2984](https://github.com/567-labs/instructor/issues/2984))
 - **CLI (Anthropic batch)**: `batch download-file` and `batch results` keep the existing file when the result stream fails.
@@ -79,7 +49,6 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 - Message templating now renders Bedrock Converse text, Anthropic system blocks and OpenAI Responses input text.
 - Template rendering raises on undefined variables and preserves explicit Jinja raw blocks. Consecutive plain-text messages are joined once per role run.
 - Sync and async response helpers now log raw provider responses only when DEBUG is enabled and `INSTRUCTOR_LOG_RAW_RESPONSES=1` is set.
-- Distillation resolves quoted model return types. Distillation and LLM validators default to gpt-4.1-mini.
 - Image, PDF and audio data URIs accept case-insensitive media types and optional parameters. Audio MIME aliases are normalized consistently across input sources.
 - Media probes retry unsupported HEAD requests with a streamed GET. Missing local paths fall back to text, Bedrock PDF names are normalized, and assistant tool-call turns preserve missing or null content.
 - Request preparation logs only the mode and response model, keeping provider credentials and custom authentication headers out of debug records.
@@ -93,15 +62,48 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 - OpenAI RESPONSES_TOOLS now preserves caller tools (e.g. code interpreter, web search) and avoids forcing tool choice when additional tools are provided. ([#2713](https://github.com/567-labs/instructor/issues/2713))
 - OpenAI-compatible and Cohere JSON modes join text blocks while ignoring reasoning blocks. Responses API token counts contribute to retry totals, and fenced JSON validates through the compatibility parser.
 - Reserved TypedDict keys survive schema and cache round trips. Collection response types and Iterable scalar items return native values. Response-schema wrappers are reused without keeping dynamic input models alive.
-- Update provider SDKs and developer tooling, with Python 3.9-compatible core and example pins and separate OpenAI 2.x and 3.x installation coverage.
+- Check OpenAI 2.x and 3.x installs separately.
 
 ### Changed
 
-- The dependency resolver supports OpenAI 3.x and newer Jiter while retaining Python 3.9 compatibility. The LiteLLM extras accept 1.x releases and exclude the compromised 1.82.7 and 1.82.8 versions.
+- The LiteLLM extras accept 1.x releases and exclude the compromised 1.82.7 and 1.82.8 versions.
 
 ### Tests / CI
 
 - Update the pinned checkout, artifact, setup-uv, and Codex actions.
+
+## [2.0.0.dev1] - 2026-12-11
+
+### Instructor 2.0 development
+
+- Deprecated aliases report the calling line. The [migration guide](docs/integrations/deprecations.md) lists the replacements.
+- Cohere partial streams accept Markdown fences split across events and preserve backticks inside field values.
+- Anthropic `Mode.JSON_SCHEMA` always uses `output_config.format` on supported SDKs. An old `output_format` keyword warns and is replaced by the response schema. Use `Mode.JSON` to request prompt-based JSON. An obsolete SDK without a schema transformer now raises an import error.
+- The dated Azure factory now uses `2024-10-21` by default. Pass `api_version` or set `OPENAI_API_VERSION` to override it. An explicit credential takes precedence over both Azure credential variables. Passing conflicting credentials now raises an error.
+- `llm_validator` now inherits the bound model and sampling options. An unbound OpenAI client still uses `gpt-6-luna`. For other unbound clients, specify a model. Pass `temperature=0` for the previous sampling setting if your model accepts it.
+- Chat-compatible and Anthropic tool modes now preserve an explicit `tool_choice`, including for parallel calls. Omitting it keeps the model default.
+- Cohere, xAI and Vertex AI parallel tools raise `IncompleteOutputException` on token limits even if a partial response has valid JSON. An xAI iterable yields completed items before raising. Partial streams retain their latest snapshot.
+
+- **Breaking change.** Instructor no longer provides `instructor jobs`, `instructor.cli.jobs`, `instructor.distil`, `Instructions`, or `FinetuneFormat`. This includes the `distil(mode="dispatch")` shortcut. Use the normal structured inference API with your model ID. [File uploads](docs/cli/files.md) default to `user_data` and reject the training purpose. This change does not modify existing provider resources.
+- The OpenAI client uses the current Responses API for supported models that require it, including in batch jobs. Explicit settings take precedence. Extracted results exclude model commentary and unrelated tools.
+- Anthropic, Bedrock and batch jobs share tool defaults for current Claude families. The [model guide](docs/integrations/model-selection.md), type suggestions and test fixtures use the same model IDs.
+- A token budget stops validation retries when reported usage contradicts known input and output counts. Strict schema conversion rejects cyclic Python wrappers and preserves recursive references.
+- Decisions reuses the SDK or an available HTTPX transport. Anthropic-only installs omit the unused XML parser. OpenAI 3 installs do not need a second HTTPX generation.
+- Scaled decision scores stay inside narrow floating-point bounds. Oversized integer scores and bounds raise validation errors.
+- Native and gateway factories use the provider registry. Custom connection settings for Anthropic and OpenAI gateways stay on the SDK client. Missing transports retain their original import error.
+- `create_with_completion` can return the latest raw completion alongside scalars and parallel iterators.
+- `validation_feedback="compact"` limits retry corrections to schema fields and built-in error codes. Full feedback remains the default.
+- Patched functions infer scalar and collection results as well as models. Async stream extractors expose generators directly.
+- The first OpenAI Chat response seeds token totals. Retry totals and usage hooks keep independent copies of nested SDK records and metadata.
+- CLI batch refreshes keep the selected provider. OpenAI batch downloads now use the same atomic export and error files as the Python API. Upload polling stops checking files as soon as they finish.
+- Batch writers compile one schema per batch and stream rows to the destination. `BatchProcessor.iter_results` downloads one copy and yields typed successes or errors.
+- Provider adapters validate parallel calls before exposing results. Cohere V1 preserves native history, and Anthropic avoids rebuilding a validator for each successful tool response.
+- Shared JSON prompts keep the full schema and shorten the instructions around it.
+- The core install has no provider SDK. Choose `instructor[openai]`, `instructor[anthropic]` or both. `instructor[legacy]` restores the previous default dependencies.
+- CLI, remote media, templates, fuzzy citations and direct HTTP decision clients are optional. See the [installation guide](docs/installation.md).
+- xAI iterable streams yield each completed record immediately, close the source on early exit and report an unfinished record. Native streaming validation receives the request context.
+- Bedrock's asynchronous wrapper runs blocking boto3 calls in a worker thread.
+- Loading the public factory defers provider setup. Chat, Responses and Messages usage accounting runs without importing an unrelated SDK.
 
 ## [1.18.0] - 2026-09-26
 
@@ -503,6 +505,7 @@ previous published version is 1.16.0.
 - Pydantic v2 deprecation warnings resolved by migrating from class `Config` to `ConfigDict` ([#1782](https://github.com/567-labs/instructor/pull/1782))
 
 [Unreleased]: https://github.com/567-labs/instructor/compare/v1.18.0...HEAD
+[2.0.0.dev1]: https://github.com/567-labs/instructor/compare/v1.18.0...v2.0.0.dev1
 [1.18.0]: https://github.com/567-labs/instructor/compare/v1.17.1...v1.18.0
 [1.17.1]: https://github.com/567-labs/instructor/compare/v1.17.0...v1.17.1
 [1.17.0]: https://github.com/567-labs/instructor/compare/v1.16.0...v1.17.0

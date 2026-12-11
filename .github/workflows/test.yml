@@ -132,7 +132,7 @@ jobs:
       - name: Run core provider tests (OpenAI)
         id: live
         if: steps.install.outcome == 'success'
-        run: bash scripts/run_provider_tests.sh tests/llm/test_core_providers tests/llm/test_decisions tests/v2/test_provider_modes.py -v -m llm -k "openai and not azure"
+        run: bash scripts/run_provider_tests.sh tests/llm/test_core_providers tests/llm/test_decisions tests/llm/test_current_doc_models.py tests/v2/test_provider_modes.py -v -m llm -k "openai and not azure"
         env:
           INSTRUCTOR_ENV: CI
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
@@ -166,7 +166,7 @@ jobs:
       - name: Run core provider tests (Anthropic)
         id: live
         if: steps.install.outcome == 'success'
-        run: bash scripts/run_provider_tests.sh tests/llm/test_core_providers tests/v2/test_provider_modes.py -v -m llm -k "anthropic"
+        run: bash scripts/run_provider_tests.sh tests/llm/test_core_providers tests/llm/test_current_doc_models.py tests/v2/test_provider_modes.py -v -m llm -k "anthropic"
         env:
           INSTRUCTOR_ENV: CI
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -224,6 +224,8 @@ jobs:
       - *checkout
       - name: Install test dependencies
         uses: ./.github/actions/setup-test-environment
+        with:
+          provider-extra: openai,google-genai,groq,cerebras-cloud-sdk,fireworks-ai,cohere,xai,mistral,writer
       - name: Run core provider tests (Cohere, xAI, Mistral, etc)
         id: live
         if: >-
@@ -244,11 +246,9 @@ jobs:
       - *skip-unconfigured
 
       - name: Check current documented model IDs
-        run: uv run --no-sync pytest tests/llm/test_current_doc_models.py -v -rs --junitxml="${RUNNER_TEMP}/provider-evidence-documented-models.xml"
+        run: uv run --no-sync pytest tests/llm/test_current_doc_models.py -k "not (openai or anthropic)" -v -rs --junitxml="${RUNNER_TEMP}/provider-evidence-documented-models.xml"
         env:
           INSTRUCTOR_ENV: CI
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
@@ -307,21 +307,17 @@ jobs:
       !failure() && !cancelled() &&
       contains(fromJSON(needs.select-tests.outputs.live_jobs || '[]'), 'auto-client-test')
     env:
-      PROVIDER_TEST_REQUIREMENTS: OPENAI_API_KEY GOOGLE_API_KEY COHERE_API_KEY ANTHROPIC_API_KEY XAI_API_KEY
+      PROVIDER_TEST_REQUIREMENTS: OPENAI_API_KEY GOOGLE_API_KEY COHERE_API_KEY
       HAS_OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY != '' }}
       HAS_GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY != '' }}
       HAS_COHERE_API_KEY: ${{ secrets.COHERE_API_KEY != '' }}
-      HAS_ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}
-      HAS_XAI_API_KEY: ${{ secrets.XAI_API_KEY != '' }}
-
     steps:
       - *checkout
       - id: install
-        if: >-
-          env.HAS_OPENAI_API_KEY == 'true' && env.HAS_GOOGLE_API_KEY == 'true' &&
-          env.HAS_COHERE_API_KEY == 'true' && env.HAS_ANTHROPIC_API_KEY == 'true' &&
-          env.HAS_XAI_API_KEY == 'true'
+        if: env.HAS_OPENAI_API_KEY == 'true' || env.HAS_GOOGLE_API_KEY == 'true' || env.HAS_COHERE_API_KEY == 'true'
         uses: ./.github/actions/setup-test-environment
+        with:
+          provider-extra: openai,google-genai,cohere
       - name: Run Auto Client tests
         id: live
         if: steps.install.outcome == 'success'
@@ -331,7 +327,5 @@ jobs:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
           COHERE_API_KEY: ${{ secrets.COHERE_API_KEY }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
       - *skip-unconfigured
       - *evidence

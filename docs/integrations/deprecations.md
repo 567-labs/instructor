@@ -70,6 +70,12 @@ itself uses `inspect.iscoroutinefunction()`. Python 3.14 CI reports that
 specific warning in `cohere.client` and treats all other unexpected
 deprecations as errors.
 
+Cohere 7.3.2 also reads Pydantic's deprecated `__fields__` attribute
+when decoding a response with multiple possible content types. The warning
+comes from `cohere.core.unchecked_base_model` before Instructor receives
+the response. It remains visible in live tests. No change to your Pydantic
+models is required.
+
 With `aiohttp` 3.14.5 installed, `google-genai` 2.8.0 and 3.7.0 can warn
 that inheriting from `ClientSession` is discouraged on the first async call.
 Neither `instructor[google-genai]` nor `instructor[vertexai]` installs

@@ -36,7 +36,12 @@ documentation = "https://python.useinstructor.com/"
 changelog = "https://github.com/567-labs/instructor/blob/main/CHANGELOG.md"
 
 [tool.pytest.ini_options]
-filterwarnings = ["error::pytest.PytestDeprecationWarning"]
+filterwarnings = [
+    "error::pytest.PytestDeprecationWarning",
+    'error::DeprecationWarning:^(instructor|tests|scripts)(\.|$)',
+    'error::PendingDeprecationWarning:^(instructor|tests|scripts)(\.|$)',
+    'error::FutureWarning:^(instructor|tests|scripts)(\.|$)',
+]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 markers = [

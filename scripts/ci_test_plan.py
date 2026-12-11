@@ -96,7 +96,7 @@ def select_tests(paths: list[str]) -> TestPlan:
             plan.live_jobs.add("core-openai")
             continue
         if path == "tests/llm/test_current_doc_models.py":
-            plan.live_jobs.add("core-other")
+            plan.live_jobs.update(("core-openai", "core-anthropic", "core-other"))
             continue
         if path.startswith("tests/llm/test_core_providers/"):
             plan.live_jobs.update(LIVE_JOBS - {"auto-client-test"})
