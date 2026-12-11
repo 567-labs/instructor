@@ -1,174 +1,53 @@
-# Scripts Directory
+# Contributor tools
 
-This directory contains utility scripts for maintaining and improving the Instructor documentation and project structure.
+Follow [Contributing](../CONTRIBUTING.md) to set up the development environment
+and run the offline suite.
 
-## Available Scripts
+## Checks that leave files unchanged
 
-### 1. `make_clean.py` - Markdown File Cleaner
-
-**Purpose**: Cleans markdown files by removing special whitespace characters and replacing em dashes with regular dashes.
-
-**What it does**:
-- Recursively finds all `.md` files in the `docs/` directory
-- Removes special Unicode whitespace characters (non-breaking spaces, zero-width spaces, etc.)
-- Replaces em dashes (`—`) and en dashes (`–`) with regular dashes (`-`)
-- Preserves intentional formatting while cleaning problematic characters
-
-**Usage**:
-```bash
-# Clean all markdown files in docs/
-python scripts/make_clean.py
-
-# Dry run to see what would be changed
-python scripts/make_clean.py --dry-run
-
-# Clean files in a different directory
-python scripts/make_clean.py --docs-dir path/to/docs
-```
-
-**Pre-commit Integration**: This script runs automatically on commits that include markdown files in the `docs/` directory.
-
-### 2. `check_blog_excerpts.py` - Blog Post Excerpt Validator
-
-**Purpose**: Ensures all blog posts contain the `<!-- more -->` tag for proper excerpt handling.
-
-**What it does**:
-- Scans all markdown files in `docs/blog/posts/`
-- Checks for the presence of `<!-- more -->` tags
-- Reports files missing the tag
-- Exits with error code 1 if any files are missing the tag
-
-**Usage**:
-```bash
-# Check all blog posts
-python scripts/check_blog_excerpts.py
-
-# Check posts in a different directory
-python scripts/check_blog_excerpts.py --blog-posts-dir path/to/posts
-```
-
-**Pre-commit Integration**: This script runs automatically on commits that include blog post files.
-
-### 3. `make_sitemap.py` - Enhanced Documentation Sitemap Generator
-
-**Purpose**: Generates an enhanced sitemap (`sitemap.yaml`) with AI-powered content analysis and cross-link suggestions.
-
-**What it does**:
-- Recursively traverses the `docs/` directory
-- Analyzes each markdown file using OpenAI's GPT-4o-mini
-- Extracts summaries, keywords, and topics for SEO
-- Identifies internal links and references
-- Generates cross-link suggestions based on content similarity
-- Creates a comprehensive `sitemap.yaml` file
-
-**Features**:
-- **Caching**: Reuses analysis for unchanged files (based on content hash)
-- **Concurrent Processing**: Processes multiple files simultaneously
-- **Cross-linking**: Suggests related documents based on content similarity
-- **Retry Logic**: Handles API failures with exponential backoff
-
-**Usage**:
-```bash
-# Generate sitemap with default settings
-python scripts/make_sitemap.py
-
-# Customize settings
-python scripts/make_sitemap.py \
-  --root-dir docs \
-  --output-file sitemap.yaml \
-  --max-concurrency 10 \
-  --min-similarity 0.4
-
-# Use custom API key
-python scripts/make_sitemap.py --api-key your-openai-key
-```
-
-**Output**: Creates `sitemap.yaml` with structure:
-```yaml
-file.md:
-  summary: "Brief description of the content"
-  keywords: ["keyword1", "keyword2", "keyword3"]
-  topics: ["topic1", "topic2", "topic3"]
-  references: ["other-file.md", "another-file.md"]
-  ai_references: ["ai-detected-reference.md"]
-  cross_links: ["suggested-related-file.md"]
-  hash: "content-hash-for-caching"
-```
-
-**Requirements**: 
-- OpenAI API key (set as `OPENAI_API_KEY` environment variable or passed via `--api-key`)
-- Dependencies: `openai`, `typer`, `rich`, `tenacity`, `pyyaml`
-
-## Pre-commit Integration
-
-The [hooks](../.pre-commit-config.yaml) check Ruff formatting and lint,
-the core type contract, public package sources and the locked pip requirements.
-Run `bash scripts/core_requirements.sh --write` after updating core dependencies.
-Documentation maintenance scripts run separately.
-
-## Running Scripts Manually
-
-You can run any script manually for testing or one-time operations:
-
-```bash
-# Test markdown cleaning
-python scripts/make_clean.py --dry-run
-
-# Check blog excerpts
-python scripts/check_blog_excerpts.py
-
-# Generate fresh sitemap
-python scripts/make_sitemap.py
-```
-
-### Validate examples and provider references
-
-Both `client.create()` and `client.chat.completions.create()` are supported.
-Use a provider factory such as `instructor.from_openai()` to wrap a configured
-SDK client. Use `instructor.from_provider()` to create one from a model ID.
-
-The following checks read the Python examples and generated tables without
-making provider requests or changing files.
-
-```bash
-uv run --no-sync pytest tests/docs
+```sh
+bash scripts/core_requirements.sh
+bash scripts/check_types.sh
 uv run --no-sync python -m scripts.provider_reference
+uv run --no-sync pytest tests/docs
+python scripts/check_blog_excerpts.py
+python scripts/check_links.py --summary
+python scripts/make_clean.py --dry-run
 ```
 
-See [Contributing](../CONTRIBUTING.md) to update provider declarations,
-refresh generated files, or run the offline suite.
+The [pre-commit hooks](../.pre-commit-config.yaml) check Ruff formatting and
+lint, the public type contract, package sources and locked pip requirements.
+Use `bash scripts/core_requirements.sh --write` after updating core dependencies.
+To regenerate provider references, run
+`uv run --no-sync python -m scripts.provider_reference --write`.
 
-## Adding New Scripts
+The Markdown cleaner changes whitespace and punctuation if you omit
+`--dry-run`. The link check scans local paths. Build the site with
+`uv run --locked --extra docs mkdocs build --strict` to check rendered guides.
 
-When adding new scripts to this directory:
+## Local page index
 
-1. **Documentation**: Add a section to this README explaining the script's purpose and usage
-2. **Pre-commit Integration**: If appropriate, add the script to `.pre-commit-config.yaml`
-3. **Error Handling**: Ensure scripts exit with appropriate error codes
-4. **Help Text**: Include `--help` functionality for command-line scripts
-5. **Testing**: Test scripts manually before committing
+MkDocs builds the public sitemap and the LLM index. To build a separate
+YAML index for local analysis, run
 
-## Dependencies
-
-Most scripts use only Python standard library modules. The sitemap generator requires additional dependencies:
-
-```bash
-uv add openai typer rich tenacity pyyaml
+```sh
+uv run --extra cli --with pyyaml python -m scripts.make_sitemap
 ```
 
-## Troubleshooting
+This reads descriptions, tags and categories from Markdown front matter.
+It includes links to known pages and writes the untracked `sitemap.yaml`.
+No credentials or inference are needed. Use `--root-dir` to limit the source
+and `--output-file` to choose another YAML file.
 
-**Pre-commit hooks failing**:
-- Check that scripts are executable: `chmod +x scripts/*.py`
-- Verify script paths in `.pre-commit-config.yaml`
-- Run scripts manually to identify issues
+To generate metadata from page content, set `OPENAI_API_KEY` and explicitly
+opt in. This sends uncached pages to OpenAI and can incur charges.
 
-**Sitemap generation issues**:
-- Ensure OpenAI API key is set correctly
-- Check network connectivity for API calls
-- Review error messages for specific file issues
+```sh
+uv run --extra cli --extra openai --with pyyaml python -m scripts.make_sitemap \
+  --analyze --root-dir docs/integrations --output-file /tmp/integrations.yaml --max-concurrency 2
+```
 
-**Markdown cleaning issues**:
-- Use `--dry-run` to preview changes
-- Check file permissions in the docs directory
-- Verify UTF-8 encoding of markdown files
+Only matching pages and model IDs reuse prior analysis. Generated references
+are kept separately from Markdown links. The script replaces the output
+after all pages succeed. Save local and enriched indexes under separate names
+if you want to keep both.
