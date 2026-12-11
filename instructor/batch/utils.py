@@ -5,9 +5,19 @@ This module contains helper functions for filtering, extracting, and manipulatin
 batch results.
 """
 
-from typing import cast
+import json
+from typing import Any, cast
 
 from .models import BatchResult, BatchSuccess, BatchError, T
+
+
+_JSON_NULL = object()
+
+
+def _decode_result_json(text: str) -> Any:
+    """Keep decoded JSON null distinct from a missing response payload."""
+    value = json.loads(text)
+    return _JSON_NULL if value is None else value
 
 
 def filter_successful(results: list[BatchResult]) -> list[BatchSuccess[T]]:

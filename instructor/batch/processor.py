@@ -17,6 +17,7 @@ from pathlib import Path
 from .models import BatchResult, BatchSuccess, BatchError, BatchJobInfo, T
 from .request import BatchRequest
 from .providers import get_provider
+from .utils import _JSON_NULL, _decode_result_json
 from instructor.v2.core.errors import IncompleteOutputException
 
 _ANTHROPIC_CUSTOM_ID = re.compile(r"[a-zA-Z0-9_-]{1,64}")
@@ -247,7 +248,9 @@ class BatchProcessor(Generic[T]):
                 if extracted_data is not None:
                     try:
                         # Parse into response model
-                        result = self.response_model.model_validate(extracted_data)
+                        result = self.response_model.model_validate(
+                            None if extracted_data is _JSON_NULL else extracted_data
+                        )
                         batch_result = BatchSuccess[T](
                             custom_id=custom_id, result=result
                         )
@@ -354,7 +357,7 @@ class BatchProcessor(Generic[T]):
 
         return results
 
-    def _extract_from_response(self, data: dict[str, Any]) -> dict[str, Any] | None:
+    def _extract_from_response(self, data: dict[str, Any]) -> Any:
         """Extract structured data from provider-specific response format"""
         try:
             if self.provider_name in {"openai", "mistral"}:
@@ -363,7 +366,7 @@ class BatchProcessor(Generic[T]):
                 if choice.get("finish_reason") == "length":
                     raise IncompleteOutputException(last_completion=data)
                 content = choice["message"]["content"]
-                return json.loads(content)
+                return _decode_result_json(content)
 
             if self.provider_name == "anthropic":
                 # Anthropic batch response format
@@ -393,7 +396,7 @@ class BatchProcessor(Generic[T]):
                             if item.get("type") == "text":
                                 text = item.get("text", "")
                                 try:
-                                    return json.loads(text)
+                                    return _decode_result_json(text)
                                 except json.JSONDecodeError:
                                     continue
 

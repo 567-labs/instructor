@@ -36,7 +36,7 @@ Documentation:
 - Anthropic Message Batches: https://docs.anthropic.com/en/api/creating-message-batches
 """
 
-from typing import Any, Optional
+from typing import Any
 
 # Import all public symbols from the modules
 from .models import (
@@ -52,6 +52,8 @@ from .models import (
     T,
 )
 from .utils import (
+    _JSON_NULL,
+    _decode_result_json,
     filter_successful,
     filter_errors,
     extract_results,
@@ -99,7 +101,9 @@ class BatchJob:
 
                 if extracted_data is not None:
                     try:
-                        result = response_model.model_validate(extracted_data)
+                        result = response_model.model_validate(
+                            None if extracted_data is _JSON_NULL else extracted_data
+                        )
                         res.append(result)
                     except Exception:
                         error_objs.append(data)
@@ -112,9 +116,8 @@ class BatchJob:
         return res, error_objs
 
     @classmethod
-    def _extract_structured_data(cls, data: dict[str, Any]) -> Optional[dict[str, Any]]:
+    def _extract_structured_data(cls, data: dict[str, Any]) -> Any:
         """Extract structured data from various provider response formats"""
-        import json
 
         try:
             # Try OpenAI JSON schema format first
@@ -130,12 +133,12 @@ class BatchJob:
                     if "content" in message:
                         content = message["content"]
                         if isinstance(content, str):
-                            return json.loads(content)
+                            return _decode_result_json(content)
 
                     # Tool calls (legacy)
                     if "tool_calls" in message:
                         tool_call = message["tool_calls"][0]
-                        return json.loads(tool_call["function"]["arguments"])
+                        return _decode_result_json(tool_call["function"]["arguments"])
 
             # Try Anthropic format
             if "result" in data and "message" in data["result"]:
@@ -151,7 +154,7 @@ class BatchJob:
                     for item in content:
                         if item.get("type") == "text":
                             text = item.get("text", "")
-                            return json.loads(text)
+                            return _decode_result_json(text)
 
         except Exception:
             pass
