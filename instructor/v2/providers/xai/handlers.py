@@ -172,7 +172,7 @@ class XAIHandlerBase(ChatHandler):
         if self.mode is Mode.JSON_SCHEMA and isinstance(response, tuple) and len(response) == 2:
             if isinstance(response[1], BaseModel):
                 return response[1]
-        text = _payload(response, self.mode, model.__name__)
+        text = _payload(response, self.mode, validate.tool_name or model.__name__)
         if validate.strict is None:
             return validate.json(model, text)
         return _validate_model_from_json(model, text, validate.context, validate.strict)

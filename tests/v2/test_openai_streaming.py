@@ -38,12 +38,9 @@ class _Foo(BaseModel):
 
 
 def _tool_stream(payload: str) -> Any:
-    delta = SimpleNamespace(
-        content=None,
-        tool_calls=[SimpleNamespace(index=0, id="call-0", function=SimpleNamespace(name="_Foo", arguments=payload))],
-    )
-    chunk = SimpleNamespace(choices=[SimpleNamespace(delta=delta, finish_reason="stop")])
-    return iter([chunk])
+    from tests.coverage._openai import tool_chunks
+
+    return iter(tool_chunks(payload, name=Partial[_Foo].__name__))
 
 
 def _text_stream(payload: str) -> Any:

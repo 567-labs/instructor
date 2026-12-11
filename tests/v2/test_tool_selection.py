@@ -81,6 +81,25 @@ def test_dynamic_name_is_bound_to_the_actual_request():
     assert create(response_model=Dynamic, messages=[]).cents == 10
 
 
+@given(st.text(alphabet="abc", min_size=1, max_size=12))
+def test_retry_selects_the_declaration_submitted_after_request_hooks(name):
+    from instructor.v2.core.hooks import Hooks
+
+    hooks = Hooks()
+    names = iter(("before", name))
+
+    def rename(tools, tool_choice):
+        tool_choice["function"]["name"] = tools[0]["function"]["name"] = next(names)
+
+    def reply(**request):
+        declared = request["tools"][0]["function"]["name"]
+        return chat_completion(tool_calls=[tool_call(name, {"cents": int(declared == name)})])
+
+    hooks.on("completion:kwargs", rename)
+    create: Any = patch(create=reply)
+    assert create(response_model=Amount, messages=[], hooks=hooks).cents == 1
+
+
 def test_foreign_tool_is_retried_but_refusals_are_terminal():
     requests = []
     replies = iter(

@@ -8,8 +8,8 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Generator
 from contextlib import suppress
 from functools import cached_property
 from time import monotonic
-from types import TracebackType
-from typing import Any, Generic, NoReturn, TypeVar
+from types import MethodType, TracebackType
+from typing import Any, Generic, NoReturn, TypeVar, cast
 
 from pydantic import BaseModel, ValidationError
 from typing_extensions import Self
@@ -28,10 +28,11 @@ from instructor.v2.core.exceptions import RegistryValidationMixin
 from instructor.v2.core.handler import _finish
 from instructor.v2.core.hooks import HookName, Hooks
 from instructor.v2.core.messages import extract_messages, isolate_retry_kwargs
-from instructor.v2.core.protocols import AsyncRetry, Context, Payload, SyncRetry, parse
+from instructor.v2.core.protocols import AsyncRetry, Context, Payload, SyncRetry, Validation, parse
 from instructor.v2.core.providers import Mode, Provider
 from instructor.v2.core.registry import ModeHandlers, mode_registry
-from instructor.v2.core.streaming import bind_parser
+from instructor.v2.core.streaming import StreamingResponseHandler
+from instructor.v2.core.tools import submitted_tool
 from instructor.v2.core.usage import _EMPTY_CHAT, _first_usage, has_compatible_usage, update_total_usage
 from instructor.v2.core.usage import _usage_snapshot as _usage_snapshot
 from instructor.v2.core.usage import _usage_total_tokens as _usage_total_tokens
@@ -106,7 +107,12 @@ class _RetryState(Generic[Policy]):
             RegistryValidationMixin.validate_mode_registration(provider, mode)
             handlers = mode_registry.get_handlers(provider, mode)
         self.handlers = handlers
-        self.parser = bind_parser(handlers.response_parser, kwargs)
+        parser = handlers.response_parser
+        self.decoder: StreamingResponseHandler | None = (
+            cast(StreamingResponseHandler, parser.__self__)
+            if isinstance(parser, MethodType) and parser.__func__ is StreamingResponseHandler.parse_response
+            else None
+        )
         self.hooks = hooks
         self.budget = budget
         self.policy: Policy | range = range(1, max(retries, 0) + 2) if isinstance(retries, int) else retries
@@ -146,6 +152,8 @@ class _RetryState(Generic[Policy]):
     def __enter__(self) -> None:
         if hooks := self._listeners(HookName.COMPLETION_KWARGS):
             hooks.emit_completion_arguments(**self.kwargs)
+        if self.decoder is not None:
+            self.tool_name = submitted_tool(self.kwargs)
 
     def __exit__(self, kind: type[BaseException] | None, error: BaseException | None, tb: TracebackType | None) -> bool:
         # Tenacity records and suppresses *every* exception. Honor its cleanup,
@@ -164,7 +172,7 @@ class _RetryState(Generic[Policy]):
                 hooks.emit_completion_error(error, **self.metadata(not suppressed))
         return bool(suppressed)
 
-    def parse(self, response: Any, model: type[T_Model], context: Context, strict: bool, *, is_async: bool) -> T_Model:
+    def _record(self, response: Any) -> None:
         self.received = True
         if hooks := self._listeners(HookName.COMPLETION_RESPONSE):
             hooks.emit_completion_response(response)
@@ -186,9 +194,15 @@ class _RetryState(Generic[Policy]):
             usage = self.usage if type(hooks) is Hooks else _usage_snapshot(self.usage)
             hooks.emit_completion_usage(usage, attempt_number=self.attempt)
 
+    def parse(self, response: Any, model: type[T_Model], context: Context, strict: bool, *, is_async: bool) -> T_Model:
+        self._record(response)
         try:
             stream = self.kwargs.get("stream", False)
-            parsed = parse(self.parser, response, model, context, strict, stream, is_async)
+            parsed = (
+                self.decoder._decode(response, model, Validation(context, strict, self.tool_name), stream)
+                if self.decoder is not None
+                else parse(self.handlers.response_parser, response, model, context, strict, stream, is_async)
+            )
             if stream and not is_async and isinstance(parsed, Generator):
                 # Retry only before the first snapshot reaches the caller.
                 if isinstance(model, type) and issubclass(model, PartialBase):

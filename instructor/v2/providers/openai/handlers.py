@@ -237,11 +237,12 @@ class _ResponsesSchema(OpenAIHandlerBase):
     handle_reask = staticmethod(_reask_response_text)
 
     def _parse_completion(self, response: Any, model: Model, validate: Validation) -> Any:
-        args = response_json(response, None if self._text_only else model.__name__)
+        name = None if self._text_only else validate.tool_name or model.__name__
+        args = response_json(response, name)
         if not args:
             if self._text_only:
                 raise malformed(response, self.mode.value, "No structured text in the Responses answer")
-            args = self._extract_tool_call_json(response, model.__name__)
+            args = self._extract_tool_call_json(response, name)
         return validate.json(model, args)
 
 

@@ -14,6 +14,7 @@ from instructor.v2.core.mode import RESPONSES_MODES, Mode
 from instructor.v2.core.protocols import Model, Payload, Validation
 from instructor.v2.core.streaming import StreamingResponseHandler, StreamPlan
 from instructor.v2.core.tools import ToolSlots
+from instructor.v2.core.wire_schema import schema_title
 from instructor.v2.dsl.iterable import _ToolCallStart
 from instructor.v2.dsl.partial import PartialBase
 from instructor.v2.providers.openai._responses import incomplete_message
@@ -204,11 +205,13 @@ class ChatHandler(StreamingResponseHandler):
         options: Payload = {}
         openai = self._provider in ("OpenAI", "Writer")
         if self.mode is Mode.RESPONSES_TOOLS:
-            options["response_tool_name"] = model.__name__
+            options["response_tool_name"] = tool_name or model.__name__
         elif not openai or self.mode is Mode.MD_JSON or self.mode in _CHAT_TOOL_MODES:
             options["single_model"] = not many
-        if tool_name and self.mode in _CHAT_TOOL_MODES:
-            options["response_tool_name"] = tool_name
+        if self.mode in _CHAT_TOOL_MODES:
+            options["response_tool_name"] = tool_name or (
+                model.__name__ if self._provider == "xAI" else schema_title(model)
+            )
         if many and openai:
             options["require_complete"] = True
         # A subclass that overrides its extractor needn't accept private keywords.

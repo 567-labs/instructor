@@ -108,12 +108,13 @@ async def test_wrapped_tasks_keep_order_and_raw_input(parse, choices):
 
 
 async def test_stream_protocol_follows_the_input(parse, asynchronous):
-    chunks = tool_chunks('{"name": "Ad', 'a", "age": 36}')
-    items = await parse(chunks, Partial[User], stream=True)
+    partial, iterable = Partial[User], IterableModel(User)
+    chunks = tool_chunks('{"name": "Ad', 'a", "age": 36}', name=partial.__name__)
+    items = await parse(chunks, partial, stream=True)
     assert list(items) == [User.model_construct(name="Ad", age=None), USERS[0]]
-    chunks = tool_chunks(json.dumps(TASKS))
+    chunks = tool_chunks(json.dumps(TASKS), name=iterable.__name__)
     events = async_items(chunks) if asynchronous else chunks
-    result = await parse(events, IterableModel(User), stream=True)
+    result = await parse(events, iterable, stream=True)
     assert await collect_items(result, asynchronous) == USERS
 
 

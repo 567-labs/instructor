@@ -211,7 +211,11 @@ async def test_writer_streaming_preserves_frame_boundaries(cls, asynchronous):
     if cls is WriterMDJSONHandler:
         text = f"```json\n{text}\n```"
     pieces = [text[:15], text[15:]]
-    events = tool_chunks(*pieces) if cls is WriterToolsHandler else [chat_chunk({"content": part}) for part in pieces]
+    events = (
+        tool_chunks(*pieces, name=kwargs["tools"][0]["function"]["name"])
+        if cls is WriterToolsHandler
+        else [chat_chunk({"content": part}) for part in pieces]
+    )
     assert kwargs["stream"] is True
     assert await parse_stream(handler, model, events, asynchronous) == [User(name="Ada", age=37)]
     assert handler._consume_streaming_flag(model) is False

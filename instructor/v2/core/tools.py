@@ -15,10 +15,24 @@ def field(obj: Any, key: str) -> Any:
     return obj.get(key) if isinstance(obj, dict) else getattr(obj, key, None)
 
 
+def submitted_tool(request: dict[str, Any]) -> str | None:
+    """Read the actual declaration after request hooks and before the SDK call."""
+    tools = request.get("tools")
+    if not tools and (native := getattr(request.get("config"), "tools", None)):
+        tools = getattr(native[0], "function_declarations", None)
+    if isinstance(tools, list) and len(tools) == 1:
+        tool = tools[0]
+        return field(field(tool, "function") or tool, "name")
+    return None
+
+
 def named(calls: list[T], name: str | None) -> list[T]:
     # Older saved completions can omit the name of their only tool.
-    if name is None or (len(calls) == 1 and not field(calls[0], "name")):
+    if name is None:
         return calls
+    if len(calls) == 1:
+        actual = field(calls[0], "name")
+        return calls if not actual or actual == name else []
     return [call for call in calls if field(call, "name") == name]
 
 

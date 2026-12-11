@@ -172,6 +172,7 @@ class AnthropicHandlerBase(TextStream):
 
 
 class AnthropicToolsHandler(AnthropicHandlerBase):
+    _stream_name = staticmethod(schema_title)
     mode = Mode.TOOLS
 
     @cached_property

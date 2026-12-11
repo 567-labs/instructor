@@ -58,7 +58,8 @@ def _finish(parsed: Any, raw: Any, usage: Any = None, *, wrapped: bool = True, p
         items = map(unwrap_adapter, parsed.tasks)
         return ListResponse(items, raw, usage) if wrapped else list(items)
     if AdapterBase in mro and not parallel:
-        return parsed.content
+        parsed = parsed.content
+        mro = type(parsed).__mro__
     if wrapped and list in mro and ListResponse not in mro:
         return ListResponse(parsed, raw, usage)
     if BaseModel in mro or (wrapped and ListResponse in mro):

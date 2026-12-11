@@ -27,15 +27,15 @@ class Items(BaseModel):
 PREFIX = '{"tasks": [{"name": "Ada"}'
 
 
-def chat(mode, limit):
+def chat(mode, limit, name):
     delta = {"content": PREFIX}
     if mode is Mode.TOOLS:
-        call = {"name": "Item", "arguments": PREFIX}
+        call = {"name": name, "arguments": PREFIX}
         delta = {"tool_calls": [{"index": 0, "id": "c0", "type": "function", "function": call}]}
     return [chat_chunk(delta), chat_chunk({}, finish_reason="length" if limit else "stop")]
 
 
-def responses(_mode, limit):
+def responses(_mode, limit, _name):
     from openai.types.responses import Response, ResponseCompletedEvent, ResponseIncompleteEvent
     from openai.types.responses.response import IncompleteDetails
 
@@ -49,7 +49,7 @@ def responses(_mode, limit):
     return [*response_deltas("fc-0", PREFIX), end]
 
 
-def anthropic(_mode, limit):
+def anthropic(_mode, limit, _name):
     from anthropic.types import RawContentBlockDeltaEvent, RawMessageDeltaEvent
 
     delta = {"type": "input_json_delta", "partial_json": PREFIX}
@@ -60,7 +60,7 @@ def anthropic(_mode, limit):
     ]
 
 
-def genai(mode, limit, *, empty=False, two=False):
+def genai(mode, limit, name, *, empty=False, two=False):
     types = pytest.importorskip("google.genai.types")
 
     def event(parts, finish=None):
@@ -72,7 +72,7 @@ def genai(mode, limit, *, empty=False, two=False):
     noise = [event(None), event([]), event([thought])]
     if mode is Mode.TOOLS:
         names = ["Ada", "Bob"] if two else ["Ada"]
-        call = types.FunctionCall(name="IterableItem", args={"tasks": [{"name": n} for n in names]})
+        call = types.FunctionCall(name=name, args={"tasks": [{"name": n} for n in names]})
         parts = [thought, types.Part(function_call=call)]
         body = [*noise, event(parts if empty else parts[::-1])]
     else:
@@ -83,12 +83,12 @@ def genai(mode, limit, *, empty=False, two=False):
 
 @pytest.mark.parametrize("mode", [Mode.TOOLS, Mode.JSON])
 async def test_genai_skips_thoughts_without_losing_items(mode, asynchronous):
-    events = genai(mode, False, two=True)
+    events = genai(mode, False, "IterableItem", two=True)
     items = stream(Provider.GENAI, mode, IterableModel(Item), events, asynchronous)
     assert await collect_items(items, asynchronous) == [Item(name="Ada"), Item(name="Bob")]
 
 
-def cohere(_mode, limit):
+def cohere(_mode, limit, _name):
     sdk = pytest.importorskip("cohere")
     delta = {"message": {"content": {"text": PREFIX}}}
     return [
@@ -99,18 +99,18 @@ def cohere(_mode, limit):
     ]
 
 
-def mistral(mode, limit):
+def mistral(mode, limit, name):
     from tests.coverage._mistral import event, tool_call
 
     # A Mistral tool delta carries the entire argument object.
-    first = event(tool_calls=[tool_call("Item", PREFIX + "]}", "t")]) if mode is Mode.TOOLS else event(content=PREFIX)
+    first = event(tool_calls=[tool_call(name, PREFIX + "]}", "t")]) if mode is Mode.TOOLS else event(content=PREFIX)
     return [first, event(finish_reason="length" if limit else "stop")]
 
 
-def xai(mode, limit):
+def xai(mode, limit, name):
     finish = "REASON_MAX_LEN" if limit else "REASON_STOP"
     if mode is Mode.TOOLS:
-        call = dict(id="c", function=dict(name="Item", arguments=PREFIX))
+        call = dict(id="c", function=dict(name=name, arguments=PREFIX))
         return [(xai_event(tool_calls=[call]), None), (xai_event(finish=finish), None)]
     return [xai_event(chunk=True, content=PREFIX), xai_event(chunk=True, wire=True, finish=finish)]
 
@@ -144,8 +144,9 @@ def stream(provider, mode, model, chunks, asynchronous):
 @stream_cases
 @pytest.mark.parametrize("limit", [False, True])
 async def test_iterable_yields_then_reports_stop(provider, mode, build, asynchronous, limit):
-    chunks = build(mode, limit)
-    items = stream(provider, mode, IterableModel(Item), chunks, asynchronous)
+    model = IterableModel(Item)
+    chunks = build(mode, limit, model.__name__)
+    items = stream(provider, mode, model, chunks, asynchronous)
     first = await anext(items) if asynchronous else next(items)
     assert first == Item(name="Ada")
     if not limit:
@@ -162,7 +163,8 @@ async def test_iterable_yields_then_reports_stop(provider, mode, build, asynchro
 
 @stream_cases
 async def test_truncated_partial_preserves_latest_snapshot(provider, mode, build, asynchronous):
-    items = stream(provider, mode, Partial[Items], build(mode, True), asynchronous)
+    model = Partial[Items]
+    items = stream(provider, mode, model, build(mode, True, model.__name__), asynchronous)
     snapshots = await collect_items(items, asynchronous)
     assert snapshots[-1].tasks[0].name == "Ada"
 

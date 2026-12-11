@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from operator import attrgetter
 from typing import Any
 
 from pydantic import BaseModel
@@ -28,12 +29,17 @@ class _InvalidTool(ResponseParsingError, AssertionError):
 
 
 def parse_genai_tools(
-    response_model: Model, completion: Any, validation_context: Context = None, strict: bool | None = None
+    response_model: Model,
+    completion: Any,
+    validation_context: Context = None,
+    strict: bool | None = None,
+    *,
+    name: str | None = None,
 ) -> BaseModel:
     """Require one named function call even when Python assertions are disabled."""
     from google.genai import types
 
-    name = response_model.__name__
+    name = name or response_model.__name__
     if isinstance(completion, types.GenerateContentResponse) and len(completion.candidates or ()) == 1:
         calls = named(list(google_calls(completion.candidates[0].content)), name)
         if len(calls) == 1:
@@ -72,8 +78,9 @@ class GenAIHandlerBase(TextStream):
             return VertexAIParallelBase._resolve(model).from_response(
                 response, self.mode, validate.context, validate.strict
             )
-        parse = parse_genai_tools if self.mode == Mode.TOOLS else parse_genai_structured_outputs
-        return parse(model, response, validate.context, validate.strict)
+        if self.mode == Mode.TOOLS:
+            return parse_genai_tools(model, response, validate.context, validate.strict, name=validate.tool_name)
+        return parse_genai_structured_outputs(model, response, validate.context, validate.strict)
 
     def handle_reask(self, kwargs: Payload, response: Any, exception: Exception) -> Payload:  # noqa: ARG002
         return kwargs.copy()
@@ -94,6 +101,7 @@ class _GenAIRequestHandler(GenAIHandlerBase):
 
 
 class GenAIToolsHandler(_GenAIRequestHandler):
+    _stream_name = attrgetter("__name__")
     mode = Mode.TOOLS
     handle_reask = staticmethod(reask_genai_tools)
 

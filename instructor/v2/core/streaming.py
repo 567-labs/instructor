@@ -7,7 +7,7 @@ from abc import abstractmethod
 from collections.abc import AsyncGenerator, AsyncIterable, Callable, Generator, Iterable
 from contextlib import contextmanager, suppress
 from functools import partial
-from typing import Any, NamedTuple, TypeGuard, cast, get_origin
+from typing import Any, NamedTuple, TypeGuard, get_origin
 from weakref import WeakKeyDictionary
 
 from typing_extensions import TypeIs
@@ -17,9 +17,9 @@ from instructor.v2.core.handler import Context, ModeHandler, Model, Payload, Req
 from instructor.v2.core.json import _FencedRecord, extract_json_from_stream, extract_json_from_stream_async
 from instructor.v2.core.messages import with_instruction
 from instructor.v2.core.mode import Mode
-from instructor.v2.core.protocols import ResponseParser, Validation
+from instructor.v2.core.protocols import Validation
 from instructor.v2.core.response_model import _ensure_schema
-from instructor.v2.core.tools import ToolSlots, field
+from instructor.v2.core.tools import ToolSlots
 from instructor.v2.core.wire_schema import schema_instruction
 from instructor.v2.dsl._stream import AsyncExtractor, Extract, Extractor
 from instructor.v2.dsl.iterable import IterableBase
@@ -141,30 +141,32 @@ class StreamingResponseHandler(StreamingModelState, ModeHandler):
     ) -> Any:
         if response_model is None:
             return response
-        # Writer uses the old prepare/parse marker only for a bare stream.
+        return self._decode(
+            response, response_model, Validation(validation_context, strict, tool_name), stream, direct=True
+        )
+
+    def _decode(
+        self,
+        response: Any,
+        model: Model | ParallelBase,
+        validate: Validation,
+        stream: bool | None,
+        *,
+        direct: bool = False,
+    ) -> Any:
+        """Leave wrapping to the retry loop unless a direct call or provider owns it."""
         if not stream and self._bare_streams:
             stream = False if hasattr(response, "choices") else None
-        if self._should_parse_streaming(response_model, stream):
+        if self._should_parse_streaming(model, stream):
             return self._parse_streaming_response(
-                response_model, response, validation_context, strict, tool_name=tool_name
+                model, response, validate.context, validate.strict, tool_name=validate.tool_name
             )
         if self._truncated(response):
             raise IncompleteOutputException(last_completion=response)
-        parsed = self._parse_completion(response, response_model, Validation(validation_context, strict, tool_name))
-        return self._finalize_parsed_result(response_model, response, parsed) if self._unwrap else parsed
-
-
-def bind_parser(parser: ResponseParser, request: Payload) -> ResponseParser:
-    """Capture the submitted name once. Schema hooks can change it between requests."""
-    if getattr(parser, "__func__", None) is StreamingResponseHandler.parse_response:
-        tools = request.get("tools")
-        if not tools and (native := getattr(request.get("config"), "tools", None)):
-            tools = getattr(native[0], "function_declarations", None)
-        if isinstance(tools, list) and len(tools) == 1:
-            tool = tools[0]
-            if name := field(field(tool, "function") or tool, "name"):
-                return partial(cast(Callable[..., Any], parser), tool_name=name)
-    return parser
+        parsed = self._parse_completion(response, model, validate)
+        if self._unwrap and (direct or self._finalize_parsed_result is not ModeHandler._finalize_parsed_result):
+            return self._finalize_parsed_result(model, response, parsed)
+        return parsed
 
 
 class JSONPromptHandler(StreamingModelState):
@@ -220,16 +222,17 @@ class TextStream(StreamingResponseHandler):
     _lazy = False
     _markdown = False
     _optional_fence = False
+    _stream_name: Callable[[Model], str] | None = None
 
-    def _stream_plan(self, model: Model, many: bool, asynchronous: bool, tool_name: str | None = None) -> StreamPlan:  # noqa: ARG002
+    def _stream_plan(self, model: Model, many: bool, asynchronous: bool, tool_name: str | None = None) -> StreamPlan:
         sync, async_ = self.extract_streaming_json, self.extract_streaming_json_async
         if self._markdown and not many:
             if asynchronous:
                 return StreamPlan(lambda events: extract_json_from_stream_async(async_(events), single_model=True))
             return StreamPlan(lambda events: extract_json_from_stream(sync(events), single_model=True))
         options: Payload = {"require_complete": many}
-        if tool_name:
-            options["response_tool_name"] = tool_name
+        if self._stream_name:
+            options["response_tool_name"] = tool_name or self._stream_name(model)
         read = partial(async_, **options) if asynchronous else partial(sync, **options)
         return StreamPlan(read, lazy=self._lazy)
 

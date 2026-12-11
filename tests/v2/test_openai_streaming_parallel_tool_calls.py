@@ -99,16 +99,19 @@ async def test_chat_streams_do_not_mix_interleaved_calls(family, names, cut):
         name: str
 
     handler = {"openai": OpenAIToolsHandler, "mistral": MistralToolsHandler, "xai": XAIToolsHandler}[family]()
+    model = IterableModel(Record)
     docs = [json.dumps({"tasks": [{"name": name}]}) for name in names]
     events = [
-        _delta_chunk(*(_call(i, "Record", doc[:cut]) for i, doc in enumerate(docs))),
+        _delta_chunk(*(_call(i, model.__name__, doc[:cut]) for i, doc in enumerate(docs))),
         _delta_chunk(
-            *(_call(i, "Record", doc if family == "xai" else doc[cut:]) for i, doc in reversed(list(enumerate(docs))))
+            *(
+                _call(i, model.__name__, doc if family == "xai" else doc[cut:])
+                for i, doc in reversed(list(enumerate(docs)))
+            )
         ),
     ]
     if family == "mistral":
         events = [SimpleNamespace(data=e) for e in events]
-    model = IterableModel(Record)
     assert [item.name for item in handler.parse_response(iter(events), model, stream=True)] == names
     assert [item.name async for item in handler.parse_response(async_items(events), model, stream=True)] == names
     assert "".join(handler.extract_streaming_json(events, single_model=True)) == docs[0]
@@ -119,6 +122,7 @@ async def test_mistral_scalar_streams_are_partition_independent(asynchronous, it
     """d6561c7a. The async task stream yields the same items as the sync one."""
     from instructor.v2.providers.mistral.handlers import MistralToolsHandler
 
+    model = IterableModel(int)
     fragments = partition(json.dumps({"tasks": items}), cuts)
-    events = [SimpleNamespace(data=_delta_chunk(_call(0, "items", fragment))) for fragment in fragments]
-    assert await parse_stream(MistralToolsHandler(), IterableModel(int), events, asynchronous, stream=True) == items
+    events = [SimpleNamespace(data=_delta_chunk(_call(0, model.__name__, fragment))) for fragment in fragments]
+    assert await parse_stream(MistralToolsHandler(), model, events, asynchronous, stream=True) == items
