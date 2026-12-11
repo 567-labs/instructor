@@ -58,7 +58,7 @@ Instructor provides several command-line utilities:
 | Command | Description | Guide |
 |---------|-------------|-------|
 | `instructor usage` | Track API usage and costs | [Usage Guide](usage.md) |
-| `instructor finetune` | Create and manage fine-tuned models | [Fine-Tuning Guide](finetune.md) |
+| `instructor jobs` | Create and manage fine-tuned models | [Fine-Tuning Guide](finetune.md) |
 | `instructor docs` | Quick access to documentation | [See below](#documentation-command) |
 
 ## Usage Command
@@ -80,14 +80,13 @@ For detailed usage statistics and options, see the [Usage Guide](usage.md).
 
 ## Fine-Tuning Command
 
-Create and manage fine-tuned models with an interactive interface:
+List the available fine-tuning commands:
 
 ```bash
-# Start the fine-tuning interface
-instructor finetune
+instructor jobs --help
 ```
 
-This launches an interactive application that guides you through the fine-tuning process. Learn more in the [Fine-Tuning Guide](finetune.md).
+For upload, training, and monitoring examples, see the [Fine-Tuning Guide](finetune.md).
 
 ## Documentation Command
 
