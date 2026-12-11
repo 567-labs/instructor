@@ -83,6 +83,7 @@ def test_dynamic_name_is_bound_to_the_actual_request():
 
 @given(st.text(alphabet="abc", min_size=1, max_size=12))
 def test_retry_selects_the_declaration_submitted_after_request_hooks(name):
+    """41c4636d. The default patched call allows a single correction."""
     from instructor.v2.core.hooks import Hooks
 
     hooks = Hooks()

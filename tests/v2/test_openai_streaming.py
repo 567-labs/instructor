@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Generator, Iterable
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from hypothesis import given, strategies as st
 from pydantic import BaseModel, ValidationError, field_validator
 
 from instructor.v2.dsl.partial import Partial
@@ -78,18 +80,20 @@ def test_streaming_retry_recovers_after_flag_consumed(
     assert final.name == "Jane Doe"
 
 
-def test_sync_partial_yields_before_reading_next_chunk_and_closes() -> None:
+@given(st.text(max_size=25))
+def test_sync_partial_yields_before_reading_next_chunk_and_closes(name: str) -> None:
+    """6fcf8911. An open string yields immediately, even across escaped character boundaries."""
     closed = False
 
     def source():
         nonlocal closed
         try:
-            yield from _text_stream('{"name":"Jane')
+            yield from _text_stream('{"name":' + json.dumps(name)[:-1])
             pytest.fail("The stream read the next chunk before the first yield")
         finally:
             closed = True
 
     result = OpenAIJSONSchemaHandler().parse_response(source(), Partial[User], stream=True)
-    assert next(result).name == "Jane"
+    assert next(result).name == name
     result.close()
     assert closed

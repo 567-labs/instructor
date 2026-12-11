@@ -79,8 +79,8 @@ def _protocol(model: str | None) -> _Protocol:
 def prefer_responses(model: str | None, client: Any) -> bool:
     if _protocol(model) in ("chat", "chat_none"):
         return False
-    host = client.base_url.host
-    return host == "api.openai.com" or host.endswith(".api.openai.com")
+    host = getattr(getattr(client, "base_url", None), "host", None)
+    return isinstance(host, str) and (host == "api.openai.com" or host.endswith(".api.openai.com"))
 
 
 def chat_defaults(options: dict[str, Any], structured: bool = True) -> None:

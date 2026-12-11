@@ -246,12 +246,14 @@ async def test_same_chat_call_selects_the_supported_protocol(asynchronous, model
 
 @given(st.text(alphabet="abcdefghijklmnopqrstuvwxyz", min_size=1), st.dates())
 def test_snapshots_inherit_capabilities_only_on_openai_hosts(prefix, date):
+    """2943697b. An absent endpoint must not break clients or opt a gateway into Responses."""
     from instructor.v2.core.openai_endpoints import prefer_responses
 
     def preferred(host, model):
         return prefer_responses(model, SimpleNamespace(base_url=SimpleNamespace(host=host)))
 
     model = "gpt-6.2-sol-" + date.isoformat()
+    assert not prefer_responses(model, object())
     assert preferred(prefix + ".api.openai.com", model)
     assert not preferred("api.openai.com." + prefix, model)
     assert not preferred(prefix + "api.openai.com", model)

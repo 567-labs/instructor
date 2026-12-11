@@ -191,7 +191,7 @@ def test_cache_keys_separate_policy_and_system(prompt: str, number: int) -> None
 
 @given(st.lists(text, min_size=1, max_size=12), text)
 def test_message_runs_stop_at_tool_boundaries(run: list[str], tool_id: str) -> None:
-    """4af8aa45, f6781717. Preserve protocol metadata, order, and empty strings."""
+    """4af8aa45, f6781717, e8239301. Preserve protocol metadata, order, and empty strings."""
     messages = [{"role": "assistant", "content": part} for part in run]
     boundary = {"role": "assistant", "content": "", "tool_call_id": tool_id}
     request = [*messages, boundary, *messages]

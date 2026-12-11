@@ -109,7 +109,7 @@ def test_google_schema_keeps_literal_property_names(names: list[str]) -> None:
 
 @given(st.lists(st.integers(-1000, 1000), min_size=1, max_size=10))
 def test_parallel_batches_are_atomic_and_replies_match_every_id(values: list[int]):
-    """#2485, fcaf722a, 02f4b0bb. Reask atomically and replay valid SDK blocks."""
+    """#2485, c16d622e, fcaf722a, 02f4b0bb. Reask atomically and replay valid SDK blocks."""
 
     from instructor.v2.core.mode import Mode
     from instructor.v2.dsl.parallel import ParallelModel

@@ -108,7 +108,7 @@ def test_mode_classification_is_complete_and_each_caller_owns_its_set(removed):
 
 @given(st.lists(st.sampled_from([Mode.TOOLS, Mode.JSON, Mode.FUNCTIONS, Mode.ANTHROPIC_REASONING_TOOLS]), max_size=32))
 def test_only_use_of_a_deprecated_mode_warns_and_only_once(modes):
-    """1056881f, 932e81fb. Warn once at the caller when a legacy mode is used."""
+    """00db8623, 1056881f, 932e81fb. Warn once at the caller when a legacy mode is used."""
     with pytest.MonkeyPatch.context() as patch, warnings.catch_warnings(record=True) as caught:
         patch.setattr(mode_module, "_deprecated_modes_warned", set())
         warnings.simplefilter("always")

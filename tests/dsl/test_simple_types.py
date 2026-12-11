@@ -140,7 +140,7 @@ def test_structured_union_names_follow_member_order(members, count, traditional)
 
 @given(st.lists(st.integers(), max_size=8))
 def test_nested_generics(values):
-    """a3137a76. Preserve nested values across collection and union annotations."""
+    """a3137a76, b53afabf. Preserve nested values across collection and union annotations."""
     for hint, payload in [
         (list[list[int]], [values]),
         (list[dict[str, int]], [{"v": v} for v in values]),
