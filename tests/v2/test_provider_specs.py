@@ -38,6 +38,17 @@ def test_manifest_and_compatibility_queries_agree() -> None:
         }
 
 
+def test_chat_compatibility_lists_include_specialized_gateways():
+    from instructor.v2.providers.openai.handlers import (
+        OPENAI_COMPAT_PROVIDERS,
+        OPENAI_JSON_SCHEMA_PROVIDERS,
+        OPENAI_PARALLEL_TOOL_PROVIDERS,
+    )
+
+    assert {Provider.OPENAI, Provider.DEEPSEEK, Provider.OPENROUTER} <= set(OPENAI_PARALLEL_TOOL_PROVIDERS)
+    assert set(OPENAI_JSON_SCHEMA_PROVIDERS) == set(OPENAI_COMPAT_PROVIDERS) - {Provider.OPENROUTER}
+
+
 @pytest.mark.parametrize(
     "spec", [s for s in PROVIDER_SPECS.values() if s.supported_modes], ids=lambda s: s.provider.value
 )
