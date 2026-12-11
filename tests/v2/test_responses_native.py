@@ -56,7 +56,15 @@ async def exchange(asynchronous, *replies, host=BASE, model="offline", mode=Mode
 
 
 @pytest.mark.parametrize("server_state", [False, True])
-async def test_native_retry_and_replay_across_sdk_boundary(asynchronous, server_state):
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"safety_identifier": "anonymous", "prompt_cache_key": "extract"},
+        {"user": "anonymous", "prompt": {"id": "pmpt_example", "version": "2"}},
+    ],
+    ids=["current-options", "explicit-legacy-options"],
+)
+async def test_native_retry_and_replay_across_sdk_boundary(asynchronous, server_state, options):
     history = [
         ResponseReasoningItem.model_validate(REASON),
         {"type": "function_call_output", "call_id": "fc_previous", "output": "ok"},
@@ -73,7 +81,7 @@ async def test_native_retry_and_replay_across_sdk_boundary(asynchronous, server_
         reasoning={"effort": "low"},
         text={"verbosity": "low"},
         max_output_tokens=350,
-        prompt_cache_key="extract",
+        **options,
     )
     controls["conversation" if server_state else "previous_response_id"] = "prior"
     first = [REASON, message('{"value":-99}', "commentary"), message('{"value":"bad"}')]

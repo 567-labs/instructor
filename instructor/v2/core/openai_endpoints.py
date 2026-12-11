@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
-from instructor.models import _ChatNone, _policies, _ResponsesFunction, _ResponsesText, _RetiredText
+from instructor.models import _ChatNone, _LegacyChat, _policies, _ResponsesFunction, _ResponsesText, _RetiredText
 from instructor.v2.core.providers import Mode, Provider
 
 
@@ -60,7 +60,7 @@ _Protocol = Literal["chat", "chat_none", "responses", "responses_function"]
 _PROTOCOLS: dict[str, _Protocol] = _policies(
     "openai",
     {
-        "chat_none": _ChatNone,
+        "chat_none": Literal[_ChatNone, _LegacyChat],
         "responses": Literal[_ResponsesText, _RetiredText],
         "responses_function": _ResponsesFunction,
     },

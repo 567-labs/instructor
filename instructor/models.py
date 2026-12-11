@@ -42,7 +42,6 @@ _Examples = Literal[
 _ChatNone = Literal[
     "openai/gpt-5.4",
     "openai/gpt-5.4-mini",
-    "openai/gpt-5.4-nano",
     "openai/gpt-5.5",
     "openai/gpt-5.6",
     "openai/gpt-5.6-sol",
@@ -59,6 +58,7 @@ _ResponsesText = Literal[
     "openai/gpt-6.2-astra",
     "openai/gpt-5.5-pro",
 ]
+_LegacyChat = Literal["openai/gpt-5.4-nano"]
 _RetiredText = Literal["openai/o1-pro", "openai/o3-pro", "openai/gpt-5-pro"]
 _ResponsesFunction = Literal["openai/gpt-5.2-pro", "openai/gpt-5.4-pro"]
 _ClaudeAuto = Literal[

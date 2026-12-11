@@ -64,9 +64,11 @@ An explicit `tool_choice` takes precedence in tool modes, including
 parallel calls. Choose a policy that permits the model to return the
 required fields. Disabling tool calls can cause extraction to fail.
 
-The table also includes three historical routes omitted from editor suggestions. OpenAI lists October 23, 2026 as
+The table includes deprecated models so existing requests keep their routing.
+Editor suggestions omit these models. OpenAI lists October 23, 2026 as
 the shutdown date for `o1-pro` and December 11, 2026 for `gpt-5-pro`
-and `o3-pro`. For new work, check the
+and `o3-pro`. It recommends replacing `gpt-5.4-nano` with `gpt-6-luna`
+before April 1, 2027. For new work, check the
 [retirement schedule](https://developers.openai.com/api/docs/deprecations)
 and [supported replacements](deprecations.md). A routing rule does not
 guarantee provider availability.
