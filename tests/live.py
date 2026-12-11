@@ -1,11 +1,16 @@
 """Identify live cases and skip missing configuration before any fixture runs."""
 
 import os
+from typing import Any
 
 import pytest
 
 from instructor.v2.core.provider_specs import ALIAS_TO_PROVIDER, PROVIDER_SPECS
 from tests.llm.shared_config import MODEL_ENV
+
+
+def _params(item: pytest.Item) -> dict[str, Any]:
+    return getattr(getattr(item, "callspec", None), "params", {})
 
 
 def _contracts(prefix: str, decisions: bool) -> set[str]:
@@ -46,7 +51,10 @@ class LiveChecks:
             if name not in missing or (self.required[name] == {"documented"} and contract != "documented"):
                 return reject(f"Unselected live case: {item.nodeid}")
             if contract == "factory":
-                contract = "async" if item.callspec.params["asynchronous"] else "sync"
+                asynchronous = _params(item).get("asynchronous")
+                if not isinstance(asynchronous, bool):
+                    return reject(f"Factory case needs the asynchronous fixture: {item.nodeid}")
+                contract = "async" if asynchronous else "sync"
             missing[name].difference_update(("any", contract))
             item.user_properties.extend([("live_provider", name), ("live_contract", contract or "any")])
         if any(missing.values()):
@@ -54,7 +62,7 @@ class LiveChecks:
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
         tags = dict(report.user_properties)
-        if name := tags.get("live_provider"):
+        if isinstance(name := tags.get("live_provider"), str):
             if report.when == "call" and report.passed:
                 self.required[name].difference_update(("any", tags["live_contract"]))
             if report.skipped:
@@ -84,7 +92,7 @@ def requirements(prefix: str, *, core: bool) -> tuple[str, ...]:
 
 
 def provider_for(item: pytest.Item, suite: str) -> str:
-    params = getattr(getattr(item, "callspec", None), "params", {})
+    params = _params(item)
     if "decisions_provider" in params:
         return params["decisions_provider"][0]
     fallback = next((m.kwargs["provider"] for m in item.iter_markers("llm") if "provider" in m.kwargs), suite)

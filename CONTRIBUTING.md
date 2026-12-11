@@ -156,7 +156,7 @@ its own SDK extra and API key. Check the job summary for cases that ran.
 Missing configuration causes a skip. A configured provider’s rejected
 credentials, insufficient credit or request errors are failures.
 
-The [shared extraction test](tests/llm/test_core_providers/test_basic_extraction.py)
+The [shared extraction test](https://github.com/567-labs/instructor/blob/main/tests/llm/test_core_providers/test_basic_extraction.py)
 exercises the public factory with sync and async clients. Each fully
 configured primary core job requires both cases and the documented-model
 check to pass. Declare unsupported capabilities during collection.
