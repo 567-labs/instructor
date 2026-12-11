@@ -46,6 +46,10 @@ def test_schema_prompts_retain_unescaped_unicode(mode, options):
             user, mode=mode, messages=[{"role": "user", "content": "张三 20岁"}], **options
         )
     reset_deprecated_mode_warnings()
-    prompt_key = {Mode.ANTHROPIC_JSON: "system", Mode.GEMINI_JSON: "contents", Mode.VERTEXAI_JSON: "generation_config"}
-    prompt = str(request[prompt_key.get(mode, "messages")])
+    if mode in (Mode.GEMINI_JSON, Mode.VERTEXAI_JSON):
+        schema = request["config"].response_schema.model_json_schema()
+        assert request["contents"][0].parts[0].text == "张三 20岁"
+        prompt = str(schema)
+    else:
+        prompt = str(request["system" if mode == Mode.ANTHROPIC_JSON else "messages"])
     assert "用户的名字" in prompt and "用户的年龄" in prompt

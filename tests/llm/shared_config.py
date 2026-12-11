@@ -19,26 +19,17 @@ def credential(provider: Provider) -> str:
     return f"{prefix.upper()}_API_KEY"
 
 
-# Exercise the historical aliases as well as the model IDs published in the guides.
+# Current model and mode defaults come from the same registry as the guides.
 PROVIDER_CONFIGS = [
     (
         GOOGLE_GENAI_MODEL if p is Provider.GENAI else _EXAMPLES[p.value],
-        mode,
+        Mode.JSON if p is Provider.GENAI else spec.supported_modes[0],
         credential(p),
-        PROVIDER_SPECS[p].sdk_module,
+        spec.sdk_module,
     )
-    for p, mode in (
-        (Provider.OPENAI, Mode.TOOLS),
-        (Provider.ANTHROPIC, Mode.ANTHROPIC_TOOLS),
-        (Provider.GENAI, Mode.GENAI_STRUCTURED_OUTPUTS),
-        (Provider.COHERE, Mode.COHERE_TOOLS),
-        (Provider.XAI, Mode.XAI_TOOLS),
-        (Provider.MISTRAL, Mode.MISTRAL_TOOLS),
-        (Provider.CEREBRAS, Mode.CEREBRAS_TOOLS),
-        (Provider.FIREWORKS, Mode.FIREWORKS_TOOLS),
-        (Provider.WRITER, Mode.WRITER_TOOLS),
-        (Provider.PERPLEXITY, Mode.PERPLEXITY_JSON),
-    )
+    for p, spec in PROVIDER_SPECS.items()
+    if (spec.basic_modes and p not in (Provider.BEDROCK, Provider.AZURE_OPENAI, Provider.GROQ))
+    or p is Provider.PERPLEXITY
 ]
 
 

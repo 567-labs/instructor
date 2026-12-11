@@ -11,13 +11,12 @@ from pydantic import BaseModel, ConfigDict
 
 from instructor.v2.core.errors import ResponseParsingError
 from instructor.v2.core.mode import Mode
-from instructor.v2.dsl.parallel import ParallelModel, handle_parallel_model
+from instructor.v2.dsl.parallel import ParallelModel, VertexAIParallelModel, handle_parallel_model
 from instructor.v2.providers.anthropic.parallel import (
     AnthropicParallelModel,
     handle_parallel_model as handle_anthropic_parallel_model,
 )
 from instructor.v2.providers.mistral.handlers import MistralToolsHandler
-from instructor.v2.providers.vertexai.parallel import VertexAIParallelModel
 from tests.coverage._openai import chat_completion, tool_call
 
 

@@ -20,15 +20,13 @@ class Receipt(BaseModel):
     total: float
 
     @model_validator(mode="after")
-    def check_total(cls, values: "Receipt"):
-        items = values.items
-        total = values.total
-        calculated_total = sum(item.price * item.quantity for item in items)
-        if calculated_total != total:
+    def check_total(self) -> "Receipt":
+        total = round(sum(item.price * item.quantity for item in self.items), 2)
+        if self.total != total:
             raise ValueError(
-                f"Total {total} does not match the sum of item prices {calculated_total}"
+                f"Total {self.total} does not match the sum of item prices {total}"
             )
-        return values
+        return self
 
 
 def extract(url: str) -> Receipt:

@@ -26,12 +26,7 @@ from instructor.v2.providers.writer.handlers import (
 from tests._models import User, turn
 from tests.coverage._openai import chat_chunk, chat_completion, tool_call, tool_chunks
 from tests.coverage._streams import parse_stream, resolve
-from tests.coverage.client_cleanup import (
-    clear_proxy_environment,
-    close_async_provider_client,
-    close_provider_client,
-    ignore_fireworks_pydantic_warning,
-)
+from tests.coverage.client_cleanup import close_async_provider_client, close_provider_client
 
 MESSAGES = turn("Return Ada, age 37")
 PROVIDERS = ("cerebras", "fireworks", "groq", "writer")
@@ -76,8 +71,7 @@ async def sdk_client(provider, module, transport, asynchronous):
 @example(name="Ada", age=37)
 async def test_native_chat_over_http(provider, asynchronous, name, age):
     """9b000ee3, efabcf5f. A native SDK client alone determines how its method must be awaited."""
-    with ignore_fireworks_pydantic_warning():
-        module = importlib.import_module(f"instructor.v2.providers.{provider}.client")
+    module = importlib.import_module(f"instructor.v2.providers.{provider}.client")
     factory = getattr(module, f"from_{provider}")
     owner = Provider(provider)
     model = "async-model" if asynchronous else "sync-model"
@@ -100,10 +94,8 @@ async def test_native_chat_over_http(provider, asynchronous, name, age):
         )
 
     http = httpx.AsyncClient if asynchronous else httpx.Client
-    with pytest.MonkeyPatch.context() as patch:
-        clear_proxy_environment(patch)
-        transport = http(transport=httpx.MockTransport(handle), trust_env=False)
-        native = await sdk_client(provider, module, transport, asynchronous)
+    transport = http(transport=httpx.MockTransport(handle), trust_env=False)
+    native = await sdk_client(provider, module, transport, asynchronous)
     try:
         with pytest.raises(ClientError, match="Client must be an instance.*Got: object"):
             factory(object())

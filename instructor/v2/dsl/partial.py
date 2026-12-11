@@ -63,6 +63,8 @@ class PartialLiteralMixin:
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
+        if PartialLiteralMixin not in cls.__bases__:
+            return  # Building derived Pydantic models does not introduce another use of the mixin.
         warnings.warn(
             "PartialLiteralMixin is deprecated and no longer necessary. "
             "Completeness-based validation now handles Literal and Enum types "

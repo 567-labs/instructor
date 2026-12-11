@@ -2,13 +2,13 @@ from importlib import import_module
 
 import pytest
 
-BOTH = ("anthropic", "bedrock", "cerebras", "cohere", "gemini", "mistral", "perplexity", "writer", "xai")
+BOTH = ("anthropic", "bedrock", "cerebras", "cohere", "mistral", "perplexity", "writer", "xai")
 
 
 def test_legacy_provider_modules_remain_importable():
-    for provider in (*BOTH, "azure", "fireworks", "genai", "groq", "vertexai"):
+    for provider in (*BOTH, "azure", "fireworks", "genai", "groq"):
         import_module(f"instructor.providers.{provider}.client")
-    for provider in (*BOTH, "openai"):
+    for provider in (*BOTH, "openai", "gemini"):
         import_module(f"instructor.providers.{provider}.utils")
 
 

@@ -16,14 +16,14 @@ Note: Make sure to set your OPENAI_API_KEY environment variable.
 import asyncio
 import logging
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from functools import wraps
 from typing import Optional
 from uuid import UUID, uuid4
 
 import instructor
 from openai import AsyncOpenAI, OpenAI
-from pydantic import validator
+from pydantic import field_validator
 from pydantic.json_schema import SkipJsonSchema
 from sqlmodel import Field, Session, SQLModel, create_engine, select, Relationship
 
@@ -80,7 +80,9 @@ class Hero(SQLModel, instructor.ResponseSchema, table=True):
 
     # Auto-generated fields excluded from AI generation
     id: SkipJsonSchema[Optional[int]] = Field(default=None, primary_key=True)
-    created_at: SkipJsonSchema[datetime] = Field(default_factory=datetime.utcnow)
+    created_at: SkipJsonSchema[datetime] = Field(
+        default_factory=lambda: datetime.now(timezone.utc)
+    )
     uuid: SkipJsonSchema[UUID] = Field(default_factory=uuid4)
 
     # AI-generated fields with validation
@@ -98,7 +100,8 @@ class Hero(SQLModel, instructor.ResponseSchema, table=True):
     team_id: SkipJsonSchema[Optional[int]] = Field(default=None, foreign_key="team.id")
     team: Optional[Team] = Relationship(back_populates="heroes")
 
-    @validator("name")
+    @field_validator("name")
+    @classmethod
     def validate_name_format(cls, v):
         """Ensure hero name doesn't contain inappropriate words"""
         forbidden_words = ["villain", "evil", "bad"]
@@ -114,7 +117,9 @@ class Product(SQLModel, instructor.ResponseSchema, table=True):
 
     # Auto-generated fields
     id: SkipJsonSchema[UUID] = Field(default_factory=uuid4, primary_key=True)
-    created_at: SkipJsonSchema[datetime] = Field(default_factory=datetime.utcnow)
+    created_at: SkipJsonSchema[datetime] = Field(
+        default_factory=lambda: datetime.now(timezone.utc)
+    )
 
     # AI-generated fields
     name: str = Field(description="Product name")

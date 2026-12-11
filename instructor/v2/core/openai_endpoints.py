@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
-from instructor.models import _ChatNone, _policies, _ResponsesFunction, _ResponsesText
+from instructor.models import _ChatNone, _policies, _ResponsesFunction, _ResponsesText, _RetiredText
 from instructor.v2.core.providers import Mode, Provider
 
 
@@ -58,7 +58,12 @@ def endpoint_providers(mode: Mode) -> list[Provider]:
 # A dated release inherits its family's documented tool support.
 _Protocol = Literal["chat", "chat_none", "responses", "responses_function"]
 _PROTOCOLS: dict[str, _Protocol] = _policies(
-    "openai", {"chat_none": _ChatNone, "responses": _ResponsesText, "responses_function": _ResponsesFunction}
+    "openai",
+    {
+        "chat_none": _ChatNone,
+        "responses": Literal[_ResponsesText, _RetiredText],
+        "responses_function": _ResponsesFunction,
+    },
 )
 _SNAPSHOT = re.compile(r"-\d{4}-\d{2}-\d{2}\Z")
 

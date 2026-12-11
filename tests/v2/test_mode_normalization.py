@@ -9,6 +9,7 @@ from instructor.v2.core import mode_registry, normalize_mode
 from instructor.v2.core.mode import DEPRECATED_TO_CORE, reset_deprecated_mode_warnings
 from instructor.v2.core.providers import provider_from_mode
 
+GOOGLE = {Provider.GEMINI, Provider.VERTEXAI, Provider.GENAI, Provider.GENERATIVE_AI}
 GENERIC = {
     Mode.TOOLS,
     Mode.JSON,
@@ -34,11 +35,13 @@ def test_route_and_deprecation(mode: Mode, monkeypatch):
         if mode in GENERIC:
             Mode.warn_deprecated_mode(mode)
             assert mode not in DEPRECATED_TO_CORE
-            assert all(normalize_mode(p, mode) is mode for p in Provider)
+            for provider in Provider:
+                expected = Mode.JSON if provider in GOOGLE and mode is Mode.MD_JSON else mode
+                assert normalize_mode(provider, mode) is expected
             assert not seen
             return
         if owner:
-            for foreign in set(Provider) - {owner, Provider.GENERATIVE_AI if owner is Provider.GENAI else owner}:
+            for foreign in set(Provider) - (GOOGLE if owner in GOOGLE else {owner}):
                 assert normalize_mode(foreign, mode) is mode
                 assert not mode_registry.is_registered(foreign, mode)
             assert not seen

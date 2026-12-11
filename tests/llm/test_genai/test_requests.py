@@ -73,7 +73,7 @@ async def test_1964_union(ask):
     assert result.name == "Alice" and result.id_value in ("12345", 12345)
 
 
-@pytest.mark.parametrize("mode", [Mode.GENAI_STRUCTURED_OUTPUTS, Mode.GENAI_TOOLS])
+@pytest.mark.parametrize("mode", [Mode.JSON, Mode.TOOLS])
 async def test_profile(ask, mode, asynchronous):
     class Profile(User):
         email: str | None = None
@@ -85,7 +85,7 @@ async def test_profile(ask, mode, asynchronous):
     assert result.name == "John Doe" and result.email is None
 
 
-@pytest.mark.parametrize("mode", [Mode.GENAI_STRUCTURED_OUTPUTS, Mode.GENAI_TOOLS])
+@pytest.mark.parametrize("mode", [Mode.JSON, Mode.TOOLS])
 async def test_employees(ask, mode, asynchronous):
     class Employee(User):
         department: str | None = None
@@ -146,7 +146,7 @@ async def test_validation_retry_preserves_model_content(ask):
             raise ValueError("force retry for reask validation coverage")
 
     with pytest.raises(InstructorRetryException) as error:
-        await ask(Impossible, "Return any integer value", mode=Mode.GENAI_TOOLS, max_retries=2)
+        await ask(Impossible, "Return any integer value", mode=Mode.TOOLS, max_retries=2)
     assert error.value.n_attempts == 3
 
 
@@ -178,3 +178,27 @@ async def test_audio(ask, tmp_path):
         stream.writeframes(bytes(32000))
     result = await ask(Description, ["Describe this audio in one sentence.", Audio.from_path(path)])
     assert result.summary.strip()
+
+
+@pytest.mark.parametrize("mode", [Mode.JSON, Mode.TOOLS])
+@pytest.mark.parametrize("native", [False, True])
+async def test_vertex_template(ask, vertex, mode, native):
+    values = {"name": "Jason", "age": 25}
+    prompt = [types.Part.from_text(text=TEMPLATE)] if native else TEMPLATE
+    assert (await ask(User, prompt, context=values, mode=mode, vertex=vertex)).model_dump() == values
+
+
+@pytest.mark.parametrize("mode", [Mode.JSON, Mode.TOOLS])
+async def test_vertex_mixed_parts(ask, vertex, mode):
+    class Item(BaseModel):
+        name: str
+        price: float
+
+    class Order(BaseModel):
+        items: list[Item]
+        customer: str
+
+    prompt = [types.Part.from_text(text="Customer: Alice"), "Items: Laptop, 999.99. Mouse, 29.99."]
+    result = await ask(Order, prompt, mode=mode, vertex=vertex)
+    assert result.customer.lower() == "alice"
+    assert sorted((x.name.lower(), x.price) for x in result.items) == [("laptop", 999.99), ("mouse", 29.99)]

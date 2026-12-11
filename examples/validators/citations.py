@@ -39,7 +39,7 @@ try:
                 "content": f"Answer the question `{q}` using the text chunk\n`{text_chunk}`",
             },
         ],
-        validation_context={"text_chunk": text_chunk},
+        context={"text_chunk": text_chunk},
     )  # type: ignore
     print(resp.model_dump_json(indent=2))
 except ValidationError as e:

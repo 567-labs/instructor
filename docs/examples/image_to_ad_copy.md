@@ -31,7 +31,7 @@ class Product(BaseModel):
     """
 
     name: str = Field(
-        description="A generic name for the product.", example="Headphones"
+        description="A generic name for the product.", examples=["Headphones"]
     )
     key_features: list[str] | None = Field(
         description="A list of key features of the product that stand out.",
@@ -72,7 +72,7 @@ class Product(BaseModel):
     """
 
     name: str = Field(
-        description="A generic name for the product.", example="Headphones"
+        description="A generic name for the product.", examples=["Headphones"]
     )
     key_features: list[str] | None = Field(
         description="A list of key features of the product that stand out.",
@@ -102,13 +102,7 @@ class IdentifiedProduct(BaseModel):
 
     products: list[Product] | None = Field(
         description="A list of products identified by the AI.",
-        example=[
-            Product(
-                name="Headphones",
-                description="Wireless headphones with noise cancellation.",
-                key_features=["Wireless", "Noise Cancellation"],
-            )
-        ],
+        examples=[[{"name": "Headphones", "key_features": ["Wireless"]}]],
         default=None,
     )
 
@@ -159,7 +153,7 @@ class Product(BaseModel):
     """
 
     name: str = Field(
-        description="A generic name for the product.", example="Headphones"
+        description="A generic name for the product.", examples=["Headphones"]
     )
     key_features: list[str] | None = Field(
         description="A list of key features of the product that stand out.",
@@ -188,13 +182,7 @@ class IdentifiedProduct(BaseModel):
 
     products: list[Product] | None = Field(
         description="A list of products identified by the AI.",
-        example=[
-            Product(
-                name="Headphones",
-                description="Wireless headphones with noise cancellation.",
-                key_features=["Wireless", "Noise Cancellation"],
-            )
-        ],
+        examples=[[{"name": "Headphones", "key_features": ["Wireless"]}]],
         default=None,
     )
 
@@ -255,7 +243,7 @@ class Product(BaseModel):
     """
 
     name: str = Field(
-        description="A generic name for the product.", example="Headphones"
+        description="A generic name for the product.", examples=["Headphones"]
     )
     key_features: list[str] | None = Field(
         description="A list of key features of the product that stand out.",

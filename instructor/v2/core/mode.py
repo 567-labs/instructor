@@ -2,8 +2,6 @@ import enum
 import warnings
 
 # Track if deprecation warnings have been shown
-_functions_deprecation_shown = False
-_reasoning_tools_deprecation_shown = False
 
 
 class Mode(enum.Enum):
@@ -46,9 +44,9 @@ class Mode(enum.Enum):
     MISTRAL_STRUCTURED_OUTPUTS = "mistral_structured_outputs", "JSON_SCHEMA"
 
     VERTEXAI_TOOLS = "vertexai_tools", "TOOLS"
-    VERTEXAI_JSON = "vertexai_json", "MD_JSON"
+    VERTEXAI_JSON = "vertexai_json", "JSON"
     VERTEXAI_PARALLEL_TOOLS = "vertexai_parallel_tools", "PARALLEL_TOOLS"
-    GEMINI_JSON = "gemini_json", "MD_JSON"
+    GEMINI_JSON = "gemini_json", "JSON"
     GEMINI_TOOLS = "gemini_tools", "TOOLS"
     GENAI_TOOLS = "genai_tools", "TOOLS"
     GENAI_JSON = "genai_json", "JSON"
@@ -90,45 +88,26 @@ class Mode(enum.Enum):
         return _PARALLEL_MODES.copy()
 
     @classmethod
-    def warn_mode_functions_deprecation(cls):
-        """Warn about FUNCTIONS mode deprecation."""
-        global _functions_deprecation_shown
-        if not _functions_deprecation_shown:
-            warnings.warn(
-                "The FUNCTIONS mode is deprecated and will be removed in future versions",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-            _functions_deprecation_shown = True
+    def warn_mode_functions_deprecation(cls) -> None:
+        cls.warn_deprecated_mode(cls.FUNCTIONS)
 
     @classmethod
-    def warn_anthropic_reasoning_tools_deprecation(cls):
-        """Warn about ANTHROPIC_REASONING_TOOLS mode deprecation."""
-        global _reasoning_tools_deprecation_shown
-        if not _reasoning_tools_deprecation_shown:
-            warnings.warn(
-                "Mode.ANTHROPIC_REASONING_TOOLS is deprecated. "
-                "Use Mode.ANTHROPIC_TOOLS with thinking={'type': 'enabled', 'budget_tokens': ...} instead.",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-            _reasoning_tools_deprecation_shown = True
+    def warn_anthropic_reasoning_tools_deprecation(cls) -> None:
+        cls.warn_deprecated_mode(cls.ANTHROPIC_REASONING_TOOLS)
 
     @classmethod
     def warn_deprecated_mode(cls, mode: "Mode") -> None:
         """Warn about provider-specific mode deprecation."""
         if mode not in DEPRECATED_TO_CORE or mode in _deprecated_modes_warned:
             return
-        _deprecated_modes_warned.add(mode)
         replacement = DEPRECATED_TO_CORE[mode]
         warnings.warn(
             f"Mode.{mode.name} is deprecated and will be removed in v3.0. "
-            f"Use Mode.{replacement.name} instead. "
-            "The provider is determined by the client (from_openai, from_anthropic, etc.), "
-            "not by the mode.",
+            f"Use Mode.{replacement.name} instead. The provider is determined by the client.",
             DeprecationWarning,
             stacklevel=3,
         )
+        _deprecated_modes_warned.add(mode)
 
 
 _deprecated_modes_warned: set[Mode] = set()

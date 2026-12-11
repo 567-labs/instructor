@@ -46,10 +46,10 @@ class MultiSearch(BaseModel):
     def execute(self):
         import asyncio
 
-        loop = asyncio.get_event_loop()
+        async def run():
+            return await asyncio.gather(*(search.execute() for search in self.searches))
 
-        tasks = asyncio.gather(*[search.execute() for search in self.searches])
-        return loop.run_until_complete(tasks)
+        return asyncio.run(run())
 
 
 def segment(data: str) -> MultiSearch:

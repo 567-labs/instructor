@@ -5,7 +5,7 @@ from __future__ import annotations
 import warnings
 from collections.abc import Iterable
 from types import GenericAlias, SimpleNamespace
-from typing import Any, ForwardRef, cast
+from typing import Any, ForwardRef, cast, get_args
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -134,7 +134,8 @@ def test_legacy_parsers_accept_real_provider_response_shapes(method_name: str, c
     with pytest.warns(DeprecationWarning) as warnings:
         parsed = getattr(Answer, method_name)(completion, validation_context={"source": "coverage"}, strict=True)
 
-    assert any(f"{method_name} is deprecated" in str(item.message) for item in warnings)
+    [warning] = warnings
+    assert f"{method_name} is deprecated" in str(warning.message)
     assert isinstance(parsed, Answer)
     assert parsed.value == 7
 
@@ -172,7 +173,9 @@ def test_prepare_response_model_keeps_model_lists_and_converts_typed_dicts(numbe
         prepared = prepare_response_model(declared)
         assert prepared is not None and issubclass(prepared, IterableBase) and issubclass(prepared, BaseModel)
         annotation = prepared.model_fields["tasks"].annotation
-        assert annotation == list[Answer] if declared == list[Answer] else issubclass(annotation.__args__[0], BaseModel)
+        assert (
+            annotation == list[Answer] if declared == list[Answer] else issubclass(get_args(annotation)[0], BaseModel)
+        )
         reply = prepared.model_validate({"tasks": [{"value": str(i)} for i in numbers]})
         assert reply.model_dump()["tasks"] == [{"value": i} for i in numbers]
 
@@ -202,14 +205,26 @@ def test_prepare_response_model_rejects_unparameterized_and_forward_types() -> N
         prepare_response_model(cast(type[Any], ForwardRef("MissingModel")))
 
 
-def test_gemini_schema_compatibility_wrapper_is_explicit_about_missing_sdk() -> None:
-    with pytest.warns(DeprecationWarning, match="generate_gemini_schema is deprecated"):
-        try:
-            schema = generate_gemini_schema(Answer)
-        except ImportError as error:
-            assert "Please install google-genai instead" in str(error)
-        else:
-            assert schema.name == "Answer"
+@given(st.integers(min_value=-100, max_value=100), st.booleans())
+def test_gemini_schema_uses_the_supported_google_type(value: int, required: bool) -> None:
+    """3993d584. The schema can omit required, and validation preserves JSON types in strict mode."""
+    from google.genai.types import FunctionDeclaration
+
+    from instructor import response_schema
+    from instructor.v2.providers.genai.handlers import parse_genai_structured_outputs
+
+    class OptionalAnswer(Answer):
+        value: int = 0
+
+    model = Answer if required else OptionalAnswer
+    declaration = generate_gemini_schema(model)
+    assert isinstance(declaration, FunctionDeclaration) and declaration.name == model.__name__
+    assert declaration.parameters == response_schema(model).gemini_schema.parameters
+    assert declaration.parameters and bool(declaration.parameters.required) is required
+    result = parse_genai_structured_outputs(model, SimpleNamespace(text=f'{{"value":{value}}}'), strict=True)
+    assert result.model_dump() == {"value": value}
+    with pytest.raises(ValidationError):
+        parse_genai_structured_outputs(model, SimpleNamespace(text=f'{{"value":"{value}"}}'), strict=True)
 
 
 def test_mode_handler_repr_names_the_concrete_handler() -> None:

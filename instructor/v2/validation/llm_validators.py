@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from typing import TypedDict
 
 import instructor
 from instructor import _optional as sdk
 from instructor.models import _OPENAI_MODEL
+from instructor.v2.core.errors import ConfigurationError
+from instructor.v2.core.providers import Provider
 from instructor.v2.core.validators import Validator
 
 # Keep untrusted data out of the system turn.
@@ -19,14 +22,28 @@ _PROMPT = (
 )
 
 
+class _ClientModel(str):
+    """Display the OpenAI fallback in the public signature and distinguish an explicit ID."""
+
+
+class _Sampling(TypedDict, total=False):
+    temperature: float
+
+
 def llm_validator(
     statement: str,
     client: instructor.Instructor,
     allow_override: bool = False,
-    model: str = _OPENAI_MODEL,
-    temperature: float = 0,
+    model: str = _ClientModel(_OPENAI_MODEL),
+    temperature: float | None = None,
 ) -> Callable[[str], str]:
-    """Validate an attribute, raising ValueError unless an allowed repair is available."""
+    """Validate a value with the client's model and sampling settings unless overridden."""
+    if isinstance(model, _ClientModel):
+        configured = getattr(client, "default_model", None) or getattr(client, "kwargs", {}).get("model")
+        if not configured and getattr(client, "provider", Provider.OPENAI) is not Provider.OPENAI:
+            raise ConfigurationError("Set a model on the client or pass model= to llm_validator.")
+        model = configured or _OPENAI_MODEL
+    sampling: _Sampling = {} if temperature is None else {"temperature": temperature}
 
     def llm(v: str) -> str:
         payload = json.dumps({"validation_rule": statement, "candidate_value": v}, ensure_ascii=False)
@@ -34,7 +51,7 @@ def llm_validator(
             response_model=Validator,
             messages=[{"role": "system", "content": _PROMPT}, {"role": "user", "content": payload}],
             model=model,
-            temperature=temperature,
+            **sampling,
         )
         if reply.is_valid:
             return v

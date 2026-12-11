@@ -401,6 +401,11 @@ class Report(BaseModel):
 
 The `llm_validator` function supports several configuration options:
 
+The validator inherits the client's model and sampling settings. An OpenAI client
+without a model uses `gpt-6-luna`. For other providers, bind a model on the
+client or pass `model=` explicitly. The validator sends a temperature only
+when requested, since some models reject sampling options.
+
 ```python
 import instructor
 from instructor import llm_validator

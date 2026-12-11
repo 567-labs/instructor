@@ -1,6 +1,7 @@
 from contextlib import AbstractAsyncContextManager, AbstractContextManager, AsyncExitStack
 from inspect import isawaitable
 from pathlib import Path
+from socket import socket
 
 import pytest
 from dotenv import load_dotenv
@@ -27,6 +28,24 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     for item in items:
         if item.path.is_relative_to(live_tests) and not item.get_closest_marker("llm"):
             item.add_marker(pytest.mark.llm)
+
+
+@pytest.fixture(autouse=True)
+def local_sdk_transport(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep local SDK tests on loopback, independent of the developer's HTTP proxy."""
+    if request.node.get_closest_marker("llm") or request.config.getoption("--run-doc-examples", False):
+        return
+    connect = socket.connect
+
+    def local(sock, address):
+        if isinstance(address, tuple) and address[0] not in ("127.0.0.1", "::1", "localhost"):
+            raise AssertionError("Offline tests must mock the transport or use a loopback server")
+        return connect(sock, address)
+
+    monkeypatch.setattr(socket, "connect", local)
+    for name in ("ALL_PROXY", "HTTP_PROXY", "HTTPS_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.lower(), raising=False)
 
 
 @pytest.fixture(scope="session", params=[False, True], ids=["sync", "async"])

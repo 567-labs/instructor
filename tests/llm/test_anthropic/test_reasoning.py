@@ -9,7 +9,7 @@ class Answer(BaseModel):
 
 
 def test_reasoning():
-    client = instructor.from_provider("anthropic/claude-haiku-5-5", mode=instructor.Mode.ANTHROPIC_REASONING_TOOLS)
+    client = instructor.from_provider("anthropic/claude-haiku-5-5", mode=instructor.Mode.TOOLS)
     try:
         response = client.chat.completions.create(
             response_model=Answer,

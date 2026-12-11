@@ -77,13 +77,7 @@ def _validate_model_from_json(
 
 def _legacy_parser(name: str, provider: Provider, mode: Mode, default: bool | None = None):
     """Keep the deprecated class methods bound to the calling subclass."""
-    recommended = "TOOLS" if mode is Mode.FUNCTIONS else mode.name.removeprefix("ANTHROPIC_")
-    target = "" if provider is Provider.OPENAI else f"provider=Provider.{provider.name}, "
-    alternative = {
-        Provider.OPENAI: " or ResponseSchema.from_response",
-        Provider.ANTHROPIC: " or ResponseSchema.from_response with core modes",
-    }.get(provider, "")
-    action = f"process_response(..., {target}mode=Mode.{recommended}){alternative}."
+    action = f"ResponseSchema.from_response(..., provider=Provider.{provider.name}, mode=Mode.{mode.name})."
     warning = f"ResponseSchema.{name} is deprecated. Use {action}"
 
     def parse(
@@ -154,17 +148,17 @@ class ResponseSchema(BaseModel):
     parse_genai_structured_outputs = _legacy_parser("parse_genai_structured_outputs", Provider.GENAI, Mode.JSON)
     parse_genai_tools = _legacy_parser("parse_genai_tools", Provider.GENAI, Mode.TOOLS)
     parse_cohere_json_schema = _legacy_parser("parse_cohere_json_schema", Provider.COHERE, Mode.JSON_SCHEMA)
-    parse_anthropic_tools = _legacy_parser("parse_anthropic_tools", Provider.ANTHROPIC, Mode.ANTHROPIC_TOOLS)
-    parse_anthropic_json = _legacy_parser("parse_anthropic_json", Provider.ANTHROPIC, Mode.ANTHROPIC_JSON)
+    parse_anthropic_tools = _legacy_parser("parse_anthropic_tools", Provider.ANTHROPIC, Mode.TOOLS)
+    parse_anthropic_json = _legacy_parser("parse_anthropic_json", Provider.ANTHROPIC, Mode.JSON)
     parse_bedrock_json = _legacy_parser("parse_bedrock_json", Provider.BEDROCK, Mode.MD_JSON)
     parse_bedrock_tools = _legacy_parser("parse_bedrock_tools", Provider.BEDROCK, Mode.TOOLS)
-    parse_gemini_json = _legacy_parser("parse_gemini_json", Provider.GEMINI, Mode.MD_JSON)
+    parse_gemini_json = _legacy_parser("parse_gemini_json", Provider.GEMINI, Mode.JSON)
     parse_gemini_tools = _legacy_parser("parse_gemini_tools", Provider.GEMINI, Mode.TOOLS)
-    parse_vertexai_json = _legacy_parser("parse_vertexai_json", Provider.VERTEXAI, Mode.MD_JSON)
+    parse_vertexai_json = _legacy_parser("parse_vertexai_json", Provider.VERTEXAI, Mode.JSON)
     parse_cohere_tools = _legacy_parser("parse_cohere_tools", Provider.COHERE, Mode.TOOLS)
     parse_writer_tools = _legacy_parser("parse_writer_tools", Provider.WRITER, Mode.TOOLS)
     parse_writer_json = _legacy_parser("parse_writer_json", Provider.WRITER, Mode.MD_JSON)
-    parse_functions = _legacy_parser("parse_functions", Provider.OPENAI, Mode.FUNCTIONS)
+    parse_functions = _legacy_parser("parse_functions", Provider.OPENAI, Mode.TOOLS)
     parse_responses_tools = _legacy_parser("parse_responses_tools", Provider.OPENAI, Mode.RESPONSES_TOOLS)
     parse_tools = _legacy_parser("parse_tools", Provider.OPENAI, Mode.TOOLS)
     parse_mistral_structured_outputs = _legacy_parser(

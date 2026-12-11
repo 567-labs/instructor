@@ -27,7 +27,6 @@ PROVIDERS = (
     Provider("OpenAI", "OPENAI_API_KEY", "tests/llm/test_openai", "openai"),
     Provider("Anthropic", "ANTHROPIC_API_KEY", "tests/llm/test_anthropic", "anthropic"),
     Provider("Google GenAI", "GOOGLE_API_KEY", "tests/llm/test_genai", "google"),
-    Provider("Vertex AI", "GOOGLE_API_KEY", "tests/llm/test_vertexai", "google"),
     Provider("Writer", "WRITER_API_KEY", "tests/llm/test_writer", "other"),
 )
 SHARDS = set(UNIT_GROUPS)

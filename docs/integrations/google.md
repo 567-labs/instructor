@@ -14,12 +14,18 @@ The examples use `google-genai`. For native SDK clients, file uploads, and strea
 !!! info "Choosing a provider prefix"
 
     - `google/<model>` is recommended. It uses the current `google-genai` SDK for the Gemini API and, with `vertexai=True`, Vertex AI.
-    - `vertexai/<model>` is deprecated. Migrate to `google/<model>` with `vertexai=True`.
-    - `gemini/<model>` is legacy. It uses the older `google-generativeai` package; migrate to `google/<model>`.
+    - `vertexai/<model>` uses the same SDK with Vertex AI project credentials.
+    - `gemini/<model>` defaults to native JSON output on the Gemini API.
 
 ```bash
 pip install "instructor[google-genai]"
 ```
+
+In tool mode, Instructor includes numeric bounds, item counts, string patterns
+and integer enum values from the Pydantic schema in the
+[Google function declaration](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/reference/rest/v1/Schema).
+Both Google backends validate the complete result locally. Use a Pydantic
+validator for constraints the endpoint cannot express.
 
 ## Simple User Example (Sync)
 
@@ -140,14 +146,10 @@ print(resp)
 
 ## Safety settings with images
 
-Google GenAI uses a different set of harm categories for image inputs (for example, `HARM_CATEGORY_IMAGE_HATE`).
-
-When your request includes image content, Instructor will:
-
-- Use the image-specific categories in the request config
-- Map thresholds you pass for text categories (like `HARM_CATEGORY_HATE_SPEECH`) to the matching image category (like `HARM_CATEGORY_IMAGE_HATE`)
-
-This avoids `400 INVALID_ARGUMENT` errors when you combine `safety_settings` with images.
+Pass the categories and thresholds you need in `safety_settings`. Instructor
+preserves those choices and leaves any omitted categories to Google. Including
+an image does not add categories or change a threshold. Check which categories
+your model supports in [Google's guide](https://ai.google.dev/gemini-api/docs/safety-settings).
 
 ```python
 import instructor
@@ -320,26 +322,20 @@ for user in users:
 
 ## Known Limitations
 
-Google Gemini has the following known limitations when used with Instructor:
-
-1. **Union Types**: Gemini does not support Union types (except for `Optional`). Use separate response models or `Literal` types instead.
-2. **Union Streaming**: Streaming is not supported for Union types with Iterable.
-
-These limitations are specific to Google Gemini and do not affect other providers like OpenAI or Anthropic. Tests automatically skip these features for Google to prevent failures.
+Google accepts a subset of JSON Schema. Instructor expands local references
+for tools, rejects recursive schemas and preserves unions as `anyOf`. The
+selected model and API still determine which schemas can be used.
 
 ## Instructor Modes
 
-We provide several modes to make it easy to work with the different response models that Gemini supports:
+| Mode | When to use it |
+| --- | --- |
+| `Mode.TOOLS` | One function call. The default for `google/` and `vertexai/`. |
+| `Mode.JSON` | One JSON document constrained by the model's schema. The default for `gemini/`. |
+| `Mode.PARALLEL_TOOLS` | Several calls from one candidate, using `Iterable[A \| B]`. Streaming is unsupported in this mode. |
 
-1. `instructor.Mode.TOOLS` : This uses Gemini's tool calling API to return structured outputs (default)
-2. `instructor.Mode.JSON` : This uses Gemini's JSON schema mode for structured outputs
-
-!!! note "Backwards Compatibility"
-
-    Legacy provider-specific modes (such as `Mode.GENAI_TOOLS`, `Mode.GENAI_JSON`, `Mode.GENAI_STRUCTURED_OUTPUTS`) are deprecated. They emit warnings and automatically map to the generic modes (`Mode.TOOLS`, `Mode.JSON`).
-
-!!! info "Mode Selection"
-    When using `from_provider`, the appropriate mode is automatically selected based on the provider and model capabilities.
+The old provider-specific modes emit a warning and select the corresponding
+[core mode](../concepts/mode-migration.md). See the [parallel example](../concepts/parallel.md).
 
 ## Available Models
 
@@ -364,7 +360,10 @@ Stay tuned to the blog for more guides on using Gemini with instructor.
 
 ## Migration from google-generativeai
 
-Install `instructor[google-genai]` and change the provider prefix from `gemini/` to `google/`. If you manage your own SDK client, replace `google.generativeai.GenerativeModel` with `google.genai.Client` and wrap it with [`from_genai`](genai.md).
+Install `instructor[google-genai]`. Your `gemini/` model string can stay as it
+is. To use `google/` with the same JSON behavior, pass `mode=instructor.Mode.JSON`.
+If you manage the SDK client, replace `from_gemini` and its `GenerativeModel`
+with [`from_genai`](genai.md) and a `google.genai.Client`.
 
 ### Vertex AI Migration
 

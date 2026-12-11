@@ -7,7 +7,6 @@ from instructor.v2.providers.bedrock.client import from_bedrock as from_bedrock
 from instructor.v2.providers.cerebras.client import from_cerebras as from_cerebras
 from instructor.v2.providers.cohere.client import from_cohere as from_cohere
 from instructor.v2.providers.fireworks.client import from_fireworks as from_fireworks
-from instructor.v2.providers.gemini.client import from_gemini as from_gemini
 from instructor.v2.providers.genai.client import from_genai as from_genai
 from instructor.v2.providers.groq.client import from_groq as from_groq
 from instructor.v2.providers.litellm.client import from_litellm as from_litellm
@@ -28,7 +27,6 @@ from instructor.v2.providers.openai.client import from_zai as from_zai
 from instructor.v2.providers.openai.client import from_zhipuai as from_zhipuai
 from instructor.v2.providers.openrouter.client import from_openrouter as from_openrouter
 from instructor.v2.providers.perplexity.client import from_perplexity as from_perplexity
-from instructor.v2.providers.vertexai.client import from_vertexai as from_vertexai
 from instructor.v2.providers.writer.client import from_writer as from_writer
 from instructor.v2.providers.xai.client import from_xai as from_xai
 # END generated factories

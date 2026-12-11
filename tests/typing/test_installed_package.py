@@ -20,7 +20,6 @@ from instructor import (
     from_openai,
     from_provider,
     from_together,
-    from_vertexai,
     response_schema,
 )
 from instructor.decisions.client import AsyncDecisionsClient, DecisionsClient
@@ -31,15 +30,12 @@ class User(BaseModel):
     name: str
 
 
-def check_public_factories(sync_client: openai.OpenAI, async_client: openai.AsyncOpenAI, vertex_model: Any) -> None:
+def check_public_factories(sync_client: openai.OpenAI, async_client: openai.AsyncOpenAI) -> None:
     from instructor import v2
     from instructor.v2.providers import openai as provider
 
     assert_type(v2.from_openai(async_client), AsyncInstructor)
     assert_type(provider.from_openai(sync_client), Instructor)
-    assert_type(from_vertexai(vertex_model), Instructor)
-    assert_type(from_vertexai(vertex_model, use_async=True), AsyncInstructor)
-    assert_type(from_vertexai(vertex_model, _async=True), AsyncInstructor)
     assert_type(from_openai(sync_client), Instructor)
     assert_type(from_openai(async_client), AsyncInstructor)
     assert_type(from_openai(sync_client, mode=Mode.DECISIONS), DecisionsClient)

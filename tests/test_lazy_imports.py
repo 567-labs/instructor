@@ -39,7 +39,7 @@ from importlib import import_module
 if blocked := sys.argv[3]:
     sys.modules[blocked] = None
 for provider in sys.argv[1:3]:
-    import_module(f"instructor.v2.providers.{provider}.client")
+    import_module(f"instructor.v2.providers.{provider}.utils")
 
 from instructor.providers.gemini import utils as legacy
 from instructor import utils

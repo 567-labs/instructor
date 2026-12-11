@@ -15,9 +15,8 @@ __all__, __getattr__ = _public(
     globals(),
     (".core", *_core),
     (".providers", "Provider", "get_provider"),
-    ("..v2.providers.gemini.utils", "transform_to_gemini_prompt", "verify_no_unions", "map_to_gemini_function_schema"),
+    ("..v2.providers.genai.utils", "transform_to_gemini_prompt", "map_to_gemini_function_schema"),
     ("..v2.providers.genai.request", "update_genai_kwargs"),
-    ("..v2.providers.gemini.utils", "update_gemini_kwargs", "extract_genai_system_message"),
-    ("..v2.providers.gemini.utils", "convert_to_genai_messages"),
+    ("..v2.providers.genai.utils", "extract_genai_system_message", "convert_to_genai_messages"),
     ("..v2.providers.claude", "SystemMessage", "combine_system_messages", "extract_system_messages"),
 )

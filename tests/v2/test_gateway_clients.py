@@ -14,6 +14,7 @@ from instructor.v2.core.registry import mode_registry
 from tests._http_server import QuietHandler, serve
 from tests._models import turn
 from tests.coverage._openai import chat_completion, tool_call
+from tests.v2._modes import mode_warning
 
 CASES = [
     ("zhipuai", "open.bigmodel.cn", "ZHIPUAI_API_KEY", Mode.TOOLS),
@@ -138,8 +139,10 @@ def test_regional_key_alias_and_supported_modes(monkeypatch: pytest.MonkeyPatch)
 
 def test_legacy_provider_modes_and_invalid_url() -> None:
     with openai.OpenAI(api_key="test") as sdk:
-        assert instructor.from_sarvam(sdk, mode=Mode.SARVAM_JSON).mode is Mode.MD_JSON
-        assert instructor.from_minimax(sdk, mode=Mode.MINIMAX_TOOLS).mode is Mode.TOOLS
+        with mode_warning(Mode.SARVAM_JSON):
+            assert instructor.from_sarvam(sdk, mode=Mode.SARVAM_JSON).mode is Mode.MD_JSON
+        with mode_warning(Mode.MINIMAX_TOOLS):
+            assert instructor.from_minimax(sdk, mode=Mode.MINIMAX_TOOLS).mode is Mode.TOOLS
     assert get_provider("https://[broken") == Provider.UNKNOWN
 
 

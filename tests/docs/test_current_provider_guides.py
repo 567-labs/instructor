@@ -20,7 +20,10 @@ def test_guide_ids_and_routes_match_editor_suggestions():
     known = set(get_args(KnownModelName.__value__))
     examples = set(re.findall(r"`([^ `]+/[^ `]+)`", text.split("## OpenAI")[0]))
     assert examples == set(_EXAMPLES.values()) <= known
-    assert {f"openai/{name}" for name in _PROTOCOLS} | {f"anthropic/{name}" for name in _CHOICES} <= known
+    retired = {"openai/gpt-5-pro", "openai/o1-pro", "openai/o3-pro"}
+    routes = {f"openai/{name}" for name in _PROTOCOLS} | {f"anthropic/{name}" for name in _CHOICES}
+    assert retired <= routes and not retired & known
+    assert known == examples | (routes - retired)
 
 
 @pytest.mark.parametrize(

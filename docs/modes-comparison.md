@@ -42,11 +42,10 @@ and is outside this table.
 | `bedrock` | `JSON_SCHEMA`, `MD_JSON`, `TOOLS`, `TOOLS_STRICT` |
 | `cohere`, `mistral`, `writer` | `JSON_SCHEMA`, `MD_JSON`, `TOOLS` |
 | `fireworks`, `groq`, `sarvam` | `JSON`, `JSON_SCHEMA`, `MD_JSON`, `TOOLS` |
-| `gemini`, `minimax` | `MD_JSON`, `TOOLS` |
-| `google` | `JSON`, `TOOLS` |
+| `gemini`, `google`, `vertexai` | `JSON`, `PARALLEL_TOOLS`, `TOOLS` |
 | `manifest` | `JSON`, `MD_JSON`, `TOOLS` |
+| `minimax` | `MD_JSON`, `TOOLS` |
 | `perplexity` | `MD_JSON` |
-| `vertexai` | `MD_JSON`, `PARALLEL_TOOLS`, `TOOLS` |
 
 <!-- END generated modes -->
 

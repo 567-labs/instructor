@@ -201,9 +201,9 @@ class ModeRegistry:
 mode_registry = ModeRegistry()
 
 
-def require_mode(provider: Provider, mode: Mode, *, lookup: Mode | None = None) -> Mode:
+def require_mode(provider: Provider, mode: Mode) -> Mode:
     """Validate the effective mode while reporting the caller's original choice."""
-    resolved = lookup if lookup is not None else normalize_mode(provider, mode)
+    resolved = normalize_mode(provider, mode)
     if not mode_registry.is_registered(provider, resolved):
         from instructor.v2.core.errors import ModeError
 

@@ -180,6 +180,15 @@ requires the separate `--run-doc-examples` flag and provider credentials.
 Development targets `main`. Releases use version tags and
 [Semantic Versioning](https://semver.org/).
 
+### Deprecation warnings
+
+All three offline groups fail on unexpected deprecations. Exercise the
+current mode in regression tests. For a compatibility test, use
+`tests.v2._modes.mode_warning` to check the replacement on first use, or
+`pytest.warns(DeprecationWarning, match=...)` for a deprecated helper.
+Update the [migration guide](docs/integrations/deprecations.md) when a
+warning changes what a user should do.
+
 ### Installed-package compatibility
 
 `tests/packaging/check_package.sh` builds an sdist and wheel, then installs
@@ -189,13 +198,13 @@ selected extra. These checks do not make provider requests.
 
 | Setting | What it installs |
 | --- | --- |
-| `PACKAGE_EXTRAS=profiles` | Six isolated installs of core, OpenAI, Anthropic, both SDKs, CLI and legacy |
+| `PACKAGE_EXTRAS=profiles` | Seven isolated installs of core, OpenAI, Anthropic, both SDKs, Vertex AI, CLI and legacy |
 | `PACKAGE_EXTRAS=typing` | Core, OpenAI and Anthropic, each with a downstream ty check |
 | `PACKAGE_EXTRAS=legacy,google-genai` | Previous baseline plus Google GenAI |
 | `PACKAGE_SDK=minimum` | OpenAI 2.0.0 and Pydantic 2.8.0 in the legacy profile |
 
 The default profile is `legacy`. Set `PACKAGE_PYTHON` to a version or
-interpreter path. CI runs all six profiles on Python 3.11, the minimum
+interpreter path. CI runs all seven profiles on Python 3.11, the minimum
 versions on 3.10 and fresh legacy resolutions on 3.10 and 3.14. See the
 [workflow](.github/workflows/package-compatibility.yml) for the exact matrix.
 A fresh resolution depends on the configured index and Python version.

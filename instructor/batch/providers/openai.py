@@ -43,7 +43,9 @@ def _copy_file(chunks: Iterable[bytes], output: BinaryIO, *, trim: bool) -> None
 def _download(client: OpenAI, ref: str, output: BinaryIO, *, trim: bool = False) -> None:
     streaming = getattr(client.files, "with_streaming_response", None)
     if streaming is None:
-        _copy_file([client.files.content(ref).text.encode()], output, trim=trim)
+        response = client.files.content(ref)
+        content = getattr(response, "content", None)
+        _copy_file([content if isinstance(content, bytes) else response.text.encode()], output, trim=trim)
     else:
         with streaming.content(ref) as result:
             _copy_file(result.iter_bytes(chunk_size=65536), output, trim=trim)

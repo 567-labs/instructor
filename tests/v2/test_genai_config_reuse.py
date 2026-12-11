@@ -12,7 +12,7 @@ from pydantic import BaseModel
 from instructor.mode import Mode
 from instructor.utils.providers import Provider
 from instructor.v2.core.registry import mode_registry
-from instructor.v2.providers.gemini import utils
+from instructor.v2.providers.genai import utils
 
 types = pytest.importorskip("google.genai.types")
 
@@ -60,7 +60,7 @@ def test_generation_aliases_preserve_values_without_mutating_the_source(n, optio
     opts = dict(same, max_tokens=n if optional else None, n=n if optional else None, stop=[stop])
     before = deepcopy(opts)
     config = utils.update_genai_kwargs({"generation_config": opts}, {})
-    config.pop("safety_settings")
+    assert opts == before and "safety_settings" not in config
     limits = dict(max_output_tokens=n, candidate_count=n) if optional else {}
     assert config == dict(same, **limits, stop_sequences=[stop])
     category = types.HarmCategory.HARM_CATEGORY_HATE_SPEECH
@@ -72,15 +72,11 @@ def test_generation_aliases_preserve_values_without_mutating_the_source(n, optio
         messages=[{"role": "user", "content": "text"}],
     )
     original = deepcopy(request)
-    legacy = utils.update_gemini_kwargs(request)
-    assert request == original and legacy["generation_config"] == config
-    assert "messages" not in legacy and legacy["contents"] == [{"role": "user", "parts": ["text"]}]
-    assert len(legacy["safety_settings"]) >= 3 and legacy["safety_settings"][category] == threshold
-    assert opts == before
-    native = dict(top_k=n, stop_sequences=["X"], candidate_count=n + 1, max_output_tokens=1 + n)
-    for kwargs in ({"generation_config": opts | native}, opts | native):
-        assert utils.update_genai_kwargs(kwargs, None) == same | native
-    assert utils.update_genai_kwargs({"stop": "END"}, None) == {"stop_sequences": ["END"]}
+    merged = utils.update_genai_kwargs(request, {})
+    assert request == original
+    assert merged == dict(
+        config, max_output_tokens=2000, safety_settings=[{"category": category, "threshold": threshold}]
+    )
 
 
 @pytest.mark.parametrize("mode", [Mode.TOOLS, Mode.JSON])
@@ -145,7 +141,6 @@ def test_nested_unions_and_decimal_remain_representable(depth):
     for _ in range(depth):
         source = {"type": "array", "items": source}
     original = deepcopy(source)
-    assert utils.verify_no_unions(source)
     result = utils.map_to_gemini_function_schema(source)
     assert source == original
     for _ in range(depth):
@@ -192,10 +187,9 @@ def test_safety_and_generation_options_survive_adding_a_response_model(mode, nat
 
 @given(st.booleans(), st.sets(st.sampled_from(list(types.HarmCategory))))
 @settings(max_examples=24)
-def test_genai_only_sends_supported_categories_even_with_images(images, requested):
-    """3b692a7d, 22a5bdce. The current SDK excludes image-only categories even for image requests."""
+def test_genai_sends_only_explicit_categories_even_with_images(images, requested):
+    """3b692a7d, 22a5bdce. The presence of an image never adds image-only categories."""
     image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC1lEQVR42mP8/x8AAwMCAO6q0S8AAAAASUVORK5CYII="
-    categories = types.HarmCategory
     settings = dict.fromkeys(requested, types.HarmBlockThreshold.BLOCK_LOW_AND_ABOVE)
     _, request = utils.handle_genai_tools(
         Price,
@@ -205,15 +199,7 @@ def test_genai_only_sends_supported_categories_even_with_images(images, requeste
         },
         autodetect_images=images,
     )
-    supported = {
-        c
-        for c in categories
-        if c.name not in {"HARM_CATEGORY_UNSPECIFIED", "HARM_CATEGORY_JAILBREAK"}
-        and not c.name.startswith("HARM_CATEGORY_IMAGE_")
-    }
-    assert {entry.category: entry.threshold for entry in request["config"].safety_settings} == {
-        c: settings.get(c, types.HarmBlockThreshold.OFF) for c in supported
-    }
+    assert {entry.category: entry.threshold for entry in request["config"].safety_settings} == settings
     if images:
         assert request["contents"][0].parts[-1].inline_data.mime_type == "image/png"
 

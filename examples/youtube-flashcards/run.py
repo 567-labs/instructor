@@ -11,7 +11,7 @@ from youtube_transcript_api import YouTubeTranscriptApi
 class QuestionAnswer(BaseModel):
     question: str = Field(description="Question about the topic")
     options: list[str] = Field(
-        description="Potential answers to the question.", min_items=3, max_items=5
+        description="Potential answers to the question.", min_length=3, max_length=5
     )
     answer_index: int = Field(
         description="Index of the correct answer options (starting from 0).", ge=0, lt=5

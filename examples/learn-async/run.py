@@ -6,7 +6,7 @@ from pydantic import BaseModel
 from openai import AsyncOpenAI
 
 
-client = instructor.apatch(AsyncOpenAI())
+client = instructor.from_openai(AsyncOpenAI())
 
 
 class Timer:

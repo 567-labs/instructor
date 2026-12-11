@@ -3,29 +3,8 @@ from __future__ import annotations
 import asyncio
 import inspect
 import warnings
-from collections.abc import Awaitable, Generator
-from contextlib import contextmanager
+from collections.abc import Awaitable
 from typing import Any
-
-import pytest
-from pydantic.warnings import PydanticDeprecatedSince20
-
-
-def clear_proxy_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in ("ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"):
-        monkeypatch.delenv(name, raising=False)
-
-
-@contextmanager
-def ignore_fireworks_pydantic_warning() -> Generator[None, None, None]:
-    with warnings.catch_warnings():
-        warnings.filterwarnings(
-            "ignore",
-            message=r"Pydantic V1 style `@validator` validators are deprecated\..*",
-            category=PydanticDeprecatedSince20,
-            module=r"fireworks\.client\.image_api",
-        )
-        yield
 
 
 def close_idle_event_loop() -> None:

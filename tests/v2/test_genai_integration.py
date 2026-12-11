@@ -13,6 +13,7 @@ from instructor.v2 import from_genai
 from instructor.v2.core import mode_registry
 from instructor.v2.core.errors import InstructorRetryException
 from tests.coverage._streams import async_items, resolve
+from tests.v2._modes import mode_warning
 
 types = pytest.importorskip("google.genai.types")
 
@@ -69,12 +70,14 @@ async def test_retry_budget_and_signed_wire_history(monkeypatch, asynchronous, s
     "mode", [Mode.TOOLS, Mode.JSON, Mode.GENAI_TOOLS, Mode.GENAI_JSON, Mode.GENAI_STRUCTURED_OUTPUTS]
 )
 async def test_raw_calls_route_streams_and_model_overrides(monkeypatch, asynchronous, mode):
-    assert mode_registry.is_registered(Provider.GENAI, mode)
     response = wire_response("ok", b"valid")
     mock = AsyncMock if asynchronous else Mock
     generate = mock(return_value=response)
     stream = mock(return_value=async_items([response]) if asynchronous else iter([response]))
-    client = client_for(monkeypatch, asynchronous, mode, generate_content=generate, generate_content_stream=stream)
+    with mode_warning(mode):
+        client = client_for(monkeypatch, asynchronous, mode, generate_content=generate, generate_content_stream=stream)
+        assert mode_registry.is_registered(Provider.GENAI, mode)
+    assert client.mode is (Mode.TOOLS if mode in (Mode.TOOLS, Mode.GENAI_TOOLS) else Mode.JSON)
     create = client.chat.completions.create
     options: dict[str, Any] = dict(messages=[{"role": "user", "content": "Ping"}], response_model=None)
     assert await resolve(create(**options), asynchronous) is response

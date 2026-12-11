@@ -104,7 +104,7 @@ class Ticket(BaseModel):
 
 class CustomerSupport(BaseModel):
     customer_name: str
-    tickets: list[Ticket] = Field(..., min_items=1)
+    tickets: list[Ticket] = Field(..., min_length=1)
 
 
 client = instructor.from_provider("openai/gpt-6-luna")

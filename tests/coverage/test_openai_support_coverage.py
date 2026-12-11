@@ -28,6 +28,7 @@ from instructor.v2.providers.openrouter.client import from_openrouter
 from instructor.v2.providers.perplexity.client import from_perplexity
 from tests import openai_http as httpx
 from tests.coverage._streams import resolve
+from tests.v2._modes import mode_warning
 
 
 def _response_payload(model: str) -> dict[str, Any]:
@@ -89,7 +90,8 @@ def test_openai_factory_rejects_an_invalid_client(invalid):
 )
 async def test_wrappers_keep_provider_and_client_and_normalize_mode(asynchronous, create, provider, options, mode):
     async with httpx.connected(f"https://{provider.value}.invalid/v1", asynchronous) as sdk:
-        wrapped = create(sdk, **options)
+        with mode_warning(options.get("mode", mode)):
+            wrapped = create(sdk, **options)
         assert type(wrapped) is (AsyncInstructor if asynchronous else Instructor)
         assert wrapped.client is sdk and wrapped.provider is provider and wrapped.mode is mode
 

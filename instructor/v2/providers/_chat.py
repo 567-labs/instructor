@@ -69,7 +69,7 @@ class _ResponsesStreamResult:
 
 
 _CHAT_TEXT_MODES = (Mode.JSON, Mode.MD_JSON, Mode.JSON_SCHEMA)
-_CHAT_TOOL_MODES = (Mode.TOOLS, Mode.TOOLS_STRICT, Mode.PARALLEL_TOOLS)
+_CHAT_TOOL_MODES = (Mode.TOOLS, Mode.TOOLS_STRICT, Mode.PARALLEL_TOOLS, Mode.FUNCTIONS)
 
 
 class _ChatStream:
@@ -105,9 +105,9 @@ class _ChatStream:
                 text = text_from_content_blocks(text)
             return self.content(text) if text and isinstance(text, str) else ()
         if self.mode in _CHAT_TOOL_MODES:
-            return self._tools(getattr(delta, "tool_calls", None))
-        if self.mode == Mode.FUNCTIONS:
-            Mode.warn_mode_functions_deprecation()
+            if calls := getattr(delta, "tool_calls", None):
+                return self._tools(calls)
+            # Old saved streams carry a single function_call even after mode normalization.
             if text := getattr(getattr(delta, "function_call", None), "arguments", None):
                 return (text,)
         return ()

@@ -54,15 +54,13 @@ Common Field constraints include:
 
 | Constraint | Description | Example |
 |------------|-------------|---------|
-| `min_length` | Minimum string length | `min_length=2` |
-| `max_length` | Maximum string length | `max_length=50` |
+| `min_length` | Minimum string or collection length | `min_length=2` |
+| `max_length` | Maximum string or collection length | `max_length=50` |
 | `pattern` | Regex pattern to match | `pattern=r'^[0-9]+$'` |
 | `gt` | Greater than | `gt=0` (for numbers) |
 | `ge` | Greater than or equal | `ge=18` |
 | `lt` | Less than | `lt=100` |
 | `le` | Less than or equal | `le=120` |
-| `min_items` | Minimum list items | `min_items=1` |
-| `max_items` | Maximum list items | `max_items=10` |
 
 For more information on field definitions, see the [Fields](../../concepts/fields.md) concepts page.
 
@@ -203,7 +201,7 @@ client = instructor.from_provider("openai/gpt-6-luna")
 
 
 class TagList(BaseModel):
-    tags: list[str] = Field(..., min_items=1, max_items=5)
+    tags: list[str] = Field(..., min_length=1, max_length=5)
 
     @field_validator('tags')
     @classmethod

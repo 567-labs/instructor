@@ -1,27 +1,13 @@
 ---
-title: Inspect OpenAI usage
-description: Report organization request and token counts or read historical project usage with the Instructor CLI.
+title: Inspect OpenAI usage and costs
+description: Read daily token counts and billed amounts for your organization or a project.
 ---
 
 # Using the OpenAI API Usage CLI
 
-Install `instructor[cli]`. The same command supports two credential scopes.
-
-| Credentials in the process | Report |
-| --- | --- |
-| `OPENAI_ADMIN_KEY` only | Organization completions usage, grouped by model and UTC day |
-| `OPENAI_API_KEY`, with or without an admin key | Legacy project usage and historical price estimates |
-
-For organization usage, run the command in an environment with only the
-admin key. Supply it through your secret manager. The CLI requests
-`/v1/organization/usage/completions`, follows page cursors and displays
-reported requests, input tokens and output tokens. It never uses an admin
-key to retry a denied project request.
-
-The project endpoint may be unavailable. Its static prices can misstate
-costs for newer models, cache writes, tools, batches and service tiers.
-Use OpenAI billing records for financial reporting. An empty report does
-not establish zero usage.
+Install `instructor[cli]` and supply `OPENAI_ADMIN_KEY` through your secret
+manager. Project API keys cannot query OpenAI's organization reporting APIs.
+The CLI never retries a request with another key.
 
 ## Monitoring API Usage
 
@@ -33,17 +19,34 @@ instructor usage list --help
 
 ### List Usage for Specific Number of Days
 
-The range includes today.
+With only the admin key set, this shows daily
+[completions usage](https://developers.openai.com/api/reference/resources/admin/subresources/organization/subresources/usage/methods/completions/)
+for the organization. The seven UTC days include today. The default is today only.
 
 ```bash
 instructor usage list --n 7
 ```
 
-### List Usage for Today
+### Limit reporting to a project
+
+If you also have `OPENAI_API_KEY` set, supply `--project-id` to avoid unintentionally
+requesting organization-wide data. Instructor uses only the admin key.
 
 ```bash
-instructor usage list
+instructor usage list --n 7 --project-id proj_example
 ```
 
-For usage reported by a single Instructor call, see
-[token accounting and retry budgets](../concepts/usage.md).
+### Inspect billed amounts
+
+```bash
+instructor usage list --costs --n 7 --project-id proj_example
+```
+
+The [Costs API](https://developers.openai.com/api/reference/resources/admin/subresources/organization/subresources/usage/methods/costs)
+reports amounts and currencies by line item. Some billing items may be unassigned
+to a project. Reports can lag recent requests, so an empty result does not
+establish zero use.
+
+Instructor 2.0 removes the old project-key endpoint and its static price table.
+If you lack admin access, use the [usage dashboard](https://platform.openai.com/usage)
+with your existing permissions.

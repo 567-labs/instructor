@@ -13,6 +13,8 @@ from openai import OpenAI
 from pydantic import AfterValidator, BaseModel, ValidationError
 
 from instructor import Instructor
+from instructor.v2.core.errors import ConfigurationError
+from instructor.v2.core.providers import Provider
 from instructor.validation import Validator, llm_validator, openai_moderation
 
 
@@ -54,6 +56,24 @@ def test_validator_separates_data_and_applies_only_explicit_repairs(rule, value,
     create.return_value = Validator(is_valid=True)
     assert llm_validator("", client)("") == ""
     assert create.call_args.kwargs["messages"][0] == system
+    assert create.call_args.kwargs["model"] == "gpt-6-luna"
+
+
+@given(st.text(min_size=1, max_size=48), st.booleans())
+def test_validator_uses_the_bound_model_until_explicitly_overridden(model, bound):
+    """7ad1cd97. Never replace a private deployment name with a global model."""
+    create = Mock(return_value=Validator(is_valid=True))
+    client = Instructor(None, create, provider=Provider.AZURE_OPENAI)
+    with pytest.raises(ConfigurationError, match="model="):
+        llm_validator("keep", client)
+    if bound:
+        client.default_model = model
+    else:
+        client.kwargs["model"] = model
+    assert llm_validator("keep", client)("x") == "x"
+    assert create.call_args.kwargs["model"] == model and "temperature" not in create.call_args.kwargs
+    llm_validator("keep", client, model="gpt-6-luna", temperature=0)("x")
+    assert create.call_args.kwargs["model"] == "gpt-6-luna" and create.call_args.kwargs["temperature"] == 0
 
 
 @given(st.text(), st.none() | st.text())

@@ -19,12 +19,10 @@ from instructor.v2.providers.openai.client import from_together, from_zai
 if TYPE_CHECKING:
     import anthropic
     import cohere
-    import google.generativeai as legacy_genai  # ty: ignore[unresolved-import]
     import groq
-    import vertexai.generative_models as gm
     from botocore.client import BaseClient
     from cerebras.cloud.sdk import AsyncCerebras, Cerebras
-    from fireworks.client import Fireworks
+    from fireworks import Fireworks
     from writerai import AsyncWriter, Writer
     from xai_sdk.sync.client import Client as SyncXAIClient
 
@@ -33,14 +31,12 @@ if TYPE_CHECKING:
     from instructor.v2.providers.cerebras.client import from_cerebras
     from instructor.v2.providers.cohere.client import from_cohere
     from instructor.v2.providers.fireworks.client import from_fireworks
-    from instructor.v2.providers.gemini.client import from_gemini
     from instructor.v2.providers.genai.client import from_genai
     from instructor.v2.providers.groq.client import from_groq
     from instructor.v2.providers.litellm.client import from_litellm
     from instructor.v2.providers.mistral.client import from_mistral
     from instructor.v2.providers.openrouter.client import from_openrouter
     from instructor.v2.providers.perplexity.client import from_perplexity
-    from instructor.v2.providers.vertexai.client import from_vertexai
     from instructor.v2.providers.writer.client import from_writer
     from instructor.v2.providers.xai.client import from_xai
 
@@ -126,13 +122,7 @@ def check_litellm_factory() -> None:
     assert_type(from_litellm(_async_completion, async_client=True), AsyncInstructor)
 
 
-def check_bool_selected_factories(
-    gemini_model: legacy_genai.GenerativeModel, vertex_model: gm.GenerativeModel, mistral_client: MistralClient
-) -> None:
-    assert_type(from_gemini(gemini_model), Instructor)
-    assert_type(from_gemini(gemini_model, use_async=True), AsyncInstructor)
-    assert_type(from_vertexai(vertex_model), Instructor)
-    assert_type(from_vertexai(vertex_model, use_async=True), AsyncInstructor)
+def check_bool_selected_factories(mistral_client: MistralClient) -> None:
     assert_type(from_mistral(mistral_client), Instructor)
     assert_type(from_mistral(mistral_client, use_async=True), AsyncInstructor)
 

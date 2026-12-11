@@ -2,16 +2,11 @@
 
 import importlib
 import warnings
-from typing import get_args
 
 import pytest
 
 
-def test_legacy_type_and_dsl_modules_keep_their_v2_exports() -> None:
-    model_names = importlib.import_module("instructor._types._alias").ModelNames
-    assert "gpt-4o" in get_args(model_names)
-    assert "text-embedding-3-large" in get_args(model_names)
-
+def test_legacy_dsl_modules_keep_their_v2_exports() -> None:
     exports = [
         ("citation", "CitationMixin"),
         ("json_tracker", "JsonCompleteness"),
@@ -41,6 +36,9 @@ def test_legacy_exceptions_and_hooks_warn_and_keep_their_exports() -> None:
     assert "InstructorRetryException" in exceptions.__all__
 
     hooks = importlib.import_module("instructor.hooks")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        assert not hasattr(hooks, "__path__")
     with pytest.warns(DeprecationWarning, match="instructor.core.hooks.Hooks"):
         hook_type = hooks.__getattr__("Hooks")
     assert hook_type is importlib.import_module("instructor.core.hooks").Hooks

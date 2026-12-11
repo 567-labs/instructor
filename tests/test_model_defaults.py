@@ -6,7 +6,7 @@ from inspect import signature
 from typing import Any
 
 import pytest
-from hypothesis import example, given, strategies as st
+from hypothesis import example, given, settings, strategies as st
 from openai import OpenAI
 
 import instructor
@@ -71,11 +71,15 @@ def test_new_batch_defaults_use_supported_parameters(limit: int) -> None:
     assert anthropic_body["tool_choice"] == {"type": "tool", "name": "extract_data"}
 
 
-@pytest.mark.parametrize("model,cls", [(CURRENT_DEFAULT_MODEL, None), ("private-deployment", Result)])
+@example(model=CURRENT_DEFAULT_MODEL, cls=None)
+@example(model="gpt-4o-mini", cls=Result)
+@settings(max_examples=15)
+@given(model=st.from_regex(r"private/[A-Za-z0-9:_-]{1,24}", fullmatch=True), cls=st.just(Result))
 def test_raw_and_unlisted_models_keep_the_original_limit(model, cls):
     calls = []
     send = httpx.MockTransport(httpx.chat_reply(calls, Result(value=7)))
     with OpenAI(api_key="local", http_client=httpx.Client(transport=send)) as sdk:
         instructor.from_openai(sdk).create(model=model, response_model=cls, messages=turn("7"), max_tokens=41)
     [body] = calls
+    assert body["model"] == model
     assert body["max_tokens"] == 41 and "max_completion_tokens" not in body

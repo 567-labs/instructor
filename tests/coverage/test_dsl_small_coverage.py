@@ -17,7 +17,8 @@ def test_maybe_model_validates_results_defaults_and_truthiness(name, message, er
     maybe_user = Maybe(User)
     assert maybe_user.__name__ == "MaybeUser" and Maybe(User) is not maybe_user
     assert set(maybe_user.model_fields) == {"error", "message", "result"}
-    assert maybe_user.model_fields["result"].description.startswith("Correctly extracted result")
+    description = maybe_user.model_fields["result"].description
+    assert description and description.startswith("Correctly extracted result")
     present = maybe_user.model_validate({"result": {"name": name}})
     assert present and present.result == User(name=name) and present.message is None and present.error is False
     absent = maybe_user.model_validate({"message": message, "error": error})

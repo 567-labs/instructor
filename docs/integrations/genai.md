@@ -16,6 +16,7 @@ Use these examples to pass native content and files to Gemini, handle validation
 
 - `Mode.TOOLS` extracts arguments from a function call and ignores parts marked as thoughts.
 - `Mode.JSON` sends a response schema and parses the returned JSON.
+- `Mode.PARALLEL_TOOLS` validates [multiple function calls](../concepts/parallel.md) before returning their results.
 
 !!! note "Backwards Compatibility"
 

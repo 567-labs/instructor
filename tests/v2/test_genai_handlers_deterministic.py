@@ -107,12 +107,11 @@ def test_raw_request_keeps_generation_options(types, handler, limit, override, s
 @given(st.one_of(st.text(), st.integers(), st.none()))
 def test_structured_output_unwraps_a_custom_adapter(value):
     from types import SimpleNamespace
-    from unittest.mock import patch
 
-    from pydantic import BaseModel
+    from instructor.v2.dsl.simple_type import AdapterBase
 
-    from instructor.v2.providers.genai import handlers
+    class Custom(AdapterBase):
+        content: Any
 
-    custom = SimpleNamespace(content=value)
-    with patch.multiple(handlers, AdapterBase=SimpleNamespace, parse_genai_structured_outputs=lambda *_: custom):
-        assert GenAIStructuredOutputsHandler().parse_response(object(), BaseModel) == value
+    raw = SimpleNamespace(text=Custom(content=value).model_dump_json())
+    assert GenAIStructuredOutputsHandler().parse_response(raw, Custom) == value

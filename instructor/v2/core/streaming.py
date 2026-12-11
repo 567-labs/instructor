@@ -43,7 +43,7 @@ class StreamingModelState:
 
     @staticmethod
     def _parallel(model: object) -> bool:
-        return not isinstance(model, type) and get_origin(model) is Iterable
+        return get_origin(model) is Iterable
 
     def _prepare_tool_model(self, model: Any, kwargs: Payload, explicit: bool = False) -> tuple[Any, bool]:
         stream = bool(kwargs.get("stream"))
@@ -76,7 +76,6 @@ class StreamingModelState:
 
 class StreamPlan(NamedTuple):
     extract: Extractor[Iterable[Any]] | AsyncExtractor[AsyncIterable[Any]]
-    task_lists: bool = False
     lazy: bool = False
     mode: Mode | None = None
 
@@ -108,10 +107,6 @@ class StreamingResponseHandler(StreamingModelState, ModeHandler):
         plan = self._stream_plan(model, many, asynchronous)
         parse = model.from_streaming_response_async if asynchronous else model.from_streaming_response
         options: Payload = {k: v for k, v in (("context", validation_context), ("strict", strict)) if v is not None}
-        if plan.task_lists and many:
-            options["task_parser"] = (
-                model.tasks_from_task_list_chunks_async if asynchronous else model.tasks_from_task_list_chunks
-            )
         if plan.mode is not None and getattr(parse, "__func__", None) not in _DSL_PARSERS:
             with suppress(ValueError, TypeError):  # Extension methods may lack a signature.
                 if "mode" in inspect.signature(parse).parameters:
@@ -194,7 +189,6 @@ class TextStream(StreamingResponseHandler):
         if last is not None:
             raise IncompleteOutputException(last_completion=last)
 
-    _task_lists = False
     _lazy = False
     _markdown = False
 
@@ -205,7 +199,7 @@ class TextStream(StreamingResponseHandler):
                 return StreamPlan(lambda events: extract_json_from_stream_async(async_(events), single_model=True))
             return StreamPlan(lambda events: extract_json_from_stream(sync(events), single_model=True))
         read = partial(async_ if asynchronous else sync, require_complete=many)
-        return StreamPlan(read, task_lists=self._task_lists, lazy=self._lazy)
+        return StreamPlan(read, lazy=self._lazy)
 
     def extract_streaming_json(self, completion: Iterable[Any], *, require_complete: bool = False) -> Generator[str]:
         with self._decoder(require_complete) as read:

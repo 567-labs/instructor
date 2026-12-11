@@ -6,7 +6,7 @@ from timeit import repeat
 import pytest
 
 from instructor.core.retry import extract_messages
-from instructor.utils import combine_system_messages, extract_system_messages, update_gemini_kwargs
+from instructor.utils import combine_system_messages, extract_system_messages, update_genai_kwargs
 
 system = "You are a helpful assistant."
 blocks = [{"type": "text", "text": system}]
@@ -28,7 +28,7 @@ config = {"max_tokens": 2000, "temperature": 0.5, "n": 1, "top_p": 0.9, "stop": 
         ),
         *((combine_system_messages, (a, b), 10_000, 0.2) for a in (system, blocks, None) for b in (system, blocks)),
         *((extract_system_messages, (messages[i:],), 10_000, 0.2) for i in range(3)),
-        (update_gemini_kwargs, ({"messages": messages, "generation_config": config},), 1000, 0.2),
+        (update_genai_kwargs, ({"messages": messages, "generation_config": config}, {}), 1000, 0.2),
     ],
 )
 def test_warm_call_budget(fn, args, calls, budget):

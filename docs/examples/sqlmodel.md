@@ -80,14 +80,18 @@ from pydantic.json_schema import SkipJsonSchema
 from sqlmodel import Field, SQLModel
 import instructor
 from uuid import UUID, uuid4
-from datetime import datetime
+from datetime import datetime, timezone
 
 
 class Product(SQLModel, instructor.OpenAISchema, table=True):
     # Auto-generated fields excluded from AI generation
     id: SkipJsonSchema[UUID] = Field(default_factory=uuid4, primary_key=True)
-    created_at: SkipJsonSchema[datetime] = Field(default_factory=datetime.utcnow)
-    updated_at: SkipJsonSchema[datetime] = Field(default_factory=datetime.utcnow)
+    created_at: SkipJsonSchema[datetime] = Field(
+        default_factory=lambda: datetime.now(timezone.utc)
+    )
+    updated_at: SkipJsonSchema[datetime] = Field(
+        default_factory=lambda: datetime.now(timezone.utc)
+    )
 
     # AI-generated fields
     name: str = Field(description="Product name")
@@ -103,21 +107,22 @@ SQLModel supports Pydantic's validation features, ensuring data quality:
 ```python
 from sqlmodel import Field, SQLModel
 import instructor
-from pydantic import validator
+from pydantic import field_validator
 
 
 class Customer(SQLModel, instructor.OpenAISchema, table=True):
     id: int | None = Field(default=None, primary_key=True)
     name: str = Field(min_length=2, max_length=100)
-    email: str = Field(regex=r'^[\w\.-]+@[\w\.-]+\.\w+$')
+    email: str
     age: int | None = Field(default=None, ge=18, le=120)
     credit_score: int | None = Field(default=None, ge=300, le=850)
 
-    @validator('email')
+    @field_validator('email')
+    @classmethod
     def validate_email_domain(cls, v):
         allowed_domains = ['gmail.com', 'yahoo.com', 'outlook.com']
-        domain = v.split('@')[1]
-        if domain not in allowed_domains:
+        local, _, domain = v.partition('@')
+        if not local or domain not in allowed_domains:
             raise ValueError(f'Email domain must be one of {allowed_domains}')
         return v
 ```
@@ -420,7 +425,8 @@ def test_list_heroes():
 Set up proper configuration for different environments:
 
 ```python
-from pydantic import BaseSettings
+# Install pydantic-settings for this example.
+from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlmodel import create_engine
 
 
@@ -429,8 +435,7 @@ class Settings(BaseSettings):
     openai_api_key: str
     debug: bool = False
 
-    class Config:
-        env_file = ".env"
+    model_config = SettingsConfigDict(env_file=".env")
 
 
 settings = Settings()
@@ -570,14 +575,18 @@ class Hero(SQLModel, instructor.OpenAISchema, table=True):
 Handle conflicts between database and AI schema requirements:
 
 ```python
-from pydantic import Field
+import instructor
+from datetime import datetime, timezone
+from sqlmodel import Field, SQLModel
 from pydantic.json_schema import SkipJsonSchema
 
 
 class Hero(SQLModel, instructor.OpenAISchema, table=True):
     # Database-only fields
     id: SkipJsonSchema[int] = Field(default=None, primary_key=True)
-    created_at: SkipJsonSchema[datetime] = Field(default_factory=datetime.utcnow)
+    created_at: SkipJsonSchema[datetime] = Field(
+        default_factory=lambda: datetime.now(timezone.utc)
+    )
 
     # AI-generated fields with database constraints
     name: str = Field(description="Hero name for AI", max_length=100)  # DB constraint

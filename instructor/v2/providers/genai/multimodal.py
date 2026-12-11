@@ -9,7 +9,7 @@ from typing import Any, TypeVar
 from instructor._optional import _managed, sdk_attribute
 from instructor.v2.core.media_http import MAX_IMAGE_BYTES, MAX_PDF_BYTES, fetch_remote_content, inline_data, is_http_url
 from instructor.v2.core.multimodal import PDF, Audio, Image, autodetect_media
-from instructor.v2.providers.genai.templating import _unsigned_text, _with_parts
+from instructor.v2.providers.genai.templating import _unsigned_text
 
 
 def _types() -> Any:
@@ -112,5 +112,5 @@ def extract_multimodal_content(contents: list[Any], autodetect_images: bool = Tr
             for index, part in enumerate(content.parts):
                 if (text := _unsigned_text(part)) and isinstance(media := autodetect_media(text), (Image, Audio, PDF)):
                     parts[index] = media.to_genai()
-        result.append(_with_parts(content, parts))
+        result.append(content.model_copy(update={"parts": parts}))
     return result

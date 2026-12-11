@@ -10,7 +10,7 @@ from instructor.v2.core.providers import Provider
 from instructor.v2.providers._clients import SDKFactory, as_async, client_exports, sdk_factory
 
 if TYPE_CHECKING:
-    from fireworks.client import AsyncFireworks, Fireworks
+    from fireworks import AsyncFireworks, Fireworks
 
 
 def _sdk():

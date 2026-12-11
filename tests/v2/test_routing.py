@@ -3,13 +3,11 @@
 import pytest
 
 import instructor
-from tests.coverage.client_cleanup import clear_proxy_environment
 
 
 @pytest.mark.parametrize("route", ["model", "explicit-mode", "sdk"])
-async def test_anthropic_routes(monkeypatch, own_sdk, route, asynchronous):
+async def test_anthropic_routes(own_sdk, route, asynchronous):
     anthropic = pytest.importorskip("anthropic")
-    clear_proxy_environment(monkeypatch)
     if route == "sdk":
         cls = anthropic.AsyncAnthropic if asynchronous else anthropic.Anthropic
         native = cls(api_key="local-only")

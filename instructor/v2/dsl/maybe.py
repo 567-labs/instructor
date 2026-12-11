@@ -1,6 +1,8 @@
-from typing import Generic, TypeVar
+from typing import Generic, TypeVar, cast
 
 from pydantic import BaseModel, Field, create_model
+
+from instructor._types import TypeForm
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -18,8 +20,9 @@ class MaybeBase(BaseModel, Generic[T]):
 
 def Maybe(model: type[T]) -> type[MaybeBase[T]]:
     """Legacy result/error envelope. For a nullable result, use `model | None`."""
+    optional = cast("TypeForm[T | None]", model | None)
     result = Field(default=None, description="Correctly extracted result from the model, if any, otherwise None")
     message = Field(default=None, description="Error message if no result was found, should be short and concise")
     return create_model(
-        f"Maybe{model.__name__}", __base__=MaybeBase, result=(model | None, result), message=(str | None, message)
+        f"Maybe{model.__name__}", __base__=MaybeBase, result=(optional, result), message=(str | None, message)
     )

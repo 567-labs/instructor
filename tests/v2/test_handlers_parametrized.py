@@ -7,7 +7,7 @@ from collections.abc import Iterable
 from copy import deepcopy
 from importlib import import_module
 from types import GenericAlias, SimpleNamespace
-from typing import Any, cast
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -22,14 +22,17 @@ from tests.coverage._bedrock import text_response, tool_response
 from tests.coverage._openai import chat_completion, function_response, tool_call
 from tests.v2._answers import Answer as DefaultAnswer
 
-pytestmark = pytest.mark.parametrize(
-    "provider,mode",
-    [
-        pytest.param(provider, mode, id=f"{provider.value}-{mode.value}")
-        for provider, spec in PROVIDER_SPECS.items()
-        for mode in spec.supported_modes
-    ],
-)
+pytestmark = [
+    pytest.mark.filterwarnings("error::DeprecationWarning"),
+    pytest.mark.parametrize(
+        "provider,mode",
+        [
+            pytest.param(provider, mode, id=f"{provider.value}-{mode.value}")
+            for provider, spec in PROVIDER_SPECS.items()
+            for mode in spec.supported_modes
+        ],
+    ),
+]
 
 
 def test_registered_handlers(provider, mode):
@@ -55,16 +58,12 @@ class Answer(DefaultAnswer, strict=True):
 
 _SCHEMA = response_schema(DefaultAnswer)
 
-GOOGLE = {
-    Provider.GENAI: ("google.genai",),
-    Provider.GEMINI: ("google.genai", "google.generativeai", "google.ai.generativelanguage"),
-    Provider.VERTEXAI: ("vertexai",),
-}
+GOOGLE = {Provider.GENAI, Provider.GEMINI, Provider.VERTEXAI}
 
 
 def require_request_sdk(provider, mode):
-    for module in GOOGLE.get(provider, ()):
-        pytest.importorskip(module)
+    if provider in GOOGLE:
+        pytest.importorskip("google.genai")
     if provider == Provider.MISTRAL and mode == Mode.JSON_SCHEMA:
         pytest.importorskip("mistralai")
 
@@ -73,19 +72,12 @@ def _response_model(mode: Mode, target: type[DefaultAnswer] = _SCHEMA) -> Any:
     return GenericAlias(Iterable, target) if mode == Mode.PARALLEL_TOOLS else target
 
 
-def _google_call(payload, text, finish):
-    call = SimpleNamespace(name="Answer", args=payload)
-    part = SimpleNamespace(function_call=call)
-    candidate = SimpleNamespace(content=SimpleNamespace(parts=[part]), finish_reason=finish)
-    return SimpleNamespace(candidates=[candidate], parts=[part], text=text)
-
-
 def _response(provider: Provider, mode: Mode, payload: dict[str, Any], *, limited: bool = False) -> Any:
     is_tool = mode in {Mode.TOOLS, Mode.TOOLS_STRICT, Mode.PARALLEL_TOOLS}
     text = json.dumps(payload)
     if mode == Mode.RESPONSES_TOOLS:
         return function_response("test", "Answer", text, status="incomplete" if limited else "completed")
-    if mode == Mode.MD_JSON and provider != Provider.VERTEXAI:
+    if mode == Mode.MD_JSON:
         text = f"```json\n{text}\n```"
     if provider == Provider.ANTHROPIC:
         pytest.importorskip("anthropic")
@@ -98,7 +90,7 @@ def _response(provider: Provider, mode: Mode, payload: dict[str, Any], *, limite
     if provider == Provider.BEDROCK:
         body = tool_response(payload) if is_tool else text_response(text)
         return dict(body, stopReason="max_tokens" if limited else "end_turn")
-    if provider == Provider.GENAI:
+    if provider in GOOGLE:
         pytest.importorskip("google.genai")
         from google.genai import types
 
@@ -109,8 +101,6 @@ def _response(provider: Provider, mode: Mode, payload: dict[str, Any], *, limite
         return types.GenerateContentResponse(
             candidates=[types.Candidate(content=types.Content(parts=[part]), finish_reason=reason)]
         )
-    if provider in {Provider.GEMINI, Provider.VERTEXAI}:
-        return _google_call(payload, text, "MAX_TOKENS" if limited else "STOP")
     if provider in (Provider.COHERE, Provider.XAI):
         end = "MAX_TOKENS" if provider == Provider.COHERE else "REASON_MAX_LEN"
         call = SimpleNamespace(parameters=payload) if provider == Provider.COHERE else tool_call("Answer", payload)
@@ -154,10 +144,6 @@ def test_prepare_request(provider, mode, typed):
 
 def parse(provider, mode, reply, target=_SCHEMA, **options):
     model = _response_model(mode, target)
-    if provider == Provider.VERTEXAI and mode == Mode.PARALLEL_TOOLS:
-        from instructor.v2.providers.vertexai.parallel import VertexAIParallelModel
-
-        model = cast(Any, VertexAIParallelModel(model))
     result = mode_registry.get_handlers(provider, mode).response_parser(reply, model, **options)
     if mode == Mode.PARALLEL_TOOLS:
         (result,) = result

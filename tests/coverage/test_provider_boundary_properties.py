@@ -188,55 +188,40 @@ def test_batch_template_is_local_and_never_shares_system_turns(prompts: list[str
 
 @given(st.sampled_from(["https://example.invalid/", "file:///"]), st.uuids())
 def test_google_schemas_only_resolve_local_references(prefix, name):
-    import jsonref
-
+    from instructor.v2.core.errors import ConfigurationError
     from instructor.v2.providers.gemini.utils import map_to_gemini_function_schema
 
     remote = {"$ref": f"{prefix}{name}"}
-    with pytest.raises(jsonref.JsonRefError, match="Only local"):
+    with pytest.raises(ConfigurationError, match="Only local"):
         map_to_gemini_function_schema({"type": "array", "items": remote})
     local = {"$defs": {str(name): {"type": "integer"}}, "items": {"$ref": f"#/$defs/{name}"}}
     assert map_to_gemini_function_schema(local)["items"] == {"type": "integer"}
 
 
-@given(st.lists(st.text(max_size=24), max_size=8), st.text(max_size=20))
-def test_legacy_google_retry_keeps_prose_and_history(history, text):
+@given(st.lists(st.text(max_size=24), max_size=8), st.text(max_size=20), st.booleans())
+def test_google_retry_keeps_prose_and_history(history, text, tools):
     """deec62fb, b74babd9. Even blocked replies leave correction feedback."""
-    from instructor.v2.providers.gemini.handlers import reask_gemini_tools
+    from google.genai import types
 
-    response = SimpleNamespace(parts=[], text=text)
-    original = list(history)
-    retry = reask_gemini_tools({"contents": original}, response, ValueError("Fix this"))
-    assert original == history
-    old = retry["contents"][:-1]
+    from instructor.v2.providers.genai.handlers import reask_genai_structured_outputs, reask_genai_tools
+
+    parts = [types.Part.from_text(text=text)] if text else []
+    content = types.Content(role="model", parts=parts)
+    response = types.GenerateContentResponse(candidates=[types.Candidate(content=content)] if text else [])
+    turns = list(history)
+    reask = reask_genai_tools if tools else reask_genai_structured_outputs
+    reply = reask({"contents": turns}, response, ValueError("Fix this"))["contents"]
+    assert reply[:-1] == history + ([content] if text else [])
+    assert turns == history and "Fix this" in reply[-1].parts[0].text
     if text:
-        assert old.pop() == {"role": "model", "parts": [text]}
-    assert old == original
-    assert "Fix this" in retry["contents"][-1]["parts"][0]
-
-
-@settings(max_examples=30)
-@given(st.lists(st.text(max_size=12), max_size=6), st.booleans())
-def test_vertex_retry_does_not_mutate_the_original_history(history, tools):
-    from instructor.v2.providers.vertexai.handlers import reask_vertexai_json, reask_vertexai_tools
-
-    call = SimpleNamespace(name="Answer")
-    turn = SimpleNamespace(parts=[SimpleNamespace(function_call=call)])
-    response = SimpleNamespace(text="{}", candidates=[SimpleNamespace(content=turn)])
-    options = {"contents": list(history)}
-    reask = reask_vertexai_tools if tools else reask_vertexai_json
-    retry = reask(options, response, ValueError("bad field"))
-    assert retry["contents"][:-2] == options["contents"] == history
-    assert retry["contents"][-2] is turn
+        assert reply[-2] is content
 
 
 @settings(max_examples=35)
 @given(st.lists(st.integers(0, 99), max_size=15), st.booleans())
-def test_google_streams_skip_empty_events_and_signal_limits(values, asynchronous):
+async def test_google_streams_skip_empty_events_and_signal_limits(values, asynchronous):
     """a8fc1988, 61718fb6, 41f050c7. Trailing metadata cannot erase truncation."""
-    from instructor.v2.providers.gemini.handlers import GeminiJSONHandler
     from instructor.v2.providers.genai.handlers import GenAIStructuredOutputsHandler
-    from instructor.v2.providers.vertexai.handlers import VertexAIJSONHandler
 
     empty = SimpleNamespace(candidates=[])
     limit = SimpleNamespace(candidates=[SimpleNamespace(finish_reason="MAX_TOKENS")])
@@ -246,11 +231,8 @@ def test_google_streams_skip_empty_events_and_signal_limits(values, asynchronous
         content = SimpleNamespace(parts=[SimpleNamespace(text=text)])
         chunks.extend([SimpleNamespace(text=text, candidates=[SimpleNamespace(content=content)]), empty])
 
-    async def check():
-        for handler in (GeminiJSONHandler(), GenAIStructuredOutputsHandler(), VertexAIJSONHandler()):
-            assert await collect_chunks(handler, chunks, asynchronous) == expected
-            with pytest.raises(IncompleteOutputException) as exc:
-                await collect_chunks(handler, [*chunks, limit, empty], asynchronous, require_complete=True)
-            assert exc.value.last_completion is limit
-
-    asyncio.run(check())
+    handler = GenAIStructuredOutputsHandler()
+    assert await collect_chunks(handler, chunks, asynchronous) == expected
+    with pytest.raises(IncompleteOutputException) as exc:
+        await collect_chunks(handler, [*chunks, limit, empty], asynchronous, require_complete=True)
+    assert exc.value.last_completion is limit

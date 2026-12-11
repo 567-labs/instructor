@@ -27,7 +27,7 @@ _CORE = _paths(
     (".v2.core.function_calls", "ResponseSchema", "response_schema", "OpenAISchema", "openai_schema"),
     (".v2.providers.openai.schema", "generate_openai_schema"),
     (".v2.providers.anthropic.schema", "generate_anthropic_schema"),
-    (".v2.providers.gemini.schema", "generate_gemini_schema"),
+    (".v2.providers.genai.utils", "generate_gemini_schema"),
     (".v2.validation", "llm_validator", "openai_moderation"),
     (".batch", "BatchProcessor", "BatchRequest", "BatchJob"),
     (".v2.core.schema_analyzer", "analyze_schema", "SchemaAnalysis"),

@@ -145,6 +145,7 @@ async def test_chat_stream_skips_incomplete_deltas(mode, asynchronous):
     document = '{"name":"Ada"}'
     if mode is Mode.FUNCTIONS:
         delta = {"function_call": {"name": "User", "arguments": document}}
+        assert await collect_chunks(base_handler(Mode.TOOLS), [chat_chunk(delta)], asynchronous) == [document]
     elif mode is Mode.TOOLS:
         delta = _tool_delta(document)
     else:

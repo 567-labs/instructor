@@ -289,12 +289,13 @@ def IterableModel(
         name = "Or".join(getattr(member, "__name__", None) or str(member) for member in members)
     if description is None:
         description = f"Correct segmentation of `{name}` tasks"
+    collection = cast("TypeForm[list[T]]", GenericAlias(list, subtask_class))
     tasks = Field(default_factory=list, repr=False, description=f"Correctly segmented list of `{name}` tasks")
     model = create_model(
         f"Iterable{name}",
         __base__=cast(tuple[type[BaseModel], ...], (ResponseSchema, IterableBase)),
         __doc__=description,
-        tasks=(GenericAlias(list, subtask_class), tasks),
+        tasks=(collection, tasks),
     )
     items = cast("type[_Items[T]]", model)
     items.task_type = subtask_class

@@ -7,7 +7,7 @@ import pytest
 from hypothesis import example, given, strategies as st
 
 import instructor
-from instructor._optional import _available, require
+from instructor._optional import _available, require, sdk_attribute
 from instructor.v2.core import media_http, remote
 from instructor.v2.core.client import AsyncResponse, Response
 from instructor.v2.core.patch import AsyncInstructorChatCompletionCreate, InstructorChatCompletionCreate
@@ -28,6 +28,8 @@ def test_optional_sdk_exports(monkeypatch):
 
 
 def test_install_hint_does_not_mask_a_broken_dependency(monkeypatch):
+    with pytest.raises(ImportError, match="Client unavailable"):
+        sdk_attribute("collections:MissingClient", required="Client unavailable")
     monkeypatch.setitem(sys.modules, "requests", None)
     with pytest.raises(ImportError, match=r"instructor\[media\]"):
         media_http.probe_remote_content_type("https://example.org")
@@ -79,7 +81,7 @@ def test_factory_typing_backport_preserves_the_overloads(monkeypatch):
         assert get_type_hints(old)["return"] is get_type_hints(new)["return"]
 
 
-@pytest.mark.parametrize("name", ["openai", "anthropic", "bedrock", "cohere", "genai", "mistral", "vertexai", "xai"])
+@pytest.mark.parametrize("name", ["openai", "anthropic", "bedrock", "cohere", "genai", "mistral", "xai"])
 def test_native_factories_resolve_public_annotations(name: str):
     factory = getattr(instructor.v2, f"from_{name}")
     hints = get_type_hints(factory)
@@ -186,11 +188,9 @@ def test_retry_annotations_are_resolvable_without_a_provider(method):
         ("cerebras", ("Cerebras", "AsyncCerebras"), "cerebras-cloud-sdk"),
         ("cohere", ("cohere",), "cohere"),
         ("fireworks", ("Fireworks", "AsyncFireworks"), "fireworks-ai"),
-        ("gemini", ("genai",), "google-generativeai"),
         ("genai", ("Client",), "google-genai"),
         ("groq", ("groq",), "groq"),
         ("mistral", ("Mistral",), "mistralai"),
-        ("vertexai", ("gm",), "google-cloud-aiplatform"),
         ("writer", ("Writer", "AsyncWriter"), "writer-sdk"),
         ("xai", ("SyncClient", "AsyncClient", "xchat"), "xai-sdk"),
     ],

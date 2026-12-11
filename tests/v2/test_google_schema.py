@@ -10,7 +10,7 @@ from hypothesis import example, given, strategies as st
 from pydantic import BaseModel
 
 from instructor.v2.core.errors import ConfigurationError
-from instructor.v2.providers.gemini.utils import map_to_gemini_function_schema as convert, verify_no_unions
+from instructor.v2.providers.gemini.utils import map_to_gemini_function_schema as convert
 from instructor.v2.providers.openai.schema import make_strict_schema
 
 
@@ -53,6 +53,25 @@ def test_nested_enums_defaults_and_decimal_are_projected_without_changing_the_sc
     }
 
 
+@given(st.integers(-1000, 1000), st.integers(1, 100))
+def test_google_tool_schema_preserves_numeric_and_array_constraints(start, width):
+    from instructor.v2.providers.genai.utils import map_to_genai_schema
+
+    high = start + width
+    item = {"type": "integer", "enum": [start, high], "minimum": start, "maximum": high}
+    schema = {"type": "array", "minItems": 1, "maxItems": width, "items": item}
+    parameters = map_to_genai_schema(schema)
+    assert (parameters.min_items, parameters.max_items) == (1, width)
+    assert parameters.items is not None
+    assert (parameters.items.minimum, parameters.items.maximum) == (start, high)
+    assert parameters.items.enum == [str(start), str(high)] and item["enum"] == [start, high]
+    assert convert({"type": "integer", "const": start, "description": None}) == {
+        "type": "integer",
+        "enum": [str(start)],
+        "format": "enum",
+    }
+
+
 @given(
     choices=st.lists(st.sampled_from(["string", "integer", "number", "boolean", "null"]), unique=True, min_size=2),
     name=st.text(max_size=20),
@@ -66,7 +85,6 @@ def test_1964_union_order_is_preserved_and_only_a_nullable_pair_collapses(choice
     variants = [{"type": kind} for kind in choices]
     schema = {"type": "object", "properties": {name: {"anyOf": variants}}}
     with redirect_stdout(StringIO()) as output:
-        assert verify_no_unions(schema)
         field = convert(schema)["properties"][name]
     assert output.getvalue() == ""
     if "null" in choices and len(choices) == 2:
@@ -94,9 +112,7 @@ def test_local_references_keep_array_positions_overrides_and_literal_examples(la
 
 @pytest.mark.parametrize("token", ["-1", "00", "+0", "-", "2", "1"])
 def test_google_rejects_invalid_indices_and_non_object_targets(token):
-    from jsonref import JsonRefError
-
-    with pytest.raises(JsonRefError, match="Unresolvable"):
+    with pytest.raises(ConfigurationError, match="Unresolvable"):
         convert({"$defs": {"variants": [{}, False]}, "items": {"$ref": f"#/$defs/variants/{token}"}})
 
 

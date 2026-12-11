@@ -71,7 +71,7 @@ def process_message(message: M, context: Payload, provider: Provider) -> M:
     elif not isinstance(message, dict):
         if not getattr(message, "parts", None):
             return message
-        target = "vertexai"
+        target = "genai"
     elif isinstance(content := message.get("content"), str):
         target = "openai"
     elif isinstance(content, list):

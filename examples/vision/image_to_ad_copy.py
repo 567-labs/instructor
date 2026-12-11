@@ -30,17 +30,17 @@ class Product(BaseModel):
     """
 
     name: str = Field(
-        description="A generic name for the product.", example="Headphones"
+        description="A generic name for the product.", examples=["Headphones"]
     )
     key_features: Optional[list[str]] = Field(
         description="A list of key features of the product that stand out.",
-        example=["Wireless", "Noise Cancellation"],
+        examples=[["Wireless", "Noise Cancellation"]],
         default=None,
     )
 
     description: Optional[str] = Field(
         description="A description of the product.",
-        example="Wireless headphones with noise cancellation.",
+        examples=["Wireless headphones with noise cancellation."],
         default=None,
     )
 
@@ -60,13 +60,7 @@ class IdentifiedProduct(BaseModel):
 
     products: Optional[list[Product]] = Field(
         description="A list of products identified by the AI.",
-        example=[
-            Product(
-                name="Headphones",
-                description="Wireless headphones with noise cancellation.",
-                key_features=["Wireless", "Noise Cancellation"],
-            )
-        ],
+        examples=[[{"name": "Headphones", "key_features": ["Wireless"]}]],
         default=None,
     )
 
@@ -84,17 +78,15 @@ class AdCopy(BaseModel):
 
     headline: str = Field(
         description="A short, catchy, and memorable headline for the given product. The headline should invoke curiosity and interest in the product.",
-        example="Wireless Headphones",
+        examples=["Wireless Headphones"],
     )
     ad_copy: str = Field(
         description="A long-form advertisement copy for the given product. This will be used in campaigns to promote the product with a persuasive message and a call-to-action with the objective of driving sales.",
-        example="""
-        "Experience the ultimate sound quality with our wireless headphones, featuring high-definition audio, noise-cancellation, and a comfortable, ergonomic design for all-day listening."
-        """,
+        examples=["Block out background noise with wireless headphones."],
     )
     name: str = Field(
         description="The name of the product being advertised.",
-        example="Headphones",
+        examples=["Headphones"],
     )
 
 

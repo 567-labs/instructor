@@ -12,6 +12,7 @@ from instructor.v2.core.providers import Provider
 from tests.coverage._openai import function_response
 from tests.coverage._streams import resolve
 from tests.openai_http import AsyncClient, Client, MockTransport, Request, Response, chat_reply, connected
+from tests.v2._modes import mode_warning
 
 
 class Contact(BaseModel):
@@ -52,8 +53,12 @@ async def test_azure_aliases_and_entra_credentials(prefix, monkeypatch, asynchro
     with pytest.raises(ConfigurationError, match="AZURE_OPENAI_API_KEY"):
         instructor.from_provider(f"{prefix}/contact-deployment")
 
+    monkeypatch.setenv("AZURE_OPENAI_API_KEY", "unit-another-principal")
+    monkeypatch.setenv("OPENAI_API_VERSION", "unit-api-version")
+
     def handler(request: Request) -> Response:
         assert request.url.path == "/openai/responses"
+        assert request.url.params["api-version"] == "unit-api-version"
         assert request.headers["Authorization"] == "Bearer unit-entra-token"
         assert "api-key" not in request.headers
         assert request.headers["X-Tenant"] == "private"
@@ -102,7 +107,8 @@ def test_azure_normalizes_legacy_modes(old, new):
     with openai.AzureOpenAI(
         api_key="unit-azure-key", azure_endpoint="https://resource.openai.azure.com", api_version="2024-10-21"
     ) as sdk:
-        assert instructor.from_azure(sdk, mode=old).mode is new
+        with mode_warning(old):
+            assert instructor.from_azure(sdk, mode=old).mode is new
 
 
 def test_public_azure_factory_imports_are_identical() -> None:

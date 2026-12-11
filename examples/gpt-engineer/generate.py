@@ -134,4 +134,4 @@ if __name__ == "__main__":
     """
 
     with open("program.json", "w") as f:
-        f.write(Program.parse_obj(program).json())
+        f.write(program.model_dump_json())

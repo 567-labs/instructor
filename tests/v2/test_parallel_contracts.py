@@ -57,9 +57,11 @@ class Untitled(Contract):
 
 def sdk_response(provider: Provider, calls: list[tuple[str, Any]], *, wire: bool = False) -> Any:
     if provider is Provider.VERTEXAI:
-        gm = pytest.importorskip("vertexai.generative_models")
+        gm = pytest.importorskip("google.genai.types")
         parts = [{"function_call": {"name": name, "args": {"value": v}}} for name, v in calls]
-        return gm.GenerationResponse.from_dict({"candidates": [{"content": {"role": "model", "parts": parts}}]})
+        return gm.GenerateContentResponse.model_validate(
+            {"candidates": [{"content": {"role": "model", "parts": parts}}]}
+        )
     if provider is Provider.ANTHROPIC:
         from tests.coverage._anthropic import message, tool
 

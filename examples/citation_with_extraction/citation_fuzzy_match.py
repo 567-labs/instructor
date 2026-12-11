@@ -2,7 +2,7 @@ import instructor
 
 from loguru import logger
 from openai import OpenAI
-from pydantic import Field, BaseModel, FieldValidationInfo, model_validator
+from pydantic import Field, BaseModel, ValidationInfo, model_validator
 
 client = instructor.from_openai(OpenAI())
 
@@ -17,7 +17,7 @@ class Fact(BaseModel):
     )
 
     @model_validator(mode="after")
-    def validate_sources(self, info: FieldValidationInfo) -> "Fact":
+    def validate_sources(self, info: ValidationInfo) -> "Fact":
         """
         For each substring_phrase, find the span of the substring_phrase in the context.
         If the span is not found, remove the substring_phrase from the list.
@@ -93,7 +93,7 @@ def ask_ai(question: str, context: str) -> QuestionAnswer:
             {"role": "user", "content": f"{context}"},
             {"role": "user", "content": f"Question: {question}"},
         ],
-        validation_context={"text_chunk": context},
+        context={"text_chunk": context},
     )
 
 

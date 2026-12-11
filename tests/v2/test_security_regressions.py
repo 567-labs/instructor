@@ -339,7 +339,8 @@ def test_function_local_records_use_resolved_schema_and_recheck_after_rebuild(mo
 def test_incomplete_model_still_checks_resolved_fields():
     from instructor.v2.core.utils import reject_async_validators
 
-    pending = create_model("Pending", guarded=(Marked, ...), missing=("NotYetDefined", ...))
+    fields: dict[str, Any] = {"guarded": (Marked, ...), "missing": ("NotYetDefined", ...)}
+    pending = create_model("Pending", **fields)
     assert not pending.__pydantic_complete__
     with pytest.raises(ValueError, match="Marked.check"):
         reject_async_validators(pending)

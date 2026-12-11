@@ -13,7 +13,7 @@ import instructor
 from instructor import Mode
 from instructor._optional import _available
 from instructor.core.exceptions import InstructorRetryException
-from instructor.v2 import Provider, mode_registry
+from instructor.v2 import Provider
 from instructor.v2.core.provider_specs import PROVIDER_SPECS
 from tests.coverage._streams import resolve
 from tests.llm.shared_config import credential
@@ -112,8 +112,3 @@ async def test_anthropic_parallel_tools_extraction(own_sdk):
     result = list(response)
     assert len(result) >= 1
     assert all(isinstance(r, (Weather, GoogleSearch)) for r in result)
-
-
-def test_anthropic_reasoning_tools_normalizes_in_v2():
-    """Legacy reasoning mode remains accepted through Anthropic tools mode."""
-    assert mode_registry.is_registered(Provider.ANTHROPIC, Mode.ANTHROPIC_REASONING_TOOLS)

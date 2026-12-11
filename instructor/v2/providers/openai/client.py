@@ -32,9 +32,7 @@ def _from_openai_compat(
     from instructor.v2.core.patch import patch_v2
     from instructor.v2.core.registry import require_mode
 
-    normalized_mode = require_mode(
-        provider, mode, lookup=Mode.RESPONSES_TOOLS if mode == Mode.RESPONSES_TOOLS_WITH_INBUILT_TOOLS else None
-    )
+    normalized_mode = require_mode(provider, mode)
 
     openai = sdk.openai
     check_type(client, (openai.OpenAI, openai.AsyncOpenAI))

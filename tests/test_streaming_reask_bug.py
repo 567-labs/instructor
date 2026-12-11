@@ -14,20 +14,26 @@ import pytest
 from hypothesis import given, strategies as st
 from pydantic import BaseModel, ValidationError, field_validator
 
-from instructor.mode import Mode
+from instructor import Mode, Provider
 from instructor.processing.response import handle_reask_kwargs
 from tests._models import turn
 from tests.v2._answers import Value
 
 
-@pytest.mark.parametrize("mode", [Mode.TOOLS, Mode.ANTHROPIC_TOOLS, Mode.MD_JSON])
+@pytest.mark.parametrize(
+    "provider,mode", [(Provider.OPENAI, Mode.TOOLS), (Provider.ANTHROPIC, Mode.TOOLS), (Provider.OPENAI, Mode.MD_JSON)]
+)
 @given(missing=st.booleans(), prompt=st.text(max_size=80))
-def test_1991_retry_without_a_message_preserves_the_prompt(mode, missing, prompt):
+def test_1991_retry_without_a_message_preserves_the_prompt(provider, mode, missing, prompt):
     with pytest.raises(ValidationError) as error:
         Value.model_validate({"value": "invalid"})
     messages = turn(prompt)
     result = handle_reask_kwargs(
-        kwargs={"messages": messages}, mode=mode, response=None if missing else iter(()), exception=error.value
+        kwargs={"messages": messages},
+        provider=provider,
+        mode=mode,
+        response=None if missing else iter(()),
+        exception=error.value,
     )
     assert result["messages"][0] == {"role": "user", "content": prompt}
     assert len(result["messages"]) > 1

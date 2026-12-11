@@ -9,7 +9,7 @@ Use the deployment name from your Azure resource as the model. The installed Ope
 
 ## Connect to an Azure OpenAI deployment
 
-Set `AZURE_OPENAI_ENDPOINT` to your resource URL and `AZURE_OPENAI_API_KEY` to its key. Select an API version that supports your deployment and the features you use.
+Set `AZURE_OPENAI_ENDPOINT` to your resource URL and `AZURE_OPENAI_API_KEY` to its key. Instructor uses `api_version` if supplied, then `OPENAI_API_VERSION`, then `2024-10-21`. Choose a version that supports the features on your deployment.
 
 ```python
 import instructor
@@ -34,7 +34,7 @@ contact = client.create(
 
 ## Use a Foundry v1 endpoint
 
-Pass the resource's OpenAI-compatible v1 URL and a deployment name. The v1 endpoint uses the standard OpenAI client.
+Pass the resource's OpenAI-compatible v1 URL and a deployment name. Microsoft’s [v1 API](https://learn.microsoft.com/en-us/azure/foundry/openai/api-version-lifecycle) uses the standard OpenAI client and needs no dated API version.
 
 ```python
 import os
@@ -51,7 +51,7 @@ client = instructor.from_azure(sdk, model="my-deployment")
 
 ## Authenticate with Microsoft Entra ID
 
-Install `azure-identity` and assign the identity an appropriate role on the Azure resource. For the dated Azure API, supply a token provider for the Cognitive Services scope.
+Install `azure-identity` and assign the identity an appropriate role on the Azure resource. For the dated Azure API, supply a token provider for the Cognitive Services scope. Choose one credential source. Instructor keeps an ambient API key out of token-provider requests. Older SDKs can still prefer an ambient `AZURE_OPENAI_AD_TOKEN` over a different explicit credential.
 
 ```python
 import instructor

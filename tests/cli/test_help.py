@@ -13,7 +13,7 @@ from hypothesis import given, strategies as st
 from typer.main import get_group
 from typer.testing import CliRunner
 
-from instructor.cli import cli, deprecated_hub, files, main, usage
+from instructor.cli import cli, files, main, usage
 
 
 @pytest.fixture
@@ -48,7 +48,7 @@ def test_credentials_are_checked_only_for_an_actual_operation(monkeypatch):
         assert files._get_client() is injected
 
 
-@pytest.mark.parametrize("module", [None, cli, usage, deprecated_hub])
+@pytest.mark.parametrize("module", [None, cli, usage])
 def test_console_and_module_entry_points_show_help(module, monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["instructor", "--help"])
     with pytest.raises(SystemExit) as error:
@@ -59,9 +59,7 @@ def test_console_and_module_entry_points_show_help(module, monkeypatch, capsys):
     assert error.value.code == 0 and "Usage:" in capsys.readouterr().out
 
 
-def test_missing_extra_and_retired_hub_have_actionable_errors(monkeypatch):
-    result = CliRunner().invoke(deprecated_hub.app, [])
-    assert result.exit_code == 1 and "https://python.useinstructor.com/examples/" in result.output
+def test_missing_extra_has_an_actionable_error(monkeypatch):
     monkeypatch.setattr(importlib.util, "find_spec", lambda _: None)
     with pytest.raises(SystemExit, match=r"instructor\[cli\]"):
         main()

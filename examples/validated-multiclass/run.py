@@ -58,7 +58,7 @@ async def tag_single_request(text: str, tags: list[Tag]) -> Tag:
         ],
         response_model=Tag,
         # Minizises the hallucination of tags that are not in the allowed tags.
-        validation_context={"tags": tags},
+        context={"tags": tags},
     )
 
 

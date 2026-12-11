@@ -71,15 +71,10 @@ async_client = instructor.from_provider(
 
 ## Supported Modes
 
-Databricks supports the same modes as OpenAI:
-
-- `Mode.TOOLS`
-- `Mode.JSON`
-- `Mode.FUNCTIONS`
-- `Mode.PARALLEL_TOOLS`
-- `Mode.MD_JSON`
-- `Mode.TOOLS_STRICT`
-- `Mode.JSON_O1`
+Use `Mode.TOOLS`, `Mode.JSON`, `Mode.JSON_SCHEMA`, `Mode.MD_JSON` or
+`Mode.PARALLEL_TOOLS` according to the capabilities of your serving
+endpoint. See the [provider mode reference](../concepts/mode-migration.md)
+for older spellings.
 
 ## Models
 

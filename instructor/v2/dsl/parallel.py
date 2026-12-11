@@ -124,16 +124,25 @@ def handle_anthropic_parallel_model(typehint: object) -> list[dict[str, Any]]:
     return [tool_schema(model) for model in AnthropicParallelBase._resolve(typehint).models]
 
 
+def google_calls(content: Any) -> Iterator[Any]:
+    """Only named calls in the answer are eligible for validation or a reply."""
+    for part in getattr(content, "parts", None) or ():
+        call = getattr(part, "function_call", None)
+        if getattr(call, "name", None) and not getattr(part, "thought", False):
+            yield call
+
+
 class VertexAIParallelBase(ParallelBase[T]):
+    """Both Google backends declare function names from the Python class."""
+
     def _get_model_name(self, model: type[T]) -> str:
-        # VertexAI function declarations use the Python class name.
         return model.__name__
 
-    def _calls(self, response: Any, _mode: Mode) -> Iterator[tuple[str, bytes]]:
-        for candidate in getattr(response, "candidates", ()) or ():
-            for part in getattr(candidate.content, "parts", ()) or ():
-                if (call := getattr(part, "function_call", None)) is not None:
-                    yield call.name, to_json(dict(call.args))
+    def _calls(self, response: Any, mode: Mode) -> Iterable[_ToolInput]:
+        candidates = getattr(response, "candidates", None) or ()
+        if len(candidates) != 1 or not (calls := list(google_calls(getattr(candidates[0], "content", None)))):
+            raise malformed(response, mode.name, "Expected one Google candidate with function calls")
+        return ((call.name, to_json(call.args)) for call in calls)
 
 
 def VertexAIParallelModel(typehint: type[Iterable[T]]) -> VertexAIParallelBase[T]:

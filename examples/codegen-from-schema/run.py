@@ -12,7 +12,7 @@ from jinja2 import Template
 from models import ExtractPerson
 from openai import AsyncOpenAI
 
-aclient = instructor.apatch(AsyncOpenAI())
+aclient = instructor.from_openai(AsyncOpenAI())
 
 app = FastAPI()
 

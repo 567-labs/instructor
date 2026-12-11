@@ -32,20 +32,20 @@ def test_schema_properties_delegate_to_provider_modules(monkeypatch: pytest.Monk
     ("method_name", "mode", "provider"),
     [
         ("parse_tools", Mode.TOOLS, Provider.OPENAI),
-        ("parse_functions", Mode.FUNCTIONS, Provider.OPENAI),
+        ("parse_functions", Mode.TOOLS, Provider.OPENAI),
         ("parse_json", Mode.JSON, Provider.OPENAI),
         ("parse_responses_tools", Mode.RESPONSES_TOOLS, Provider.OPENAI),
-        ("parse_anthropic_tools", Mode.ANTHROPIC_TOOLS, Provider.ANTHROPIC),
-        ("parse_anthropic_json", Mode.ANTHROPIC_JSON, Provider.ANTHROPIC),
+        ("parse_anthropic_tools", Mode.TOOLS, Provider.ANTHROPIC),
+        ("parse_anthropic_json", Mode.JSON, Provider.ANTHROPIC),
         ("parse_genai_structured_outputs", Mode.JSON, Provider.GENAI),
         ("parse_genai_tools", Mode.TOOLS, Provider.GENAI),
         ("parse_cohere_json_schema", Mode.JSON_SCHEMA, Provider.COHERE),
         ("parse_bedrock_json", Mode.MD_JSON, Provider.BEDROCK),
         ("parse_bedrock_tools", Mode.TOOLS, Provider.BEDROCK),
-        ("parse_gemini_json", Mode.MD_JSON, Provider.GEMINI),
+        ("parse_gemini_json", Mode.JSON, Provider.GEMINI),
         ("parse_gemini_tools", Mode.TOOLS, Provider.GEMINI),
         ("parse_vertexai_tools", Mode.TOOLS, Provider.VERTEXAI),
-        ("parse_vertexai_json", Mode.MD_JSON, Provider.VERTEXAI),
+        ("parse_vertexai_json", Mode.JSON, Provider.VERTEXAI),
         ("parse_cohere_tools", Mode.TOOLS, Provider.COHERE),
         ("parse_writer_tools", Mode.TOOLS, Provider.WRITER),
         ("parse_writer_json", Mode.MD_JSON, Provider.WRITER),
@@ -62,7 +62,7 @@ def test_provider_parse_helpers_delegate_to_registry(
     options = {} if method_name == "parse_vertexai_tools" else {"strict": True}
     assert getattr(Answer, method_name)(completion, validation_context=context, **options) is parse.return_value
     warning = parse.call_args.kwargs["warning"]
-    assert method_name in warning
+    assert method_name in warning and f"provider=Provider.{provider.name}, mode=Mode.{mode.name}" in warning
     parse.assert_called_once_with(
         Answer,
         completion,

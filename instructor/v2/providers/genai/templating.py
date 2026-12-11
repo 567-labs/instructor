@@ -15,16 +15,6 @@ def process_message(message: Any, context: Payload, apply_template: Render) -> A
     parts = []
     for part in message.parts:
         if isinstance(text := _unsigned_text(part), str):
-            value = apply_template(text, context)
-            part = (
-                part.model_copy(update={"text": value}) if hasattr(part, "model_copy") else type(part).from_text(value)
-            )
+            part = part.model_copy(update={"text": apply_template(text, context)})
         parts.append(part)
-    return _with_parts(message, parts)
-
-
-def _with_parts(message: Any, parts: list[Any]) -> Any:
-    """Preserve GenAI model types and support older constructor-based SDKs."""
-    if hasattr(message, "model_copy"):
-        return message.model_copy(update={"parts": parts})
-    return type(message)(role=message.role, parts=parts)
+    return message.model_copy(update={"parts": parts})

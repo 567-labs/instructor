@@ -1,11 +1,13 @@
 """Discover Python blocks once. Formatting never calls a provider."""
 
 import ast
-from itertools import groupby
+from itertools import chain, groupby
 from pathlib import Path
 
 import pytest
 from pytest_examples import CodeExample, EvalExample, find_examples
+
+from instructor.v2.core.mode import DEPRECATED_TO_CORE, Mode
 
 # A new guide gets offline checks automatically. Live execution requires explicit opt-in.
 LIVE_CONCEPTS = {
@@ -31,6 +33,58 @@ def test_guide_imports() -> None:
         imports = {node.asname or node.name.partition(".")[0] for node in nodes if isinstance(node, ast.alias)}
         names = {node.id for node in nodes if isinstance(node, ast.Name)} & common
         assert names <= imports, f"{path} uses {sorted(names - imports)} without an import"
+
+
+def check_example_api(node: ast.AST, path: Path) -> None:
+    match node:
+        case ast.ImportFrom(module="pydantic", names=names):
+            old = {"validator", "root_validator", "BaseSettings", "FieldValidationInfo", "parse_obj_as"}
+            assert not old.intersection(name.name for name in names), path
+        case ast.Call(func=ast.Name(id="Field"), keywords=keywords):
+            old = {"min_items", "max_items", "example", "allow_mutation", "regex"}
+            assert not old.intersection(k.arg for k in keywords), path
+        case ast.Attribute(
+            attr="parse_obj" | "parse_raw" | "schema_json" | "__fields__" | "utcnow" | "utcfromtimestamp"
+        ):
+            pytest.fail(f"{path} uses {node.attr}")
+        case ast.FunctionDef(decorator_list=decorators):
+            for d in decorators:
+                if isinstance(d, ast.Call) and ast.unparse(d.func) == "model_validator":
+                    if any(
+                        k.arg == "mode" and isinstance(k.value, ast.Constant) and k.value.value == "after"
+                        for k in d.keywords
+                    ):
+                        assert node.args.args[0].arg != "cls", (path, node.name)
+
+
+def test_current_examples_avoid_retired_apis():
+    legacy = {m.name for m in DEPRECATED_TO_CORE if m is not Mode.TOOLS_STRICT}  # Still native on Bedrock.
+    retired = {
+        "apatch",
+        "from_gemini",
+        "from_vertexai",
+        "PartialLiteralMixin",
+        "verify_no_unions",
+        "update_gemini_kwargs",
+    }
+    imports = {"instructor.exceptions", "instructor.hooks", "vertexai.generative_models", "google.generativeai"}
+    guides = ((b.path, b.source) for b in EXAMPLES if "blog" not in b.path.parts and b.path.stem != "migration")
+    scripts = ((p, p.read_text(encoding="utf-8")) for p in Path("examples").rglob("*.py"))
+    for path, source in chain(guides, scripts):
+        for node in ast.walk(ast.parse(source)):
+            check_example_api(node, path)
+            if isinstance(node, ast.Attribute):
+                owner = ast.unparse(node.value)
+                if owner in ("Mode", "instructor.Mode"):
+                    assert node.attr not in legacy, (path, node.attr)
+                if owner == "instructor":
+                    assert node.attr not in retired, (path, node.attr)
+            elif isinstance(node, ast.ImportFrom):
+                assert node.module not in imports, (path, node.module)
+            elif isinstance(node, ast.alias):
+                assert node.name not in retired | imports, (path, node.name)
+            elif isinstance(node, ast.keyword):
+                assert node.arg != "validation_context", path
 
 
 @pytest.mark.parametrize("example", EXAMPLES, ids=str)

@@ -18,14 +18,9 @@ pip install "instructor[fireworks-ai]"
 ## Simple User Example (Sync)
 
 ```python
-from fireworks.client import Fireworks
 import instructor
 from pydantic import BaseModel
 
-# Initialize the client
-client = Fireworks()
-
-# Enable instructor patches
 client = instructor.from_provider("fireworks/accounts/fireworks/models/kimi-k2p5")
 
 

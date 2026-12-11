@@ -31,7 +31,7 @@ CASES = {
         ("instructor/v2/providers/genai/client.py",),
         tuple(ci.SHARDS),
         ("core-google", "auto-client-test"),
-        ("Google GenAI", "Vertex AI"),
+        ("Google GenAI",),
     ),
 }
 

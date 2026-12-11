@@ -22,14 +22,15 @@ def sdk(handler):
     )
 
 
+@pytest.mark.parametrize("streaming", [True, False])
 @given(st.binary(max_size=800))
 @example(b'{"a": 1}\n\xff\xfe binary')
 @settings(max_examples=12)
-def test_single_file_download_preserves_raw_bytes(payload):
+def test_single_file_download_preserves_raw_bytes(streaming, payload):
     """1e85ddf3. A file download must never round-trip through a text encoding."""
     transport = Mock(return_value=Response(200, content=payload))
     with sdk(transport) as client, TemporaryDirectory() as root, pytest.MonkeyPatch.context() as patch:
-        patch.setattr(files, "client", client)
+        patch.setattr(files, "client", client if streaming else Row(files=Row(content=client.files.content)))
         target = Path(root, "out")
         files.download("item", str(target))
         assert target.read_bytes() == payload

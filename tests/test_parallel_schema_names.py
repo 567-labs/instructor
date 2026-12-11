@@ -10,7 +10,6 @@ from instructor import Mode
 from instructor.dsl.parallel import (
     AnthropicParallelModel,
     ParallelModel,
-    VertexAIParallelModel,
     handle_anthropic_parallel_model,
     handle_parallel_model,
 )
@@ -83,18 +82,12 @@ async def test_dispatch_by_declared_name_even_when_class_names_collide(models, p
 
 
 def test_vertexai_parallel_preserves_class_name_dispatch() -> None:
-    gm = pytest.importorskip("vertexai.generative_models")
-    from instructor.v2.providers.vertexai.handlers import _create_vertexai_tool
+    from instructor.v2.providers.genai.handlers import GenAIParallelToolsHandler
+    from tests.v2.test_parallel_contracts import sdk_response
 
-    tool = _create_vertexai_tool(Iterable[ConfiguredName])
-    name = tool.to_dict()["function_declarations"][0]["name"]
+    handler = GenAIParallelToolsHandler()
+    model, request = handler.prepare_request(Iterable[ConfiguredName], {"messages": []})
+    name = request["config"].tools[0].function_declarations[0].name
     assert name == "ConfiguredName"
-    response = gm.GenerationResponse.from_dict(
-        {
-            "candidates": [
-                {"content": {"role": "model", "parts": [{"function_call": {"name": name, "args": {"value": 1}}}]}}
-            ]
-        }
-    )
-    model = VertexAIParallelModel(Iterable[ConfiguredName])
-    assert list(model.from_response(response, Mode.VERTEXAI_PARALLEL_TOOLS)) == [ConfiguredName(value=1)]
+    response = sdk_response(Provider.VERTEXAI, [(name, 1)])
+    assert list(handler.parse_response(response, model)) == [ConfiguredName(value=1)]

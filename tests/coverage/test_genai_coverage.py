@@ -16,7 +16,7 @@ from hypothesis import given, settings, strategies as st
 from pydantic import BaseModel
 
 from instructor._types import TypeForm
-from instructor.v2.core.errors import ClientError, ModeError, ResponseParsingError
+from instructor.v2.core.errors import ClientError, IncompleteOutputException, ModeError, ResponseParsingError
 from instructor.v2.core.mode import Mode
 from instructor.v2.core.multimodal import Audio, Image, PDFWithGenaiFile
 from instructor.v2.core.providers import Provider
@@ -83,6 +83,35 @@ def test_correction_prefers_the_candidate_with_a_call(tools, feedback):
 def completion_for(*parts: types.Part) -> types.GenerateContentResponse:
     turn = types.Content(role="model", parts=list(parts))
     return types.GenerateContentResponse(candidates=[types.Candidate(content=turn)])
+
+
+@given(st.text(min_size=1, max_size=30), st.text(max_size=20))
+async def test_google_text_fallback_excludes_thoughts_and_propagates_sdk_errors(asynchronous, value, thought):
+    """11ed2eae. Metadata-only end events cannot hide truncation or unrelated SDK errors."""
+
+    class Chunk:
+        candidates = completion_for(types.Part(text=thought, thought=True), types.Part(text=value)).candidates
+        failure: type[Exception] = ValueError
+
+        @property
+        def text(self):
+            raise self.failure("cannot read text")
+
+    handler = handlers.GenAIStructuredOutputsHandler()
+    chunk = Chunk()
+    assert await collect_chunks(handler, [object(), chunk], asynchronous) == [value]
+    chunk.candidates = [types.Candidate(finish_reason=types.FinishReason.STOP)]
+    assert await collect_chunks(handler, [chunk], asynchronous, require_complete=True) == []
+    chunk.candidates = [types.Candidate(finish_reason=types.FinishReason.MAX_TOKENS)]
+    with pytest.raises(IncompleteOutputException):
+        await collect_chunks(handler, [chunk], asynchronous, require_complete=True)
+    chunk.failure = RuntimeError
+    with pytest.raises(RuntimeError, match="cannot read text"):
+        await collect_chunks(handler, [chunk], asynchronous)
+    chunk.failure = ValueError
+    chunk.candidates = completion_for(types.Part(thought=True, text=thought)).candidates
+    with pytest.raises(ValueError, match="cannot read text"):
+        await collect_chunks(handler, [chunk], asynchronous)
 
 
 @settings(max_examples=30)

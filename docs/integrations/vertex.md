@@ -226,7 +226,10 @@ asyncio.run(stream_iterable())
 
 ## Migration to Google GenAI
 
-Replace the deprecated `vertexai/<model>` prefix with `google/<model>` and pass `vertexai=True`. If you previously wrapped a Vertex AI client with `from_vertexai`, wrap a `google.genai.Client` with `from_genai` instead.
+Both `instructor[vertexai]` and `instructor[google-genai]` now use the same
+Google Gen AI SDK. You can keep `vertexai/<model>` with a project and location,
+or choose `google/<model>` and pass `vertexai=True`. If you used the retired
+`from_vertexai` factory, wrap a `google.genai.Client` with `from_genai` as shown below.
 
 ### New Way (Recommended)
 ```python

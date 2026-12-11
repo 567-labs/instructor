@@ -33,7 +33,7 @@ class ProviderSpec:
 _BASIC = STRUCTURED_CHAT[:-1]
 _OPENAI = (*PARALLEL_CHAT, Mode.RESPONSES_TOOLS)
 _BEDROCK = (Mode.TOOLS, Mode.TOOLS_STRICT, Mode.JSON_SCHEMA, Mode.MD_JSON)
-_GENAI = (Mode.TOOLS, Mode.JSON)
+_GENAI = (Mode.TOOLS, Mode.JSON, Mode.PARALLEL_TOOLS)
 
 
 _LEGACY: dict[Provider, dict[Mode, Mode]] = {}
@@ -56,13 +56,17 @@ def _spec(
     missing_sdk_message: str | None = None,
 ) -> ProviderSpec:
     name = "azure" if provider is Provider.AZURE_OPENAI else provider.value
-    factory = client or (name if supported else None)
+    factory = client or (name if supported and canonical is not Provider.GENAI else None)
     # OpenAI gateways accept generic legacy modes only for supported targets.
     legacy = {}
     if sdk == "openai":
         legacy = {old: new for old, new in _LEGACY[Provider.UNKNOWN].items() if new in supported}
-    owner = Provider.GENAI if provider is Provider.GENERATIVE_AI else provider
-    legacy.update(_LEGACY.get(owner, {}))
+    if sdk == "google.genai":
+        legacy[Mode.MD_JSON] = Mode.JSON
+        for spelling in (Provider.GEMINI, Provider.VERTEXAI, Provider.GENAI):
+            legacy.update(_LEGACY[spelling])
+    else:
+        legacy.update(_LEGACY.get(provider, {}))
     prefix = "google" if provider is Provider.GENAI else provider.value
     return ProviderSpec(
         provider=provider,
@@ -98,9 +102,9 @@ _BUILTINS = (
         checked=PARALLEL_CHAT,
         basic=(Mode.TOOLS, Mode.JSON_SCHEMA),
     ),
-    _spec(Provider.GENAI, "google.genai", _GENAI, checked=PARALLEL_CHAT, basic=_GENAI),
+    _spec(Provider.GENAI, "google.genai", _GENAI, checked=(Mode.JSON_SCHEMA, Mode.RESPONSES_TOOLS), basic=_GENAI[:2]),
     _spec(Provider.GENERATIVE_AI, "google.genai", (), canonical=Provider.GENAI),
-    _spec(Provider.GEMINI, "google.generativeai", (Mode.TOOLS, Mode.MD_JSON), checked=_OPENAI),
+    _spec(Provider.GEMINI, "google.genai", _GENAI, handler="genai", canonical=Provider.GENAI),
     _spec(Provider.COHERE, "cohere", basic=_BASIC),
     _spec(Provider.PERPLEXITY, "openai", (Mode.MD_JSON,), checked=(Mode.JSON, *STRUCTURED_CHAT, Mode.RESPONSES_TOOLS)),
     _spec(Provider.XAI, "xai_sdk", STRUCTURED_CHAT, basic=_BASIC),
@@ -117,7 +121,7 @@ _BUILTINS = (
     ),
     _spec(Provider.WRITER, "writerai", basic=_BASIC),
     _spec(Provider.BEDROCK, "botocore", _BEDROCK, basic=_BEDROCK),
-    _spec(Provider.VERTEXAI, "vertexai", (Mode.TOOLS, Mode.MD_JSON, Mode.PARALLEL_TOOLS), checked=_OPENAI),
+    _spec(Provider.VERTEXAI, "google.genai", _GENAI, handler="genai", canonical=Provider.GENAI),
     _spec(Provider.AZURE_OPENAI, "openai", _OPENAI, basic=_BASIC, canonical=Provider.OPENAI, handler="openai"),
     _spec(Provider.OLLAMA, "openai", (), canonical=Provider.OPENAI),
     _spec(Provider.LITELLM, None, (), client="litellm"),

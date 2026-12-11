@@ -15,10 +15,13 @@ application still depends on a particular option or model.
 | --- | --- | --- |
 | Chat Completions | Remains supported. Known Responses-only models switch endpoints for default structured requests on OpenAI. | For new integrations, consider [Responses](openai-responses.md). See the [model defaults](model-selection.md) for exceptions. |
 | Legacy function calling | Normalizes `Mode.FUNCTIONS` to tools and still reads saved function calls. | Use `Mode.TOOLS` or omit the mode. |
+| Chat token limit | Known first-party Chat policies translate a structured request's `max_tokens` to `max_completion_tokens`. An explicit `max_completion_tokens` wins. | Prefer `max_completion_tokens` for current Chat models and `max_output_tokens` for Responses. |
+| Prompt cache retention | Instructor never sets `prompt_cache_retention` or converts it automatically. The OpenAI SDK deprecates this maximum retention setting. | Review the [prompt caching guide](https://developers.openai.com/api/docs/guides/prompt-caching). `prompt_cache_options.ttl` sets a minimum lifetime and has a different meaning. |
 | Assistants API | No built-in adapter calls this endpoint. The Files API accepts an `assistants` purpose independently. | Use Responses for inference. |
+| File downloads | The Files CLI and batch downloads use `files.with_streaming_response.content`. They preserve binary data on older transports, too. | Avoid the SDK’s deprecated `stream_to_file()` on an eager response. |
 | Deprecated file status | The file CLI checks it when present. A retrievable file without a status is treated as available. | See [file commands](../cli/files.md). |
-| Older usage endpoint | The CLI still has a project-key path. Organization reporting uses the organization endpoint with an explicit admin key. | See [usage reporting](../cli/usage.md). |
-| Retired model IDs | Older names remain in type hints, pricing tables or routing rules for compatibility. Instructor never substitutes a different ID. | Choose a model your project can access. |
+| Older usage endpoint | Instructor 2.0 removes project-key reporting, price estimates and their CLI helpers. Usage and costs require an explicit admin key. | See [usage reporting](../cli/usage.md). |
+| Retired model IDs | Editor suggestions cover the documented examples and current routing rules. Instructor still accepts an arbitrary model string and never substitutes another ID. | Choose a model your project can access. |
 
 The client forwards caller-supplied SDK options. An option accepted by
 an old SDK may be rejected by a current model. Check OpenAI's
@@ -26,18 +29,61 @@ an old SDK may be rejected by a current model. Check OpenAI's
 [Responses migration guide](https://developers.openai.com/api/docs/guides/migrate-to-responses)
 and [Files reference](https://developers.openai.com/api/reference/resources/files/methods/retrieve).
 
+## Google
+
+Google [ended support for `google-generativeai` on November 30, 2025](https://github.com/google-gemini/deprecated-generative-ai-python).
+It [scheduled the removal of Vertex AI's generative modules for June 24, 2026](https://docs.cloud.google.com/python/docs/reference/agentplatform/latest).
+Other Vertex AI services are unaffected.
+
+| Old integration | Instructor 2.0 |
+| --- | --- |
+| `from_gemini`, `from_vertexai` and their `GenerativeModel` SDKs | Use `from_provider` or pass a `google.genai.Client` to `from_genai`. The two retired factories and their SDK-specific handlers are gone. |
+| `gemini/` and `vertexai/` | The prefixes still work. Both use `google-genai`. The Vertex prefix uses a Cloud project and credentials. |
+| `instructor[vertexai]` | Installs the same SDK as `instructor[google-genai]`. Projects using other Vertex services can install `google-cloud-aiplatform` directly. |
+| `Mode.GEMINI_JSON` and `Mode.VERTEXAI_JSON` | Select native `Mode.JSON`. Google also accepts the old `Mode.MD_JSON` spelling for this mode. |
+| Google schema helpers | `generate_gemini_schema` returns the Gen AI SDK's `FunctionDeclaration`. Invalid or nonlocal schema references raise `ConfigurationError`. `update_gemini_kwargs` and the no-op `verify_no_unions` are gone. |
+| Google safety defaults | Explicit settings are forwarded. Omitted categories use Google's defaults, even if a response model or an image is present. |
+
+For examples, see the [Gemini API](google.md) and [Vertex AI](vertex.md).
+The older `generative-ai/` spelling still warns and selects the Gemini API.
+
+## Warnings from optional dependencies
+
+With `aiohttp` 3.14.5 installed, `google-genai` 2.8.0 and 3.7.0 can warn
+that inheriting from `ClientSession` is discouraged on the first async call.
+Neither `instructor[google-genai]` nor `instructor[vertexai]` installs
+`aiohttp`. If another package requires it, pass an explicit async
+transport in `http_options.async_client_args` to select the SDK's HTTPX
+transport. Instructor preserves that choice.
+
+LiteLLM 1.112.1 can emit Pydantic warnings about the `exclude_if` field
+option on Pydantic 2.11. The option is available in Pydantic 2.12 and
+later. Update Pydantic in the environment that uses LiteLLM.
+
 ## Other providers
 
-- For Gemini, install `instructor[google-genai]` and use the `google/`
-  prefix. The older `gemini/` adapter depends on an
-  [unmaintained SDK](https://ai.google.dev/gemini-api/docs/libraries#previous-sdks).
-  The deprecated `generative-ai/` alias routes to `google/`.
-- For Vertex AI, use `google/` with `vertexai=True`. The
-  [older Vertex SDK](https://docs.cloud.google.com/python/docs/reference/vertexai/latest)
-  no longer guarantees that its generative modules are installed.
+- [Private Anyscale services](anyscale.md) require a deployment `base_url`.
+  Instructor no longer supplies the old shared endpoint or falls back to OpenAI.
+- Fireworks 1.x exports `Fireworks` and `AsyncFireworks` at the package root.
+  Instructor tries the older `fireworks.client` layout only for SDKs without those exports.
 - Check [Claude](https://platform.claude.com/docs/en/about-claude/model-deprecations)
   and [Cohere](https://docs.cohere.com/docs/deprecations) for model retirements.
-  Azure model IDs refer to your own deployments.
+- [Azure](azure.md) deployment names remain unchanged. The dated factory uses
+  `2024-10-21` by default. Foundry v1 does not require a dated API version.
+
+## Python and Pydantic examples
+
+The current guides target Python 3.10+ and Pydantic 2.8+. Dated blog posts
+may still show the APIs available at the time.
+
+| Older example | Current equivalent |
+| --- | --- |
+| `@validator` or `FieldValidationInfo` | `@field_validator` or `ValidationInfo` |
+| An after-model validator taking `cls` | An instance method that returns `self` |
+| `parse_obj()`, `dict()` or `json()` on models | `model_validate()`, `model_dump()` or `model_dump_json()` |
+| `Field(example=...)`, `min_items` or `max_items` | `examples=[...]`, `min_length` or `max_length` |
+| `pydantic.BaseSettings` | Install `pydantic-settings` and import `BaseSettings` from `pydantic_settings`. |
+| `datetime.utcnow()` | `datetime.now(timezone.utc)` returns a timezone-aware value. |
 
 ## Instructor compatibility helpers
 
@@ -49,7 +95,7 @@ and [Files reference](https://developers.openai.com/api/reference/resources/file
 | `PartialLiteralMixin` | Remove the mixin. Partial fields already support incomplete literal and enum values. |
 | `instructor.hooks` and `instructor.exceptions` | Import hooks from `instructor.core.hooks` and exceptions from `instructor.core`. |
 | Batch CLI `--use-anthropic` | Pass `--provider anthropic` or a provider-prefixed model ID. |
-| `instructor hub` | Browse the [examples](../examples/index.md). The command no longer contacts a hub. |
+| `instructor hub` | Browse the [examples](../examples/index.md). The disabled command was removed. |
 
 `Maybe(T)` is still available when you need an error and message alongside
 a result. For a nullable value alone, use `T | None`. See

@@ -15,7 +15,6 @@ from instructor.v2.core.json import (
 from instructor.v2.dsl.iterable import IterableModel
 from instructor.v2.dsl.partial import Partial
 from instructor.v2.providers.anthropic.handlers import AnthropicJSONHandler
-from instructor.v2.providers.gemini.handlers import GeminiJSONHandler
 from instructor.v2.providers.mistral.handlers import MistralMDJSONHandler
 from instructor.v2.providers.openai.handlers import OpenAIMDJSONHandler
 from instructor.v2.providers.xai.handlers import XAIMDJSONHandler
@@ -52,8 +51,7 @@ async def test_md_json_grouping_preserves_public_chunks_and_final_selection(fenc
 
 
 @pytest.mark.parametrize(
-    "handler",
-    [OpenAIMDJSONHandler(), MistralMDJSONHandler(), XAIMDJSONHandler(), GeminiJSONHandler(), AnthropicJSONHandler()],
+    "handler", [OpenAIMDJSONHandler(), MistralMDJSONHandler(), XAIMDJSONHandler(), AnthropicJSONHandler()]
 )
 async def test_single_model_waits_for_the_last_valid_object(handler: Any) -> None:
     chunks = ['example {"wrong":true}\n```json\n{"value":1}\n```\n', 'final {"value":', '2} {"unfinished":']

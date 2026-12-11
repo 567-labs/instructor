@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import importlib
 import logging
 import re
 import warnings
@@ -57,11 +56,9 @@ def _missing_sdk(name: str, missing: str) -> str | None:
     if name == "xai":
         return 'The xAI provider needs the optional dependency `xai-sdk`. Install it with `uv pip install "instructor[xai]"`.'
     label = _LABELS.get(name, name.capitalize())
-    package = {"writerai": "writer-sdk", "fireworks": "fireworks-ai", "vertexai": "google-cloud-aiplatform"}.get(
-        sdk, sdk.replace(".", "-")
-    )
+    package = {"writerai": "writer-sdk", "fireworks": "fireworks-ai"}.get(sdk, sdk.replace(".", "-"))
     extra = name if name in ("writer", "vertexai", "bedrock", "mistral") else package
-    install = "google-generativeai" if name == "gemini" else f"'instructor[{extra}]'"
+    install = f"'instructor[{extra}]'"
     return f"The {package} package is required to use the {label} provider. Install it with `pip install {install}`."
 
 
@@ -149,16 +146,22 @@ def _build_azure_openai(config: _BuilderOptions) -> InstructorType:
     from openai import AsyncAzureOpenAI, AzureOpenAI
 
     kwargs = config["kwargs"]
-    key = config["api_key"] or environ.get("AZURE_OPENAI_API_KEY")
+    key = config["api_key"]
     sdk = _http(kwargs, *_OPENAI_KEYS, "azure_deployment", "azure_ad_token", "azure_ad_token_provider")
     token = sdk.get("azure_ad_token") or sdk.get("azure_ad_token_provider") or environ.get("AZURE_OPENAI_AD_TOKEN")
-    if not key and not token:
+    if not key and not token and not environ.get("AZURE_OPENAI_API_KEY"):
         raise ConfigurationError("AZURE_OPENAI_API_KEY is not set. Supply a key or an Azure AD token.")
     endpoint = kwargs.pop("azure_endpoint", environ.get("AZURE_OPENAI_ENDPOINT"))
     if not endpoint:
         raise ConfigurationError("AZURE_OPENAI_ENDPOINT is not set. Pass azure_endpoint.")
+    if key is None and sdk.get("azure_ad_token_provider") and environ.get("AZURE_OPENAI_API_KEY"):
+        # Older SDKs otherwise send the ambient key alongside the token provider's bearer token.
+        from openai.lib.azure import API_KEY_SENTINEL
+
+        key = API_KEY_SENTINEL
     cls = AsyncAzureOpenAI if config["async_client"] else AzureOpenAI
-    client = cls(api_key=key, azure_endpoint=endpoint, api_version=kwargs.pop("api_version", "2024-02-01"), **sdk)
+    version = kwargs.pop("api_version", None) or environ.get("OPENAI_API_VERSION") or "2024-10-21"
+    client = cls(api_key=key, azure_endpoint=endpoint, api_version=version, **sdk)
     return _bind(_factory(config["provider"]), client, config)
 
 
@@ -166,7 +169,7 @@ _CHAT_URLS = {
     **{p.value: e.base_url for p, e in OPENAI_ENDPOINTS.items()},
     "openai": None,
     "databricks": None,
-    "anyscale": "https://api.endpoints.anyscale.com/v1",
+    "anyscale": None,
     "together": "https://api.together.xyz/v1",
     "deepseek": "https://api.deepseek.com",
     "openrouter": "https://openrouter.ai/api/v1",
@@ -208,6 +211,8 @@ def _build_openai_compatible(config: _BuilderOptions) -> InstructorType:
     endpoint = OPENAI_ENDPOINTS.get(provider)
     # An empty URL must never route a gateway key to the OpenAI SDK's default.
     url = kwargs.pop("base_url", None) or config.get("default_base_url") or _CHAT_URLS[name]
+    if provider is Provider.ANYSCALE and not url:
+        raise ConfigurationError("Pass base_url for your Anyscale deployment.")
     default_mode = config.get("default_mode", endpoint.default_mode if endpoint else Mode.TOOLS)
     sdk = _http(kwargs, *_OPENAI_KEYS)
     if name in ("openai", "databricks"):
@@ -259,24 +264,29 @@ def _build_native(config: _BuilderOptions) -> InstructorType:
     return _bind(factory, getattr(sdk, symbol)(**options), config, default)
 
 
-@_builder("genai", "generative-ai")
+@_builder("genai", "generative-ai", "gemini", "vertexai")
 def _build_google(config: _BuilderOptions) -> InstructorType:
-    legacy = config["provider"] == "generative-ai"
-    if legacy:
+    name, kwargs = config["provider"], config["kwargs"]
+    if name == "generative-ai":
         warnings.warn(
             "The 'generative-ai' provider is deprecated. Use 'google' instead.", DeprecationWarning, stacklevel=3
         )
     import google.genai as genai
 
-    kwargs = config["kwargs"]
+    vertex = kwargs.pop("vertexai", name == "vertexai")
+    if name == "vertexai" and not vertex:
+        raise ConfigurationError("The vertexai/ prefix requires the Vertex AI backend.")
     sdk = _take(kwargs, "debug_config", "http_options", "credentials", "project", "location")
-    key = config["api_key"] or environ.get("GOOGLE_API_KEY")
-    client = genai.Client(vertexai=kwargs.pop("vertexai", False), api_key=key, **sdk)
+    if name == "vertexai":
+        if not sdk.setdefault("project", environ.get("GOOGLE_CLOUD_PROJECT")):
+            raise ValueError("Project ID is required for Vertex AI. Set GOOGLE_CLOUD_PROJECT or pass project.")
+        sdk.setdefault("location", environ.get("GOOGLE_CLOUD_LOCATION", "us-central1"))
+    # Project-based Vertex requests use ADC. Never supply an ambient Developer API key.
+    key = config["api_key"] or (None if vertex else environ.get("GOOGLE_API_KEY"))
+    client = genai.Client(vertexai=vertex, api_key=key, **sdk)
     config["model_name"] = kwargs.pop("model", config["model_name"])
-    if not legacy or config["async_client"]:
-        kwargs["use_async"] = config["async_client"]
-    factory = _factory("google") if legacy else api.from_genai
-    return _bind(factory, client, config)
+    kwargs["use_async"] = config["async_client"]
+    return _bind(api.from_genai, client, config, Mode.JSON if name == "gemini" else Mode.TOOLS)
 
 
 @_builder("mistral")
@@ -307,34 +317,6 @@ def _build_bedrock(config: _BuilderOptions) -> InstructorType:
     return _bind(from_bedrock, client, config, default)
 
 
-@_builder("gemini", "vertexai")
-def _build_legacy_google(config: _BuilderOptions) -> InstructorType:
-    """Both legacy SDKs bind the model name to a GenerativeModel instance."""
-    kwargs = config["kwargs"]
-    if config["provider"] == "gemini":
-        sdk = importlib.import_module("google.generativeai")
-        if key := config["api_key"] or environ.get("GOOGLE_API_KEY"):
-            sdk.configure(api_key=key)
-        factory, default = _factory("gemini"), Mode.MD_JSON
-    else:
-        warnings.warn(
-            "The 'vertexai' provider is deprecated. Use 'google' with vertexai=True instead.",
-            DeprecationWarning,
-            stacklevel=3,
-        )
-        import vertexai
-        import vertexai.generative_models as sdk
-
-        project = kwargs.pop("project", environ.get("GOOGLE_CLOUD_PROJECT"))
-        if not project:
-            raise ValueError("Project ID is required for Vertex AI. Set GOOGLE_CLOUD_PROJECT or pass project.")
-        location = kwargs.pop("location", environ.get("GOOGLE_CLOUD_LOCATION", "us-central1"))
-        vertexai.init(project=project, location=location, credentials=kwargs.pop("credentials", None))
-        factory, default = api.from_vertexai, Mode.TOOLS
-    client = sdk.GenerativeModel(config["model_name"])
-    return factory(client, mode=config["mode"] or default, use_async=config["async_client"], **kwargs)
-
-
 @_builder("litellm")
 def _build_litellm(config: _BuilderOptions) -> InstructorType:
     from litellm import acompletion, completion
@@ -352,5 +334,4 @@ _build_cerebras = _build_fireworks = _build_xai = _build_native
 _build_anyscale = _build_together = _build_perplexity = _build_openai_compatible
 _build_openai = _build_databricks = _build_ollama = _build_openai_compatible
 _build_openrouter = _build_deepseek = _build_openai_compatible
-_build_generative_ai = _build_google
-_build_gemini = _build_vertexai = _build_legacy_google
+_build_generative_ai = _build_gemini = _build_vertexai = _build_google

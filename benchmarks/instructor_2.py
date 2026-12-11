@@ -33,6 +33,7 @@ def cold(name):
 
 
 def warm(iterations):
+    import gc
     import io
     import json
     from collections.abc import Iterable
@@ -85,6 +86,7 @@ def warm(iterations):
     timings = {}
 
     def measure(label, call, n=iterations):
+        gc.collect()  # Release cycles from the previous workload. GC stays on during timing.
         call()  # Prime caches outside the timer.
         start = perf_counter_ns()
         for _ in range(n):

@@ -57,19 +57,44 @@ async def test_parallel_round_trip(asynchronous, hint, order):
     assert list(parsed) == expected
 
 
-def test_vertex_union_expands_before_declaration_and_parses_with_the_same_registry(monkeypatch):
-    from instructor.v2.providers.vertexai import handlers
+@given(st.integers(), st.text(max_size=32))
+def test_google_parallel_retry_matches_each_call_and_keeps_signatures(value, text):
+    from google.genai import types
 
-    monkeypatch.setattr(handlers, "_gm", lambda: Obj(FunctionDeclaration=Obj, Tool=Obj))
-    monkeypatch.setattr(
-        handlers, "vertexai_process_response", lambda _, model: ([], [handlers._create_vertexai_tool(model)], None)
-    )
+    from instructor.v2.providers.genai.handlers import GenAIParallelToolsHandler
 
-    def send(**kwargs):
-        assert kwargs["tools"] == [handlers._create_vertexai_tool([Word, Count])]
-        assert [f.name for f in kwargs["tools"][0].function_declarations] == ["Word", "Count"]
-        call = Obj(name="Count", args={"count": 3})
-        return Obj(candidates=[Obj(content=Obj(parts=[Obj(function_call=call)]))])
+    handler = GenAIParallelToolsHandler()
+    model, request = handler.prepare_request(Iterable[Word | Count], {"messages": []})
+    config = request["config"]
+    assert [f.name for f in config.tools[0].function_declarations] == ["Word", "Count"]
+    assert config.tool_config.function_calling_config.allowed_function_names == ["Word", "Count"]
+    parts = [
+        types.Part(text="plan", thought=True),
+        types.Part(
+            function_call=types.FunctionCall(name="Count", id="a", args={"count": value}), thought_signature=b"sig"
+        ),
+        types.Part(function_call=types.FunctionCall(name="Word", id="b", args={"word": text})),
+    ]
+    content = types.Content(role="model", parts=parts)
+    response = types.GenerateContentResponse(candidates=[types.Candidate(content=content)])
+    assert list(handler.parse_response(response, model)) == [Count(count=value), Word(word=text)]
+    previous, correction = handler.handle_reask(request, response, ValueError("invalid"))["contents"][-2:]
+    assert previous is content and previous.parts[1].thought_signature == b"sig"
+    assert [(p.function_response.name, p.function_response.id) for p in correction.parts] == [
+        ("Count", "a"),
+        ("Word", "b"),
+    ]
+    assert request["contents"] == []
 
-    create = patch_v2(send, Provider.VERTEXAI, mode)
-    assert list(create(Iterable[Word | Count], messages=[])) == [Count(count=3)]
+
+def test_google_parallel_requires_one_nonstreamed_candidate():
+    from instructor.v2.core.errors import ConfigurationError, ResponseParsingError
+    from instructor.v2.providers.genai.handlers import GenAIParallelToolsHandler
+
+    handler = GenAIParallelToolsHandler()
+    with pytest.raises(ConfigurationError, match="stream=True"):
+        handler.prepare_request(Iterable[Word], {"stream": True})
+    model, _ = handler.prepare_request(Iterable[Word], {})
+    for candidates in ([], [Obj(content=None)], [Obj(), Obj()]):
+        with pytest.raises(ResponseParsingError, match="one Google candidate"):
+            handler.parse_response(Obj(candidates=candidates), model)

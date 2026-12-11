@@ -47,11 +47,12 @@ markers = [
 [project.optional-dependencies]
 openai = ["openai>=2.0.0,<4.0.0", "idna>=3.15"]
 decisions = ["httpx>=0.23.0,<1.0.0", "idna>=3.15"]
-cli = ["aiohttp>=3.14.5,<4", "typer>=0.9,<1", "rich>=13.7,<16", "click>=8.3.3"]
+cli = ["typer>=0.9,<1", "rich>=13.7,<16", "click>=8.3.3"]
 media = ["requests>=2.34.2,<3", "urllib3>=2.8,<3", "idna>=3.15"]
 templates = ["jinja2>=3.1.4,<4"]
 citations = ["regex>=2023.0.0,<2027.0.0"]
 legacy = [
+    "aiohttp>=3.14.5,<4",
     "instructor[openai,decisions,cli,media,templates,citations]",
     "tqdm>=4.27,<5",
 ]
@@ -61,7 +62,6 @@ dev = [
     "pytest>=8.3.3,<10.0.0",
     "pytest-asyncio>=0.24.0,<2.0.0",
     "coverage<8.0.0,>=7.3.2",
-    "jsonref<2.0.0,>=1.1.0",
     "pytest-examples>=0.0.15",
     "python-dotenv>=1.0.1",
     "pytest-xdist>=3.8.0",
@@ -91,14 +91,14 @@ test-docs = [
 anthropic = ["anthropic>=2.3.0,<3", "idna>=3.15"]
 groq = ["groq>=0.4.2,<1.8.0"]
 cohere = ["cohere>=5.1.8,<8.0.0"]
-vertexai = ["google-cloud-aiplatform>=1.53.0,<3.0.0", "jsonref<2.0.0,>=1.1.0"]
+vertexai = ["instructor[google-genai]"]
 cerebras_cloud_sdk = ["cerebras-cloud-sdk<2.0.0,>=1.5.0"]
 fireworks-ai = ["fireworks-ai>=0.15.4,<2.0.0"]
 writer = ["writer-sdk>=2.2.0,<4.0.0"]
 bedrock = ["boto3<2.0.0,>=1.42.42"]
 mistral = ["mistralai>=1.5.1,<4.0.0"]
 perplexity = ["instructor[openai]"]
-google-genai = ["google-genai>=1.5.0","jsonref<2.0.0,>=1.1.0"]
+google-genai = ["google-genai>=1.5.0"]
 litellm = ["litellm>=1.102.4,<=1.113.1"]
 xai = ["xai-sdk>=0.2.0"]
 phonenumbers = ["phonenumbers>=8.13.33,<10.0.0"]

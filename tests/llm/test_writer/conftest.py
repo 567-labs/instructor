@@ -9,7 +9,7 @@ import instructor
 
 
 @pytest.fixture(
-    params=list(product(["palmyra-x4", "palmyra-x5"], [instructor.Mode.WRITER_TOOLS, instructor.Mode.WRITER_JSON])),
+    params=list(product(["palmyra-x4", "palmyra-x5"], [instructor.Mode.TOOLS, instructor.Mode.MD_JSON])),
     ids=lambda spec: f"{spec[0]}-{spec[1].name}",
 )
 def writer(request):

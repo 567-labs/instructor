@@ -65,7 +65,7 @@ user = client.create(
 - Groq: `"groq/llama-3.1-70b"`
 - Fireworks: `"fireworks/mixtral-8x7b"`
 - Together: `"together/meta-llama/Llama-3-70b"`
-- Anyscale: `"anyscale/meta-llama/Llama-3-70b"`
+- For [Anyscale](../integrations/anyscale.md), pass `"anyscale/<model>"` with your deployment’s `base_url`.
 
 ### Other Providers
 

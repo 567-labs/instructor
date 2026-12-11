@@ -7,10 +7,10 @@ import json
 import logging
 import threading
 import warnings
-from typing import Any, cast
+from typing import Any
 
 import pytest
-import vertexai.generative_models as gm
+from google.genai import types as gm
 from hypothesis import example, given, strategies as st
 from openai.types import CompletionUsage
 from openai.types.chat import ChatCompletionMessage
@@ -110,8 +110,7 @@ def test_mode_classification_is_complete_and_each_caller_owns_its_set(removed):
 def test_only_use_of_a_deprecated_mode_warns_and_only_once(modes):
     """932e81fb. Comparing a mode to FUNCTIONS must never emit a warning."""
     with pytest.MonkeyPatch.context() as patch, warnings.catch_warnings(record=True) as caught:
-        patch.setattr(mode_module, "_functions_deprecation_shown", False)
-        patch.setattr(mode_module, "_reasoning_tools_deprecation_shown", False)
+        patch.setattr(mode_module, "_deprecated_modes_warned", set())
         warnings.simplefilter("always")
         for mode in modes:
             if mode is Mode.ANTHROPIC_REASONING_TOOLS:
@@ -119,31 +118,34 @@ def test_only_use_of_a_deprecated_mode_warns_and_only_once(modes):
             else:
                 Instructor(None, lambda: None, mode)
     messages = {
-        Mode.FUNCTIONS: "FUNCTIONS mode is deprecated",
-        Mode.ANTHROPIC_REASONING_TOOLS: "Use Mode.ANTHROPIC_TOOLS with thinking",
+        Mode.FUNCTIONS: "Mode.FUNCTIONS is deprecated",
+        Mode.ANTHROPIC_REASONING_TOOLS: "Use Mode.TOOLS instead",
     }
     expected = [messages[m] for m in dict.fromkeys(modes) if m in messages]
     for warning, expected_text in zip(caught, expected, strict=True):
         assert warning.category is DeprecationWarning and expected_text in str(warning.message)
 
 
-def test_process_message_templates_vertex_text_and_preserves_binary_part() -> None:
+@given(
+    st.text(alphabet="aZø中{}", max_size=25),
+    st.binary(max_size=100),
+    st.sampled_from([Provider.GENAI, Provider.VERTEXAI]),
+)
+def test_google_templates_preserve_signed_and_binary_parts(name: str, data: bytes, provider: Provider) -> None:
+    """c9246bae, 35ec30c2, f536202e. Render user text without rewriting opaque parts."""
+    text = "Hello {{ name }}!"
     message = gm.Content(
         role="user",
         parts=[
-            gm.Part.from_text("Hello {{ name }}"),
-            gm.Part.from_data(b"raw-image", mime_type="application/octet-stream"),
+            gm.Part.from_text(text=text),
+            gm.Part.from_bytes(data=data, mime_type="application/octet-stream"),
+            gm.Part(text=text, thought_signature=data),
         ],
     )
-
-    with pytest.warns(DeprecationWarning, match="The argument `including_default_value_fields` has been removed"):
-        result = process_message(cast(dict[str, Any], message), {"name": "Ada"}, Provider.VERTEXAI)
-
-    assert isinstance(result, gm.Content)
-    assert result.role == "user"
-    assert result.parts[0].text == "Hello Ada"
-    assert result.parts[1].mime_type == "application/octet-stream"
-    assert result.parts[1].inline_data.data == b"raw-image"
+    (result,) = handle_templating({"contents": [message]}, Mode.TOOLS, provider, {"name": name})["contents"]
+    assert isinstance(result, gm.Content) and result.role == "user" and result.parts and message.parts
+    assert message.parts[0].text == text and result.parts[0].text == f"Hello {name}!"
+    assert all(result.parts[i] is message.parts[i] for i in (1, 2))
 
 
 def test_process_message_leaves_unknown_message_shape_unchanged() -> None:

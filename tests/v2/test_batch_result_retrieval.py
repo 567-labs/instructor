@@ -16,7 +16,6 @@ from instructor.batch import BatchProcessor, BatchStatus
 from instructor.batch.models import BatchError, BatchResult, BatchSuccess
 from tests._http_server import QuietHandler, serve
 from tests.coverage._batch import chat
-from tests.coverage.client_cleanup import clear_proxy_environment
 
 pytestmark = pytest.mark.unit
 
@@ -66,8 +65,6 @@ def endpoint(monkeypatch: pytest.MonkeyPatch) -> Iterator[BatchEndpoint]:
         for provider in ("OPENAI", "ANTHROPIC"):
             monkeypatch.setenv(f"{provider}_API_KEY", "local-only-batch-test")
             monkeypatch.setenv(f"{provider}_BASE_URL", endpoint.url)
-        clear_proxy_environment(monkeypatch)
-        monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
         # The local endpoint advances its scripted batch state on each request.
         monkeypatch.setattr(
             import_module("instructor.batch.providers.openai"), "time", SimpleNamespace(sleep=lambda _seconds: None)

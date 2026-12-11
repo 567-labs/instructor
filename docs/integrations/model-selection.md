@@ -6,8 +6,8 @@ description: "Look up the model string to pass to from_provider for OpenAI, Anth
 # Model IDs used in provider examples
 
 Pass the full identifier to `from_provider()`. When wrapping an SDK client,
-pass the model ID after the first slash. Editors can suggest the IDs below
-through `KnownModelName`. You can also pass an unlisted model string.
+pass the model ID after the first slash. Editors suggest the examples and current routing rules through
+`KnownModelName`. Any model string is accepted, including private deployments.
 
 | Provider | Instructor model string | Provider reference |
 | --- | --- | --- |
@@ -64,7 +64,7 @@ An explicit `tool_choice` takes precedence in tool modes, including
 parallel calls. Choose a policy that permits the model to return the
 required fields. Disabling tool calls can cause extraction to fail.
 
-The table includes historical routes. OpenAI lists October 23, 2026 as
+The table also includes three historical routes omitted from editor suggestions. OpenAI lists October 23, 2026 as
 the shutdown date for `o1-pro` and December 11, 2026 for `gpt-5-pro`
 and `o3-pro`. For new work, check the
 [retirement schedule](https://developers.openai.com/api/docs/deprecations)

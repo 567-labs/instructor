@@ -4,10 +4,10 @@ Basic SQLModel test to verify core functionality
 """
 
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 from uuid import UUID, uuid4
-from pydantic import validator
+from pydantic import field_validator
 from sqlmodel import Field, SQLModel, create_engine, Session, select, Relationship
 
 # Configure logging
@@ -38,7 +38,7 @@ class Hero(SQLModel, table=True):
 
     # Auto-generated fields
     id: Optional[int] = Field(default=None, primary_key=True)
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     uuid: UUID = Field(default_factory=uuid4)
 
     # Regular fields with validation
@@ -56,7 +56,8 @@ class Hero(SQLModel, table=True):
     team_id: Optional[int] = Field(default=None, foreign_key="team.id")
     team: Optional[Team] = Relationship(back_populates="heroes")
 
-    @validator("name")
+    @field_validator("name")
+    @classmethod
     def validate_name_format(cls, v):
         """Ensure hero name doesn't contain inappropriate words"""
         forbidden_words = ["villain", "evil", "bad"]

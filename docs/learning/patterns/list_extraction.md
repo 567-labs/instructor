@@ -204,7 +204,7 @@ class Product(BaseModel):
 
 
 class ProductList(BaseModel):
-    products: list[Product] = Field(..., min_items=1)
+    products: list[Product] = Field(..., min_length=1)
 
     @model_validator(mode='after')
     def validate_unique_names(self):
@@ -249,12 +249,12 @@ class Recipe(BaseModel):
     title: str
     ingredients: list[Ingredient] = Field(
         ...,
-        min_items=2,  # Minimum 2 ingredients
-        max_items=10,  # Maximum 10 ingredients
+        min_length=2,  # Minimum 2 ingredients
+        max_length=10,  # Maximum 10 ingredients
         description="List of ingredients needed for the recipe",
     )
     steps: list[str] = Field(
-        ..., min_items=1, description="Step-by-step instructions to prepare the recipe"
+        ..., min_length=1, description="Step-by-step instructions to prepare the recipe"
     )
 ```
 

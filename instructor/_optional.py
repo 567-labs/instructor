@@ -13,7 +13,6 @@ if TYPE_CHECKING:
     import openai as openai
     import pydantic as pydantic
     import tenacity as tenacity
-    import vertexai.generative_models as vertexai  # noqa: F401
     import xai_sdk.aio.client as async_xai  # noqa: F401
     import xai_sdk.sync.client as xai  # noqa: F401
     from google import genai as genai
@@ -25,7 +24,6 @@ _SDK_MODULES = {
     "cohere": "cohere",
     "genai": "google.genai",
     "bedrock": "botocore.client",
-    "vertexai": "vertexai.generative_models",
     "xai": "xai_sdk.sync.client",
     "async_xai": "xai_sdk.aio.client",
 }
@@ -36,7 +34,7 @@ def _is_missing(module: str, error: ImportError) -> bool:
 
 
 def _available(sdk: str | None) -> bool:
-    if sdk in (None, "vertexai"):
+    if sdk is None:
         return True
     sdk = {"cerebras.cloud.sdk": "cerebras", "botocore": "boto3"}.get(sdk, sdk)
     if sdk in sys.modules:

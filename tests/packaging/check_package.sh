@@ -26,7 +26,7 @@ if [ "${PACKAGE_SDK:-latest}" = minimum ]; then
 fi
 profiles=("${PACKAGE_EXTRAS:-legacy}")
 case "${profiles[0]}" in
-    profiles) profiles=("" openai anthropic openai,anthropic cli legacy) ;;
+    profiles) profiles=("" openai anthropic openai,anthropic vertexai cli legacy) ;;
     typing) profiles=("" openai anthropic) ;;
 esac
 
@@ -46,7 +46,7 @@ for extras in "${profiles[@]}"; do
         UV_PROJECT_ENVIRONMENT="$tmp_dir/checker" uv run --project "$repo_root" --frozen --only-group types \
             ty check --python "$tmp_dir/.venv/bin/python" --error-on-warning "$consumer.py"
     fi
-    .venv/bin/python -I "$repo_root/tests/packaging/cold.py"
+    .venv/bin/python -I -W error::DeprecationWarning "$repo_root/tests/packaging/cold.py"
     .venv/bin/python -I contract.py core "$extras"
     if [[ $extras == *openai* || $extras == *legacy* ]]; then
         .venv/bin/python -I contract.py openai

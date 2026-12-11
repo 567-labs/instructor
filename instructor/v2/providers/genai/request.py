@@ -28,27 +28,8 @@ def apply_openai_generation_config(
     return base_config
 
 
-def _safety(settings: Any, structured: bool) -> Any:
-    if isinstance(settings, tuple):
-        settings = list(settings) or {}
-    if not isinstance(settings, dict):
-        return settings
-    thresholds = settings
-    if structured:
-        from google.genai.types import HarmBlockThreshold, HarmCategory
-
-        thresholds = {
-            c: thresholds.get(c, HarmBlockThreshold.OFF)
-            for c in HarmCategory
-            if c.name not in ("HARM_CATEGORY_UNSPECIFIED", "HARM_CATEGORY_JAILBREAK")
-            and not c.name.startswith("HARM_CATEGORY_IMAGE_")
-        }
-    return [{"category": k, "threshold": v} for k, v in thresholds.items()]
-
-
 def update_genai_kwargs(kwargs: _Payload, base_config: _Payload | None) -> _Payload:
     """Merge native options and generation aliases. None selects raw request defaults."""
-    structured = base_config is not None
     config = apply_openai_generation_config(dict(kwargs.get("generation_config") or {}), {})
     apply_openai_generation_config(kwargs.copy(), config)
     user = kwargs.get("config") or {}
@@ -61,9 +42,9 @@ def update_genai_kwargs(kwargs: _Payload, base_config: _Payload | None) -> _Payl
         config.update(overrides)
         if "response_schema" in base_config:
             config.pop("response_json_schema", None)
-    if "safety_settings" in config or structured:
-        default = [] if "safety_settings" in kwargs else {}
-        config["safety_settings"] = _safety(config.get("safety_settings", default), structured)
+    # Omitted categories keep the backend's defaults. Never invent explicit thresholds.
+    if isinstance(settings := config.get("safety_settings"), dict):
+        config["safety_settings"] = [{"category": key, "threshold": value} for key, value in settings.items()]
     if kwargs.get("cached_content") is not None:
         config.setdefault("cached_content", kwargs["cached_content"])
     if config.get("cached_content") is not None:

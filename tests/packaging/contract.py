@@ -48,12 +48,16 @@ def _installation(extras: list[str]) -> None:
     if not any(extras):
         missing_providers()
     legacy = "legacy" in extras
+    google = bool({"vertexai", "google-genai"}.intersection(extras))
     for sdk, installed in (
         ("openai", legacy or "openai" in extras),
         ("anthropic", "anthropic" in extras),
         ("typer", legacy or "cli" in extras),
         ("jinja2", legacy),
-        ("requests", legacy),
+        ("requests", legacy or google),
+        ("aiohttp", legacy),
+        ("vertexai", False),
+        ("jsonref", False),
         ("regex", legacy),
     ):
         assert (importlib.util.find_spec(sdk) is not None) == installed, sdk
@@ -69,7 +73,7 @@ def _installation(extras: list[str]) -> None:
                 assert f"instructor[{sdk}]" in str(exc)
             else:
                 raise AssertionError(f"{sdk} should require an SDK")
-    assert ("from_genai" in instructor.__all__) == ("google-genai" in extras)
+    assert ("from_genai" in instructor.__all__) == google
 
 
 def core(extras: list[str]) -> None:
@@ -129,6 +133,11 @@ def core(extras: list[str]) -> None:
     for factory in factories:
         for implementation in (factory, *get_overloads(factory)):
             assert "return" in get_type_hints(implementation)
+    if "from_genai" in instructor.__all__:
+        from google.genai.types import FunctionDeclaration
+
+        assert importlib.util.find_spec("google.generativeai") is None
+        assert isinstance(instructor.generate_gemini_schema(Result), FunctionDeclaration)
     assert not make_strict_schema(schema["parameters"])["additionalProperties"]
     assert apply_template(" hello", {"k": 1}) == "hello"
     if "legacy" in extras:

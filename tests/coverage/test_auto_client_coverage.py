@@ -11,7 +11,7 @@ from contextlib import AbstractContextManager, nullcontext
 from functools import partial, partialmethod
 from importlib.metadata import metadata
 from typing import Any
-from unittest.mock import AsyncMock, Mock, call
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from hypothesis import given, settings, strategies as st
@@ -21,23 +21,17 @@ from instructor.v2 import auto_client
 from instructor.v2.core.errors import ConfigurationError, ModeError
 from instructor.v2.core.provider_specs import ALIAS_TO_PROVIDER, PROVIDER_SPECS
 from tests.coverage._streams import resolve
-from tests.coverage.client_cleanup import (
-    clear_proxy_environment,
-    close_idle_event_loop,
-    close_provider_client,
-    ignore_fireworks_pydantic_warning,
-)
+from tests.coverage.client_cleanup import close_idle_event_loop, close_provider_client
 
 
 def expected_provider_deprecation(provider: str) -> AbstractContextManager[Any]:
-    if provider in {"vertexai", "generative-ai"}:
+    if provider == "generative-ai":
         return pytest.warns(DeprecationWarning, match=rf"The '{provider}' provider is deprecated\.")
     return nullcontext()
 
 
 @pytest.fixture(autouse=True)
 def isolated_provider_environment(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> Iterator[None]:
-    clear_proxy_environment(monkeypatch)
     if "provider" in request.fixturenames and request.getfixturevalue("provider") == "cerebras":
         from cerebras.cloud.sdk import AsyncCerebras, Cerebras
 
@@ -59,8 +53,7 @@ def isolated_provider_environment(monkeypatch: pytest.MonkeyPatch, request: pyte
 @pytest.fixture
 def connect(request, asynchronous):
     def create(provider: str, **options: Any):
-        with ignore_fireworks_pydantic_warning():
-            wrapped = auto_client.from_provider(f"{provider}/local", async_client=asynchronous, **options)
+        wrapped = auto_client.from_provider(f"{provider}/local", async_client=asynchronous, **options)
         sdk = wrapped.client
         request.addfinalizer(partial(close_provider_client, sdk, async_client=asynchronous))
         assert type(wrapped) is (AsyncInstructor if asynchronous else Instructor)
@@ -106,10 +99,14 @@ def test_azure_requires_credentials_and_an_endpoint(monkeypatch, connect):
         with pytest.raises(ConfigurationError, match=f"{key} is not set"):
             connect("azure_openai")
         monkeypatch.setenv(key, value)
+    monkeypatch.delenv("OPENAI_API_VERSION", raising=False)
+    assert connect("azure")[0]._api_version == "2024-10-21"
+    monkeypatch.setenv("OPENAI_API_VERSION", "unit-env-version")
     sdk, _ = connect("azure_openai", api_version="2025-01-01")
     assert type(sdk).__module__.startswith("openai.lib.azure")
     assert sdk.api_key == "secret" and sdk._api_version == "2025-01-01"
-    assert connect("azure", api_key="override", azure_endpoint="https://explicit.invalid")[0].api_key == "override"
+    other, _ = connect("azure", api_key="override", azure_endpoint="https://explicit.invalid")
+    assert other.api_key == "override" and other._api_version == "unit-env-version"
 
 
 def test_anthropic_agent_and_default_token_limit(connect):
@@ -161,11 +158,8 @@ def test_import_failures_report_valid_installs_and_keep_private_payloads_out_of_
         provider, provider
     )
     assert label in message and "pip install" in message
-    if provider == "gemini":
-        assert "google-generativeai" in message
-    else:
-        extra = re.search(r"instructor\[([\w-]+)\]", message)
-        assert extra and extra[1].replace("_", "-") in EXTRAS
+    extra = re.search(r"instructor\[([\w-]+)\]", message)
+    assert extra and extra[1].replace("_", "-") in EXTRAS
 
     caplog.clear()
     failure = RuntimeError("private payload")
@@ -196,7 +190,6 @@ def captured(wrap: Mock) -> tuple[Any, Mapping[str, Any]]:
 @pytest.mark.parametrize(
     "provider,url",
     [
-        ("anyscale", "https://api.endpoints.anyscale.com/v1"),
         ("together", "https://api.together.xyz/v1"),
         ("deepseek", "https://api.deepseek.com"),
         ("openrouter", "https://openrouter.ai/api/v1"),
@@ -224,11 +217,10 @@ def test_gateway_settings(monkeypatch, connect, provider, url, asynchronous):
         assert client.kwargs["max_tokens"] == 41
 
 
-@pytest.mark.parametrize("provider,module", [("cerebras", "cerebras.cloud.sdk"), ("fireworks", "fireworks.client")])
+@pytest.mark.parametrize("provider,module", [("cerebras", "cerebras.cloud.sdk"), ("fireworks", "fireworks")])
 def test_cloud_sdk_credentials_and_defaults(provider, module, connect, asynchronous):
-    with ignore_fireworks_pydantic_warning():
-        sdk = importlib.import_module(module)
-        client, wrapper = connect(provider, api_key="key", mode=Mode.JSON_SCHEMA, max_tokens=17)
+    sdk = importlib.import_module(module)
+    client, wrapper = connect(provider, api_key="key", mode=Mode.JSON_SCHEMA, max_tokens=17)
     assert isinstance(client, getattr(sdk, ("Async" if asynchronous else "") + provider.capitalize()))
     assert getattr(client, "_client_v1", client).api_key == "key"
     assert wrapper.mode is Mode.JSON_SCHEMA
@@ -243,69 +235,99 @@ def test_unavailable_factory(monkeypatch, provider, label):
         auto_client.from_provider(f"{provider}/unit", api_key="test")
 
 
-def test_vertex_project_and_model(monkeypatch, asynchronous):
-    init, model, wrap = Mock(), Mock(), Mock()
-    monkeypatch.setattr("vertexai.init", init)
-    monkeypatch.setattr("vertexai.generative_models.GenerativeModel", model)
-    monkeypatch.setattr("instructor.from_vertexai", wrap)
+def test_vertex_prefix_requires_vertex_and_a_project(monkeypatch):
     monkeypatch.delenv("GOOGLE_CLOUD_PROJECT", raising=False)
-    with expected_provider_deprecation("vertexai"), pytest.raises(ValueError, match="Project ID is required"):
+    with pytest.raises(ValueError, match="Project ID is required"):
         auto_client.from_provider("vertexai/test")
-    options: dict[str, Any] = dict(project="project", location="europe-west1", credentials=object())
-    with expected_provider_deprecation("vertexai"):
-        auto_client.from_provider(
-            "vertexai/test", async_client=asynchronous, mode=Mode.MD_JSON, max_tokens=23, **options
-        )
-    init.assert_called_once_with(**options)
-    model.assert_called_once_with("test")
-    wrap.assert_called_once_with(model.return_value, use_async=asynchronous, mode=Mode.MD_JSON, max_tokens=23)
+    with pytest.raises(ConfigurationError, match="Vertex AI backend"):
+        auto_client.from_provider("vertexai/test", vertexai=False)
 
 
-@pytest.mark.parametrize("provider", ["google", "generative-ai"])
-def test_google_legacy_alias_and_options(capture, monkeypatch, request, provider, asynchronous):
+@pytest.mark.parametrize("provider", ["google", "generative-ai", "gemini", "vertexai"])
+def test_google_credentials_defaults_and_model_override(monkeypatch, provider, asynchronous):
+    """Vertex project credentials must win over a Developer API key in the same process."""
     from google import genai
+    from google.auth.credentials import AnonymousCredentials
 
-    monkeypatch.setenv("GOOGLE_API_KEY", "env")
-    monkeypatch.setattr("instructor.from_genai", capture)
-    monkeypatch.setattr("instructor.v2.providers.genai.client.from_genai", capture)
-    mode = Mode.GENAI_STRUCTURED_OUTPUTS if asynchronous else None
+    monkeypatch.setenv("GOOGLE_API_KEY", "developer-key")
+    monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "project")
+    monkeypatch.setenv("GOOGLE_CLOUD_LOCATION", "europe-west1")
+    vertex = provider == "vertexai"
+    kwargs: dict[str, Any] = {"credentials": AnonymousCredentials()} if vertex else {}
     with expected_provider_deprecation(provider):
-        auto_client._build_google(
-            provider=provider,
-            model_name="orig",
-            async_client=asynchronous,
-            mode=mode,
-            api_key=None,
-            kwargs={"model": "override", "max_tokens": 23, "http_options": {"api_version": "v1beta"}},
-            provider_info={},
-        )
-        client, options = captured(capture)
-    request.addfinalizer(client.close)
-    assert isinstance(client, genai.Client)
-    assert client._api_client.api_key == "env"
-    expected = {"model": "override", "max_tokens": 23, "mode": mode or Mode.TOOLS}
-    if provider == "google" or asynchronous:
-        expected["use_async"] = asynchronous
-    assert options == expected
-
+        client = auto_client.from_provider(f"{provider}/model", async_client=asynchronous, max_tokens=23, **kwargs)
+    with client.client as sdk:
+        assert isinstance(sdk, genai.Client) and sdk.vertexai == vertex
+        assert sdk._api_client.api_key == (None if vertex else "developer-key")
+        if vertex:
+            assert sdk._api_client.project == "project" and sdk._api_client.location == "europe-west1"
+        assert isinstance(client, AsyncInstructor) == asynchronous
+        assert client.default_model == "model" and client.kwargs["max_tokens"] == 23
+        assert client.mode is (Mode.JSON if provider == "gemini" else Mode.TOOLS)
     monkeypatch.setattr(genai, "Client", Mock(side_effect=ImportError("socksio")))
     with expected_provider_deprecation(provider), pytest.raises(ImportError, match="^socksio$"):
         auto_client.from_provider(f"{provider}/model")
 
 
-@pytest.mark.parametrize("key", [None, "unit"])
-def test_gemini_configures_only_present_keys(capture, monkeypatch, caplog, key, asynchronous):
-    sdk = Mock()
-    monkeypatch.setitem(sys.modules, "google.generativeai", sdk)
-    monkeypatch.setattr("instructor.v2.providers.gemini.client.from_gemini", capture)
-    with caplog.at_level(logging.INFO, logger="instructor.auto_client"):
-        auto_client.from_provider("gemini/model", api_key=key, async_client=asynchronous)
-        client, options = captured(capture)
-    assert sdk.configure.call_args_list == ([call(api_key=key)] if key else [])
-    assert "API key provided" not in caplog.text
-    sdk.GenerativeModel.assert_called_once_with("model")
-    assert client is sdk.GenerativeModel.return_value
-    assert options == {"mode": Mode.MD_JSON, "use_async": asynchronous}
+@pytest.mark.filterwarnings("error::DeprecationWarning")
+@pytest.mark.parametrize("vertex", [False, True])
+async def test_google_wire_is_scoped_and_preserves_caller_options(monkeypatch, vertex, asynchronous):
+    from google.auth.credentials import AnonymousCredentials
+    from google.genai import types
+    from httpx import AsyncHTTPTransport
+    from pydantic import BaseModel, Field
+
+    from tests._http_server import QuietHandler, serve
+
+    class Answer(BaseModel):
+        value: int = Field(ge=1, le=9)
+
+    seen = []
+
+    class Service(QuietHandler):
+        def do_POST(self):
+            seen.append((self.path, self.headers, self.read_json()))
+            call = {"name": "Answer", "args": {"value": 7}, "id": "test-call"}
+            content = {"role": "model", "parts": [{"functionCall": call}]}
+            self.send_json({"candidates": [{"content": content, "finishReason": "STOP"}]})
+
+    monkeypatch.setenv("GOOGLE_API_KEY", "developer-key")
+    credentials = AnonymousCredentials()
+    credentials.token = "local-token"
+    kwargs: dict[str, Any] = {"credentials": credentials, "project": "demo", "location": "global"} if vertex else {}
+    prefix = "vertexai" if vertex else "google"
+    config = types.GenerateContentConfig(
+        tool_config=types.ToolConfig(
+            function_calling_config=types.FunctionCallingConfig(mode=types.FunctionCallingConfigMode.AUTO)
+        )
+    )
+    previous = types.Part(text="before")
+    turns = [{"role": "assistant", "content": [previous]}, {"role": "user", "content": [{"type": "text", "text": "7"}]}]
+    with serve(Service) as url:
+        # Exercise the transport used by a standalone [google-genai] install.
+        http = {"base_url": url, "async_client_args": {"transport": AsyncHTTPTransport()}}
+        client = auto_client.from_provider(f"{prefix}/model", async_client=asynchronous, http_options=http, **kwargs)
+        with client.client as sdk:
+            try:
+                result = await resolve(
+                    client.create(response_model=Answer, messages=turns, config=config), asynchronous
+                )
+            finally:
+                await sdk.aio.aclose()
+    assert result.value == 7 and config.tools is None and turns[0]["content"][0] is previous
+    [(path, headers, body)] = seen
+    assert path.endswith("/models/model:generateContent")
+    assert ("/projects/demo/locations/global/" in path) == vertex
+    assert headers.get("x-goog-api-key") == (None if vertex else "developer-key")
+    assert headers.get("authorization") == ("Bearer local-token" if vertex else None)
+    value = body["tools"][0]["functionDeclarations"][0]["parameters"]["properties"]["value"]
+    assert (value["minimum"], value["maximum"]) == (1, 9)
+    assert "safetySettings" not in body
+    assert body["toolConfig"]["functionCallingConfig"]["mode"] == "AUTO"
+    assert body["contents"] == [
+        {"role": "model", "parts": [{"text": "before"}]},
+        {"role": "user", "parts": [{"text": "7"}]},
+    ]
 
 
 @given(modern=st.booleans(), asynchronous=st.booleans(), name=st.text(min_size=1, max_size=24))
@@ -427,3 +449,13 @@ def test_databricks_workspace_normalization_is_idempotent(workspace, trailing, s
     expected = root + "/serving-endpoints"
     url = (expected if scoped else root) + "/" * trailing
     assert auto_client._workspace_url(url) == auto_client._workspace_url(expected) == expected
+
+
+def test_anyscale_requires_an_explicit_deployment_url(connect, monkeypatch):
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://unrelated.invalid")
+    monkeypatch.setenv("ANYSCALE_API_KEY", "local")
+    with pytest.raises(ConfigurationError, match="base_url"):
+        connect("anyscale")
+    sdk, client = connect("anyscale", base_url="https://deployment.invalid/v1")
+    assert str(sdk.base_url) == "https://deployment.invalid/v1/"
+    assert sdk.api_key == "local" and client.default_model == "local"

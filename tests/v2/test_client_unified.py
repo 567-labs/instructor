@@ -13,7 +13,6 @@ import pytest
 import instructor.v2
 from instructor import Mode, Provider
 from instructor.v2.core.provider_specs import PROVIDER_SPECS
-from tests.coverage.client_cleanup import clear_proxy_environment
 
 
 @pytest.mark.parametrize(
@@ -21,7 +20,8 @@ from tests.coverage.client_cleanup import clear_proxy_environment
 )
 def test_provider_factory_and_handlers_are_importable(spec):
     assert importlib.util.find_spec(spec.handler_module)
-    assert callable(getattr(instructor.v2, spec.from_function))
+    factory = spec.from_function or PROVIDER_SPECS[spec.canonical_provider].from_function
+    assert factory and callable(getattr(instructor.v2, factory))
 
 
 def test_every_factory_reports_missing_sdks_in_a_fresh_interpreter():
@@ -68,10 +68,9 @@ def test_string_based_initialization_delegates_to_from_provider(provider: Provid
 
 
 @compat
-def test_client_based_initialization_still_works(provider: Provider, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_client_based_initialization_still_works(provider: Provider) -> None:
     import openai
 
-    clear_proxy_environment(monkeypatch)
     with (
         openai.OpenAI(api_key="test-key") as client,
         patch("instructor.v2.providers.openai.client._from_openai_compat") as delegate,

@@ -142,8 +142,8 @@ The patched client's `create()` method:
 ### Google Gemini
 
 - Default mode: `Mode.TOOLS` (function calling)
-- Requires `jsonref` package for tool calling
-- Union types (except `Optional`) are not supported
+- Install `instructor[google-genai]` for both the Gemini and Vertex backends.
+- Use `Mode.PARALLEL_TOOLS` for several named response types.
 
 ### Ollama (Local Models)
 

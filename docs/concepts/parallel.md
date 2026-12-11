@@ -74,15 +74,6 @@ Parallel Function Calling helps you to significantly reduce the latency of your 
     import instructor
     from pydantic import BaseModel
 
-    try:
-        import vertexai
-        import vertexai.generative_models as gm
-        from instructor import from_vertexai
-    except ImportError:
-        vertexai = None
-        gm = None
-        from_vertexai = None
-
 
     class Weather(BaseModel):
         location: str
@@ -93,27 +84,27 @@ Parallel Function Calling helps you to significantly reduce the latency of your 
         query: str
 
 
-    if from_vertexai is not None and vertexai is not None and gm is not None:
-        vertexai.init(project="your-project-id", location="us-central1")
-        client = from_vertexai(
-            gm.GenerativeModel("gemini-2.5-flash"),
-            mode=instructor.Mode.PARALLEL_TOOLS,
-        )
-        function_calls = client.create(
-            messages=[
-                {
-                    "role": "user",
-                    "content": "What is the weather in toronto and dallas and who won the super bowl?",
-                },
-            ],
-            response_model=Iterable[Weather | GoogleSearch],
-        )
+    client = instructor.from_provider(
+        "vertexai/gemini-3.8-flash",
+        mode=instructor.Mode.PARALLEL_TOOLS,
+        project="your-project-id",
+        location="global",
+    )
+    function_calls = client.create(
+        messages=[
+            {
+                "role": "user",
+                "content": "What is the weather in toronto and dallas and who won the super bowl?",
+            },
+        ],
+        response_model=Iterable[Weather | GoogleSearch],
+    )
 
-        for fc in function_calls:
-            print(fc)
-            #> location='Toronto' units='metric'
-            #> location='Dallas' units='imperial'
-            #> query='who won the super bowl'
+    for fc in function_calls:
+        print(fc)
+        #> location='Toronto' units='metric'
+        #> location='Dallas' units='imperial'
+        #> query='who won the super bowl'
     ```
 
 === "Anthropic"

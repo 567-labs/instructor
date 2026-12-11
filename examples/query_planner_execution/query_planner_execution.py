@@ -159,7 +159,7 @@ if __name__ == "__main__":
         "What is the difference in populations of Canada and the Jason's home country?",
         plan=False,
     )
-    pprint(plan.dict())
+    pprint(plan.model_dump())
     """
     {'query_graph': [{'dependencies': [],
                     'id': 1,

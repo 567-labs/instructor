@@ -100,7 +100,8 @@ def fixture(case: str, chunk_chars: int, snapshot_interval: int = 1) -> dict[str
     width, rows = CASES[case]
     fields: dict[str, Any] = {f"field_{i}": (int, ...) for i in range(width)}
     record = create_model("Record", **fields)
-    model = create_model("Batch", records=(GenericAlias(list, record), ...))
+    fields = {"records": (GenericAlias(list, record), ...)}
+    model = create_model("Batch", **fields)
     expected = {
         "records": [
             {f"field_{i}": n * width + i for i in range(width)} for n in range(rows)
