@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, TypeAdapter, create_model
 from typing_extensions import NotRequired, ReadOnly, Required, Self
 
 from instructor._deprecations import warn_deprecated
-from instructor.v2.core.errors import IncompleteOutputException
+from instructor.v2.core.errors import IncompleteOutputException, check_stop
 from instructor.v2.core.messages import text_from_content_blocks
 from instructor.v2.core.protocols import Context, Payload
 from instructor.v2.core.protocols import parse as _parse
@@ -29,7 +29,8 @@ logger = logging.getLogger("instructor")
 
 def _handle_incomplete_output(completion: Any) -> None:
     choices = getattr(completion, "choices", None)
-    if choices and choices[0].finish_reason == "length" or getattr(completion, "stop_reason", None) == "max_tokens":
+    reason = choices[0].finish_reason if choices else getattr(completion, "stop_reason", None)
+    if check_stop(completion, reason):
         raise IncompleteOutputException(last_completion=completion)
 
 

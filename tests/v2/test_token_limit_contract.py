@@ -173,8 +173,10 @@ class Dated(BaseModel):
     day: date
 
 
-@given(st.dates(), st.booleans())
-def test_valid_json_dates_cannot_hide_claude_token_limits(day: date, beta: bool):
+@given(
+    st.dates(), st.booleans(), st.sampled_from(["max_tokens", "model_context_window_exceeded", "pause_turn", "refusal"])
+)
+def test_valid_json_dates_cannot_hide_claude_token_limits(day: date, beta: bool, reason):
     """ba667844, 4860ca8d, 8c3d49a9. A valid answer still needs a normal finish."""
     from anthropic.types.beta import BetaMessage
 
@@ -184,7 +186,51 @@ def test_valid_json_dates_cannot_hide_claude_token_limits(day: date, beta: bool)
     response = BetaMessage.model_validate(reply.model_dump()) if beta else reply
     parse = mode_registry.get_handlers(Provider.ANTHROPIC, Mode.TOOLS).response_parser
     assert parse(response, Dated, strict=True).day == day
-    response.stop_reason = "max_tokens"
+    response.stop_reason = reason
     with pytest.raises(IncompleteOutputException) as error:
         parse(response, Dated, strict=True)
     assert error.value.last_completion is response
+
+
+@given(st.sampled_from(["SAFETY", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "RECITATION"]), st.booleans())
+def test_google_blocks_override_a_valid_payload(reason, prompt):
+    types = pytest.importorskip("google.genai.types")
+    parse = mode_registry.get_handlers(Provider.GENAI, Mode.JSON).response_parser
+    candidate = {"content": {"parts": [{"text": '{"name":"Ada"}'}]}, "finish_reason": "STOP" if prompt else reason}
+    fields = {
+        "candidates": [candidate],
+        "prompt_feedback": {"block_reason": "OTHER" if prompt else "BLOCKED_REASON_UNSPECIFIED"},
+    }
+    event = types.GenerateContentResponse.model_validate(fields)
+    with pytest.raises(IncompleteOutputException) as error:
+        parse(event, Item)
+    assert error.value.last_completion is event
+
+
+@pytest.mark.parametrize("reason", ["ERROR_TOXIC", "TIMEOUT", "ERROR", "USER_CANCEL"])
+async def test_cohere_interruptions_remain_terminal_in_partial_streams(reason, asynchronous):
+    events = cohere(Mode.TOOLS, False, "")
+    events[-1].delta.finish_reason = reason
+    with pytest.raises(IncompleteOutputException) as error:
+        await collect_items(stream(Provider.COHERE, Mode.TOOLS, Partial[Items], events, asynchronous), asynchronous)
+    assert error.value.last_completion is events[-1]
+
+
+@pytest.mark.parametrize("wire", [False, True])
+async def test_xai_time_limit_stops_even_a_partial_stream(wire, asynchronous):
+    event = xai_event(chunk=True, wire=wire, finish="REASON_TIME_LIMIT")
+    with pytest.raises(IncompleteOutputException, match="REASON_TIME_LIMIT"):
+        await collect_items(stream(Provider.XAI, Mode.JSON_SCHEMA, Partial[Item], [event], asynchronous), asynchronous)
+
+
+@given(st.text(), st.sampled_from(["length", "model_length", "error"]))
+def test_mistral_stopped_reply_is_rejected_directly_and_in_batches(name, reason):
+    from instructor.batch._results import _extract
+    from tests.coverage._mistral import response
+
+    raw = response(content=Item(name=name).model_dump_json())
+    raw.choices[0].finish_reason = reason
+    with pytest.raises(IncompleteOutputException):
+        mode_registry.get_handlers(Provider.MISTRAL, Mode.JSON_SCHEMA).response_parser(raw, Item)
+    with pytest.raises(IncompleteOutputException):
+        _extract({"response": {"body": raw.model_dump()}}, "mistral")

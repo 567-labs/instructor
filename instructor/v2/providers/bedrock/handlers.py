@@ -10,7 +10,7 @@ from typing import Any, TypeVar
 from pydantic import BaseModel
 
 from instructor.v2.core.decorators import _publish
-from instructor.v2.core.errors import ConfigurationError, IncompleteOutputException, check_refusal, malformed
+from instructor.v2.core.errors import ConfigurationError, IncompleteOutputException, check_stop, malformed
 from instructor.v2.core.handler import Context, ModeHandler, Model, Payload, Request
 from instructor.v2.core.json import extract_json_from_codeblock
 from instructor.v2.core.media_http import MAX_IMAGE_BYTES, fetch_remote_content
@@ -294,8 +294,7 @@ class _Bedrock(ModeHandler):
             mode = "TOOLS" if tools else self.mode.name
             raise ConfigurationError(f"Streaming is not supported for Bedrock in {mode} mode.")
         reason = response.get("stopReason") if isinstance(response, dict) else None
-        check_refusal(response, reason)
-        if reason == "max_tokens":
+        if check_stop(response, reason):
             raise IncompleteOutputException(last_completion=response)
         if tools:
             payload = _extract_bedrock_tool_input(response, response_model)

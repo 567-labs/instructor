@@ -6,7 +6,7 @@ import json
 from typing import Any, TypeGuard
 
 from instructor.v2.core.decorators import _publish
-from instructor.v2.core.errors import ConfigurationError, ResponseParsingError, malformed
+from instructor.v2.core.errors import ConfigurationError, ResponseParsingError, check_stop, malformed
 from instructor.v2.core.json import extract_json_from_codeblock
 from instructor.v2.core.messages import (
     append_system_instruction,
@@ -89,7 +89,7 @@ def _extract_text_from_stream_chunk(chunk: Any, _slots: object = None) -> str | 
 
 def _is_max_tokens_end(chunk: Any) -> bool:
     reason = getattr(chunk, "delta", None) if getattr(chunk, "type", None) == "message-end" else chunk
-    return getattr(reason, "finish_reason", None) == "MAX_TOKENS"
+    return check_stop(chunk, getattr(reason, "finish_reason", None))
 
 
 class CohereHandlerBase(TextStream):

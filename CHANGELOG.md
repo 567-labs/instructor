@@ -76,7 +76,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ### Instructor 2.0 development
 
-- Chat and Messages validate the requested tool even when another tool has the same fields. Duplicate matching calls are ambiguous for a single record. Explicit refusals and content filters stop extraction. Streamed fragments retain their original tool identity.
+- Chat and Messages validate the requested tool even when another tool has the same fields. Duplicate matching calls are ambiguous for a single record. Explicit refusals, Google prompt blocks, provider interruptions and content filters stop extraction. Streamed fragments retain their original tool identity.
 - Deprecated aliases report the calling line. The [migration guide](docs/integrations/deprecations.md) lists the replacements.
 - The migration guide documents the client factories and patch API that remain available. Runnable examples share their source with the guides, use supported model IDs and avoid retired pandas and Logfire APIs. The SQL example accepts only typed filters and uses bound values.
 - The [example index](examples/README.md) maps retired demo scripts to current guides. The batch demo prepares requests offline. Use the batch CLI for remote operations. Code-generation demos print their output without writing files.

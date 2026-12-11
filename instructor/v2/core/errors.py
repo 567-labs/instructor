@@ -90,14 +90,21 @@ class _Refusal(IncompleteOutputException, AssertionError):
     """Terminal, and still catchable by older Chat tool callers."""
 
 
-def check_refusal(response: Any, reason: str | None, refusal: str | None = None) -> None:
-    if (isinstance(refusal, str) and refusal) or reason in (
-        "refusal",
-        "content_filter",
-        "guardrail_intervened",
-        "content_filtered",
-    ):
+_BLOCKED = frozenset(
+    "refusal content_filter guardrail_intervened content_filtered ERROR_TOXIC SAFETY RECITATION BLOCKLIST "
+    "PROHIBITED_CONTENT SPII IMAGE_SAFETY IMAGE_PROHIBITED_CONTENT IMAGE_RECITATION MODEL_ARMOR".split()
+)
+_INTERRUPTED = frozenset({"ERROR", "ERROR_LIMIT", "USER_CANCEL", "TIMEOUT", "error", "pause_turn", "REASON_TIME_LIMIT"})
+_LIMITS = frozenset({"length", "model_length", "max_tokens", "MAX_TOKENS", "model_context_window_exceeded"})
+
+
+def check_stop(response: Any, reason: str | None, refusal: str | None = None) -> bool:
+    """Reject explicit failures. Let streams flush complete items before reporting a length limit."""
+    if (isinstance(refusal, str) and refusal) or reason in _BLOCKED:
         raise _Refusal(last_completion=response, message=f"Unable to generate a response due to {refusal or reason}")
+    if reason in _INTERRUPTED:
+        raise IncompleteOutputException(last_completion=response, message=f"Provider stopped with {reason}.")
+    return reason in _LIMITS
 
 
 class _AttemptDetails(TypedDict, total=False):

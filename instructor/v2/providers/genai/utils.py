@@ -45,9 +45,13 @@ def extract_gemini_chunk_text(chunk: Any) -> str | None:
         raise
 
 
-def is_truncated_at_max_tokens(response: Any) -> bool:
+def finish_reason(response: Any) -> str:
     reason = getattr(first_candidate(response), "finish_reason", None)
-    return getattr(reason, "name", None) == "MAX_TOKENS" or str(reason).rpartition(".")[2] == "MAX_TOKENS"
+    return getattr(reason, "name", None) or str(reason).rpartition(".")[2]
+
+
+def is_truncated_at_max_tokens(response: Any) -> bool:
+    return finish_reason(response) == "MAX_TOKENS"
 
 
 def _system_text(messages: Iterable[object]) -> Iterator[str]:

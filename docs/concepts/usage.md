@@ -54,7 +54,7 @@ CompletionUsage(
 """
 ```
 
-You can catch an IncompleteOutputException whenever the context length is exceeded and react accordingly, such as by trimming your prompt by the number of exceeding tokens.
+A provider can stop because of an output limit, a refusal or another interruption. Check the [stop reason](retrying.md#provider-stops) before changing the prompt or retrying.
 
 ```python
 from instructor.core.exceptions import IncompleteOutputException

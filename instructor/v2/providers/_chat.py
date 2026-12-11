@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import Any
 
-from instructor.v2.core.errors import IncompleteOutputException, check_refusal
+from instructor.v2.core.errors import IncompleteOutputException, check_stop
 from instructor.v2.core.json import _JSONStream, extract_json_from_codeblock
 from instructor.v2.core.messages import ChatFamily, first_message, text_from_content_blocks
 from instructor.v2.core.mode import RESPONSES_MODES, Mode
@@ -103,10 +103,12 @@ class _ChatStream:
         if not choices:
             return ()
         choice = choices[0]
-        if self.require_complete and getattr(choice, "finish_reason", None) == "length":
-            self.incomplete_chunk = chunk
         delta = getattr(choice, "delta", None)
-        check_refusal(chunk, getattr(choice, "finish_reason", None), getattr(delta, "refusal", None))
+        if (
+            check_stop(chunk, getattr(choice, "finish_reason", None), getattr(delta, "refusal", None))
+            and self.require_complete
+        ):
+            self.incomplete_chunk = chunk
         return self._delta(delta)
 
     def _delta(self, delta: Any) -> Iterable[str]:

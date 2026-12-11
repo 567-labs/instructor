@@ -18,7 +18,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 from instructor._deprecations import warn_deprecated
 from instructor._optional import sdk_attribute
 from instructor.v2.core.decorators import _publish
-from instructor.v2.core.errors import ConfigurationError, check_refusal, malformed
+from instructor.v2.core.errors import ConfigurationError, check_stop, malformed
 from instructor.v2.core.json import extract_json_from_codeblock
 from instructor.v2.core.media_http import is_http_url
 from instructor.v2.core.messages import convert_messages as convert_messages_v1
@@ -124,8 +124,7 @@ class AnthropicHandlerBase(TextStream):
     @staticmethod
     def _truncated(chunk: Any) -> bool:
         reason = getattr(getattr(chunk, "delta", chunk), "stop_reason", None)
-        check_refusal(chunk, reason)
-        return reason == "max_tokens"
+        return check_stop(chunk, reason)
 
     def _extract_chunk_json(self, chunk: Any, slots: ToolSlots | None = None) -> str | None:
         if self.mode in (Mode.TOOLS, Mode.PARALLEL_TOOLS):

@@ -147,6 +147,18 @@ contradict the component counts can stop budgeted retries. See
 [reported token usage](usage.md#retry-totals-and-provider-differences). Custom Tenacity policies cannot retry a budget
 stop, truncated output, or cancellation.
 
+## Provider stops
+
+A refusal, content block or explicit interruption raises
+`IncompleteOutputException` even if the payload looks valid. These signals
+include a Google prompt block, an Anthropic `pause_turn` and an xAI time
+limit. Instructor does not send an automatic validation retry. Inspect
+`error.last_completion` for the provider's reason.
+
+On a token or context limit, an iterable can yield complete records before
+raising. A partial stream keeps the latest snapshot. For a complete answer,
+check that the stream ended normally before using its results.
+
 ## Basic Retry with Exponential Backoff
 
 The most common pattern uses exponential backoff to delay retries:

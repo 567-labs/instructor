@@ -6,7 +6,7 @@ import json
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
-from instructor.v2.core.errors import IncompleteOutputException, check_refusal, malformed
+from instructor.v2.core.errors import IncompleteOutputException, check_stop, malformed
 from instructor.v2.core.mode import RESPONSES_MODES, Mode
 from instructor.v2.core.protocols import Payload
 
@@ -27,10 +27,9 @@ def first_message(response: Any, family: ChatFamily, mode: Mode) -> Any:
     if choices := getattr(response, "choices", None):
         choice = choices[0]
         reason = getattr(choice, "finish_reason", None)
-        if reason == "length":
-            raise IncompleteOutputException(last_completion=choice if family == "Anthropic" else response)
         message = getattr(choice, "message", None)
-        check_refusal(response, reason, getattr(message, "refusal", None))
+        if check_stop(response, reason, getattr(message, "refusal", None)):
+            raise IncompleteOutputException(last_completion=choice if family == "Anthropic" else response)
         if message is not None:
             return message
     label = mode.name if family in ("Mistral", "Anthropic") else mode.value

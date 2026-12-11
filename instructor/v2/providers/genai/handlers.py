@@ -7,7 +7,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from instructor.v2.core.decorators import _publish
-from instructor.v2.core.errors import ConfigurationError, ResponseParsingError
+from instructor.v2.core.errors import ConfigurationError, ResponseParsingError, check_stop
 from instructor.v2.core.protocols import Context, Model, Payload, Request, Validation
 from instructor.v2.core.providers import Mode
 from instructor.v2.core.response_model import _ensure_schema
@@ -62,7 +62,12 @@ class GenAIHandlerBase(TextStream):
     def prepare_request(self, response_model: Model | None, kwargs: Payload) -> Request:
         raise NotImplementedError
 
-    _truncated = staticmethod(utils.is_truncated_at_max_tokens)
+    @staticmethod
+    def _truncated(response: Any) -> bool:
+        block = getattr(getattr(response, "prompt_feedback", None), "block_reason", None)
+        return check_stop(
+            response, utils.finish_reason(response), block if block != "BLOCKED_REASON_UNSPECIFIED" else None
+        )
 
     def _extract_chunk_json(self, chunk: Any, slots: ToolSlots | None = None) -> str | None:
         if self.mode is not Mode.TOOLS:

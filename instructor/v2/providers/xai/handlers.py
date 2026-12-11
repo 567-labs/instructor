@@ -9,6 +9,7 @@ from typing import Any, cast
 from pydantic import BaseModel
 
 from instructor.v2.core.decorators import _publish
+from instructor.v2.core.errors import check_stop
 from instructor.v2.core.function_calls import _validate_model_from_json
 from instructor.v2.core.json import extract_json_from_codeblock
 from instructor.v2.core.messages import json_correction, tool_correction, with_messages
@@ -112,8 +113,12 @@ def _outputs(event: Any) -> Generator[Any]:
 def _truncated(event: Any) -> bool:
     # Native samples and stream pairs expose a name. Protobuf chunks use the wire enum value.
     response = event[0] if isinstance(event, tuple) and event else event
-    limits = ("REASON_MAX_LEN", "REASON_MAX_CONTEXT", "length", 1, 2)
-    return any(getattr(output, "finish_reason", None) in limits for output in _outputs(response))
+    limited = False
+    for output in _outputs(response):
+        reason = getattr(output, "finish_reason", None)
+        limited |= check_stop(event, "REASON_TIME_LIMIT" if reason == 5 else reason)
+        limited |= reason in ("REASON_MAX_LEN", "REASON_MAX_CONTEXT", 1, 2)
+    return limited
 
 
 class _Snapshots(_ChatStream):
@@ -125,7 +130,7 @@ class _Snapshots(_ChatStream):
         self.slots: dict[str, int] = {}
 
     def feed(self, chunk: Any) -> Generator[str]:
-        if (self.require_complete or not self.single_model) and _truncated(chunk):
+        if _truncated(chunk) and (self.require_complete or not self.single_model):
             self.incomplete_chunk = chunk
         native = isinstance(chunk, tuple)
         if native:
