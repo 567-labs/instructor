@@ -31,6 +31,10 @@ class RootDefaultDocument(RootModel[DefaultDocument]):
     pass
 
 
+class NullableDocument(RootModel[Document | None]):
+    pass
+
+
 def batch_result(provider: str, payload: dict[str, object]) -> str:
     if provider == "openai":
         return json.dumps(
@@ -185,6 +189,50 @@ def test_batch_job_file_parser_preserves_root_model_and_invalid_record(
 
     assert results == [RootDocument(root=Document(root="Ada"))]
     assert errors == [json.loads(invalid)]
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic"])
+def test_batch_parsers_distinguish_json_null_from_missing_content(
+    provider: str,
+) -> None:
+    null_record = json.loads(batch_result(provider, {}))
+    missing_record = json.loads(batch_result(provider, {}))
+    missing_record["custom_id"] = "missing"
+    if provider == "openai":
+        null_record["response"]["body"]["choices"][0]["message"]["content"] = "null"
+        missing_record["response"]["body"]["choices"][0]["message"]["content"] = None
+    else:
+        null_record["result"]["message"]["content"] = [{"type": "text", "text": "null"}]
+        missing_record["result"]["message"]["content"] = [
+            {"type": "tool_use", "input": None}
+        ]
+    content = f"{json.dumps(null_record)}\n{json.dumps(missing_record)}"
+    expected = NullableDocument(root=None)
+
+    success, error = BatchProcessor(
+        f"{provider}/model", NullableDocument
+    ).parse_results(content)
+    assert isinstance(success, BatchSuccess)
+    assert success.result == expected
+    assert isinstance(error, BatchError)
+    assert error.custom_id == "missing"
+
+    assert BatchJob.parse_from_string(content, NullableDocument) == (
+        [expected],
+        [missing_record],
+    )
+
+
+def test_legacy_batch_job_accepts_json_null_tool_arguments() -> None:
+    record = json.loads(batch_result("openai", {}))
+    record["response"]["body"]["choices"][0]["message"] = {
+        "tool_calls": [{"function": {"arguments": "null"}}]
+    }
+
+    assert BatchJob.parse_from_string(json.dumps(record), NullableDocument) == (
+        [NullableDocument(root=None)],
+        [],
+    )
 
 
 @pytest.mark.parametrize("provider", ["openai", "anthropic"])
