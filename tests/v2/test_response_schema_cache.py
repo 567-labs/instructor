@@ -151,7 +151,7 @@ def test_concurrent_requests_share_the_same_live_wrapper(typed):
 
 
 def test_generated_models_follow_rebuilds_and_keep_custom_cadence_private():
-    from instructor import Instructor, Partial
+    from instructor import Instructor
 
     class Editable(BaseModel):
         value: int
@@ -163,7 +163,7 @@ def test_generated_models_follow_rebuilds_and_keep_custom_cadence_private():
 
     first = partial()
     grouped = partial(16)
-    assert first is partial() is Partial[Editable] and grouped is not first
+    assert first is partial() and grouped is not first
     assert not hasattr(Editable, "__instructor_snapshot_interval__")
     assert getattr(first, "__instructor_snapshot_interval__", 1) == 1
     assert getattr(grouped, "__instructor_snapshot_interval__", 1) == 16

@@ -29,8 +29,8 @@ The partial stream cases keep every snapshot of a two-field object sent one
 character at a time, with plain and escaped JSON strings. The iterable case
 parses 60 objects from a single chunk and from eight- and one-character chunks.
 It reports already buffered replies and lazy iterators separately. The compilation
-test measures the first and repeated lookups of a partial type with seven
-layers of distinct parents that reference the same child model.
+test builds independent partial types with seven layers of distinct parents
+that share the same child model.
 The batch case writes 200 JSONL requests to memory. Run on an idle machine
 and check the returned values before comparing speedups.
 

@@ -195,10 +195,7 @@ def warm(iterations):
         left = create_model(f"Left{depth}", item=(group, ...))
         right = create_model(f"Right{depth}", item=(group, ...))
         group = create_model(f"Branch{depth}", left=(left, ...), right=(right, ...))
-    start = perf_counter_ns()
-    compiled = instructor.Partial[group]
-    timings["compile_shared_partial"] = (perf_counter_ns() - start) / 1000
-    measure("reuse_shared_partial", lambda: instructor.Partial[group], 2)
+    compiled = measure("compile_shared_partial", lambda: instructor.Partial[group], 2)
     assert issubclass(compiled, group)
 
     partial = instructor.Partial[Record]

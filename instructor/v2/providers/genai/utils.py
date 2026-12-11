@@ -14,7 +14,7 @@ from instructor.v2.core.messages import get_message_content, tool_correction
 from instructor.v2.core.streaming import supports_stream
 from instructor.v2.core.wire_schema import _local_ref, schema_children, wire_schema
 from instructor.v2.dsl.parallel import google_calls
-from instructor.v2.dsl.partial import Partial
+from instructor.v2.dsl.partial import _partials
 from instructor.v2.providers.genai.request import OPENAI_TO_GEMINI_MAP
 from instructor.v2.providers.genai.request import update_genai_kwargs as update_genai_kwargs
 
@@ -253,7 +253,7 @@ def generate_gemini_schema(model: Model) -> genai_types.FunctionDeclaration:
 
 def _wrap_streaming_model(response_model: Model | None, stream: bool) -> Model | None:
     if stream and isinstance(response_model, type) and not supports_stream(response_model):
-        return Partial[response_model]
+        return _partials.resolve(response_model)
     return response_model
 
 

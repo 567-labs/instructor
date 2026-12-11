@@ -458,8 +458,8 @@ class _PartialFactory(type):
     ) -> type[T_Model]:
         if isinstance(wrapped_class, tuple):
             model, _ = wrapped_class
-            return cast(type[T_Model], _optional_models.resolve(model))
-        return cast(type[T_Model], _partials.resolve(wrapped_class))
+            return _make_partial_type(model, make_fields_optional=True)
+        return _make_partial_type(wrapped_class)
 
 
 class Partial(metaclass=_PartialFactory):
