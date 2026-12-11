@@ -212,3 +212,36 @@ def test_clip_indices_are_bounded_by_the_supplied_transcript(monkeypatch):
     assert clip.model_validate(data, context={"count": 3}).last == 2
     with pytest.raises(ValidationError, match="caption"):
         clip.model_validate(data, context={"count": 2})
+
+
+@given(st.lists(st.text(max_size=12), min_size=1, max_size=10))
+def test_vision_examples_validate_shape_and_references(labels):
+    from examples.vision.run_table import Table
+    from examples.vision.slides import Competitor
+
+    assert Table(caption="", columns=labels, rows=[labels]).rows == [labels]
+    with pytest.raises(ValidationError, match="one cell per column"):
+        Table(caption="", columns=labels, rows=[labels[:-1]])
+    count = len(labels)
+    entry = dict(name="A", features=labels, slides=[count])
+    assert Competitor.model_validate(entry, context={"count": count}).slides == [count]
+    with pytest.raises(ValidationError, match="supplied deck"):
+        Competitor.model_validate(entry, context={"count": count - 1})
+
+
+async def test_ad_drafts_only_receive_their_own_product(monkeypatch):
+    from examples.vision import image_to_ad_copy as ads
+
+    product = ads.Product(name="Book", description=None, key_features=["red cover"])
+    copy = ads.AdCopy(headline="Red", ad_copy="A red book.")
+    answers = iter([ads.IdentifiedProduct(products=[product]), copy, ads.IdentifiedProduct(products=[])])
+    calls = []
+    url = "https://example.invalid/book.jpg"
+    async with connected("https://example.invalid", False, lambda req: chat_reply(calls, next(answers))(req)) as sdk:
+        monkeypatch.setattr(ads, "OpenAI", lambda: nullcontext(sdk))
+        assert ads.run([]) == ([], []) and not calls
+        products, [draft] = ads.run([url])
+        assert products == [product] and draft.model_dump() == copy.model_dump()
+        assert ads.run([url]) == ([], [])
+    assert len(calls) == 3 and calls[0]["messages"][-1]["content"][-1]["image_url"]["url"] == url
+    assert calls[1]["messages"][-1]["content"] == product.model_dump_json()

@@ -7,6 +7,9 @@ Live examples send data to a service and may incur charges.
 
 ## Runnable examples
 
+- [Extract tables](vision/run_table.py), [trace competitors to slides](vision/slides.py),
+  [draft ads](vision/image_to_ad_copy.py), or [check circle coordinates](vision/run.py).
+  The circle example additionally requires Pillow.
 - [Prepare batch requests](batch_api/README.md) without a provider call.
 - [Cache a response](caching/run.py) in memory, [on disk](caching/example_diskcache.py)
   or [in Redis](caching/example_redis.py).
@@ -41,6 +44,7 @@ fixtures, images and example results.
 | `cohere`, `watsonx` | [Cohere](../docs/integrations/cohere.md), [Watsonx](../docs/examples/watsonx.md) |
 | `auto-ticketer`, `knowledge-graph`, `resolving-complex-entities` | [Action items](../docs/examples/action_items.md), [knowledge graphs](../docs/examples/knowledge_graph.md), [entity resolution](../docs/examples/entity_resolution.md) |
 | `classification`, `validated-multiclass`, `batch-classification` | [Classification](../docs/examples/classification.md), [bulk classification](../docs/examples/bulk_classification.md), [LangSmith](../docs/examples/batch_classification_langsmith.md) |
+| `vision/run_raw.py` | [Product images](../docs/examples/image_to_ad_copy.md) and [search queries](../docs/examples/search.md) |
 | `extract-table`, `extracting-pii`, `decimals` | [Tables](../docs/examples/tables_from_vision.md), [receipts](../docs/examples/extracting_receipts.md), [personal information](../docs/examples/pii.md), [decimals](../docs/examples/using_decimals.md) |
 | `validators`, `citations`, `hooks` | [Validation](../docs/concepts/validation.md), [citations](../docs/concepts/citation.md), [hooks](../docs/concepts/hooks.md) |
 | `synethic-data`, `youtube-clips` | [Synthetic examples](../docs/examples/examples.md), [YouTube clips](../docs/examples/youtube_clips.md) |
