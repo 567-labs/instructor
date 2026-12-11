@@ -79,20 +79,15 @@ class User(BaseModel):
     age: int
 
 
-# See exactly what Instructor sends
-instructor.logfire.configure()  # Full observability
-
 client = instructor.from_provider("openai/gpt-6-luna")
-result = client.create(
+result, completion = client.create_with_completion(
     response_model=User,
     messages=[{"role": "user", "content": "Jane is 33"}],
 )
-
-# Access raw responses
-_raw_response = result._raw_response  # See what the LLM actually returned
 ```
 
-When something goes wrong (and it will), you can see exactly what happened.
+The result is a validated `User`. The completion contains the provider's
+original response. Use [hooks](hooks.md) to inspect calls and retries.
 
 ## Composition beats configuration
 

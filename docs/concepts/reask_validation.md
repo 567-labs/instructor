@@ -193,7 +193,7 @@ print(model.model_dump_json(indent=2))
 
 ### What happens behind the scenes?
 
-Behind the scenes, the `instructor.from_provider()` method adds a `max_retries` parameter to the `openai.ChatCompletion.create()` method. The `max_retries` parameter will trigger up to 2 reattempts if the `name` attribute fails the uppercase validation in `UserDetails`.
+With `max_retries=2`, Instructor can retry twice if the `name` field in `UserDetails` fails uppercase validation. The SDK has a separate retry policy for transport errors.
 
 ```python
 from pydantic import ValidationError

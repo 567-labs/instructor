@@ -8,7 +8,10 @@ from pathlib import Path
 import pytest
 from pytest_examples import CodeExample, EvalExample, find_examples
 
+import instructor
+from instructor.v2 import dsl
 from instructor.v2.core.mode import DEPRECATED_TO_CORE, Mode
+from instructor.v2.core.provider_specs import FACTORIES
 
 # A new guide gets offline checks automatically. Live execution requires explicit opt-in.
 LIVE_CONCEPTS = {
@@ -38,6 +41,8 @@ def test_guide_imports() -> None:
 
 def check_example_api(node: ast.AST, path: Path) -> None:
     match node:
+        case ast.Call(func=ast.Attribute(attr="from_openai"), args=[], keywords=[]):
+            pytest.fail(f"{path} must pass an SDK client to from_openai")
         case ast.ImportFrom(module="pydantic", names=names):
             old = {"validator", "root_validator", "BaseSettings", "FieldValidationInfo", "parse_obj_as"}
             assert not old.intersection(name.name for name in names), path
@@ -70,6 +75,12 @@ def test_current_examples_avoid_retired_apis():
         "verify_no_unions",
         "update_gemini_kwargs",
     }
+    public = {
+        "instructor": {*instructor.__all__, *FACTORIES, "__version__", *(p.stem for p in Path("instructor").iterdir())}
+        - retired,
+        "dsl": set(dsl.__all__),
+        "instructor.dsl": set(dsl.__all__),
+    }
     imports = {"instructor.exceptions", "instructor.hooks", "vertexai.generative_models", "google.generativeai"}
     guides = ((b.path, b.source) for b in EXAMPLES if "blog" not in b.path.parts and b.path.stem != "migration")
     scripts = ((p, p.read_text(encoding="utf-8")) for p in Path("examples").rglob("*.py"))
@@ -86,14 +97,32 @@ def test_current_examples_avoid_retired_apis():
                 owner = ast.unparse(node.value)
                 if owner in ("Mode", "instructor.Mode"):
                     assert node.attr not in legacy, (path, node.attr)
-                if owner == "instructor":
-                    assert node.attr not in retired, (path, node.attr)
+                if owner in public:
+                    assert node.attr in public[owner], (path, node.attr)
+                if owner == "openai":
+                    assert node.attr not in {"ChatCompletion", "Completion", "Embedding"}, (path, node.attr)
             elif isinstance(node, ast.ImportFrom):
                 assert node.module not in imports, (path, node.module)
             elif isinstance(node, ast.alias):
                 assert node.name not in retired | imports, (path, node.name)
             elif isinstance(node, ast.keyword):
                 assert node.arg != "validation_context", path
+
+
+def test_generated_endpoint_matches_the_checked_example():
+    from runpy import run_path
+
+    root = Path("examples/codegen-from-schema")
+    render = run_path(str(root / "create_fastapi_app.py"))["render_app"]
+    code = render(
+        "api/v1/extract_person",
+        "extract_person",
+        "ExtractPerson",
+        "Extract the person from the following: {{biography}}",
+    )
+    assert ast.dump(ast.parse(code)) == ast.dump(ast.parse((root / "run.py").read_text()))
+    with pytest.raises(ValueError, match="identifier"):
+        render("/x", "class", "Record", "")
 
 
 @pytest.mark.parametrize("example", EXAMPLES, ids=str)

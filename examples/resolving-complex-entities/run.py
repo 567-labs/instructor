@@ -2,13 +2,6 @@ from graphviz import Digraph
 from pydantic import BaseModel, Field
 
 import instructor
-from openai import OpenAI
-
-client = OpenAI()
-
-# Patch openai to use instructor
-# allows for response_model
-instructor.from_openai()
 
 
 class Property(BaseModel):
@@ -44,8 +37,8 @@ class DocumentExtraction(BaseModel):
 
 
 def ask_ai(content) -> DocumentExtraction:
-    resp: DocumentExtraction = client.chat.completions.create(
-        model="gpt-6-luna",
+    client = instructor.from_provider("openai/gpt-6-luna")
+    resp: DocumentExtraction = client.create(
         reasoning_effort="none",
         response_model=DocumentExtraction,
         messages=[
@@ -117,5 +110,5 @@ Article 4: Termination
 The contract can be terminated with a 30-day notice, unless there are outstanding obligations that must be fulfilled after the [DeliveryDate].
 """
 
-model = ask_ai(content)
-generate_graph(model)
+if __name__ == "__main__":
+    generate_graph(ask_ai(content))
