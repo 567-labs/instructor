@@ -7,6 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from instructor.v2.core.messages import isolate_retry_kwargs
 from instructor.v2.core.protocols import (
     AsyncStreamExtractor,
     MessageConverter,
@@ -79,7 +80,7 @@ class ModeHandlers:
         else:
             model = prepare_response_model(model)
         detect = bool(kwargs.get("autodetect_images"))
-        prepared, request = self.request_handler(response_model=model, kwargs=kwargs.copy())
+        prepared, request = self.request_handler(response_model=model, kwargs=isolate_retry_kwargs(kwargs))
         if prepared is not model and not parallel:
             reject_async_validators(prepared)
         request.pop("autodetect_images", None)

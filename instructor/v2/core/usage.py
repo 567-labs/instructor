@@ -39,7 +39,7 @@ def _first_usage(usage: Any, messages: bool = False) -> OpenAIUsage | AnthropicU
     cls = type(usage)
     if cls is not getattr(sys.modules.get(module), name, None) or usage.model_extra:
         return None
-    raw = vars(usage)
+    raw = usage.__dict__
     if messages:
         # These defaults are scalars. Nested and extra metadata need a deep copy.
         fields = _CACHE_TOKENS | {k: v for k, v in raw.items() if v is not None}
@@ -51,7 +51,7 @@ def _first_usage(usage: Any, messages: bool = False) -> OpenAIUsage | AnthropicU
             if (detail := raw.get(name)) is not None:
                 if BaseModel not in type(detail).__mro__ or detail.model_extra:
                     return None
-                fields[name] = defaults | {k: v for k, v in vars(detail).items() if v is not None}
+                fields[name] = defaults | {k: v for k, v in detail.__dict__.items() if v is not None}
     try:
         total = cls.__pydantic_validator__.validate_python(fields, strict=True)
     except ValueError:
@@ -62,14 +62,14 @@ def _first_usage(usage: Any, messages: bool = False) -> OpenAIUsage | AnthropicU
 
 def _fill_defaults(usage: Any, total: Any, messages: bool) -> None:
     """Echo validated defaults without replacing existing detail records."""
-    raw = vars(usage)
+    raw = usage.__dict__
     for name, default in (_CACHE_TOKENS if messages else _DETAILS).items():
         if (detail := raw.get(name)) is None:
-            raw[name] = 0 if messages else type(vars(total)[name]).__pydantic_validator__.validate_python(default)
+            raw[name] = 0 if messages else type(total.__dict__[name]).__pydantic_validator__.validate_python(default)
             usage.__pydantic_fields_set__.add(name)
         elif isinstance(default, dict):
             for key, value in default.items():
-                if vars(detail).get(key) is None:
+                if detail.__dict__.get(key) is None:
                     setattr(detail, key, value)
 
 

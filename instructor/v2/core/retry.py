@@ -90,6 +90,11 @@ Policy = TypeVar("Policy", "sdk.tenacity.Retrying", "sdk.tenacity.AsyncRetrying"
 class _RetryState(Generic[Policy]):
     """Track failures, token usage and hooks for a single request."""
 
+    manager: sdk.tenacity.AttemptManager | None = None
+    failure: Exception | None = None
+    attempt = 0
+    usage_complete = True
+
     def __init__(
         self,
         provider: Provider,
@@ -102,7 +107,7 @@ class _RetryState(Generic[Policy]):
     ) -> None:
         self.provider = provider
         self.standalone = handlers is None
-        self.kwargs = isolate_retry_kwargs(kwargs)
+        self.kwargs = isolate_retry_kwargs(kwargs) if self.standalone else kwargs
         if handlers is None:
             RegistryValidationMixin.validate_mode_registration(provider, mode)
             handlers = mode_registry.get_handlers(provider, mode)
@@ -119,11 +124,7 @@ class _RetryState(Generic[Policy]):
         self.max_attempts = self.policy.stop - 1 if isinstance(self.policy, range) else None
         timeout = kwargs.get("timeout") if self.max_attempts else None
         self.deadline = monotonic() + timeout if isinstance(timeout, (int, float)) else None
-        self.manager: sdk.tenacity.AttemptManager | None = None
-        self.failure: Exception | None = None
-        self.attempt = 0
         self.failed: list[FailedAttempt] = []
-        self.usage_complete = True
 
     @cached_property
     def usage(self) -> Any:
@@ -147,7 +148,7 @@ class _RetryState(Generic[Policy]):
 
     def _listeners(self, event: HookName) -> Hooks | None:
         hooks = self.hooks
-        return hooks if hooks and (type(hooks) is not Hooks or hooks._handlers.get(event)) else None
+        return hooks if hooks and (type(hooks) is not Hooks or hooks._handlers and hooks._handlers.get(event)) else None
 
     def __enter__(self) -> None:
         if hooks := self._listeners(HookName.COMPLETION_KWARGS):

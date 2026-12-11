@@ -341,9 +341,18 @@ def test_hook_receives_requested_metadata_exactly_once(number: int, last: bool):
 @given(detect=st.booleans(), messages=st.lists(st.text()))
 def test_request_handlers_own_their_option_dictionary(detect, messages):
     handlers = _handlers()
-    handlers.message_converter = lambda messages, autodetect_images=False: messages[::-1] if autodetect_images else []
-    turns = [{"content": text} for text in messages]
+
+    def convert(messages, autodetect_images=False):
+        for turn in messages:
+            turn["content"][0]["text"] += "!"
+        return messages[::-1] if autodetect_images else []
+
+    handlers.message_converter = convert
+    turns = [{"content": [{"text": text}]} for text in messages]
     options = {"messages": turns, "autodetect_images": detect}
     _, outgoing = handlers.prepare(None, options, parallel=False)
-    assert outgoing == {"messages": turns[::-1] if detect else []}
+    assert outgoing == {
+        "messages": [{"content": [{"text": text + "!"}]} for text in reversed(messages)] if detect else []
+    }
+    assert [turn["content"][0]["text"] for turn in turns] == messages
     assert options == {"messages": turns, "autodetect_images": detect}

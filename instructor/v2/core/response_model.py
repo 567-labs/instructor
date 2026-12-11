@@ -12,12 +12,13 @@ from typing import Annotated, Any, ClassVar, TypeVar, cast, get_args, get_origin
 from pydantic import BaseModel, Field, SerializationInfo, SerializerFunctionWrapHandler, create_model, model_serializer
 from typing_extensions import NotRequired, ReadOnly, Required, is_typeddict, overload
 
-from instructor.v2.core.function_calls import ResponseSchema, _alias_key, _ModelCache, response_schema
-from instructor.v2.core.protocols import Model, TypeForm
-from instructor.v2.core.utils import UNION_ORIGINS, is_model, reject_async_validators
 from instructor.v2.dsl.iterable import IterableModel
 from instructor.v2.dsl.simple_type import _NATIVE_VALUES, ModelAdapter, has_pydantic_schema
 from instructor.v2.dsl.simple_type import is_simple_type as _simple_type
+
+from .function_calls import ResponseSchema, _alias_key, _ModelCache, _response_schema_cache, response_schema
+from .protocols import Model, TypeForm
+from .utils import UNION_ORIGINS, is_model, reject_async_validators
 
 T = TypeVar("T")
 M = TypeVar("M", bound=BaseModel)
@@ -197,8 +198,8 @@ def prepare_response_model(response_model: TypeForm[Any] | None) -> Model | None
 
     # The generated subclass inherits validators and nested fields. Inspect
     # that effective class once, including live changes to any ancestor.
-    if not isinstance(model, type) or ResponseSchema not in model.__mro__:
-        model = response_schema(model)
+    if ResponseSchema not in model.__mro__:
+        model = _response_schema_cache.resolve(model)
     reject_async_validators(model)
     return model
 

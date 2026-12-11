@@ -119,9 +119,12 @@ def core(extras: list[str]) -> None:
 
     for media in (instructor.Image, instructor.Audio, instructor.PDF):
         assert get_type_hints(media.to_openai)["mode"] is instructor.Mode
+    media_adapters = {f"instructor.v2.providers.{p}.multimodal" for p in ("anthropic", "genai", "mistral", "openai")}
+    assert media_adapters.isdisjoint(sys.modules)
     assert instructor.PDFWithCacheControl.from_raw_base64("JVBERi0=").to_anthropic()["cache_control"] == {
         "type": "ephemeral"
     }
+    assert media_adapters.intersection(sys.modules) == {"instructor.v2.providers.anthropic.multimodal"}
     assert "google.genai" not in sys.modules and "openai" not in sys.modules
 
     factories = [

@@ -6,6 +6,7 @@ import mimetypes
 import re
 from collections.abc import Callable, Hashable, Mapping
 from contextlib import suppress
+from importlib import import_module
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple, TypedDict, TypeVar, cast
 from urllib.parse import urlparse
@@ -26,12 +27,8 @@ from instructor.v2.core.media_http import (
     probe_remote_content_type,
 )
 from instructor.v2.core.messages import convert_messages as convert_messages
-from instructor.v2.core.mode import Mode
+from instructor.v2.core.mode import RESPONSES_MODES, Mode
 from instructor.v2.core.protocols import Payload
-from instructor.v2.providers.anthropic import multimodal as anthropic
-from instructor.v2.providers.mistral import multimodal as mistral
-from instructor.v2.providers.openai import multimodal as openai
-from instructor.v2.providers.openai._responses import response_block
 
 if TYPE_CHECKING:
     from google.genai.types import Part as _Part
@@ -135,6 +132,11 @@ class _Format(NamedTuple):
         return mime
 
 
+def _encoders(provider: Literal["anthropic", "genai", "mistral", "openai"]):
+    """Load only the selected backend, even when media is constructed before a client."""
+    return import_module(f"instructor.v2.providers.{provider}.multimodal")
+
+
 class _Media(BaseModel):
     """Source selection is shared. Subclasses own their Pydantic fields and wire formats."""
 
@@ -144,6 +146,18 @@ class _Media(BaseModel):
         source: Any
         media_type: str
         data: str | None
+
+    def _encoder(self, provider: Literal["anthropic", "genai", "openai"]) -> Callable[..., Any]:
+        return getattr(_encoders(provider), f"{self._format.kind.lower()}_to_{provider}")
+
+    def to_openai(self, mode: Mode) -> Payload:
+        return self._encoder("openai")(self, mode)
+
+    def to_anthropic(self) -> Payload:
+        return self._encoder("anthropic")(self)
+
+    def to_genai(self) -> _Part:
+        return self._encoder("genai")(self)
 
     @classmethod
     def is_base64(cls, s: str) -> bool:
@@ -267,12 +281,6 @@ class _BinaryMedia(_Media):
         return cls._binary(decoded, data)
 
 
-def _genai():
-    from instructor.v2.providers.genai import multimodal
-
-    return multimodal
-
-
 class Image(_BinaryMedia):
     """Image content loaded from a URL, path, base64 data, or bytes."""
 
@@ -288,15 +296,6 @@ class Image(_BinaryMedia):
         response = fetch_remote_content(url, max_bytes=MAX_IMAGE_BYTES, timeout=30)
         return _encode(response.content)
 
-    def to_anthropic(self) -> Payload:
-        return anthropic.image_to_anthropic(self)
-
-    def to_openai(self, mode: Mode) -> Payload:
-        return openai.image_to_openai(self, mode)
-
-    def to_genai(self) -> _Part:
-        return _genai().image_to_genai(self)
-
 
 class Audio(_Media):
     """Audio from a URL, file or data URI."""
@@ -306,15 +305,6 @@ class Audio(_Media):
     media_type: str = Field(description="MIME type of the audio")
 
     _format: ClassVar[_Format] = _Format("audio", VALID_AUDIO_MIME_TYPES, MAX_AUDIO_BYTES)
-
-    def to_openai(self, mode: Mode) -> Payload:
-        return openai.audio_to_openai(self, mode)
-
-    def to_anthropic(self) -> Payload:
-        return anthropic.audio_to_anthropic(self)
-
-    def to_genai(self) -> _Part:
-        return _genai().audio_to_genai(self)
 
 
 class ImageWithCacheControl(Image):
@@ -328,7 +318,7 @@ class ImageWithCacheControl(Image):
         return cls(**image.model_dump(), cache_control=image_params.get("cache_control"))
 
     def to_anthropic(self) -> Payload:
-        return anthropic.image_with_cache_control_to_anthropic(self)
+        return _encoders("anthropic").image_with_cache_control_to_anthropic(self)
 
 
 class PDF(_BinaryMedia):
@@ -348,16 +338,7 @@ class PDF(_BinaryMedia):
         raise MultimodalError(message, content_type="pdf", file_path=source) from error
 
     def to_mistral(self) -> Payload:
-        return mistral.pdf_to_mistral(self)
-
-    def to_openai(self, mode: Mode) -> Payload:
-        return openai.pdf_to_openai(self, mode)
-
-    def to_anthropic(self) -> Payload:
-        return anthropic.pdf_to_anthropic(self)
-
-    def to_genai(self) -> _Part:
-        return _genai().pdf_to_genai(self)
+        return _encoders("mistral").pdf_to_mistral(self)
 
     def to_bedrock(self, name: str | None = None) -> Payload:
         source = self.source
@@ -389,20 +370,20 @@ class PDFWithCacheControl(PDF):
     """PDF with Anthropic prompt caching support."""
 
     def to_anthropic(self) -> Payload:
-        return anthropic.pdf_with_cache_control_to_anthropic(self)
+        return _encoders("anthropic").pdf_with_cache_control_to_anthropic(self)
 
 
 class PDFWithGenaiFile(PDF):
     @classmethod
     def from_new_genai_file(cls, file_path: str, retry_delay: int = 10, max_retries: int = 20) -> PDFWithGenaiFile:
-        return _genai().upload_new_pdf_file(cls, file_path, retry_delay, max_retries)
+        return _encoders("genai").upload_new_pdf_file(cls, file_path, retry_delay, max_retries)
 
     @classmethod
     def from_existing_genai_file(cls, file_name: str) -> PDFWithGenaiFile:
-        return _genai().load_existing_pdf_file(cls, file_name)
+        return _encoders("genai").load_existing_pdf_file(cls, file_name)
 
     def to_genai(self) -> _Part:
-        return _genai().uploaded_pdf_to_genai(self)
+        return _encoders("genai").uploaded_pdf_to_genai(self)
 
 
 _Content = str | Payload | Image | Audio | PDF
@@ -413,7 +394,9 @@ def convert_contents(contents: _Content | list[_Content], mode: Mode) -> str | l
     if isinstance(contents, str):
         return contents
     blocks = [contents] if isinstance(contents, (Image, Audio, PDF, dict)) else contents
-    responses = mode in openai.RESPONSES_MODES
+    responses = mode in RESPONSES_MODES
+    if responses:
+        from instructor.v2.providers.openai._responses import response_block
     text = "input_text" if responses else "text"
     result: list[Payload] = []
     for item in blocks:
@@ -482,7 +465,7 @@ def _detect_content(item: _Content) -> _Content:
 
 def extract_genai_multimodal_content(contents: list[Any], autodetect_images: bool = True) -> list[Any]:
     """Compatibility wrapper for the GenAI-owned multimodal converter."""
-    return _genai().extract_multimodal_content(contents, autodetect_images)
+    return _encoders("genai").extract_multimodal_content(contents, autodetect_images)
 
 
 def __getattr__(name: str):
