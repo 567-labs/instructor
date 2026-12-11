@@ -7,7 +7,7 @@ from instructor import _export
 from .exceptions import *  # noqa: F403
 from .exceptions import __all__ as _errors
 from .hooks import HookName, Hooks
-from .patch import apatch, patch
+from .patch import apatch, patch  # ty: ignore[deprecated]
 
 if TYPE_CHECKING:
     from .client import AsyncInstructor, Instructor, Response, from_litellm, from_openai

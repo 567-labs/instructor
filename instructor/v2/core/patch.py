@@ -9,10 +9,9 @@ from functools import partial, wraps
 from typing import TYPE_CHECKING, Any, Protocol, Union, cast, overload
 from uuid import uuid4
 
-from typing_extensions import TypeVar, Unpack
+from typing_extensions import TypeVar, Unpack, deprecated
 
 from instructor import _optional as sdk
-from instructor._deprecations import warn_deprecated
 from instructor._types import AsyncRetry, Context, RequestOptions, SyncRetry, TypeForm
 from instructor.v2.core.exceptions import RegistryValidationMixin
 from instructor.v2.core.hooks import Hooks
@@ -122,11 +121,11 @@ def patch(
     return new_create
 
 
+@deprecated("apatch is deprecated, use patch instead")
 def apatch(
     client: sdk.openai.AsyncOpenAI, mode: Mode = Mode.TOOLS, provider: Provider = Provider.OPENAI
 ) -> sdk.openai.AsyncOpenAI:
     """Deprecated alias for :func:`patch`."""
-    warn_deprecated("apatch is deprecated, use patch instead")
     return patch(client, mode=mode, provider=provider)
 
 

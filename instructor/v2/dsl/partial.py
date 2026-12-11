@@ -25,6 +25,7 @@ from jiter import from_json
 from pydantic import AliasChoices, AliasPath, BaseModel, ValidationError, create_model
 from pydantic.fields import FieldInfo
 from pydantic_core import SchemaValidator, core_schema
+from typing_extensions import deprecated
 
 from instructor._deprecations import warn_deprecated
 from instructor.v2.core.errors import IncompleteOutputException
@@ -58,18 +59,19 @@ class MakeFieldsOptional:
     pass
 
 
+@deprecated(
+    "PartialLiteralMixin is deprecated. Partial already supports incomplete Literal and Enum fields.", category=None
+)
 class PartialLiteralMixin:
     """Deprecated. Unfinished fields can hold partial Literal and Enum values."""
 
+    __deprecated__: str
+
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
-        if PartialLiteralMixin not in cls.__bases__:
-            return  # Building derived Pydantic models does not introduce another use of the mixin.
-        warn_deprecated(
-            "PartialLiteralMixin is deprecated and no longer necessary. "
-            "Completeness-based validation now handles Literal and Enum types "
-            "automatically during streaming. You can safely remove this mixin."
-        )
+        # Warn at the declaration, once, even when Pydantic derives more models.
+        if PartialLiteralMixin in cls.__bases__:  # ty: ignore[deprecated]
+            warn_deprecated(cls.__deprecated__)
 
 
 _C0 = re.compile(r"[\x00-\x1F]")

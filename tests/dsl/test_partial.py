@@ -20,7 +20,7 @@ from pydantic import (
     model_validator,
 )
 
-from instructor.dsl.partial import Partial, PartialLiteralMixin, _make_field_optional
+from instructor.dsl.partial import Partial, PartialLiteralMixin, _make_field_optional  # ty: ignore[deprecated]
 from tests.coverage._streams import partial_api, stream
 
 
@@ -112,7 +112,7 @@ class Status(str, Enum):
 def test_optional_validation_keeps_literal_enum_and_union_constraints(annotation, values):
     with pytest.warns(DeprecationWarning, match="PartialLiteralMixin") as seen:
 
-        class Legacy(BaseModel, PartialLiteralMixin):
+        class Legacy(BaseModel, PartialLiteralMixin):  # ty: ignore[deprecated]
             pass
 
         model = create_model("Choice", __base__=Legacy, value=(annotation, ...))

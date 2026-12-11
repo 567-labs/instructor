@@ -19,8 +19,9 @@ async def test_in_place_patch_uses_create_and_preserves_async_protocol(asynchron
     try:
         original = sdk.chat.completions.create
         if isinstance(sdk, AsyncOpenAI):
-            with pytest.warns(DeprecationWarning, match="apatch is deprecated, use patch instead"):
-                assert instructor.apatch(sdk, mode=mode) is sdk
+            with pytest.warns(DeprecationWarning, match="apatch is deprecated, use patch instead") as warnings:
+                assert instructor.apatch(sdk, mode=mode) is sdk  # ty: ignore[deprecated]
+            assert len(warnings) == 1 and warnings[0].filename == __file__
         else:
             assert instructor.patch(sdk, original, mode) is sdk
         create = sdk.chat.completions.create

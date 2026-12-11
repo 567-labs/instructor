@@ -13,7 +13,7 @@ from .cache import BaseCache as BaseCache
 from .core import hooks as hooks
 from .core.client import AsyncInstructor as AsyncInstructor
 from .core.client import Instructor as Instructor
-from .core.patch import apatch as apatch
+from .core.patch import apatch as apatch  # ty: ignore[deprecated]
 from .core.patch import patch as patch
 from .decisions.client import AsyncDecisionsClient as AsyncDecisionsClient
 from .decisions.client import DecisionsClient as DecisionsClient

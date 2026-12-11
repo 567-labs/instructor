@@ -117,6 +117,8 @@ may still show the APIs available at the time.
 To find deprecated calls in an application, run its tests with
 `uv run pytest -W default::DeprecationWarning`. Instructor points warnings
 at the calling code and warns once per deprecated mode per process.
+For `apatch` and `PartialLiteralMixin`, `uv run ty check --error deprecated`
+also detects uses in code that your tests never execute.
 
 | Existing code | Preferred API |
 | --- | --- |
