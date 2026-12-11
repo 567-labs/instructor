@@ -194,15 +194,16 @@ def test_complete_frame_matches_individual_items(names, wrapped, fail):
     if fail:
         records.append({"name": "missing bio"})
     chunk = json.dumps({"tasks": records} if wrapped else records)
-    stream = USERS.tasks_from_chunks([chunk], strict=True)
-    for name in names:
-        assert next(stream) == User(name=name, bio="")
-    if fail:
-        with pytest.raises(ValidationError) as error:
-            next(stream)
-        assert error.value.title == "User" and error.value.errors()[0]["loc"] == ("bio",)
-    else:
-        assert list(stream) == []
+    for source in (chunk, list(chunk), iter(chunk)):
+        stream = USERS.tasks_from_chunks(source, strict=True)
+        for name in names:
+            assert next(stream) == User(name=name, bio="")
+        if fail:
+            with pytest.raises(ValidationError) as error:
+                next(stream)
+            assert error.value.title == "User" and error.value.errors()[0]["loc"] == ("bio",)
+        else:
+            assert list(stream) == []
 
 
 def test_complete_frames_still_defer_user_validation_and_context_reads():

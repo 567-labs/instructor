@@ -17,6 +17,7 @@ from instructor.v2.dsl import _stream
 from instructor.v2.dsl._stream import _ToolCallStart
 from instructor.v2.dsl.simple_type import AdapterBase, unwrap_adapter
 
+_FRAME_LIMIT = 65_536
 _TASKS_PREFIX = re.compile(r'\{\s*"tasks"\s*:\s*\[')
 
 
@@ -98,7 +99,7 @@ class _Scanner(_Delimiters, Generic[T]):
         if (
             not (self.depth or self.in_array or self.wrapper or self.quoted)
             and self.frame
-            and 1 < len(chunk) <= 65536
+            and 1 < len(chunk) <= _FRAME_LIMIT
             and chunk.endswith(("]}", "]"))
             and (records := self.frame(chunk)) is not None
         ):
@@ -174,6 +175,17 @@ class _TaskObjects(_Scanner[tuple[str, int]]):
         super().__init__(lambda item, end: (item, end), **options)
 
 
+def _frames(chunks: Iterable[str]) -> Iterable[str]:
+    """Coalesce bounded, already buffered text without advancing a live iterator."""
+    if type(chunks) is str:
+        return (chunks,)
+    if (type(chunks) is list or type(chunks) is tuple) and 1 < len(chunks) <= _FRAME_LIMIT:
+        # String subclasses can mark the start of another tool call.
+        if set(map(type, chunks)) == {str} and sum(map(len, chunks)) <= _FRAME_LIMIT:
+            return ("".join(chunks),)
+    return chunks
+
+
 class IterableBase(_stream.Extract[T]):
     _parser_name = "tasks_from_chunks"
     task_type: ClassVar[TypeForm[Any] | None] = None
@@ -221,7 +233,7 @@ class IterableBase(_stream.Extract[T]):
         cls, json_chunks: Iterable[str], *, require_closed_list: bool = False, **kwargs: Any
     ) -> Generator[T]:
         scanner = cls._reader(kwargs, require_closed_list)
-        for chunk in json_chunks:
+        for chunk in _frames(json_chunks):
             yield from scanner.feed(chunk)
         scanner.finish()
 
