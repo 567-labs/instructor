@@ -40,7 +40,8 @@ jobs:
           uv sync --locked --extra dev --group mutation
 
           # Exercise both entry points and the shared validation and correction policy.
-          methods=(retry_sync_v2 retry_async_v2 _check_request metadata reask)
+          methods=(retry_sync retry_async retry_sync_v2 retry_async_v2 _check_request
+                   _schedule _last metadata reask exhausted parse _finalize_parsed_response)
           patterns=()
           for name in "${methods[@]}"; do
             patterns+=("instructor.v2.core.retry.*${name}__mutmut_*")

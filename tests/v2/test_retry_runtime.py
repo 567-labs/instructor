@@ -15,7 +15,7 @@ from hypothesis import example, given, strategies as st
 from pydantic import ValidationError
 from tenacity import AsyncRetrying, AttemptManager, RetryError, Retrying, retry_if_exception_type, stop_after_attempt
 
-from instructor import Mode, Provider
+from instructor import Mode, Partial, Provider
 from instructor.v2.core import retry
 from instructor.v2.core.errors import IncompleteOutputException, InstructorRetryException, ResponseParsingError
 from instructor.v2.core.hooks import HookName, Hooks
@@ -84,12 +84,25 @@ def test_initialization_and_list_result() -> None:
     from openai.types import CompletionUsage
 
     usage = retry._initialize_usage(Provider.OPENAI)
-    assert isinstance(usage, CompletionUsage)
+    assert isinstance(usage, CompletionUsage) and retry._initialize_usage(Mode.TOOLS) == usage
     assert usage.prompt_tokens == usage.completion_tokens == usage.total_tokens == 0
     raw = object()
     result = retry._finalize_parsed_response([1, 2], raw)
     assert isinstance(result, ListResponse) and result == [1, 2]
     assert result._raw_response is raw
+
+
+@pytest.mark.parametrize("stream,partial", [(True, True), (True, False), (False, True)])
+async def test_only_a_sync_partial_stream_prefetches_and_owns_the_iterator(trial, stream, partial):
+    source = (n for n in range(3))
+    trial.parse.return_value = source
+    result = await trial.run(model=Partial[Answer] if partial else Answer, stream=stream)
+    if stream and partial and not trial.asynchronous:
+        assert result is not source and next(result) == 0
+        result.close()
+        assert list(source) == []
+    else:
+        assert result is source and list(source) == [0, 1, 2]
 
 
 async def test_unstructured_calls_skip_the_parser(trial: Trial) -> None:
@@ -108,6 +121,7 @@ async def test_parser_receives_context_flags_and_original_response(
     trial.send.return_value = raw
     result = await trial.run() if stream is None else await trial.run(stream=stream)
     assert result.value == 42 and result._raw_response is raw
+    assert trial.send.call_args.kwargs["messages"][0] is not trial.messages[0]
     assert getattr(result, "_total_usage", None) is None
     trial.parse.assert_called_once_with(
         response=raw,

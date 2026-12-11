@@ -135,6 +135,9 @@ instructor = "instructor.cli:main"
 source_paths = ["instructor/"]
 only_mutate = ["instructor/v2/core/retry.py"]
 pytest_add_cli_args_test_selection = [
+    "tests/v2/test_provider_result_finalization.py",
+    "tests/v2/test_tool_selection.py::test_retry_selects_the_declaration_submitted_after_request_hooks",
+    "tests/test_streaming_reask_bug.py",
     "tests/v2/test_retry_runtime.py",
     "tests/v2/test_retry_budget.py",
     "tests/v2/test_retry_isolation_contract.py",

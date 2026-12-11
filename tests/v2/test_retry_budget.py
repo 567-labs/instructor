@@ -1,6 +1,7 @@
 """A failed extraction may only spend another attempt below its cumulative budget."""
 
 import sys
+from itertools import accumulate, takewhile
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
@@ -151,6 +152,41 @@ async def test_invalid_configuration_is_rejected_before_io(asynchronous, limit, 
                 api.create(response_model=model, messages=[], token_budget=limit, stream=stream), asynchronous
             )
     send.assert_not_called()
+
+
+@pytest.mark.parametrize("provider", [Provider.ANTHROPIC, Provider.OPENAI])
+def test_one_complete_usage_record_needs_no_empty_sdk_accumulator(provider):
+    from tests.coverage._anthropic import message, tool
+
+    if provider is Provider.ANTHROPIC:
+        reply, mode = message(tool("Value", {"value": 7})), Mode.TOOLS
+    else:
+        reply, mode = value_reply(7, tokens=18), Mode.JSON
+    create = patch_v2(lambda **_: reply, provider, mode)
+    with patch.object(retry, "_initialize_usage") as initialize:
+        result = create(Value, messages=MESSAGES)
+    initialize.assert_not_called()
+    total = vars(result)["_total_usage"]
+    assert total is not reply.usage and usage._usage_total_tokens(total) == 18
+
+
+@settings(max_examples=20)
+@given(charges=st.lists(st.none() | st.integers(0, 1000), min_size=1, max_size=6))
+async def test_only_a_complete_prefix_of_attempts_has_a_known_total(asynchronous, charges):
+    attempts = [value_reply(7 if i == len(charges) else "bad", tokens=n) for i, n in enumerate(charges, 1)]
+    send = (AsyncMock if asynchronous else Mock)(side_effect=attempts)
+    create = patch_v2(send, Provider.OPENAI, Mode.JSON)
+    totals = []
+    hooks = Hooks()
+    hooks.on("completion:usage", lambda usage: totals.append(usage.total_tokens))
+    result = await resolve(create(Value, messages=MESSAGES, max_retries=len(charges) - 1, hooks=hooks), asynchronous)
+    assert totals == list(accumulate(takewhile(lambda n: n is not None, charges)))
+    usage = getattr(result, "_total_usage", None)
+    if None in charges:
+        assert usage is None
+    else:
+        assert usage is not None and usage.total_tokens == sum(charges)
+    assert result.value == 7 and send.call_count == len(charges)
 
 
 @settings(max_examples=24)
