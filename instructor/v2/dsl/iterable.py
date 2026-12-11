@@ -82,20 +82,19 @@ class _Scanner(_Delimiters, Generic[T]):
             self.buffer.clear()
         if not chunk:
             return ()
-        # A trailing backslash consumes the first character of the next nonempty chunk.
-        pos = 1 if self.escaped else 0
-        self.escaped = False
-        # Ordinary string fragments need no scanner or generator allocation.
-        if "\\" not in chunk and (
-            self.quoted
-            and '"' not in chunk
-            or not ("{" in chunk or "}" in chunk or "[" in chunk or "]" in chunk or "," in chunk)
-        ):
-            if '"' in chunk and chunk.count('"', pos) % 2:
+        # Most streamed fragments contain a single character or uninterrupted string content.
+        if not self.escaped and (len(chunk) == 1 or self.quoted and '"' not in chunk and "\\" not in chunk):
+            if not self.quoted and chunk in "{}[],":
+                return self._scan(chunk, (0,))
+            if chunk == '"':
                 self.quoted = not self.quoted
+            elif self.quoted and chunk == "\\":
+                self.escaped = True
             if self.depth or self.in_array:
                 self.buffer.append(chunk)
             return ()
+        pos = 1 if self.escaped else 0
+        self.escaped = False
         if (
             not (self.depth or self.in_array or self.wrapper or self.quoted)
             and self.frame
@@ -104,7 +103,7 @@ class _Scanner(_Delimiters, Generic[T]):
             and (records := self.frame(chunk)) is not None
         ):
             return records
-        return self._scan(chunk, pos)
+        return self._scan(chunk, self._boundaries(chunk, pos))
 
     def _open(self, chunk: str, start: int, i: int) -> int:
         array = chunk[i] == "["
@@ -124,10 +123,8 @@ class _Scanner(_Delimiters, Generic[T]):
         self.depth += 1
         return start
 
-    def _scan(self, chunk: str, pos: int) -> Generator[T]:
+    def _scan(self, chunk: str, edges: Iterable[int]) -> Generator[T]:
         start = 0
-        # feed() already consumed ordinary single characters.
-        edges = (0,) if len(chunk) == 1 and not (self.quoted or pos) else self._boundaries(chunk, pos)
         for i in edges:
             c, pos = chunk[i], i + 1
             if self.wrapper and not self.in_array:
