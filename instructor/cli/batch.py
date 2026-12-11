@@ -532,4 +532,5 @@ def create(
         )
 
     except Exception as e:
-        console.log(f"[bold red]Error creating batch: {e}")
+        console.log(f"[bold red]Error creating batch: {e}[/bold red]")
+        raise typer.Exit(1) from e
