@@ -91,7 +91,9 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 - A token budget stops validation retries when reported usage contradicts known input and output counts. Strict schema conversion rejects cyclic Python wrappers and preserves recursive references.
 - Decisions reuses the SDK or an available HTTPX transport. Anthropic-only installs omit the unused XML parser. OpenAI 3 installs do not need a second HTTPX generation.
 - Scaled decision scores stay inside narrow floating-point bounds. Oversized integer scores and bounds raise validation errors.
-- Native and gateway factories use the provider registry. Custom connection settings for Anthropic and OpenAI gateways stay on the SDK client. Missing transports retain their original import error.
+- **Breaking change.** The Fireworks 0.x adapter is gone. Optional SDK minimums are Fireworks 1.2, Cohere 5.14, Cerebras 1.13, Groq 0.13 and xAI 1.0. The CLI requires Typer 0.16.1 and Decisions requires HTTPX 0.27.2.
+- Connection settings stay on the SDK client. Cerebras connects on the first request unless `warm_tcp_connection=True`. A missing native client class produces an upgrade hint. Missing transports retain their original import error.
+- Streamed records accept metadata before the `tasks` key, including escaped JSON keys. xAI supports both `outputs` and the older `choices` field.
 - `create_with_completion` can return the latest raw completion alongside scalars and parallel iterators.
 - `validation_feedback="compact"` limits retry corrections to schema fields and built-in error codes. Full feedback remains the default.
 - Patched functions infer scalar and collection results as well as models. Async stream extractors expose generators directly.

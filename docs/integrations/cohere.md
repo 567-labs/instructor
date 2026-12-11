@@ -32,7 +32,9 @@ class Band(BaseModel):
 client = instructor.from_provider("cohere/command-a-03-2025")
 band = client.create(
     response_model=Band,
-    messages=[{"role": "user", "content": "The White Stripes were Jack White and Meg White."}],
+    messages=[
+        {"role": "user", "content": "The White Stripes were Jack White and Meg White."}
+    ],
 )
 print(band.model_dump())
 ```
