@@ -116,16 +116,19 @@ async def test_incomplete_streams_defer_validation(asynchronous):
         await check_splits(TextPositive, raw, asynchronous, {"n": -1, "text": expected.get("text")})
 
 
-async def test_interleaving_and_skipped_chunks_preserve_escape_state(asynchronous):
+@given(number=st.integers())
+async def test_interleaving_and_skipped_chunks_preserve_escape_state(asynchronous, number):
+    """a3ad1a50. Missing and unprintable deltas cannot consume a pending escape."""
+
     class BadString:
         def __str__(self):
             raise ValueError("not stringifiable")
 
-    first = stream(Text, ['{"text":"\\', None, BadString(), '"\x7f', 0, '"}\x7f'], asynchronous)
+    first = stream(Text, ['{"text":"\\', None, BadString(), '"\x7f', number, '"}\x7f'], asynchronous)
     second = stream(Text, ['\x7f{"text":', '"ok"}\x9f'], asynchronous)
     await anext(first)
     await anext(second)
     assert [v.text async for v in second][-1] == "ok"
-    assert [v.text async for v in first][-1] == '"\x7f0'
+    assert [v.text async for v in first][-1] == f'"\x7f{number}'
     assert [v async for v in stream(Text, ['{"text":"\\'], asynchronous)]
     await check_splits(Text, '\x7f{"text":"fresh"}\x9f', asynchronous, {"text": "fresh"})

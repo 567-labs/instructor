@@ -324,7 +324,7 @@ def test_hook_warning_hides_caller_source_and_chained_runtime_values(key):
 
 @given(st.integers(), st.booleans())
 def test_hook_receives_requested_metadata_exactly_once(number: int, last: bool):
-    """9eebba28. Adding metadata must preserve callbacks that request a subset."""
+    """191bf2ad, 9eebba28. Adding metadata must preserve callbacks that request a subset."""
     calls = []
     hooks = Hooks()
     hooks.emit_completion_response("unused")

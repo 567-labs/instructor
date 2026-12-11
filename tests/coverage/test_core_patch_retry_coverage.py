@@ -193,7 +193,10 @@ async def test_api_errors_preserve_request_and_cause_without_hooks(asynchronous)
     send.assert_called_once_with("request-id", messages=MESSAGES, timeout=15)
 
 
-def test_usage_accumulates_recursive_models_across_sdk_shape_changes() -> None:
+@given(prior=st.one_of(st.none(), st.text()), billed=st.integers(0, 10**12), label=st.text())
+def test_usage_accumulates_recursive_models_across_sdk_shape_changes(prior, billed, label) -> None:
+    """bbddca17. A scalar or missing old counter must accept a new nested SDK model."""
+
     class Counters(BaseModel):
         billed: int
         label: str | None = None
@@ -206,14 +209,14 @@ def test_usage_accumulates_recursive_models_across_sdk_shape_changes() -> None:
         total: int
         details: Details | str | None = None
 
-    total = Usage(total=0, details="legacy-shape")
-    first = Usage(total=2, details=Details(counters=Counters(billed=4, label="new"), region="us"))
+    total = Usage(total=0, details=prior)
+    first = Usage(total=2, details=Details(counters=Counters(billed=billed, label=label), region="us"))
 
     _accumulate_models(first, total)
 
     assert isinstance(total.details, Details)
-    assert total.details.counters.billed == 4
-    assert total.details.counters.label == "new"
+    assert total.details.counters.billed == billed
+    assert total.details.counters.label == label
     assert total.details.region == "us"
 
     second = Usage(total=3)
