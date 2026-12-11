@@ -22,50 +22,17 @@ The combination of SQLModel and Instructor offers several key advantages:
 
 ## Quick Start Example
 
-Here's a simple example to get you started:
+Install `instructor[openai,sqlmodel]` and set `OPENAI_API_KEY`. The
+[runnable example](https://github.com/567-labs/instructor/blob/main/examples/sqlmodel/run.py)
+extracts a non-table `Hero`, validates it and saves a `HeroRow`. SQLite
+assigns the primary key. This example uses a temporary in-memory database.
 
 ```python
-import instructor
-from uuid import UUID, uuid4
-from pydantic.json_schema import SkipJsonSchema
-from sqlmodel import Field, SQLModel, create_engine, Session
-
-# Initialize the Instructor client
-client = instructor.from_provider("openai/gpt-6-luna")
-
-
-class Hero(SQLModel, instructor.OpenAISchema, table=True):
-    id: SkipJsonSchema[UUID] = Field(default_factory=lambda: uuid4(), primary_key=True)
-    name: str
-    secret_name: str
-    age: int | None = None
-    power_level: int | None = Field(default=None, ge=1, le=100)
-
-
-# Generate AI-powered data
-def create_hero() -> Hero:
-    return client.create(
-        model="gpt-6-luna",
-        response_model=Hero,
-        messages=[
-            {
-                "role": "user",
-                "content": "Create a superhero with a power level between 1-100",
-            },
-        ],
-    )
-
-
-# Database setup and insertion
-engine = create_engine("sqlite:///heroes.db")
-SQLModel.metadata.create_all(engine)
-
-hero = create_hero()
-with Session(engine) as session:
-    session.add(hero)
-    session.commit()
-    print(f"Created hero: {hero.name} with power level {hero.power_level}")
+--8<-- "examples/sqlmodel/run.py"
 ```
+
+The following sections present independent alternatives. Use a single
+definition of each database table in your application.
 
 # Core Concepts and Best Practices
 
@@ -452,7 +419,7 @@ from fastapi import HTTPException
 import instructor
 
 logger = logging.getLogger(__name__)
-client = instructor.from_provider("openai/gpt-6-luna")
+client = instructor.from_provider("openai/gpt-6-luna", async_client=True)
 
 
 async def safe_create_hero(prompt: str) -> Hero:

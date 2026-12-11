@@ -77,6 +77,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 ### Instructor 2.0 development
 
 - Deprecated aliases report the calling line. The [migration guide](docs/integrations/deprecations.md) lists the replacements.
+- The [example index](examples/README.md) maps retired demo scripts to current guides. The batch demo prepares requests offline. Use the batch CLI for remote operations. Code-generation demos print their output without writing files.
 - Cohere partial streams accept Markdown fences split across events and preserve backticks inside field values.
 - Anthropic `Mode.JSON_SCHEMA` always uses `output_config.format` on supported SDKs. An old `output_format` keyword warns and is replaced by the response schema. Use `Mode.JSON` to request prompt-based JSON. An obsolete SDK without a schema transformer now raises an import error.
 - The dated Azure factory now uses `2024-10-21` by default. Pass `api_version` or set `OPENAI_API_VERSION` to override it. An explicit credential takes precedence over both Azure credential variables. Passing conflicting credentials now raises an error.

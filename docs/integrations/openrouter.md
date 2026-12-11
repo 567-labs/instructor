@@ -91,7 +91,6 @@ print(user)
 ```python
 from pydantic import BaseModel
 import instructor
-from pydantic import BaseModel
 
 
 class Address(BaseModel):

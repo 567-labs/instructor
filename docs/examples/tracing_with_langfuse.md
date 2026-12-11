@@ -20,7 +20,7 @@ This cookbook shows how to use Langfuse to trace and monitor model calls made wi
 First, let's start by installing the necessary dependencies.
 
 ```shell
-pip install --upgrade langfuse openai pydantic instructor
+pip install --upgrade langfuse "instructor[openai]"
 ```
 
 It is easy to use instructor with Langfuse. We use the [Langfuse OpenAI Integration](https://langfuse.com/docs/integrations/openai) and simply patch the client with instructor. This works with both synchronous and asynchronous clients.

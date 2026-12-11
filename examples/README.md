@@ -1,0 +1,37 @@
+# Instructor examples
+
+Start with the [installation guide](../docs/installation.md) and the
+[example index](../docs/examples/index.md). The base install works without a
+provider SDK. To make requests, install the extras for the providers you use.
+Live examples send data to a service and may incur charges.
+
+## Runnable examples
+
+- [Prepare batch requests](batch_api/README.md) without a provider call.
+- [Cache a response](caching/run.py) in memory, [on disk](caching/example_diskcache.py)
+  or [in Redis](caching/example_redis.py).
+- [Save validated fields to SQLite](sqlmodel/run.py) and let the database assign the ID.
+- [Generate a program](gpt-engineer/generate.py) or [propose a change](gpt-engineer/refactor.py).
+  Both print untrusted model output for review. Neither writes or executes it.
+- [Build a FastAPI endpoint](codegen-from-schema/readme.md) from an OpenAPI document.
+
+## Where earlier examples moved
+
+The guides below replace standalone copies that used older models, retried live
+requests or duplicated the library's CLI. The guide code is checked with
+`uv run --extra dev --extra sqlmodel pytest tests/docs`. The repository keeps the original
+fixtures, images and example results.
+
+| Earlier example | Maintained example |
+| --- | --- |
+| `simple-extraction`, `automodel`, `patching` | [First extraction](../docs/getting-started.md), [client setup](../docs/concepts/from_provider.md), [parallel tools](../docs/concepts/parallel.md) |
+| `batch_api/run_batch_test.py` | [Batch CLI](../docs/cli/batch.md) and [processing results](../docs/concepts/batch.md) |
+| `caching_prototype`, `caching/lru.py` | [Caching and isolation](../docs/concepts/caching.md) |
+| `asyncio-benchmarks`, `tenacity-benchmarks` | [Async clients](../docs/concepts/from_provider.md#async-clients), [retry policies](../docs/concepts/retrying.md), [offline benchmarks](../benchmarks/instructor_2.py) |
+| `open_source_examples`, `avail/run_mixtral.py`, `proscons` | [Compatible endpoints](../docs/examples/open_source.md), [availability](avail/run.py), [Ollama](../docs/examples/ollama.md) |
+| `cohere`, `watsonx` | [Cohere](../docs/integrations/cohere.md), [Watsonx](../docs/examples/watsonx.md) |
+| `auto-ticketer`, `knowledge-graph`, `resolving-complex-entities` | [Action items](../docs/examples/action_items.md), [knowledge graphs](../docs/examples/knowledge_graph.md), [entity resolution](../docs/examples/entity_resolution.md) |
+| `classification`, `validated-multiclass`, `batch-classification` | [Classification](../docs/examples/classification.md), [bulk classification](../docs/examples/bulk_classification.md), [LangSmith](../docs/examples/batch_classification_langsmith.md) |
+| `extract-table`, `extracting-pii`, `decimals` | [Tables](../docs/examples/tables_from_vision.md), [receipts](../docs/examples/extracting_receipts.md), [personal information](../docs/examples/pii.md), [decimals](../docs/examples/using_decimals.md) |
+| `validators`, `citations`, `hooks` | [Validation](../docs/concepts/validation.md), [citations](../docs/concepts/citation.md), [hooks](../docs/concepts/hooks.md) |
+| `synethic-data`, `youtube-clips` | [Synthetic examples](../docs/examples/examples.md), [YouTube clips](../docs/examples/youtube_clips.md) |

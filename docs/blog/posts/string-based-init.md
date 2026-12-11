@@ -264,4 +264,4 @@ Benefits include:
 
 Whether you're building a new application or migrating an existing one, the unified provider interface offers a cleaner, more maintainable way to work with structured outputs across the LLM ecosystem.
 
-Try it today with `instructor.from_provider()` and check out the [complete example code](https://github.com/instructor-ai/instructor/tree/main/examples/automodel) in our repository!
+See the [current provider guide](../../concepts/from_provider.md) for sync and async examples.

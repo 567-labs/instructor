@@ -2,6 +2,7 @@
 
 import ast
 import json
+import shlex
 from itertools import chain, groupby
 from pathlib import Path
 
@@ -21,7 +22,20 @@ LIVE_CONCEPTS = {
         "parallel partial philosophy prompting typeddicts types unions validation"
     ).split()
 }
-EXAMPLES = sorted(find_examples("README.md", "README.zh.md", "docs"), key=lambda block: (block.path, block.start_line))
+EXAMPLES = sorted(
+    find_examples("README.md", "README.zh.md", "docs", *Path("examples").rglob("*.md")),
+    key=lambda block: (block.path, block.start_line),
+)
+
+
+def resolve_snippet(block: CodeExample) -> CodeExample:
+    """Lint the Python file that MkDocs renders, preserving the include in the guide."""
+    if not block.source.startswith("--8<-- "):
+        return block
+    _, name = shlex.split(block.source)
+    path = Path(name)
+    assert path.suffix == ".py" and path.resolve().is_relative_to(Path("examples").resolve()), path
+    return CodeExample.create(path.read_text(encoding="utf-8"), path=block.path)
 
 
 def test_guide_imports() -> None:
@@ -33,7 +47,7 @@ def test_guide_imports() -> None:
     for path, blocks in groupby(EXAMPLES, key=lambda block: block.path):
         if "blog" in path.parts:
             continue
-        nodes = [node for block in blocks for node in ast.walk(ast.parse(block.source))]
+        nodes = [node for block in blocks for node in ast.walk(ast.parse(resolve_snippet(block).source))]
         imports = {node.asname or node.name.partition(".")[0] for node in nodes if isinstance(node, ast.alias)}
         names = {node.id for node in nodes if isinstance(node, ast.Name)} & common
         assert names <= imports, f"{path} uses {sorted(names - imports)} without an import"
@@ -44,7 +58,15 @@ def check_example_api(node: ast.AST, path: Path) -> None:
         case ast.Call(func=ast.Attribute(attr="from_openai"), args=[], keywords=[]):
             pytest.fail(f"{path} must pass an SDK client to from_openai")
         case ast.ImportFrom(module="pydantic", names=names):
-            old = {"validator", "root_validator", "BaseSettings", "FieldValidationInfo", "parse_obj_as"}
+            old = {
+                "validator",
+                "root_validator",
+                "BaseSettings",
+                "FieldValidationInfo",
+                "parse_obj_as",
+                "parse_file_as",
+                "parse_raw_as",
+            }
             assert not old.intersection(name.name for name in names), path
         case ast.Call(func=ast.Name(id="Field"), keywords=keywords):
             old = {"min_items", "max_items", "example", "allow_mutation", "regex"}
@@ -55,14 +77,19 @@ def check_example_api(node: ast.AST, path: Path) -> None:
             pytest.fail(f"{path} uses {node.attr}")
         case ast.Attribute(value=ast.Name(id="asyncio"), attr="iscoroutinefunction"):
             pytest.fail(f"{path} should use inspect.iscoroutinefunction")
+        case ast.Attribute(value=ast.Name(id="YouTubeTranscriptApi"), attr="get_transcript" | "list_transcripts"):
+            pytest.fail(f"{path} should use YouTubeTranscriptApi().fetch() or .list()")
         case ast.FunctionDef(decorator_list=decorators):
             for d in decorators:
-                if isinstance(d, ast.Call) and ast.unparse(d.func) == "model_validator":
-                    if any(
+                if (
+                    isinstance(d, ast.Call)
+                    and ast.unparse(d.func) == "model_validator"
+                    and any(
                         k.arg == "mode" and isinstance(k.value, ast.Constant) and k.value.value == "after"
                         for k in d.keywords
-                    ):
-                        assert node.args.args[0].arg != "cls", (path, node.name)
+                    )
+                ):
+                    assert node.args.args[0].arg != "cls", (path, node.name)
 
 
 def test_current_examples_avoid_retired_apis():
@@ -82,7 +109,11 @@ def test_current_examples_avoid_retired_apis():
         "instructor.dsl": set(dsl.__all__),
     }
     imports = {"instructor.exceptions", "instructor.hooks", "vertexai.generative_models", "google.generativeai"}
-    guides = ((b.path, b.source) for b in EXAMPLES if "blog" not in b.path.parts and b.path.stem != "migration")
+    guides = (
+        (b.path, resolve_snippet(b).source)
+        for b in EXAMPLES
+        if "blog" not in b.path.parts and b.path.stem != "migration"
+    )
     scripts = ((p, p.read_text(encoding="utf-8")) for p in Path("examples").rglob("*.py"))
     notebooks = (
         (path, "".join(line for line in cell["source"] if not line.startswith(("!", "%"))))
@@ -130,6 +161,10 @@ def test_documented_python(example: CodeExample, eval_example: EvalExample, pyte
     # Preserve the syntax of dated posts while checking the active guides against our minimum version.
     if "blog" not in example.path.parts:
         eval_example.set_config(target_version="py310")
+    if (expanded := resolve_snippet(example)) is not example:
+        # A guide update must never replace a snippet directive with a copy of the file.
+        eval_example.lint(expanded)
+        return
     ast.parse(example.source, filename=str(example), feature_version=(3, 10))
     if eval_example.update_examples:
         eval_example.format(example)

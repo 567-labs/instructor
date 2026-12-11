@@ -40,8 +40,8 @@ def get_youtube_transcript(state: State) -> State:
     youtube_url = state["youtube_url"]
 
     _, _, video_id = youtube_url.partition("?v=")
-    transcript = YouTubeTranscriptApi.get_transcript(video_id)
-    full_transcript = " ".join([entry["text"] for entry in transcript])
+    transcript = YouTubeTranscriptApi().fetch(video_id)
+    full_transcript = " ".join(entry.text for entry in transcript)
 
     # store the transcript in state
     return state.update(transcript=full_transcript, youtube_url=youtube_url)

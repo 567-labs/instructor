@@ -70,4 +70,4 @@ Please use this application responsibly and be mindful of any usage limits or re
 
 ## License
 
-This project is licensed under the [MIT License](LICENSE). Feel free to use, modify, and distribute it as you see fit.
+This project uses the [MIT License](../../LICENSE).

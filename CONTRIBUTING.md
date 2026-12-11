@@ -172,7 +172,12 @@ for the installed Python version and the supported range boundaries.
 The [runtime test map](https://github.com/567-labs/instructor/blob/main/tests/v2/README.md)
 lists focused checks for individual changes.
 
-Python blocks in the guides and both READMEs are discovered automatically.
+Python blocks in the guides and example READMEs are discovered automatically.
+To share a runnable example, put `--8<-- "examples/path/sample.py"` by
+itself inside a Python code fence in the guide. MkDocs and the offline
+tests both read that file. Format the file with Ruff. See the
+[example index](https://github.com/567-labs/instructor/blob/main/examples/README.md)
+and [provider guide template](https://github.com/567-labs/instructor/blob/main/docs/templates/provider_template.md).
 To format one page, run
 `uv run --no-sync pytest tests/docs/test_examples.py -k getting-started --update-examples`.
 This does not call providers. Live execution of selected concepts examples

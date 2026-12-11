@@ -199,7 +199,6 @@ import asyncio
 # <%hide%>
 from pydantic import BaseModel, ValidationInfo, model_validator
 import instructor
-import asyncio
 
 client = instructor.from_provider("openai/gpt-6-luna", async_client=True)
 

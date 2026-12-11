@@ -105,7 +105,6 @@ print(user)
 ```python
 from pydantic import BaseModel
 import instructor
-from pydantic import BaseModel
 
 
 class Address(BaseModel):
@@ -174,7 +173,6 @@ Instructor has two main ways that you can use to stream responses out
 ```python
 from pydantic import BaseModel
 import instructor
-from pydantic import BaseModel
 
 # Initialize with API key
 client = instructor.from_provider(
@@ -215,7 +213,6 @@ for user_partial in user:
 ```python
 from pydantic import BaseModel
 import instructor
-from pydantic import BaseModel
 
 # Initialize with API key
 client = instructor.from_provider(

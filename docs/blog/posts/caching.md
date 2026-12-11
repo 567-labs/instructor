@@ -932,15 +932,15 @@ All the caching strategies and performance claims in this guide have been **vali
 
 ### 🧪 Test Your Own Caching
 ```bash
-# Run comprehensive caching demonstration
+# Try the current in-memory cache with an OpenAI API key
 cd examples/caching
 python run.py
 
-# Test individual strategies
-python test_concepts.py
+# Try the persistent cache with the diskcache extra
+python example_diskcache.py
 ```
 
-### 📊 Real Results You'll See
+### Results from the original benchmark
 ```
 🚀 Testing functools.lru_cache
 First call (miss): 0.104s -> processed: test data

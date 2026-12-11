@@ -4,6 +4,7 @@ on:
     paths:
       - "docs/**/*.md"
       - "examples/**/*.py"
+      - "examples/**/*.md"
       - "docs/llms.txt"
       - "README*.md"
       - "CONTRIBUTING.md"
@@ -50,4 +51,4 @@ jobs:
           python-version: "3.11"
           cache-suffix: docs-examples-py311
       - name: Run documentation examples
-        run: uv run --frozen --extra dev pytest -Werror::DeprecationWarning -Werror::PendingDeprecationWarning -Werror::FutureWarning tests/docs
+        run: uv run --frozen --extra dev --extra sqlmodel pytest -Werror::DeprecationWarning -Werror::PendingDeprecationWarning -Werror::FutureWarning tests/docs
