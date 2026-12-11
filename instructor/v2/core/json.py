@@ -5,11 +5,13 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import AsyncGenerator, Generator, Iterable
+from dataclasses import dataclass
 
 MAX_JSON_EXTRACTION_CHARS = 1024 * 1024
 MAX_JSON_DEPTH = 128
 # Every delimiter is a separate token. Other runs cannot change nesting or quoting.
 _JSON_RUNS = re.compile(r'[^"\\`{}\[\]]+|.', re.DOTALL)
+_BOUNDARY = re.compile(r"[,\[\]{}\\]")
 _JSON_START = re.compile(r"[\[{]")
 _NESTED_VALUE = re.compile(r":\s*[\[{]")
 
@@ -65,6 +67,55 @@ def _last_json_span(content: str) -> str | None:
         last = content[index:end]
         position = end
     return last
+
+
+@dataclass(slots=True, kw_only=True)
+class _Delimiters:
+    quoted: bool = False
+    escaped: bool = False
+
+    def _boundaries(self, chunk: str, pos: int) -> Generator[int]:
+        """Yield unquoted delimiters. An escape can span two chunks."""
+        while match := _BOUNDARY.search(chunk, pos):
+            i = match.start()
+            if chunk.count('"', pos, i) % 2:
+                self.quoted = not self.quoted
+            pos = i + 1
+            if not self.quoted:
+                yield i
+            elif chunk[i] == "\\":
+                self.escaped = pos == len(chunk)
+                pos += 1
+        if chunk.count('"', pos) % 2:
+            self.quoted = not self.quoted
+
+
+class _FencedRecord(_Delimiters):
+    """Emit a single optionally fenced record as it arrives."""
+
+    fenced: bool | None = None
+    depth = 0
+
+    def feed(self, part: str) -> str | None:
+        if self.fenced is None and (first := part.lstrip()):
+            self.fenced = first.startswith("`")
+        if not self.fenced:
+            return part
+        if self.depth < 0:
+            return None
+        if not self.depth:
+            start = _JSON_START.search(part)
+            if start is None:
+                return None
+            part = part[start.start() :]
+        pos = int(self.escaped)
+        self.escaped = False
+        for i in self._boundaries(part, pos):
+            self.depth += (part[i] in "{[") - (part[i] in "}]")
+            if not self.depth:
+                self.depth = -1  # Ignore the closing fence even if it arrives in another event.
+                return part[: i + 1]
+        return part
 
 
 class _JSONStream:

@@ -11,8 +11,10 @@ import cohere
 import httpx
 import pytest
 import pytest_asyncio
+from hypothesis import given, strategies as st
 from pydantic import BaseModel
 
+from instructor import Partial
 from instructor.v2.core.client import AsyncInstructor, Instructor
 from instructor.v2.core.errors import ClientError, ConfigurationError, ModeError, ResponseParsingError
 from instructor.v2.core.mode import Mode, reset_deprecated_mode_warnings
@@ -240,3 +242,28 @@ def test_cohere_json_handlers_reask_v1_and_reject_streaming(handler: Any) -> Non
     assert 'JSON:\n{"answer":"wrong"}' in with_history["message"]
     with pytest.raises(ConfigurationError, match="Streaming is not supported"):
         handler.parse_response(iter(_stream_events(15)), Answer, stream=True)
+
+
+class Quoted(BaseModel):
+    value: list[dict[str, str]]
+
+
+@given(value=st.text(alphabet='aé文"\\`{},[]', max_size=32), width=st.integers(1, 24))
+async def test_partial_json_fences_remain_streamable(value, width, asynchronous):
+    """Cohere can split a Markdown fence across events or place backticks inside a field."""
+    expected = Quoted(value=[{"key": value}])
+    text = "  ```json\n" + expected.model_dump_json() + "\n```"
+    events = [_v2_delta(text[i : i + width]) for i in range(0, len(text), width)]
+    source = async_items(events) if asynchronous else iter(events)
+    stream = CohereToolsHandler().parse_response(source, Partial[Quoted], stream=True)
+    records = await collect_items(stream, asynchronous)
+    assert records[-1] == expected
+    if width == 1:
+        assert len(records) > 1
+
+
+def test_fenced_record_emits_before_the_next_sdk_event():
+    chunks = iter([_v2_delta('```json\n{"answer":42'), _v2_delta("}\n```")])
+    fragments = CohereToolsHandler().extract_streaming_json(chunks)
+    assert next(fragments) == '{"answer":42'
+    assert list(fragments) == ["}"]

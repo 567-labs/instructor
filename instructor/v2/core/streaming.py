@@ -14,7 +14,7 @@ from typing_extensions import TypeIs
 
 from instructor.v2.core.errors import ConfigurationError, IncompleteOutputException
 from instructor.v2.core.handler import Context, ModeHandler, Model, Payload, Request
-from instructor.v2.core.json import extract_json_from_stream, extract_json_from_stream_async
+from instructor.v2.core.json import _FencedRecord, extract_json_from_stream, extract_json_from_stream_async
 from instructor.v2.core.messages import with_instruction
 from instructor.v2.core.mode import Mode
 from instructor.v2.core.protocols import Validation
@@ -177,13 +177,15 @@ class TextStream(StreamingResponseHandler):
     @contextmanager
     def _decoder(self, require_complete: bool) -> Generator[Callable[[Any], str | None]]:
         last = None
+        record = _FencedRecord() if self._optional_fence and not require_complete else None
 
         def read(chunk: Any) -> str | None:
             nonlocal last
             try:
                 if require_complete and self._truncated(chunk):
                     last = chunk
-                return self._extract_chunk_json(chunk)
+                text = self._extract_chunk_json(chunk)
+                return record.feed(text) if record is not None and text else text
             except (AttributeError, IndexError):
                 return None  # Empty candidates and metadata-only events.
 
@@ -193,6 +195,7 @@ class TextStream(StreamingResponseHandler):
 
     _lazy = False
     _markdown = False
+    _optional_fence = False
 
     def _stream_plan(self, model: Model, many: bool, asynchronous: bool) -> StreamPlan:  # noqa: ARG002
         sync, async_ = self.extract_streaming_json, self.extract_streaming_json_async

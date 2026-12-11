@@ -170,6 +170,7 @@ class CohereHandlerBase(TextStream):
 
 class CohereToolsHandler(CohereHandlerBase):
     mode = Mode.TOOLS
+    _optional_fence = True
 
 
 class CohereJSONSchemaHandler(CohereHandlerBase):

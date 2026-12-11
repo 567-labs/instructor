@@ -11,12 +11,12 @@ from pydantic import BaseModel, Field, TypeAdapter, ValidationError, create_mode
 from pydantic_core import SchemaValidator, core_schema
 
 from instructor._types import TypeForm
+from instructor.v2.core.json import _Delimiters
 from instructor.v2.core.utils import UNION_ORIGINS, _per_revision, is_model
 from instructor.v2.dsl import _stream
 from instructor.v2.dsl._stream import _ToolCallStart
 from instructor.v2.dsl.simple_type import AdapterBase, unwrap_adapter
 
-_TASK_BOUNDARY = re.compile(r"[,\[\]{}\\]")
 _TASKS_PREFIX = re.compile(r'\{\s*"tasks"\s*:\s*\[')
 
 
@@ -60,7 +60,7 @@ T = TypeVar("T")
 
 
 @dataclass(slots=True)
-class _Scanner(Generic[T]):
+class _Scanner(_Delimiters, Generic[T]):
     """Scan bare objects or items of a tasks array across arbitrary chunk boundaries."""
 
     item: Callable[[str, int], T]
@@ -71,8 +71,6 @@ class _Scanner(Generic[T]):
     wrapper: int = 0
     in_array: bool = False
     may_unwrap: bool = False
-    quoted: bool = False
-    escaped: bool = False
     buffer: list[str] = field(default_factory=list)
 
     def feed(self, chunk: str) -> Iterable[T]:
@@ -106,21 +104,6 @@ class _Scanner(Generic[T]):
         ):
             return records
         return self._scan(chunk, pos)
-
-    def _boundaries(self, chunk: str, pos: int) -> Generator[int]:
-        """Yield unquoted delimiters. An escape can span two chunks."""
-        while match := _TASK_BOUNDARY.search(chunk, pos):
-            i = match.start()
-            if chunk.count('"', pos, i) % 2:
-                self.quoted = not self.quoted
-            pos = i + 1
-            if not self.quoted:
-                yield i
-            elif chunk[i] == "\\":
-                self.escaped = pos == len(chunk)
-                pos += 1
-        if chunk.count('"', pos) % 2:
-            self.quoted = not self.quoted
 
     def _open(self, chunk: str, start: int, i: int) -> int:
         array = chunk[i] == "["
