@@ -143,10 +143,12 @@ JSON = st.recursive(
 )
 
 
-@given(items=st.lists(JSON, max_size=8), cuts=st.lists(st.integers(0, 2000), max_size=20))
-async def test_stream_agrees_with_validation_for_every_json_item_shape(asynchronous, items, cuts):
+@given(items=st.lists(JSON, max_size=8), cuts=st.lists(st.integers(0, 2000), max_size=20), escaped=st.booleans())
+async def test_stream_agrees_with_validation_for_every_json_item_shape(asynchronous, items, cuts, escaped):
     model = IterableModel(JsonValue, name="JSON")
-    document = json.dumps({"tasks": items, "metadata": [items]})
+    key = r"t\u0061sks" if escaped else "tasks"
+    metadata = json.dumps([{"tasks": items}])
+    document = f'{{"before": {metadata}, "{key}": {json.dumps(items)}, "after": {metadata}}}'
     chunks = partition(document, cuts)
     if asynchronous:
         result = [item async for item in model.tasks_from_chunks_async(async_items(chunks))]

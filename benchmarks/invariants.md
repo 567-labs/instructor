@@ -117,6 +117,7 @@ counterexamples. The real arithmetic proof does not model machine rounding.
 | Proposed invariant | Counterexample | Behavior after the change |
 | --- | --- | --- |
 | An incomplete object cannot trigger root validation. | `{"":0,"x":1` marked the empty path complete. | Only a successful strict parse sets the root flag. |
+| Streaming agrees with a complete `tasks` envelope regardless of field order. | When metadata preceded `tasks`, the parser treated the entire envelope as one record. An escaped key such as `t\u0061sks` had the same effect. | The scanner decodes the current outer key when an array starts. Property tests compare synchronous and asynchronous streams with Pydantic validation across chunk boundaries. |
 | A completed snapshot is validated once. | A one-chunk object ran its validator again when the generator was exhausted. | The completed snapshot is validated before yielding. Exhaustion does no additional validation. |
 | Building missing required children terminates. | For a model with required `child: "Cycle"`, the fragment `{` raised `RecursionError`. | A repeated missing ancestor ends the placeholder chain with `None`. |
 | A repeated child type is converted once within a parent. | Two fields of the same model type produced distinct wrappers. | A parent-local dictionary shares the wrapper among siblings. |

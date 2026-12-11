@@ -70,7 +70,7 @@ class _Scanner(_Delimiters, Generic[T]):
     depth: int = 0
     wrapper: int = 0
     in_array: bool = False
-    may_unwrap: bool = False
+    member: int | None = None
     buffer: list[str] = field(default_factory=list)
 
     def feed(self, chunk: str) -> Iterable[T]:
@@ -107,9 +107,11 @@ class _Scanner(_Delimiters, Generic[T]):
 
     def _open(self, chunk: str, start: int, i: int) -> int:
         array = chunk[i] == "["
-        if array and self.depth == 1 and self.may_unwrap:
-            self.may_unwrap = False
-            if _TASKS_PREFIX.fullmatch("".join(self.buffer) + chunk[start : i + 1]):
+        if array and self.depth == 1 and self.member is not None:
+            # Read only this top-level key. Earlier fields may themselves contain arrays.
+            prefix = "".join(self.buffer[self.member :]) + chunk[start:i]
+            key, colon, gap = prefix[1:].rpartition(":")
+            if colon and not gap.strip() and json.loads(key) == "tasks":
                 self.depth, self.wrapper = 0, 1
         if not self.depth:
             self.buffer.clear()
@@ -117,7 +119,7 @@ class _Scanner(_Delimiters, Generic[T]):
                 self.in_array = True
                 return i + 1
             start = i
-            self.may_unwrap = self.unwrap_tasks and not self.in_array
+            self.member = 0 if self.unwrap_tasks and not self.in_array else None
         self.depth += 1
         return start
 
@@ -137,6 +139,10 @@ class _Scanner(_Delimiters, Generic[T]):
                     yield self.item(scalar, i)
                 self.in_array = c != "]"
                 start = pos
+            elif c == "," and self.depth == 1 and self.member is not None:
+                self.buffer.append(chunk[start:i])
+                self.member = len(self.buffer)
+                start = i
             elif c in "{[":
                 start = self._open(chunk, start, i)
             elif c in "}]" and self.depth:

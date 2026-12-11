@@ -287,6 +287,6 @@ own iterable parsers.
 
 ### Markdown output and multiple tool calls
 
-Native tool streams yield complete items as they arrive. Interleaved OpenAI tool calls are assembled by call index. In Markdown mode, a fenced JSON block takes precedence over JSON quoted in the surrounding prose. A fenced JSON value is available once its outer object or array closes. When the response has no fence, Instructor emits all bare JSON candidates in order at the end of the stream.
+Native tool streams yield complete items as they arrive. Fields before or after a top-level `tasks` array are metadata. A nested `tasks` field inside an item belongs to that item. Interleaved OpenAI tool calls are assembled by call index. In Markdown mode, a fenced JSON block takes precedence over JSON quoted in the surrounding prose. A fenced JSON value is available once its outer object or array closes. When the response has no fence, Instructor emits all bare JSON candidates in order at the end of the stream.
 
 Code that calls `extract_json_from_stream` or its async counterpart directly with a known bare JSON stream can pass `prefer_fenced=False` to consume each completed value immediately.
