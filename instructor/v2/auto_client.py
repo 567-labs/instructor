@@ -247,7 +247,14 @@ def _build_openai_compatible(config: _BuilderOptions) -> InstructorType:
 def _native_options(name: str, kwargs: Payload) -> Payload:
     if name == "cohere":
         return _take(
-            kwargs, "base_url", "environment", "client_name", "timeout", "httpx_client", "thread_pool_executor"
+            kwargs,
+            "base_url",
+            "environment",
+            "client_name",
+            "timeout",
+            "httpx_client",
+            "thread_pool_executor",
+            "log_warning_experimental_features",
         )
     if name == "xai":
         return _take(kwargs, "api_host", "channel_options", "metadata", "timeout", "use_insecure_channel")

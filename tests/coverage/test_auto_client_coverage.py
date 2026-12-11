@@ -61,7 +61,10 @@ def connect(request, asynchronous):
 @pytest.mark.parametrize("provider", ["cohere", "google", "bedrock", "groq", "writer", "mistral"])
 def test_native_clients_and_registered_modes(connect, provider):
     opts: dict[str, Any] = {} if provider == "bedrock" else {"api_key": "test"}
+    if provider == "cohere":
+        opts.update(client_name="test", log_warning_experimental_features=True)
     sdk, wrapped = connect(provider, **opts)
+    assert opts.keys().isdisjoint(wrapped.kwargs)
     assert type(sdk).__module__.startswith(PROVIDER_SPECS[ALIAS_TO_PROVIDER[provider]].sdk_module)
     if provider in ("groq", "writer", "mistral"):
         mode = Mode.MD_JSON if provider == "groq" else Mode.JSON_SCHEMA
