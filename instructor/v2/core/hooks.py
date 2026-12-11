@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import warnings
 from collections import defaultdict, deque
+from copy import deepcopy
 from enum import Enum
 from inspect import CO_VARKEYWORDS, Parameter, signature
 from types import FunctionType
@@ -110,7 +111,8 @@ class Hooks:
         """Call a snapshot of the registered handlers and warn on callback failures."""
         for handler in tuple(self._handlers.get(hook_name, ())):
             try:
-                handler(*args, **(_metadata(handler, len(args), kwargs) if kwargs else kwargs))
+                values = deepcopy(args) if hook_name is HookName.COMPLETION_USAGE else args
+                handler(*values, **(_metadata(handler, len(args), kwargs) if kwargs else kwargs))
             except Exception as error:
                 try:
                     warnings.warn(f"Error in {hook_name.value} handler ({type(error).__name__})", stacklevel=1)
@@ -131,7 +133,7 @@ class Hooks:
         self.emit(HookName.COMPLETION_LAST_ATTEMPT, error, **kwargs)
 
     def emit_completion_usage(self, usage: Any, **kwargs: Any) -> None:
-        """Emit an immutable snapshot of cumulative completion usage."""
+        """Give each listener an independent snapshot of cumulative completion usage."""
         self.emit(HookName.COMPLETION_USAGE, usage, **kwargs)
 
     def emit_parse_error(self, error: Exception, **kwargs: Any) -> None:

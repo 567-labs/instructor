@@ -23,19 +23,16 @@ Hooks let you intercept and handle events during the completion and parsing proc
 ## Cumulative Usage
 
 `completion:usage` runs while all responses observed in the retry loop have
-compatible usage metadata. Each event receives a separate deep copy, so
-changing one snapshot does not affect later events or Instructor's accounting.
-The copy is mutable and shared by handlers for that event; changing it can
-affect a later handler of the same event. Snapshots are cumulative: replace the
-previous value rather than summing them.
+compatible usage metadata. Each listener receives its own deep copy. A
+listener can change its copy without affecting other listeners or the retry
+budget. Keep the latest snapshot because each one includes earlier attempts.
 
-Compatibility means OpenAI Chat Completions, stable Anthropic Messages, or
-OpenAI Responses, including their compatible subclasses. Only Responses
-`ResponseUsage` is projected onto `CompletionUsage` for accumulation;
-Anthropic Messages keep their own usage accumulator and are not projected
-onto the Chat Completions shape. This is not a streaming
-usage hook. See [usage tracking](usage.md#retry-totals-and-provider-differences)
-for other API/SDK limitations and local response-cache behavior.
+OpenAI Chat Completions, OpenAI Responses, native Groq, and standard and beta
+Anthropic Messages support this event. Responses projects its counters onto
+Chat Completions usage. Groq and Anthropic keep their own counter formats.
+Streaming does not emit a final usage snapshot. See
+[usage tracking](usage.md#retry-totals-and-provider-differences) for local
+response-cache behavior.
 
 ```python
 import instructor

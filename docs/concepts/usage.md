@@ -88,11 +88,10 @@ validation attempt when cumulative usage reaches a limit. Missing or
 contradictory counts cannot authorize another budgeted attempt. A valid
 answer can still cross the budget on the last request.
 
-For structured responses with OpenAI Chat Completions or stable Anthropic
-Messages usage, Instructor accumulates usage across validation retries and
-updates the returned completion's usage in place. After retries,
-`completion.usage` therefore contains cumulative values, not just the final
-attempt's original usage. Do not sum usage from multiple retained retry
+For structured responses from OpenAI Chat Completions, native Groq and
+standard or beta Anthropic Messages, Instructor adds usage across validation
+retries and updates `completion.usage` in place. This value includes earlier
+attempts. Do not sum usage from multiple retained retry
 completions. Successful Pydantic models and `ListResponse` results also expose
 `_total_usage` when all observed responses have compatible usage metadata.
 
@@ -100,10 +99,9 @@ This accounting is not available for every SDK or API. OpenAI Responses uses a
 different usage type. For the non-streaming Responses API, Instructor now
 projects `ResponseUsage` onto the shared Chat Completions shape so that input,
 output, and total tokens accumulate across retries, with `cached_tokens` and
-`reasoning_tokens` echoed back when present. Anthropic beta Messages and other
-native provider SDKs still vary: their raw usage may be available without a
-cumulative `_total_usage`.
-Missing optional usage fields are not evidence of zero consumption; current
+`reasoning_tokens` echoed back when present. Other native provider SDKs
+may expose raw usage without a cumulative `_total_usage`. An absent
+optional field does not establish zero consumption. Current
 accumulation can fill some absent fields with zero or carry forward a known
 subtotal. Streaming parsed results do not provide a final cumulative usage
 record, and an interrupted stream may never receive final usage.
@@ -113,6 +111,14 @@ prompt tokens and reasoning completion tokens are breakdowns of the enclosing
 totals. Anthropic cache-read and cache-creation input tokens must be added to
 its uncached `input_tokens` to get inclusive input. Do not sum every numeric
 usage field or derive a bill from total tokens alone.
+
+For OpenRouter, `cost_details` adds reported upstream inference, prompt and
+completion costs independently. The prompt and completion amounts are
+components of the inference cost. Other entries carry the latest metadata.
+
+Each `BatchSuccess.usage` contains that row's provider usage dictionary or
+`None` if unavailable. The attribute is excluded from `model_dump()` to
+preserve the existing batch result format.
 
 Use [`completion:usage`](hooks.md#cumulative-usage) for copied cumulative
 snapshots. Replace the previous snapshot instead of summing these events.

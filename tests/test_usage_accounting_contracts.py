@@ -1,13 +1,14 @@
-"""Positive usage contracts. Known limitations live in test_usage_accounting_audit.py."""
+"""Usage is cumulative for retries, per-row for batches and historical on cache hits."""
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
 from hypothesis import given, strategies as st
 from openai.types import CompletionUsage
-from openai.types.chat import ChatCompletion
+from openai.types.chat import ChatCompletion, ChatCompletionChunk
 from openai.types.responses import Response, ResponseUsage
 from pydantic import BaseModel, ConfigDict
 
@@ -263,3 +264,104 @@ def test_opaque_anthropic_details_require_the_full_accumulator():
 
     usage = Usage.model_construct(input_tokens=1, output_tokens=2, server_tool_use={"web_search_requests": 3})
     assert _first_usage(usage, messages=True) is None
+
+
+@pytest.mark.parametrize("provider", [Provider.GROQ, Provider.ANTHROPIC])
+@given(attempts=st.lists(st.tuples(_count, _count), min_size=1, max_size=6))
+def test_native_and_beta_usage_accumulates_without_losing_provider_fields(provider, attempts):
+    from anthropic.types.beta import BetaMessage, BetaUsage
+    from groq.types.chat import ChatCompletion as GroqCompletion
+    from groq.types.completion_usage import CompletionUsage as GroqUsage
+
+    total = _initialize_usage(provider)
+    charged = 0
+    for prompt, output in attempts:
+        if provider == Provider.GROQ:
+            record = GroqUsage(
+                prompt_tokens=prompt, completion_tokens=output, total_tokens=prompt + output, queue_time=0.5
+            )
+            response = GroqCompletion.model_construct(usage=record)
+        else:
+            record = BetaUsage(input_tokens=prompt, output_tokens=output, cache_read_input_tokens=1)
+            response = BetaMessage.model_construct(usage=record)
+        assert has_compatible_usage(response, total)
+        update_total_usage(response, total)
+        charged += prompt + output + (provider == Provider.ANTHROPIC)
+        assert _usage_total_tokens(total, verify=True) == _usage_total_tokens(record) == charged
+    if provider == Provider.GROQ:
+        assert total.queue_time == 0.5 * len(attempts)
+
+
+@given(st.lists(st.integers(0, 1000), min_size=2, max_size=8))
+def test_upstream_costs_add_without_summing_metadata(charges):
+    total = _initialize_usage(Provider.OPENAI)
+    for i, charge in enumerate(charges):
+        details = {"upstream_inference_cost": charge / 4, "revision": i}
+        if i == 0:
+            details["upstream_inference_prompt_cost"] = 0.125
+        fields = dict(prompt_tokens=1, completion_tokens=0, total_tokens=1, cost=charge / 4, cost_details=details)
+        update_total_usage(chat_completion(usage=CompletionUsage.model_validate(fields)), total)
+    assert total.cost_details == dict(
+        upstream_inference_cost=sum(charges) / 4, upstream_inference_prompt_cost=0.125, revision=i
+    )
+    assert total.cost == sum(charges) / 4
+
+
+@given(_count)
+def test_independent_usage_listeners(tokens):
+    from instructor.v2.core.hooks import Hooks
+
+    usage = CompletionUsage(prompt_tokens=tokens, completion_tokens=0, total_tokens=tokens)
+    seen = []
+    hooks = Hooks()
+    hooks.on("completion:usage", lambda data: setattr(data, "total_tokens", -1))
+    hooks.on("completion:usage", lambda data: seen.append(data.total_tokens))
+    hooks.emit_completion_usage(usage)
+    assert seen == [tokens] and usage.total_tokens == tokens
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic", "mistral"])
+@given(_count)
+def test_batch_usage_is_per_row_and_excluded_from_original_json(provider, tokens):
+    from instructor.batch import BatchProcessor, BatchSuccess
+    from tests.coverage._batch import Person, blocks, chat
+
+    payload = {"name": "Lee", "age": 30}
+    if provider == "anthropic":
+        data = blocks(dict(type="tool_use", name="extract_data", input=payload))
+        data["result"]["type"] = "succeeded"
+        body = data["result"]["message"]
+    else:
+        data = chat(content=json.dumps(payload))
+        body = data["response"]["body"]
+    body["usage"] = {"output_tokens": tokens}
+    result = BatchProcessor(f"{provider}/local", Person).parse_results(json.dumps(data))[0]
+    assert isinstance(result, BatchSuccess) and result.usage == body["usage"]
+    assert set(result.model_dump()) == {"custom_id", "result", "success"}
+    assert not hasattr(result.result, "_raw_response")
+
+
+async def test_usage_only_events_do_not_become_json_text(asynchronous):
+    from instructor.v2.providers.openai.handlers import OpenAIJSONHandler
+    from tests.coverage._streams import collect_chunks
+
+    usage = CompletionUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15)
+    event = ChatCompletionChunk(
+        id="usage", created=0, model="example", object="chat.completion.chunk", choices=[], usage=usage
+    )
+    assert await collect_chunks(OpenAIJSONHandler(), [event], asynchronous) == []
+
+
+@given(_count)
+def test_cache_hit_preserves_historical_usage_without_charging_twice(tokens):
+    from instructor.cache import AutoCache, load_cached_response, store_cached_response
+    from instructor.v2.core.retry import _finalize_parsed_response
+    from tests.coverage._batch import Person
+
+    raw = chat_completion(usage=CompletionUsage(prompt_tokens=tokens, completion_tokens=0, total_tokens=tokens))
+    cache = AutoCache()
+    model = _finalize_parsed_response(Person(name="Lee", age=30), raw, raw.usage)
+    store_cached_response(cache, "row", model)
+    restored = load_cached_response(cache, "row", Person)
+    assert restored is not None and vars(restored)["_raw_response"].usage.total_tokens == tokens
+    assert not hasattr(restored, "_total_usage")

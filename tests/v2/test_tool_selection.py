@@ -161,29 +161,14 @@ def test_responses_does_not_confuse_unidentified_and_named_calls():
     handler = OpenAIResponsesToolsHandler()
     unnamed = SimpleNamespace(type="function_call", arguments='{"cents":7}')
     call = SimpleNamespace(type="function_call", name="Amount", arguments='{"cents":9}')
-    assert handler.parse_response(SimpleNamespace(output=[unnamed, call]), Amount).cents == 9
+    custom = SimpleNamespace(type="custom_tool_call", name="Amount", input="opaque")
+    assert handler.parse_response(SimpleNamespace(output=[custom, unnamed, call]), Amount).cents == 9
     events = [SimpleNamespace(type="response.output_item.added", output_index=0, item=call)]
     with pytest.raises(IncompleteOutputException):
         list(handler.extract_streaming_json(events, "Other"))
 
 
-def test_native_tools_reject_ambiguity():
-    from google.genai import types
-
-    from instructor.v2.core.streaming import bind_parser
-    from instructor.v2.providers.genai.handlers import GenAIToolsHandler
-    from tests.coverage.test_genai_coverage import completion_for
-
-    model = Partial[Amount]
-    correct = types.Part.from_function_call(name=model.__name__, args={"cents": 2})
-    foreign = types.Part.from_function_call(name="Other", args={"cents": 1})
-    google = GenAIToolsHandler()
-    assert google.parse_response(completion_for(foreign, correct), model).cents == 2
-    _, request = google.prepare_request(model, {"stream": True})
-    parse: Any = bind_parser(google.parse_response, request)
-    assert list(parse([completion_for(foreign, correct)], model, stream=True))[-1].cents == 2
-    with pytest.raises(ResponseParsingError):
-        list(parse([completion_for(correct, correct)], model, stream=True))
+def test_bedrock_rejects_ambiguous_or_blocked_output():
     block = {"toolUse": {"name": "Amount", "input": {"cents": 2}}}
     bedrock = mode_registry.get_handlers(Provider.BEDROCK, Mode.TOOLS)
     with pytest.raises(ResponseParsingError, match="single call"):

@@ -95,6 +95,12 @@ def _object(value: Any) -> Payload:
     return value if isinstance(value, dict) else {}
 
 
+def _row_usage(data: Payload, provider: str) -> Payload | None:
+    parent, key = ("result", "message") if provider == "anthropic" else ("response", "body")
+    usage = _object(_object(data.get(parent)).get(key)).get("usage")
+    return usage if isinstance(usage, dict) else None
+
+
 def _error(provider: str, data: Payload) -> tuple[str, str] | None:
     """Explicit errors take precedence over content, including partially filled rows."""
     error = data.get("error")

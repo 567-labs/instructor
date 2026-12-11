@@ -98,6 +98,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 - `create_with_completion` can return the latest raw completion alongside scalars and parallel iterators.
 - `validation_feedback="compact"` limits retry corrections to schema fields and built-in error codes. Full feedback remains the default.
 - Patched functions infer scalar and collection results as well as models. Async stream extractors expose generators directly.
+- Native Groq and beta Anthropic usage count toward retry budgets. OpenRouter upstream costs accumulate, batch results expose per-row `usage`, and listeners receive independent snapshots.
 - The first OpenAI Chat response seeds token totals. Retry totals and usage hooks keep independent copies of nested SDK records and metadata.
 - CLI batch refreshes keep the selected provider. OpenAI batch downloads now use the same atomic export and error files as the Python API. Upload polling stops checking files as soon as they finish.
 - Batch writers compile one schema per batch and stream rows to the destination. `BatchProcessor.iter_results` downloads one copy and yields typed successes or errors.

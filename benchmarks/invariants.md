@@ -253,3 +253,25 @@ inconsistent totals. See `tests/v2/test_retry_budget.py`.
 - Hypothesis docstrings identify individual behaviors associated with commits.
   A link establishes neither exhaustive coverage of a multi-fix commit nor
   a proof. Live provider behavior and external API latency remain untested.
+
+## Streamed tool identity
+
+A counterexample to taking the first function is a receipt whose old and
+corrected versions have the same schema. The old version can come from an
+unrelated tool. Field validation alone accepts either record.
+
+Model each streamed slot as unseen, selected or ignored. A first named
+fragment selects the slot only if the name matches. Later fragments often
+omit the name. The decoder remembers the earlier decision and raises if a
+later name contradicts it. A single-result request also rejects a second
+selected slot.
+
+Starting from zero selected slots, Z3 checks two inductive steps for
+successful transitions. A known slot keeps its selection and a named
+fragment agrees with that selection. In single-result mode, the count
+stays at most one and the flag recording a match agrees with the count.
+These checks assume stable provider slot IDs. They cannot identify an
+unnamed first fragment. Compatibility with older recordings requires
+accepting that fragment. Tests in `tests/v2/test_tool_selection.py`
+exercise the Python implementation, including conflicting names and
+malformed replies.

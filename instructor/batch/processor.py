@@ -15,7 +15,7 @@ from instructor._factory import split_model
 from instructor.v2.core.errors import IncompleteOutputException
 from instructor.v2.core.protocols import Payload
 
-from ._results import _decode, _error, _extract, _lines
+from ._results import _decode, _error, _extract, _lines, _row_usage
 from .models import BatchError, BatchJobInfo, BatchSuccess, T
 from .providers import _NAMES, BatchProvider, get_provider
 from .providers.base import _atomic_result_file
@@ -186,10 +186,11 @@ class BatchProcessor(Generic[T]):
             if value is None:
                 kind, message = _error(self.provider_name, data) or ("extraction_error", "Unknown error")
             else:
+                usage = _row_usage(data, self.provider_name)
                 if isinstance(value, dict):
                     data = value
                 result = self.response_model.model_validate(value)
-                return BatchSuccess(custom_id=ref, result=result)
+                return BatchSuccess(custom_id=ref, result=result, usage=usage)
         except IncompleteOutputException as exc:
             kind, message = "incomplete_output", str(exc)
         except Exception as exc:

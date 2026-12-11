@@ -109,6 +109,16 @@ def _usage_fields(response: BaseModel, total: BaseModel) -> Iterable[str]:
     return set(names).union(type(response).model_fields, response.model_extra or (), total.model_extra or ())
 
 
+def _costs(previous: dict, current: dict) -> dict:
+    """OpenRouter's upstream amounts are additive. Other extra fields are opaque."""
+    combined = current.copy()
+    for key in ("upstream_inference_cost", "upstream_inference_prompt_cost", "upstream_inference_completions_cost"):
+        before, now = previous.get(key), current.get(key)
+        if _is_numeric(before) and (now is None or _is_numeric(now)):
+            combined[key] = before if now is None else before + now
+    return combined
+
+
 def _accumulate_models(response: BaseModel, total: BaseModel, names: Iterable[str] | None = None) -> None:
     """Add counters and echo independent totals back to the latest SDK usage."""
     for name in _usage_fields(response, total) if names is None else names:
@@ -166,7 +176,13 @@ def _usage_kind(usage: object, total: object) -> str | None:
         responses = sys.modules.get("openai.types.responses")
         if isinstance(usage, getattr(responses, "ResponseUsage", ())):
             return "responses"
-    messages = getattr(sys.modules.get("anthropic.types.usage"), "Usage", ())
+    groq = getattr(sys.modules.get("groq.types.completion_usage"), "CompletionUsage", ())
+    if isinstance(total, groq) and isinstance(usage, groq):
+        return "chat"
+    messages = (
+        getattr(sys.modules.get("anthropic.types.usage"), "Usage", ()),
+        getattr(sys.modules.get("anthropic.types.beta.beta_usage"), "BetaUsage", ()),
+    )
     if isinstance(total, messages) and isinstance(usage, messages):
         return "messages"
     return None
@@ -176,12 +192,15 @@ def has_compatible_usage(response: object, total_usage: object) -> bool:
     return _usage_kind(getattr(response, "usage", None), total_usage) is not None
 
 
-def update_total_usage(response: T_Response, total_usage: OpenAIUsage | AnthropicUsage) -> T_Response:
+def update_total_usage(response: T_Response, total_usage: BaseModel) -> T_Response:
     if response is None:
         return response
     usage: Any = getattr(response, "usage", None)
     kind = _usage_kind(usage, total_usage)
     if kind == "chat":
+        before, now = getattr(total_usage, "cost_details", None), getattr(usage, "cost_details", None)
+        if isinstance(before, dict) and isinstance(now, dict):
+            usage.cost_details = _costs(before, now)
         _accumulate_models(usage, total_usage)
     elif kind == "responses":
         _add_responses(usage, cast("OpenAIUsage", total_usage))

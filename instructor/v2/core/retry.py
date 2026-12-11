@@ -64,6 +64,8 @@ def _initialize_usage(provider: Provider | Mode) -> Any:
     # just to initialize accounting for them or for local create functions.
     import sys
 
+    if provider is Provider.GROQ and (native := sys.modules.get("groq.types.completion_usage")):
+        return native.CompletionUsage(prompt_tokens=0, completion_tokens=0, total_tokens=0)
     if "openai" not in sys.modules:
         return None
 
@@ -181,7 +183,8 @@ class _RetryState(Generic[Policy]):
         else:
             self.usage_complete = False
         if self.usage_complete and (hooks := self._listeners(HookName.COMPLETION_USAGE)):
-            hooks.emit_completion_usage(_usage_snapshot(self.usage), attempt_number=self.attempt)
+            usage = self.usage if type(hooks) is Hooks else _usage_snapshot(self.usage)
+            hooks.emit_completion_usage(usage, attempt_number=self.attempt)
 
         try:
             stream = self.kwargs.get("stream", False)

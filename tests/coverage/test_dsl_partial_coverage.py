@@ -1,3 +1,4 @@
+import json
 import typing
 from collections.abc import AsyncGenerator, Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -112,17 +113,13 @@ def test_partial_builder_recurses_into_open_nested_model_and_handles_scalars() -
     assert _build_partial_object("still streaming", Envelope, tracker, "") == ("still streaming")
 
 
-def test_partial_builder_preserves_bare_containers_and_complete_scalar_items() -> None:
+@given(st.lists(st.text(max_size=20), max_size=8), st.lists(st.integers(), max_size=8))
+def test_partial_builder_preserves_bare_containers_and_complete_scalar_items(values, counts):
+    """189c1538. Both typing.List and list[int] survive partial construction."""
+    data = {"metadata": {"source": "stream"}, "values": values, "counts": counts}
     tracker = JsonCompleteness()
-    tracker.analyze('{"metadata":{"source":"stream"},"values":["raw"],"counts":[1]}')
-
-    result = _build_partial_object(
-        {"metadata": {"source": "stream"}, "values": ["raw"], "counts": [1]}, LooseEnvelope, tracker, ""
-    )
-
-    assert result.metadata == {"source": "stream"}
-    assert result.values == ["raw"]
-    assert result.counts == [1]
+    tracker.analyze(json.dumps(data))
+    assert _build_partial_object(data, LooseEnvelope, tracker, "").model_dump() == data
 
 
 class Named(BaseModel):

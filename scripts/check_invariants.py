@@ -183,6 +183,37 @@ def retry_budget():
     )
 
 
+def tool_slots():
+    """One transition of ToolSlots.accept, starting from a consistent slot count."""
+    known, selected, named, match, single, found = Bools(
+        "known selected named match single found"
+    )
+    (count,) = Ints("selected_count")
+    wanted = Or(Not(named), match)
+    accepted = If(known, selected, wanted)
+    changed = And(known, named, selected != wanted)
+    duplicate = And(Not(known), wanted, found, single)
+    valid = [Not(changed), Not(duplicate)]
+    prove(
+        "foreign tool names and later unlabeled deltas cannot cross slots",
+        valid,
+        And(Implies(named, accepted == match), Implies(known, accepted == selected)),
+    )
+    next_count = count + If(And(Not(known), accepted), 1, 0)
+    prove(
+        "a successful single-result stream selects at most one slot",
+        [
+            *valid,
+            single,
+            count >= 0,
+            count <= 1,
+            found == (count > 0),
+            Implies(And(known, selected), found),
+        ],
+        And(next_count <= 1, Or(found, accepted) == (next_count > 0)),
+    )
+
+
 if __name__ == "__main__":
     complexity()
     citations()
@@ -191,3 +222,4 @@ if __name__ == "__main__":
     decisions()
     download()
     retry_budget()
+    tool_slots()

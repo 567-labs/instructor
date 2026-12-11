@@ -144,6 +144,21 @@ def test_genai_invalid_calls_remain_retryable(names):
         assert err.value.raw_response is bad
 
 
+def test_genai_stream_selects_one_declared_call():
+    from instructor.v2.core.streaming import bind_parser
+
+    model = Partial[Answer]
+    correct = types.Part.from_function_call(name=model.__name__, args={"answer": 2})
+    foreign = types.Part.from_function_call(name="Other", args={"answer": 1})
+    google = handlers.GenAIToolsHandler()
+    assert google.parse_response(completion_for(foreign, correct), model).answer == 2
+    _, request = google.prepare_request(model, {"stream": True})
+    parse: Any = bind_parser(google.parse_response, request)
+    assert list(parse([completion_for(foreign, correct)], model, stream=True))[-1].answer == 2
+    with pytest.raises(ResponseParsingError):
+        list(parse([completion_for(correct, correct)], model, stream=True))
+
+
 class StreamIterable(BaseModel, IterableBase):
     tasks: list[Answer]
     task_type: ClassVar[TypeForm[Any] | None] = Answer

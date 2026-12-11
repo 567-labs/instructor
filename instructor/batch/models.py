@@ -21,6 +21,7 @@ class BatchSuccess(BaseModel, Generic[T]):
     custom_id: str
     result: T
     success: Literal[True] = True
+    usage: Payload | None = Field(default=None, exclude=True, repr=False)
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
