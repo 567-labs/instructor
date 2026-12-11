@@ -21,7 +21,6 @@ from instructor.v2.core.protocols import parse as _parse
 from instructor.v2.core.providers import Mode, Provider, _resolve
 from instructor.v2.core.utils import UNION_ORIGINS, classproperty, is_model
 
-T = TypeVar("T")
 Model = TypeVar("Model", bound=BaseModel)
 
 logger = logging.getLogger("instructor")

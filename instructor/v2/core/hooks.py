@@ -6,9 +6,7 @@ from copy import deepcopy
 from enum import Enum
 from inspect import CO_VARKEYWORDS, Parameter, signature
 from types import FunctionType
-from typing import Any, Literal, Protocol, TypeVar
-
-T = TypeVar("T")
+from typing import Any, Literal, Protocol
 
 
 class HookName(Enum):

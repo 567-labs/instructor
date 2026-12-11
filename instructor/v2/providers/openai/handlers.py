@@ -17,8 +17,7 @@ from instructor.v2.core.providers import Mode, Provider
 from instructor.v2.core.registry import ModeHandlers
 from instructor.v2.core.response_model import _ensure_schema
 from instructor.v2.core.streaming import JSONPromptHandler
-from instructor.v2.core.tools import function_json
-from instructor.v2.core.wire_schema import schema_title, wire_schema
+from instructor.v2.core.wire_schema import wire_schema
 from instructor.v2.dsl.parallel import ParallelBase as ParallelBase
 from instructor.v2.dsl.simple_type import AdapterBase as AdapterBase
 from instructor.v2.providers._chat import ChatHandler
@@ -122,12 +121,6 @@ class OpenAIHandlerBase(ChatHandler):
     def convert_messages(self, messages: list[Payload], autodetect_images: bool = False) -> list[Payload]:
         return convert_messages_v1(messages, self.mode, autodetect_images=autodetect_images)
 
-    def _extract_tool_call_json(self, response: Any, name: str | None = None) -> str:
-        message = self._message(response)
-        return function_json(
-            response, getattr(message, "tool_calls", None), name, getattr(message, "function_call", None)
-        )
-
 
 class OpenAIToolsHandler(OpenAIHandlerBase):
     supports_schema_strict = True
@@ -148,11 +141,6 @@ class OpenAIToolsHandler(OpenAIHandlerBase):
         return model, request
 
     handle_reask = staticmethod(reask_tools)
-
-    def _parse_completion(self, response: Any, model: Model, validate: Validation) -> Any:
-        if self.mode is Mode.PARALLEL_TOOLS or self._parallel(model):
-            return ParallelBase._resolve(model).from_response(response, self.mode, validate.context, validate.strict)
-        return validate.json(model, self._extract_tool_call_json(response, validate.tool_name or schema_title(model)))
 
 
 class OpenAIJSONSchemaHandler(OpenAIHandlerBase):

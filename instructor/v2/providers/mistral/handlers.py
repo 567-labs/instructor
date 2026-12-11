@@ -5,15 +5,12 @@ from __future__ import annotations
 from typing import Any
 
 from instructor.v2.core.decorators import _publish
-from instructor.v2.core.errors import malformed
 from instructor.v2.core.messages import convert_messages as convert_messages_v1
 from instructor.v2.core.messages import optional_message as _first_choice_message
 from instructor.v2.core.messages import reask_tools, tool_correction, with_messages
 from instructor.v2.core.protocols import Model, Payload, Request, Validation
 from instructor.v2.core.providers import Mode
 from instructor.v2.core.streaming import JSONPromptHandler
-from instructor.v2.core.tools import function_json
-from instructor.v2.core.wire_schema import schema_title
 from instructor.v2.dsl.parallel import ParallelBase as ParallelBase
 from instructor.v2.dsl.parallel import function_arguments
 from instructor.v2.dsl.simple_type import AdapterBase as AdapterBase
@@ -56,17 +53,14 @@ class MistralToolsHandler(MistralHandlerBase):
 
     handle_reask = staticmethod(reask_tools)
 
-    def _parse_completion(self, response: Any, model: Model, validate: Validation) -> Any:
-        message = self._require_choice_message(response)
-        calls = getattr(message, "tool_calls", None) or []
-        if self._parallel(model):
-            values = ParallelBase._resolve(model).validate_calls(
-                function_arguments(calls), response, self.mode, validate.context, validate.strict
-            )
-            return iter(values)
-        if not calls:
-            raise malformed(response, self.mode.name, "No tool calls found in Mistral response")
-        return validate.json(model, function_json(response, calls, validate.tool_name or schema_title(model)))
+    _missing_tool = "No tool calls found in Mistral response"
+
+    def _parse_parallel(self, response: Any, model: Any, validate: Validation) -> Any:
+        calls = getattr(self._message(response), "tool_calls", None) or []
+        values = ParallelBase._resolve(model).validate_calls(
+            function_arguments(calls), response, self.mode, validate.context, validate.strict
+        )
+        return iter(values)
 
 
 class MistralJSONSchemaHandler(MistralHandlerBase):

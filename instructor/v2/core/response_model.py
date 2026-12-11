@@ -20,7 +20,6 @@ from .function_calls import ResponseSchema, _alias_key, _ModelCache, _response_s
 from .protocols import Model, TypeForm
 from .utils import UNION_ORIGINS, is_model, reject_async_validators
 
-T = TypeVar("T")
 M = TypeVar("M", bound=BaseModel)
 _P = TypeVar("_P", bound=Model | None)
 

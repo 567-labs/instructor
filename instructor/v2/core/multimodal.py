@@ -4,11 +4,11 @@ import base64
 import errno
 import mimetypes
 import re
-from collections.abc import Callable, Hashable, Mapping
+from collections.abc import Callable, Mapping
 from contextlib import suppress
 from importlib import import_module
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple, TypedDict, TypeVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple, TypedDict, cast
 from urllib.parse import urlparse
 
 from pydantic import BaseModel, Field
@@ -37,12 +37,8 @@ else:
 
 mimetypes.add_type("image/webp", ".webp")
 
-F = TypeVar("F", bound=Callable[..., Any])
-K = TypeVar("K", bound=Hashable)
-V = TypeVar("V")
-
-# OpenAI source: https://platform.openai.com/docs/guides/vision/what-type-of-files-can-i-upload
-# Anthropic source: https://docs.anthropic.com/en/docs/build-with-claude/vision#ensuring-image-quality
+# OpenAI source: https://developers.openai.com/api/docs/guides/images-vision
+# Anthropic source: https://platform.claude.com/docs/en/build-with-claude/vision
 VALID_MIME_TYPES = ["image/jpeg", "image/png", "image/gif", "image/webp"]
 VALID_AUDIO_MIME_TYPES = [
     "audio/" + name for name in ("aac", "flac", "mp3", "m4a", "mpeg", "mpga", "mp4", "opus", "pcm", "wav", "webm")

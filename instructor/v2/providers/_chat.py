@@ -7,15 +7,16 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import Any
 
-from instructor.v2.core.errors import IncompleteOutputException, check_stop
+from instructor.v2.core.errors import IncompleteOutputException, check_stop, malformed
 from instructor.v2.core.json import _JSONStream, extract_json_from_codeblock
 from instructor.v2.core.messages import ChatFamily, first_message, text_from_content_blocks
 from instructor.v2.core.mode import RESPONSES_MODES, Mode
 from instructor.v2.core.protocols import Model, Payload, Validation
 from instructor.v2.core.streaming import StreamingResponseHandler, StreamPlan
-from instructor.v2.core.tools import ToolSlots
+from instructor.v2.core.tools import ToolSlots, function_json
 from instructor.v2.core.wire_schema import schema_title
 from instructor.v2.dsl.iterable import _ToolCallStart
+from instructor.v2.dsl.parallel import ParallelBase
 from instructor.v2.dsl.partial import PartialBase
 from instructor.v2.providers.openai._responses import checked_output, incomplete_message
 
@@ -233,7 +234,26 @@ class ChatHandler(StreamingResponseHandler):
             return text_from_content_blocks(content) or ""
         return content or ""
 
+    _missing_tool: str | None = None
+
+    def _extract_tool_call_json(self, response: Any, name: str | None = None) -> str:
+        message = self._message(response)
+        calls = getattr(message, "tool_calls", None)
+        if not calls and self._missing_tool:
+            label = self.mode.name if self._provider == "Mistral" else self.mode.value
+            raise malformed(response, label, self._missing_tool)
+        return function_json(response, calls, name, getattr(message, "function_call", None))
+
+    def _parse_parallel(self, response: Any, model: Any, validate: Validation) -> Any:
+        return ParallelBase._resolve(model).from_response(response, self.mode, validate.context, validate.strict)
+
     def _parse_completion(self, response: Any, model: Model, validate: Validation) -> Any:
+        if self.mode in _CHAT_TOOL_MODES:
+            if self.mode is Mode.PARALLEL_TOOLS or self._parallel(model):
+                return self._parse_parallel(response, model, validate)
+            return validate.json(
+                model, self._extract_tool_call_json(response, validate.tool_name or schema_title(model))
+            )
         text = self._extract_text_content(response)
         if self.mode == Mode.MD_JSON:
             text = extract_json_from_codeblock(text)

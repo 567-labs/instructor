@@ -7,9 +7,8 @@ import inspect
 import logging
 import os
 from contextlib import suppress
-from typing import Any, ParamSpec, TypeVar
+from typing import Any
 
-from pydantic import BaseModel
 from typing_extensions import TypedDict, Unpack
 
 from instructor.v2.core.errors import InstructorError
@@ -26,11 +25,6 @@ from instructor.v2.dsl.parallel import ParallelBase
 from instructor.v2.dsl.partial import PartialBase
 
 logger = logging.getLogger("instructor")
-
-T_Retval = TypeVar("T_Retval")
-T = TypeVar("T")
-T_Model = TypeVar("T_Model", bound=BaseModel)
-T_ParamSpec = ParamSpec("T_ParamSpec")
 
 
 def _ensure_registry_loaded() -> None:

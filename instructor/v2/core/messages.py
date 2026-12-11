@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from instructor.v2.core.errors import IncompleteOutputException, check_stop, malformed
 from instructor.v2.core.mode import RESPONSES_MODES, Mode
 from instructor.v2.core.protocols import Payload
+from instructor.v2.core.tools import field as read_field
 
 if TYPE_CHECKING:
     from openai.types.chat import ChatCompletionMessage, ChatCompletionMessageParam
@@ -38,14 +39,11 @@ def first_message(response: Any, family: ChatFamily, mode: Mode) -> Any:
 
 def text_from_content_blocks(blocks: list[Any]) -> str | None:
     """Join text fragments while leaving opaque provider blocks untouched."""
-    parts = []
-    for block in blocks:
-        if isinstance(block, dict):
-            kind, text = block.get("type"), block.get("text")
-        else:
-            kind, text = getattr(block, "type", None), getattr(block, "text", None)
-        if kind == "text" and isinstance(text, str):
-            parts.append(text)
+    parts = [
+        text
+        for block in blocks
+        if read_field(block, "type") == "text" and isinstance(text := read_field(block, "text"), str)
+    ]
     return "".join(parts) if parts else None
 
 
