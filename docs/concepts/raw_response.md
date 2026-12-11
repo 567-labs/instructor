@@ -1,161 +1,66 @@
 ---
-title: Creating a Model with OpenAI Completions
-description: Learn how to create a custom model using OpenAI's API to extract user data efficiently with Python.
+title: Get the provider response alongside a validated result
+description: Use create_with_completion to read the response ID, model and token usage for records, lists and scalar results.
 ---
 
+# Get the raw completion
 
-# Creating a model with completions
+Use `create_with_completion` when you need both the validated value and
+the provider response. On a successful retry, the second value is the
+completion from the successful attempt. Supported providers' usage
+counters can include earlier validation attempts.
 
-In instructor>1.0.0 we have a custom client, if you wish to use the raw response you can do the following
+Install `instructor[openai]` and set `OPENAI_API_KEY`.
 
 ```python
 import instructor
-
 from pydantic import BaseModel
 
-client = instructor.from_provider("openai/gpt-6-luna")
 
-
-class UserExtract(BaseModel):
+class User(BaseModel):
     name: str
     age: int
 
 
-user, completion = client.create_with_completion(
-    response_model=UserExtract,
-    messages=[
-        {"role": "user", "content": "Extract jason is 25 years old"},
-    ],
-)
-
-print(user)
-#> name='jason' age=25
-
-print(completion)
-"""
-# Example response recorded with GPT-4.1 mini
-ChatCompletion(
-    id='chatcmpl-D1KqvmcGn5zeYfqRdquwERAH0wIVB',
-    choices=[
-        Choice(
-            finish_reason='stop',
-            index=0,
-            logprobs=None,
-            message=ChatCompletionMessage(
-                content=None,
-                refusal=None,
-                role='assistant',
-                annotations=[],
-                audio=None,
-                function_call=None,
-                tool_calls=[
-                    ChatCompletionMessageFunctionToolCall(
-                        id='call_8VastKJ2gYWNrYEQmBXGWnRv',
-                        function=Function(
-                            arguments='{"name":"jason","age":25}', name='UserExtract'
-                        ),
-                        type='function',
-                    )
-                ],
-            ),
-        )
-    ],
-    created=1769210857,
-    model='gpt-4.1-mini-2025-04-14',
-    object='chat.completion',
-    service_tier='default',
-    system_fingerprint='fp_376a7ccef1',
-    usage=CompletionUsage(
-        completion_tokens=10,
-        prompt_tokens=79,
-        total_tokens=89,
-        completion_tokens_details=CompletionTokensDetails(
-            accepted_prediction_tokens=None,
-            audio_tokens=0,
-            reasoning_tokens=0,
-            rejected_prediction_tokens=None,
-        ),
-        prompt_tokens_details=PromptTokensDetails(audio_tokens=0, cached_tokens=0),
-    ),
-)
-"""
+client = instructor.from_provider("openai/gpt-6-luna")
+messages = [{"role": "user", "content": "Extract the user. Jason is 25 years old."}]
+user, completion = client.create_with_completion(response_model=User, messages=messages)
+print(user.model_dump(), completion.id, completion.model)
 ```
+
+The same method works with scalars such as `int`. Depending on the
+endpoint, the raw object can be a Chat Completion or a Responses API
+response. Inspect only the fields you need. The full object can contain
+private text or tool arguments.
 
 ## Raw response with a list response model
 
-If your response model is a list (for example, `list[UserExtract]`), you can still use `create_with_completion()`. Instructor wraps the list in a `ResponseList` (also called `ListResponse`) that behaves like a normal list but also preserves the raw response.
-
-### What is ResponseList?
-
-`ResponseList` is a special list type that Instructor uses when your `response_model` is a list. It extends Python's built-in `list` type and adds a `_raw_response` attribute to store the provider's raw response object.
-
-This is necessary because `create_with_completion()` needs to return both the parsed result and the raw response. For single objects, this is straightforward: `(model_instance, raw_response)`. For lists, we need a way to attach the raw response to the list itself, which is what `ResponseList` does.
-
-### Using ResponseList
-
-The returned value behaves exactly like a normal Python list, but you can access the raw response using `get_raw_response()`:
+A materialized list retains its completion and any known cumulative
+usage. Slices preserve both. Use the tuple return if your code is typed
+against the standard `list` interface.
 
 ```python
-import instructor
-from pydantic import BaseModel
-
-client = instructor.from_provider("openai/gpt-6-luna")
-
-
-class UserExtract(BaseModel):
-    name: str
-    age: int
-
-
-users, completion = client.create_with_completion(
-    response_model=list[UserExtract],
-    messages=[
-        {"role": "user", "content": "Extract users: Jason is 25, Ivan is 30"},
-    ],
+users, raw = client.create_with_completion(
+    response_model=list[User],
+    messages=[{"role": "user", "content": "Jason is 25 and Ivan is 30."}],
 )
-
-# Use it like a normal list
-print(users[0])
-#> name='Jason' age=25
-print(len(users))
-#> 2
-
-# Access the raw response
-raw = users.get_raw_response()
-assert raw == completion
-
-# ResponseList supports all list operations
-for user in users:
-    print(user.name)
-#> Jason
-#> Ivan
+print([user.name for user in users], raw.id)
 ```
 
-## See Also
+Instructor's `ListResponse` also exposes `get_raw_response()` and
+`get_total_usage()`. A cached result can carry historical provider
+metadata without charging the tokens again. See [usage accounting](usage.md).
 
-- [Hooks](./hooks.md) - Monitor LLM interactions without accessing raw responses
-- [Debugging](../debugging.md) - Debugging techniques for LLM outputs
-- [Response Models](./models.md) - Working with structured response models
+## Anthropic raw response
 
-## Anthropic Raw Response
-
-You can also access the raw response from Anthropic models. This is useful for debugging or when you need to access additional information from the response.
+Install `instructor[anthropic]` and set `ANTHROPIC_API_KEY`. Reuse
+`User` and `messages` from the first example.
 
 ```python
-import instructor
-
 client = instructor.from_provider("anthropic/claude-haiku-5-5")
+user, message = client.create_with_completion(response_model=User, messages=messages)
+print(user.name, message.id, message.stop_reason)
+```
 
-
-user, completion = client.create_with_completion(
-    response_model=UserExtract,
-    messages=[
-        {"role": "user", "content": "Extract jason is 25 years old"},
-    ],
-)
-
-print(user)
-#> name='Jason' age=25
-
-print(completion)
-"""
+Use [hooks](hooks.md) to observe each attempt separately. With an async
+client, await `client.create_with_completion(...)`.

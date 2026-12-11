@@ -33,6 +33,8 @@ def test_guide_ids_and_routes_match_editor_suggestions():
         ("README.zh.md", "John", 25),
         ("docs/index.md", "John", 30),
         ("docs/concepts/migration.md", "John", 30),
+        ("docs/concepts/raw_response.md", "Jason", 25),
+        ("docs/concepts/usage.md", "Jason", 25),
         ("docs/start-here.md", "John", 30),
         ("docs/getting-started.md", "John Doe", 30),
         ("docs/why.md", "Priya", 31),
@@ -107,6 +109,12 @@ def test_registration_tables_and_type_exports_are_current():
         ("integrations/perplexity", "api.perplexity.ai", "sonar", dict(name="Jason", age=25)),
         ("integrations/writer", "api.writer.com", "palmyra-x6", dict(name="John", age=30)),
         ("concepts/alias", "api.openai.com", "gpt-6-luna", dict(invoiceId="INV-204")),
+        (
+            "concepts/semantic_validation",
+            "api.openai.com",
+            "gpt-6-luna",
+            dict(is_valid=True, reason=None, fixed_value=None),
+        ),
         ("concepts/typeadapter", "api.openai.com", "gpt-6-luna", dict(content=12)),
     ],
 )
@@ -142,7 +150,11 @@ def test_guide_uses_the_default_host_and_declared_schema(monkeypatch, page, host
         local = partial(instructor.from_provider, api_key="local-only", http_client=transport)
         monkeypatch.setattr(instructor, "from_provider", local)
         exec(compile(source, path, "exec"), scope)
-    if "quantity" in scope:
+    if "ticket" in scope:
+        assert scope["ticket"].summary == "The calendar view shows Tuesday's meetings on Monday."
+        with pytest.raises(ValueError, match="at least 8 characters"):
+            scope["Ticket"](summary="short")
+    elif "quantity" in scope:
         assert scope["quantity"] == payload["content"]
     else:
         assert any(isinstance(v, BaseModel) and v.model_dump(by_alias=True) == payload for v in scope.values())

@@ -5,80 +5,34 @@ description: Read token usage for Chat Completions, Responses and Messages, incl
 
 # Track token usage across retries
 
-For a structured call, set a [token budget](retrying.md#limit-validation-retry-cost)
-to stop validation retries once reported usage reaches a limit.
-
-## See Also
-
-- [Getting Started](../getting-started.md) - Quick start guide
-- [from_provider Guide](./from_provider.md) - Detailed client configuration
-- [Response Models](./models.md) - Working with Pydantic models
-- [Raw Response](./raw_response.md) - Access original LLM responses
-
-The easiest way to inspect usage for a non-streaming request is to access the completion returned by `create_with_completion`.
+With [`create_with_completion`](raw_response.md), the second return value
+contains the SDK's usage when available. An interrupted request can
+raise [`IncompleteOutputException`](retrying.md#provider-stops) before
+the provider reports any usage. Treat missing counts as unknown.
 
 ```python
 import instructor
-
 from pydantic import BaseModel
 
-client = instructor.from_provider("openai/gpt-6-luna")
+from instructor.core import IncompleteOutputException
 
 
-class UserExtract(BaseModel):
+class User(BaseModel):
     name: str
     age: int
 
 
-user, completion = client.create_with_completion(
-    response_model=UserExtract,
-    messages=[
-        {"role": "user", "content": "Extract jason is 25 years old"},
-    ],
-)
+client = instructor.from_provider("openai/gpt-6-luna")
+try:
+    user, completion = client.create_with_completion(
+        response_model=User,
+        messages=[{"role": "user", "content": "Extract the user. Jason is 25 years old."}],
+    )
+except IncompleteOutputException as exc:
+    print(getattr(exc.last_completion, "usage", None))
+    raise
 
 print(completion.usage)
-"""
-CompletionUsage(
-    completion_tokens=10,
-    prompt_tokens=79,
-    total_tokens=89,
-    completion_tokens_details=CompletionTokensDetails(
-        accepted_prediction_tokens=None,
-        audio_tokens=0,
-        reasoning_tokens=0,
-        rejected_prediction_tokens=None,
-    ),
-    prompt_tokens_details=PromptTokensDetails(audio_tokens=0, cached_tokens=0),
-)
-"""
-```
-
-A provider can stop because of an output limit, a refusal or another interruption. Check the [stop reason](retrying.md#provider-stops) before changing the prompt or retrying.
-
-```python
-from instructor.core.exceptions import IncompleteOutputException
-import instructor
-from pydantic import BaseModel
-
-client = instructor.from_provider("openai/gpt-6-luna")
-
-
-class UserExtract(BaseModel):
-    name: str
-    age: int
-
-
-try:
-    client.create_with_completion(
-        response_model=UserExtract,
-        messages=[
-            {"role": "user", "content": "Extract jason is 25 years old"},
-        ],
-    )
-except IncompleteOutputException as e:
-    token_count = e.last_completion.usage.total_tokens  # type: ignore
-    # your logic here
 ```
 
 ## Retry totals and provider differences
@@ -123,7 +77,7 @@ preserve the existing batch result format.
 Use [`completion:usage`](hooks.md#cumulative-usage) for copied cumulative
 snapshots. Replace the previous snapshot instead of summing these events.
 To preserve per-attempt provider metadata, copy it immediately inside a
-`completion:response` hook, before Instructor updates the response:
+`completion:response` hook, before Instructor updates the response.
 
 ```python
 from copy import deepcopy
@@ -142,7 +96,7 @@ A response hook that changes the reported token charge makes that charge
 unverifiable. With a token budget, a failed extraction then raises
 `TokenUsageUnavailableError` before another request can be sent.
 
-This example applies to non-streaming responses with a `usage` attribute;
+This example applies to non-streaming responses with a `usage` attribute.
 Google responses use `usage_metadata`, and native xAI follows a separate path.
 A local response-cache hit can restore historical completion usage without a
 new provider request. It is different from provider prompt caching.
