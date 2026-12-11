@@ -22,6 +22,7 @@ from xai_sdk.sync.client import Client as XAISyncClient
 from instructor import Message
 from instructor.v2.core.client import AsyncInstructor, Instructor
 from instructor.v2.core.errors import ClientError, ModeError
+from instructor.v2.core.exceptions import ValidationContextError
 from instructor.v2.core.mode import Mode
 from instructor.v2.core.providers import Provider
 from instructor.v2.providers.xai import client as xai_client
@@ -153,6 +154,15 @@ async def test_native_schema_validates_once_with_caller_options(asynchronous):
         answer, original = await resolve(call(), asynchronous)
         assert answer.answer == 12 and original is raw
     assert factory.proto.response_format.schema and not factory.parse.called
+    answer, _ = await resolve(create(validation_context=None), asynchronous)
+    assert answer.answer == 12
+    with pytest.warns(DeprecationWarning, match="Use 'context'"):
+        answer, _ = await resolve(create(context=None, validation_context={"scale": 3}), asynchronous)
+        assert answer.answer == 12
+    before = len(factory.calls)
+    with pytest.raises(ValidationContextError, match="Cannot provide both"):
+        await resolve(create(validation_context={}), asynchronous)
+    assert len(factory.calls) == before
 
 
 def stream_chunks(mode: Mode, name: str, first: str, second: str) -> list[tuple[Any, Any]]:

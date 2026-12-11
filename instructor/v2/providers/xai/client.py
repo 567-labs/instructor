@@ -12,7 +12,7 @@ from instructor.v2.core.providers import Mode, Provider
 from instructor.v2.providers._clients import check_type, client_exports
 
 if TYPE_CHECKING:
-    from instructor.v2.core.protocols import Model, Payload
+    from instructor.v2.core.protocols import Context, Model, Payload
 
 
 _SDK = {"SyncClient": "xai_sdk.sync.client:Client", "AsyncClient": "xai_sdk.aio.client:Client", "xchat": "xai_sdk:chat"}
@@ -129,8 +129,11 @@ def _submit(
     response_model: Model | None,
     messages: list[Payload],
     strict: bool | None = None,
+    context: Context = None,
+    validation_context: Context = None,
     **options: Any,
 ) -> Any:
+    from instructor.v2.core.exceptions import RegistryValidationMixin
     from instructor.v2.core.response_model import prepare_response_model
     from instructor.v2.core.streaming import supports_stream
     from instructor.v2.core.utils import _map_result, is_model
@@ -138,7 +141,6 @@ def _submit(
 
     mode = handler.mode
     # A native stream is already iterable. Only samples and parsed replies need decoding.
-    context = options.pop("validation_context", options.pop("context", None))
     stream = options.pop("stream", False)
     options.pop("max_retries", None)
     options.pop("_raw_completion", None)
@@ -149,6 +151,9 @@ def _submit(
         raise ValueError("token_budget is not supported for xAI requests")
 
     prepared = prepare_response_model(response_model)
+    context = RegistryValidationMixin.validate_context_parameters(
+        context, validation_context if prepared is not None else None
+    )
     if mode is Mode.MD_JSON and prepared is not None:
         messages = _add_md_json_instructions(messages, prepared)
     chat = chat_api.create(messages=handlers._convert_messages_with_chat(messages, xchat), **options)

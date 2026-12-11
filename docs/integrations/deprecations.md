@@ -135,7 +135,7 @@ also detects uses in code that your tests never execute.
 | --- | --- |
 | Provider-specific modes and `ResponseSchema.parse_*` methods | See [mode migration](../concepts/mode-migration.md). |
 | `apatch` | Use `patch` with the async client. |
-| `validation_context` | Pass `context` to `create`. |
+| `validation_context` | Pass `context` to `create`. For structured requests, supplying both with non-null values raises `ValidationContextError`, including on native xAI. |
 | `PartialLiteralMixin` | Remove the mixin. Partial fields already support incomplete literal and enum values. |
 | `instructor.hooks` and `instructor.exceptions` | Import hooks from `instructor.core.hooks` and exceptions from `instructor.core`. |
 | Batch CLI `--use-anthropic` | Pass `--provider anthropic` or a provider-prefixed model ID. |
