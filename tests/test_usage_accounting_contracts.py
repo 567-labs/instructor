@@ -337,7 +337,9 @@ def test_batch_usage_is_per_row_and_excluded_from_original_json(provider, tokens
     body["usage"] = {"output_tokens": tokens}
     result = BatchProcessor(f"{provider}/local", Person).parse_results(json.dumps(data))[0]
     assert isinstance(result, BatchSuccess) and result.usage == body["usage"]
-    assert set(result.model_dump()) == {"custom_id", "result", "success"}
+    plain = BatchSuccess(custom_id=result.custom_id, result=result.result)
+    assert plain.usage is None and plain == result
+    assert set(type(result).model_fields) == set(result.model_dump()) == {"custom_id", "result", "success"}
     assert not hasattr(result.result, "_raw_response")
 
 

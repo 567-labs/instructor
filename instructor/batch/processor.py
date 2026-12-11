@@ -190,7 +190,9 @@ class BatchProcessor(Generic[T]):
                 if isinstance(value, dict):
                     data = value
                 result = self.response_model.model_validate(value)
-                return BatchSuccess(custom_id=ref, result=result, usage=usage)
+                row = BatchSuccess(custom_id=ref, result=result)
+                object.__setattr__(row, "_usage", usage)
+                return row
         except IncompleteOutputException as exc:
             kind, message = "incomplete_output", str(exc)
         except Exception as exc:

@@ -21,9 +21,13 @@ class BatchSuccess(BaseModel, Generic[T]):
     custom_id: str
     result: T
     success: Literal[True] = True
-    usage: Payload | None = Field(default=None, exclude=True, repr=False)
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    @property
+    def usage(self) -> Payload | None:
+        """Provider counters outside the result's schema, serialization and equality."""
+        return self.__dict__.get("_usage")
 
 
 class BatchError(BaseModel):
