@@ -5,7 +5,7 @@ description: Configure a deployment name, endpoint, and authentication for struc
 
 # Azure OpenAI and Microsoft Foundry
 
-Use the deployment name from your Azure resource as the model. The installed OpenAI SDK supports both the dated Azure OpenAI API and the Foundry v1 API.
+Use the deployment name from your Azure resource as the model. To run the live Azure tests, also set `AZURE_OPENAI_DEPLOYMENT` to that name. The installed OpenAI SDK supports both the dated Azure OpenAI API and the Foundry v1 API.
 
 ## Connect to an Azure OpenAI deployment
 

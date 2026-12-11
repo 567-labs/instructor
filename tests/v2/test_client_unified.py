@@ -9,6 +9,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+from hypothesis import given, settings, strategies as st
 
 import instructor.v2
 from instructor import Mode, Provider
@@ -78,3 +79,42 @@ def test_client_based_initialization_still_works(provider: Provider) -> None:
         result = _factory(provider)(client, mode=Mode.TOOLS)
         assert result is delegate.return_value
         delegate.assert_called_once_with(client, provider=provider, mode=Mode.TOOLS, model=None)
+
+
+@settings(max_examples=12)
+@given(reasoning=st.text())
+def test_deepseek_preserves_thinking_on_a_tool_retry(reasoning: str) -> None:
+    import json
+
+    from instructor import from_provider
+    from tests import openai_http as http
+    from tests._models import turn
+    from tests.coverage._openai import chat_completion, tool_call
+    from tests.v2._answers import Value
+
+    requests = []
+
+    def send(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        name = body["tools"][0]["function"]["name"]
+        call = tool_call(name, {"value": "invalid" if len(requests) == 1 else 7})
+        raw = chat_completion(tool_calls=[call]).model_dump(exclude_none=True)
+        raw["choices"][0]["message"]["reasoning_content"] = reasoning
+        return http.Response(200, json=raw)
+
+    with http.Client(transport=http.MockTransport(send), trust_env=False) as transport:
+        client = from_provider("deepseek/deepseek-flash", api_key="local", http_client=transport)
+        messages = turn("Extract 7")
+        assert client.create(response_model=Value, messages=messages).value == 7
+        first, corrected = requests
+        assert first["tool_choice"] == corrected["tool_choice"] == "auto"
+        assistant, feedback = corrected["messages"][-2:]
+        assert assistant["reasoning_content"] == reasoning
+        assert feedback["tool_call_id"] == assistant["tool_calls"][0]["id"]
+        assert first["messages"] == messages
+        disabled = {"thinking": {"type": "disabled"}}
+        client.create(response_model=Value, messages=messages, extra_body=disabled)
+        client.create(response_model=Value, messages=messages, extra_body=disabled, tool_choice="required")
+        assert requests[-2]["tool_choice"]["function"]["name"] == "Value"
+        assert requests[-1]["tool_choice"] == "required"

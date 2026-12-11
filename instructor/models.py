@@ -33,11 +33,11 @@ _Examples = Literal[
     "writer/palmyra-x6",
     "xai/grok-4.20-reasoning",
     "perplexity/sonar",
-    "deepseek/deepseek-v4-flash",
+    "deepseek/deepseek-flash",
     "openrouter/google/gemini-3.8-flash",
     "together/Qwen/Qwen3.8-Flash",
     "bedrock/global.anthropic.claude-haiku-5-5",
-    "azure_openai/gpt-4o-mini",
+    "azure_openai/my-deployment",
 ]
 _ChatNone = Literal[
     "openai/gpt-5.4",

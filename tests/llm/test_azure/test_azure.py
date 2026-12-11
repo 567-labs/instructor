@@ -27,7 +27,7 @@ async def test_azure_extraction(own_sdk, sdk, mode, name, age):
     raw = await own_sdk(sdk(api_version=os.getenv("OPENAI_API_VERSION", "2024-10-21")))
     client = from_azure(raw, mode=mode)
     result = client.chat.completions.create(
-        model=os.environ.get("AZURE_OPENAI_DEPLOYMENT", "gpt-4o-mini"),
+        model=os.environ["AZURE_OPENAI_DEPLOYMENT"],
         messages=turn(f"Extract: {name} is {age} years old"),
         response_model=User,
     )

@@ -136,6 +136,13 @@ later. Update Pydantic in the environment that uses LiteLLM.
   including finish reasons. No request changes are needed.
 - Check [Claude](https://platform.claude.com/docs/en/about-claude/model-deprecations)
   and [Cohere](https://docs.cohere.com/docs/deprecations) for model retirements.
+- [DeepSeek](deepseek.md) still accepts `deepseek-v4-flash` as an alias but
+  [serves requests on its replacement](https://api-docs.deepseek.com/quick_start/pricing).
+  New examples use `deepseek-flash`. Instructor keeps the provider's default
+  thinking mode and selects tools automatically unless thinking is disabled.
+- [Azure GPT-4o mini](https://learn.microsoft.com/en-us/azure/ai-foundry/openai/concepts/model-retirements)
+  retires from active public-cloud base-model deployments on April 14, 2027.
+  Choose a deployment supported in your region.
 - [Azure](azure.md) deployment names remain unchanged. The dated factory uses
   `2024-10-21` by default. Foundry v1 does not require a dated API version.
 

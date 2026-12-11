@@ -10,10 +10,9 @@ from instructor.v2.core.decorators import _publish
 from instructor.v2.core.errors import malformed
 from instructor.v2.core.messages import convert_messages as convert_messages_v1
 from instructor.v2.core.messages import reask_tools, replay_chat, tool_correction, with_messages
-from instructor.v2.core.openai_endpoints import OPENAI_ENDPOINTS, _protocol
+from instructor.v2.core.openai_endpoints import _protocol
 from instructor.v2.core.protocols import Model, Payload, Request, Validation
-from instructor.v2.core.provider_specs import PROVIDER_SPECS
-from instructor.v2.core.providers import Mode, Provider
+from instructor.v2.core.providers import Mode
 from instructor.v2.core.registry import ModeHandlers
 from instructor.v2.core.response_model import _ensure_schema
 from instructor.v2.core.streaming import JSONPromptHandler
@@ -26,18 +25,6 @@ from instructor.v2.providers.openai._responses import response_json, response_to
 from instructor.v2.providers.openai.schema import function_tool, responses_tool, set_chat_tools, strict_json_schema
 
 logger = logging.getLogger("instructor")
-
-
-# OpenRouter overrides only JSON_SCHEMA. The registry owns all other capabilities.
-OPENAI_COMPAT_PROVIDERS = [
-    p
-    for p, spec in PROVIDER_SPECS.items()
-    if p not in OPENAI_ENDPOINTS and (spec.handler_module == __name__ or p is Provider.OPENROUTER)
-]
-OPENAI_JSON_SCHEMA_PROVIDERS = [p for p in OPENAI_COMPAT_PROVIDERS if p is not Provider.OPENROUTER]
-OPENAI_PARALLEL_TOOL_PROVIDERS = [
-    p for p in OPENAI_COMPAT_PROVIDERS if Mode.PARALLEL_TOOLS in PROVIDER_SPECS[p].supported_modes
-]
 
 
 def _filter_responses_tool_calls(output_items: list[Any]) -> list[Any]:

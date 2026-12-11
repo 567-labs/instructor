@@ -101,6 +101,7 @@ def test_registration_tables_and_type_exports_are_current():
 @pytest.mark.parametrize(
     "page,host,model,payload",
     [
+        ("integrations/deepseek", "api.deepseek.com", "deepseek-flash", dict(name="Jason", age=25)),
         ("integrations/together", "api.together.ai", "Qwen/Qwen3.8-Flash", dict(name="Jason", age=25)),
         ("integrations/ollama", "localhost", "llama3.2", dict(name="Mina", age=32)),
         ("integrations/perplexity", "api.perplexity.ai", "sonar", dict(name="Jason", age=25)),

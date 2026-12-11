@@ -22,15 +22,15 @@ pass the model ID after the first slash. Editors suggest the examples and curren
 | Writer | `writer/palmyra-x6` | [Models](https://dev.writer.com/home/models) |
 | xAI | `xai/grok-4.20-reasoning` | [Model](https://docs.x.ai/developers/models/grok-4.20-reasoning) |
 | Perplexity | `perplexity/sonar` | [Model](https://docs.perplexity.ai/docs/sonar/models/sonar) |
-| DeepSeek | `deepseek/deepseek-v4-flash` | [Migration](https://api-docs.deepseek.com/updates) |
+| DeepSeek | `deepseek/deepseek-flash` | [Model names](https://api-docs.deepseek.com/quick_start/pricing) |
 | OpenRouter | `openrouter/google/gemini-3.8-flash` | [Model](https://openrouter.ai/google/gemini-3.8-flash) |
 | Together | `together/Qwen/Qwen3.8-Flash` | [Models](https://docs.together.ai/docs/serverless/models) |
 | Bedrock | `bedrock/global.anthropic.claude-haiku-5-5` | [Model and regions](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-haiku-5-5.html) |
 | [Vertex AI](vertex.md) | `google/gemini-3.8-flash` with `vertexai=True` | [Model guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/guides/gemini-3-8-flash) |
 
 For [Azure OpenAI](azure.md), use your deployment name after `azure/` or
-`azure_openai/`. For example, `azure_openai/gpt-4o-mini` works only if your
-deployment is named `gpt-4o-mini`.
+`azure_openai/`. For example, `azure_openai/my-deployment` works only if your
+deployment is named `my-deployment`.
 
 ## OpenAI request defaults
 

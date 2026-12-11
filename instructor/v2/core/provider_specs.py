@@ -93,7 +93,8 @@ def _gateway(provider: Provider, modes: tuple[Mode, ...] = PARALLEL_CHAT) -> Pro
 _BUILTINS = (
     *(_gateway(p, endpoint.modes) for p, endpoint in OPENAI_ENDPOINTS.items()),
     _spec(Provider.OPENAI, "openai", _OPENAI, basic=_BASIC),
-    *map(_gateway, (Provider.ANYSCALE, Provider.TOGETHER, Provider.DATABRICKS, Provider.DEEPSEEK)),
+    *map(_gateway, (Provider.ANYSCALE, Provider.TOGETHER, Provider.DATABRICKS)),
+    _spec(Provider.DEEPSEEK, "openai", PARALLEL_CHAT, client="openai", checked=_OPENAI),
     _spec(Provider.OPENROUTER, "openai", PARALLEL_CHAT),
     _spec(
         Provider.ANTHROPIC,

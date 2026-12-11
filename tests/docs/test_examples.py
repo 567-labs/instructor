@@ -84,6 +84,8 @@ def check_example_api(node: ast.AST, path: Path) -> None:
             "gemini-2.5-flash",
             "command-r-plus",
             "grok-beta",
+            "deepseek-v4-flash",
+            "deepseek-reasoner",
             "palmyra-x4",
             "palmyra-x5",
         }:

@@ -110,7 +110,9 @@ def replay_chat(kwargs: Payload, response: Any, text: str, *, tools: bool = Fals
     if (message := optional_message(response)) is None:
         return with_messages(kwargs, feedback)
     try:
-        assistant = dump_message(message)
+        assistant: Payload = dict(dump_message(message))
+        if tools and isinstance(reasoning := getattr(message, "reasoning_content", None), str):
+            assistant["reasoning_content"] = reasoning
         if tools and (calls := getattr(message, "tool_calls", None)):
             replies = [{"role": "tool", "tool_call_id": c.id, "name": c.function.name, "content": text} for c in calls]
             return with_messages(kwargs, assistant, *replies)
