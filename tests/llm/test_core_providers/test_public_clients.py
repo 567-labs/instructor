@@ -11,10 +11,10 @@ from tests.coverage._streams import collect_items, resolve
 
 
 @pytest.fixture
-async def wrapped(provider, asynchronous, own_sdk):
+async def wrapped(provider, asynchronous, make_client):
     model = "mistral/mistral-large-latest" if provider == "mistral" else _EXAMPLES[provider]
-    auto = instructor.from_provider(model, async_client=asynchronous)
-    sdk = await own_sdk(auto.client)
+    auto = await make_client(model, async_client=asynchronous)
+    sdk = auto.client
     spec = PROVIDER_SPECS[ALIAS_TO_PROVIDER[provider]]
     assert spec.from_function
     options = {"reasoning_effort": "none"} if provider == "openai" else {"max_tokens": 1000}

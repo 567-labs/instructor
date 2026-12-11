@@ -24,7 +24,6 @@ CASES = {
     "core-unit": PlanCase(("tests/test_hooks.py",), ("core",)),
     "two-unit-groups": PlanCase(("tests/v2/test_parser.py", "tests/coverage/test_batch.py"), ("v2", "focused")),
     "mixed-provider-modes": PlanCase(("tests/v2/test_provider_modes.py",), ("v2",), tuple(ci.CORE_JOBS)),
-    "mixed-auto-client": PlanCase(("tests/providers/test_auto_client.py",), ("core",), ("auto-client-test",)),
     "paid-decisions": PlanCase(("tests/llm/test_decisions/test_live_decisions.py",), live=("decisions-live",)),
     "offline-decisions": PlanCase(("tests/v2/decisions/test_decisions.py",), ("focused",)),
     "decisions-runtime": PlanCase(("instructor/decisions/client.py",), tuple(ci.SHARDS), ("decisions-live",)),
@@ -32,10 +31,7 @@ CASES = {
     "one-live-provider": PlanCase(("tests/llm/test_anthropic/test_tools.py",), providers=("Anthropic",)),
     "shared-live-tests": PlanCase(("tests/llm/test_core_providers/test_client.py",), live=tuple(ci.CORE_JOBS)),
     "google-runtime": PlanCase(
-        ("instructor/v2/providers/genai/client.py",),
-        tuple(ci.SHARDS),
-        ("core-google", "auto-client-test"),
-        ("Google GenAI",),
+        ("instructor/v2/providers/genai/client.py",), tuple(ci.SHARDS), ("core-google",), ("Google GenAI",)
     ),
     "router-runtime": PlanCase(
         ("instructor/v2/providers/openrouter/client.py",), tuple(ci.SHARDS), ("core-openrouter",)
@@ -54,13 +50,12 @@ def test_shared_runners_select_only_configured_providers_and_their_sdks():
     from instructor.v2.core.provider_specs import ALIAS_TO_PROVIDER, PROVIDER_SPECS
 
     empty = {"core": "", "docs": "", "extras": ""}
-    for group in ("other", "auto"):
-        assert ci.live_selection(group, {"OPENAI_API_KEY": "secret", "HAS_OPENAI_API_KEY": "false"}) == empty
-        for prefix, provider in ALIAS_TO_PROVIDER.items():
-            result = ci.live_selection(group, {f"HAS_{prefix.upper()}_API_KEY": "true"})
-            if result != empty:
-                assert result["extras"] == PROVIDER_SPECS[provider].extra
-                assert result["core"] or result["docs"]
+    assert ci.live_selection("decisions", {"OPENAI_API_KEY": "secret", "HAS_OPENAI_API_KEY": "false"}) == empty
+    for prefix, provider in ALIAS_TO_PROVIDER.items():
+        result = ci.live_selection("other", {f"HAS_{prefix.upper()}_API_KEY": "true"})
+        if result != empty:
+            assert result["extras"] == PROVIDER_SPECS[provider].extra
+            assert result["core"] or result["docs"]
     flags = {"HAS_OPENROUTER_API_KEY": "true", "HAS_DEEPSEEK_API_KEY": "true"}
     assert ci.live_selection("decisions", flags) == {
         "core": "llm(provider='openrouter')",

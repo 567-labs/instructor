@@ -36,7 +36,7 @@ DEDICATED = (
 )
 SHARDS = set(UNIT_GROUPS)
 CORE_JOBS = {"core-other", *(f"core-{p.prefix}" for p in PRIMARY)}
-LIVE_JOBS = CORE_JOBS | {"auto-client-test", "decisions-live"}
+LIVE_JOBS = CORE_JOBS | {"decisions-live"}
 VERSIONS = ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
 PROVIDER_FAMILY = {
     "anthropic": "anthropic",
@@ -57,7 +57,6 @@ PROVIDER_FAMILY = {
 def live_selection(group: str, flags: Mapping[str, str]) -> dict[str, str]:
     """Plan a shared runner before installation, using only secret-presence flags."""
     core, docs = {
-        "auto": ("openai google cohere", ""),
         "decisions": ("typesafe openrouter openai", ""),
         "other": (
             "cohere xai mistral cerebras fireworks writer perplexity",
@@ -148,8 +147,6 @@ def select_tests(paths: list[str]) -> TestPlan:
             plan.shards.add(group_for_path(path))
             if path == "tests/v2/test_provider_modes.py":
                 plan.live_jobs.update(CORE_JOBS)
-            if path == "tests/providers/test_auto_client.py":
-                plan.live_jobs.add("auto-client-test")
             continue
         match = re.match(
             r"^instructor/(?:(?:v2/)?providers/([^/]+)/|batch/providers/([^/.]+)\.py$)",
@@ -161,8 +158,6 @@ def select_tests(paths: list[str]) -> TestPlan:
             return full_plan()
         plan.shards.update(SHARDS)
         plan.live_jobs.add("core-" + family)
-        if family == "google" or prefix == "cohere":
-            plan.live_jobs.add("auto-client-test")
         plan.providers.update(p.name for p in DEDICATED if p.prefix in (prefix, family))
     return plan
 
@@ -255,7 +250,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--verify-coverage", type=Path)
     parser.add_argument("--changed-paths", nargs="+")
-    parser.add_argument("--live-group", choices=("other", "auto", "decisions"))
+    parser.add_argument("--live-group", choices=("other", "decisions"))
     args = parser.parse_args()
     if args.live_group:
         with Path(os.environ["GITHUB_OUTPUT"]).open("a") as out:

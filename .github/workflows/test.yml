@@ -148,7 +148,7 @@ jobs:
           if [[ -n "$PROVIDER_TEST_PATH" ]]; then
             bash scripts/run_provider_tests.sh "$PROVIDER_TEST_PATH"
           else
-            bash scripts/run_provider_tests.sh tests/llm/test_current_doc_models.py tests/llm/test_core_providers tests/v2/test_provider_modes.py -m "$INSTRUCTOR_LIVE_TESTS"
+            bash scripts/run_provider_tests.sh tests/llm/test_current_doc_models.py tests/llm/test_core_providers tests/v2/test_provider_modes.py
           fi
         env:
           INSTRUCTOR_LIVE_TESTS: llm(provider='${{ matrix.provider.prefix }}')
@@ -204,7 +204,7 @@ jobs:
       - name: Run configured core provider tests
         id: live
         if: steps.install.outcome == 'success' && steps.select.outputs.core != ''
-        run: bash scripts/run_provider_tests.sh --retry-failures tests/llm/test_core_providers tests/v2/test_provider_modes.py -m "$INSTRUCTOR_LIVE_TESTS"
+        run: bash scripts/run_provider_tests.sh tests/llm/test_core_providers tests/v2/test_provider_modes.py
         env:
           INSTRUCTOR_LIVE_TESTS: ${{ steps.select.outputs.core }}
           INSTRUCTOR_ENV: CI
@@ -219,43 +219,14 @@ jobs:
 
       - name: Check current documented model IDs
         if: steps.install.outcome == 'success' && steps.select.outputs.docs != ''
-        run: uv run --no-sync pytest tests/llm/test_current_doc_models.py -m "$INSTRUCTOR_LIVE_TESTS" -rs --tb=short --junitxml="${RUNNER_TEMP}/provider-evidence-documented-models.xml"
+        run: bash scripts/run_provider_tests.sh tests/llm/test_current_doc_models.py
         env:
+          PROVIDER_REPORT: documented-models
           INSTRUCTOR_LIVE_TESTS: ${{ steps.select.outputs.docs }}
           INSTRUCTOR_ENV: CI
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
           TOGETHER_API_KEY: ${{ secrets.TOGETHER_API_KEY }}
-      - *evidence
-
-  auto-client-test:
-    name: Auto Client Tests
-    runs-on: ubuntu-latest
-    needs: [select-tests, core-tests]
-    if: >-
-      !failure() && !cancelled() &&
-      contains(fromJSON(needs.select-tests.outputs.live_jobs || '[]'), 'auto-client-test')
-    env:
-      PROVIDER_TEST_REQUIREMENTS: OPENAI_API_KEY GOOGLE_API_KEY COHERE_API_KEY
-      HAS_OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY != '' }}
-      HAS_GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY != '' }}
-      HAS_COHERE_API_KEY: ${{ secrets.COHERE_API_KEY != '' }}
-    steps:
-      - *checkout
-      - id: select
-        run: python -m scripts.ci_test_plan --live-group auto
-      - *install-selected
-      - name: Run Auto Client tests
-        id: live
-        if: steps.install.outcome == 'success'
-        run: bash scripts/run_provider_tests.sh --retry-failures tests/providers/test_auto_client.py -m "$INSTRUCTOR_LIVE_TESTS"
-        env:
-          INSTRUCTOR_LIVE_TESTS: ${{ steps.select.outputs.core }}
-          INSTRUCTOR_ENV: CI
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
-          COHERE_API_KEY: ${{ secrets.COHERE_API_KEY }}
-      - *skip-unconfigured
       - *evidence
 
   decisions-live:
@@ -278,7 +249,7 @@ jobs:
       - name: Run configured Decisions routes
         id: live
         if: steps.install.outcome == 'success'
-        run: bash scripts/run_provider_tests.sh tests/llm/test_decisions --run-decisions-live -m "$INSTRUCTOR_LIVE_TESTS"
+        run: bash scripts/run_provider_tests.sh tests/llm/test_decisions --run-decisions-live
         env:
           INSTRUCTOR_ENV: CI
           INSTRUCTOR_LIVE_TESTS: ${{ steps.select.outputs.core }}

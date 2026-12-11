@@ -106,21 +106,37 @@ def test_azure_requires_credentials_and_an_endpoint(monkeypatch, connect):
     assert other.api_key == "override" and other._api_version == "unit-env-version"
 
 
-def test_anthropic_agent_and_default_token_limit(connect):
+async def test_anthropic_agent_and_default_token_limit(connect, asynchronous):
+    import json
+
     from instructor import from_anthropic
+    from instructor.core.exceptions import IncompleteOutputException
+    from tests.coverage._anthropic import message, sdk_httpx
+
+    def capped(request):
+        assert json.loads(request.content)["max_tokens"] == 32
+        return sdk_httpx.Response(200, json=message(stop_reason="max_tokens").model_dump())
 
     sdk, default = connect("anthropic", api_key="key")
     assert sdk.default_headers["User-Agent"].startswith("instructor/") and default.kwargs["max_tokens"] == 4096
     assert from_anthropic(sdk, model="local").kwargs["max_tokens"] == default.kwargs["max_tokens"]
     custom = {"X-Private": "test-only"}
     url = "https://example.invalid/v1"
+    http = sdk_httpx.AsyncClient if asynchronous else sdk_httpx.Client
     sdk, limited = connect(
-        "anthropic", api_key="key", max_tokens=32, mode=Mode.JSON, default_headers=custom, base_url=url
+        "anthropic",
+        api_key="key",
+        max_tokens=32,
+        mode=Mode.JSON,
+        default_headers=custom,
+        base_url=url,
+        http_client=http(transport=sdk_httpx.MockTransport(capped)),
     )
     assert custom.items() <= sdk.default_headers.items()
     assert sdk.default_headers["User-Agent"].startswith("instructor/")
     assert str(sdk.base_url).rstrip("/") == url and limited.mode is Mode.JSON
-    assert limited.kwargs["max_tokens"] == 32
+    with pytest.raises(IncompleteOutputException):
+        await resolve(limited.create(str, [{"role": "user", "content": "Summarize Paris"}]), asynchronous)
 
 
 def test_mistral_requires_explicit_or_environment_key(connect, monkeypatch):

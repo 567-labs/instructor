@@ -9,9 +9,21 @@ from pathlib import Path
 
 import pytest
 
-from scripts.provider_test_evidence import credit_only, summarize
+from scripts.provider_test_evidence import summarize
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts/provider_test_evidence.py"
+
+
+def run_pytest(tmp_path, source, *args, **env):
+    (tmp_path / "test_example.py").write_text(source)
+    return subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", *args],
+        cwd=tmp_path,
+        env={**os.environ, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", "PYTEST_ADDOPTS": "", **env},
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
 
 
 @pytest.mark.parametrize(
@@ -38,18 +50,41 @@ SCRIPT = Path(__file__).resolve().parents[2] / "scripts/provider_test_evidence.p
     ],
 )
 def test_real_pytest_reports(tmp_path: Path, source, expected, exit_code, extra):
-    (tmp_path / "test_example.py").write_text(source)
     report = tmp_path / "provider-evidence-initial.xml"
-    run = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", f"--junitxml={report}", *extra],
-        cwd=tmp_path,
-        env={**os.environ, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", "PYTEST_ADDOPTS": ""},
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
+    run = run_pytest(tmp_path, source, f"--junitxml={report}", *extra)
     assert run.returncode == exit_code, run.stdout + run.stderr
     assert expected in summarize(report)
+
+
+@pytest.mark.parametrize(
+    ("cases", "expected"), [("smoke", "No runnable cases"), ("", "Configured live cases skipped at runtime")]
+)
+def test_workers_cannot_report_success_for_missing_contracts(tmp_path, cases, expected):
+    source = """
+import pytest
+pytestmark = pytest.mark.llm(provider='google')
+@pytest.mark.llm(contract='documented')
+def test_smoke(): pass
+@pytest.mark.llm(contract='factory')
+def test_factory(asynchronous): pytest.skip('would hide an SDK error')
+"""
+    run = run_pytest(
+        tmp_path,
+        source,
+        "-n",
+        "2",
+        "-k",
+        cases,
+        PYTEST_PLUGINS="tests.conftest,xdist.plugin",
+        PYTHONPATH=str(SCRIPT.parents[1]),
+        INSTRUCTOR_ENV="CI",
+        INSTRUCTOR_LIVE_TESTS="llm(provider='google')",
+        PROVIDER_TEST_PATH="",
+        GOOGLE_API_KEY="test",
+        GOOGLE_GENAI_MODEL="test",
+    )
+    output = run.stdout + run.stderr
+    assert run.returncode != 0 and expected in output, output
 
 
 def test_absent_and_corrupt_reports_are_unknown(tmp_path: Path):
@@ -67,12 +102,12 @@ def test_absent_and_corrupt_reports_are_unknown(tmp_path: Path):
     [{"CONTRACT_TEST_KEY": "private-key-value"}, {"HAS_CONTRACT_TEST_KEY": "true"}],
     ids=["local-environment", "ci-presence-flag"],
 )
-def test_cli_keeps_retry_evidence_and_hides_secret_values(tmp_path: Path, credentials):
+def test_cli_separates_reports_and_hides_secrets(tmp_path: Path, credentials):
     summary = tmp_path / "summary.md"
     (tmp_path / "provider-evidence-initial.xml").write_text(
-        '<testsuites><testsuite><testcase><failure message="private payload"/></testcase></testsuite></testsuites>'
+        '<testsuite><testcase><failure message="private: Your credit balance is too low to access the Anthropic API."/></testcase></testsuite>'
     )
-    (tmp_path / "provider-evidence-retry.xml").write_text("<testsuites><testsuite><testcase/></testsuite></testsuites>")
+    (tmp_path / "provider-evidence-documented-models.xml").write_text("<testsuite><testcase/></testsuite>")
     run = subprocess.run(
         [sys.executable, str(SCRIPT), "--reports", str(tmp_path)],
         env={
@@ -89,6 +124,7 @@ def test_cli_keeps_retry_evidence_and_hides_secret_values(tmp_path: Path, creden
     assert "| 0 | 1 | 0 | 0 |" in content
     assert "| 1 | 0 | 0 | 0 |" in content
     assert "`CONTRACT_TEST_KEY`: present" in content
+    assert "Anthropic credit exhausted: 1" in content
     assert "private" not in content
     assert run.stdout.strip() == content.strip()
 
@@ -114,16 +150,3 @@ def test_cli_missing_primary_report_is_unknown(tmp_path: Path, documented_only: 
         assert "| 1 | 0 | 0 | 0 |" in run.stdout
     else:
         assert "| 0 |" not in run.stdout
-
-
-def test_only_confirmed_billing_failures_stop_the_retry(tmp_path: Path):
-    report = tmp_path / "cases.xml"
-    assert not credit_only(report)
-    blocked = (
-        '<testcase><failure message="private: Your credit balance is too low to access the Anthropic API."/></testcase>'
-    )
-    for other in ("<failure/>", "<error/>", ""):
-        report.write_text(f"<testsuite>{blocked}<testcase>{other}</testcase></testsuite>")
-        assert credit_only(report) is (not other)
-        summary = summarize(report)
-        assert "Anthropic credit exhausted: 1" in summary and "private" not in summary

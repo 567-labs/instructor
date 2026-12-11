@@ -21,6 +21,10 @@ def pytest_configure(config: pytest.Config) -> None:
     environment = pytest.MonkeyPatch()
     environment.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "True")
     config.add_cleanup(environment.undo)
+    if selection := os.getenv("INSTRUCTOR_LIVE_TESTS"):
+        from tests.live import LiveChecks
+
+        config.pluginmanager.register(LiveChecks(selection, decisions=config.getoption("run_decisions_live", False)))
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -34,22 +38,6 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
                 item.path.relative_to(live_tests).parts[0] if item.path.is_relative_to(live_tests) else item.path.stem
             )
             mark_live(item, suite.removeprefix("test_"))
-
-
-def pytest_collection_finish(session: pytest.Session) -> None:
-    """Every provider selected by a shared CI job must have runnable cases."""
-    expression = os.environ.get("INSTRUCTOR_LIVE_TESTS")
-    if not expression or session.config.getoption("lf", default=False):
-        return
-    available = {
-        f"llm(provider='{mark.kwargs['provider']}')"
-        for item in session.items
-        if not item.get_closest_marker("skip")
-        for mark in item.iter_markers("llm")
-        if "provider" in mark.kwargs
-    }
-    if missing := set(expression.split(" or ")) - available:
-        raise pytest.UsageError(f"No runnable cases for {sorted(missing)}")
 
 
 @pytest.fixture(autouse=True)

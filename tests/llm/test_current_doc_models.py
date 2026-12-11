@@ -22,7 +22,7 @@ PROMPT = (
 )
 
 
-@pytest.mark.llm
+@pytest.mark.llm(contract="documented")
 @pytest.mark.parametrize(
     "model", [pytest.param(model, id=key) for key, model in _EXAMPLES.items() if key not in {"bedrock", "azure_openai"}]
 )

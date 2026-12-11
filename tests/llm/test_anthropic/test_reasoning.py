@@ -10,13 +10,9 @@ class Answer(BaseModel):
 
 
 async def test_reasoning(own_sdk):
-    client = instructor.from_provider(_EXAMPLES["anthropic"])
+    client = instructor.from_provider(_EXAMPLES["anthropic"], max_tokens=2000)
     await own_sdk(client.client)
     result = client.create(
-        Answer,
-        turn("Which is larger, 9.11 or 9.8?"),
-        max_tokens=2000,
-        thinking={"type": "adaptive"},
-        tool_choice={"type": "auto"},
+        Answer, turn("Which is larger, 9.11 or 9.8?"), thinking={"type": "adaptive"}, tool_choice={"type": "auto"}
     )
     assert isinstance(result, Answer) and result.answer == 9.8

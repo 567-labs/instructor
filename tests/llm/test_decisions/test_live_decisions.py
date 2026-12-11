@@ -12,7 +12,7 @@ import instructor
 from instructor.decisions import Noul, Score
 from tests.coverage._streams import resolve
 
-pytestmark = pytest.mark.llm
+pytestmark = pytest.mark.llm(contract="factory")
 
 
 class TicketDecision(BaseModel):

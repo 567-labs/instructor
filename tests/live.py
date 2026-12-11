@@ -8,6 +8,68 @@ from instructor.v2.core.provider_specs import ALIAS_TO_PROVIDER, PROVIDER_SPECS
 from tests.llm.shared_config import MODEL_ENV
 
 
+def _contracts(prefix: str, decisions: bool) -> set[str]:
+    if decisions:
+        return {"sync", "async"}
+    # An empty path selects a primary provider's shared matrix. Other jobs select a suite.
+    if os.getenv("PROVIDER_TEST_PATH") != "":
+        return {"any"}
+    model = MODEL_ENV.get(prefix)
+    if model and not (os.getenv(model) or os.getenv(f"HAS_{model}") == "true"):
+        return {"documented"}
+    return {"documented", "sync", "async"}
+
+
+class LiveChecks:
+    """Require the selected CI contracts before any paid call, including with xdist."""
+
+    def __init__(self, selection: str, *, decisions: bool):
+        names = (part.removeprefix("llm(provider='").removesuffix("')") for part in selection.split(" or "))
+        self.required = {name: _contracts(name, decisions) for name in names}
+        self.skips: set[str] = set()
+
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_collection_finish(self, session: pytest.Session) -> None:
+        def reject(reason: str) -> None:
+            if not hasattr(session.config, "workerinput"):
+                raise pytest.UsageError(reason)
+            # Tell xdist why the worker stopped before it can schedule a paid request.
+            session.items.clear()
+            session.shouldstop = reason
+
+        missing = {name: contracts.copy() for name, contracts in self.required.items()}
+        for item in session.items:
+            if item.get_closest_marker("skip"):
+                continue
+            tags = {key: value for mark in item.iter_markers("llm") for key, value in mark.kwargs.items()}
+            name, contract = tags.get("provider"), tags.get("contract")
+            if name not in missing or (self.required[name] == {"documented"} and contract != "documented"):
+                return reject(f"Unselected live case: {item.nodeid}")
+            if contract == "factory":
+                contract = "async" if item.callspec.params["asynchronous"] else "sync"
+            missing[name].difference_update(("any", contract))
+            item.user_properties.extend([("live_provider", name), ("live_contract", contract or "any")])
+        if any(missing.values()):
+            reject(f"No runnable cases for {missing}")
+
+    def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
+        tags = dict(report.user_properties)
+        if name := tags.get("live_provider"):
+            if report.when == "call" and report.passed:
+                self.required[name].difference_update(("any", tags["live_contract"]))
+            if report.skipped:
+                self.skips.add(report.nodeid)
+
+    @pytest.hookimpl(trylast=True)
+    def pytest_sessionfinish(self, session: pytest.Session, exitstatus: int) -> None:
+        if exitstatus or session.config.option.collectonly or hasattr(session.config, "workerinput"):
+            return
+        if self.skips:
+            pytest.exit(f"Configured live cases skipped at runtime: {sorted(self.skips)}", pytest.ExitCode.USAGE_ERROR)
+        if any(self.required.values()):
+            pytest.exit(f"No passing cases for {self.required}", pytest.ExitCode.USAGE_ERROR)
+
+
 def requirements(prefix: str, *, core: bool) -> tuple[str, ...]:
     if prefix == "vertexai":
         return "GOOGLE_CLOUD_PROJECT", "GOOGLE_APPLICATION_CREDENTIALS"

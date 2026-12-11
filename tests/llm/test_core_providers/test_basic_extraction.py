@@ -1,8 +1,12 @@
 """Exercise validation and retry options on the same calls as extraction."""
 
+import pytest
 from pydantic import BaseModel, Field, field_validator
 
+from instructor.models import _EXAMPLES
 from tests._models import turn
+from tests.coverage._streams import resolve
+from tests.llm.shared_config import model_for
 
 
 class User(BaseModel):
@@ -41,9 +45,13 @@ class Product(BaseModel):
     in_stock: bool = Field(description="Whether the product is in stock")
 
 
-async def test_simple_extraction(core_client):
-    assert core_client.create == core_client.chat.completions.create == core_client.messages.create
-    user = await core_client.messages.create(User, turn("Extract: Jason is 25 years old"), max_retries=2)
+@pytest.mark.llm(contract="factory")
+@pytest.mark.parametrize("provider", [p for p in (*_EXAMPLES, "vertexai") if p != "bedrock"])
+async def test_simple_extraction(make_client, provider, asynchronous):
+    client = await make_client(model_for(provider), async_client=asynchronous)
+    assert client.create == client.chat.completions.create == client.messages.create
+    result = client.messages.create(User, turn("Extract: Jason is 25 years old"), max_retries=2)
+    user = await resolve(result, asynchronous)
     assert isinstance(user, User) and (user.name, user.age) == ("JASON", 25)
 
 

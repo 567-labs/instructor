@@ -55,17 +55,6 @@ def outcomes(report: Path) -> tuple[Counter[str], Counter[str]] | None:
     return counts, reasons
 
 
-def credit_only(report: Path) -> bool:
-    """Suppress a redundant retry only when every failure has the same billing error."""
-    if (result := outcomes(report)) is None:
-        return False
-    counts, reasons = result
-    return (
-        not counts["errors"]
-        and 0 < counts["failed"] == reasons["Anthropic credit exhausted"]
-    )
-
-
 def summarize(report: Path) -> str:
     heading = f"### {report.stem}\n\n"
     if (result := outcomes(report)) is None:
@@ -100,14 +89,11 @@ def main() -> None:
         nargs="*",
         default=os.environ.get("PROVIDER_TEST_REQUIREMENTS", "").split(),
     )
-    parser.add_argument("--credit-only", action="store_true")
     args = parser.parse_args()
     initial = args.reports / "provider-evidence-initial.xml"
-    if args.credit_only:
-        raise SystemExit(0 if credit_only(initial) else 1)
     lines = [
         "## Provider test evidence\n",
-        "Passing tests are evidence only for their selected cases, not provider certification. Counts are JUnit outcomes, not API calls. Initial and retry runs remain separate.\n",
+        "Each report counts pytest outcomes for its selected cases. A test may make several API calls.\n",
     ]
     for key in args.requirements:
         flag = os.environ.get(f"HAS_{key}")
