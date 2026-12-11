@@ -38,7 +38,6 @@ from instructor.v2.core.usage import _usage_snapshot as _usage_snapshot
 from instructor.v2.core.usage import _usage_total_tokens as _usage_total_tokens
 from instructor.v2.dsl._stream import owned
 from instructor.v2.dsl.partial import PartialBase
-from instructor.v2.dsl.response_list import ListResponse
 
 logger = logging.getLogger("instructor.v2.retry")
 
@@ -48,11 +47,7 @@ _RETRYABLE_PARSE_ERRORS = (ValidationError, json.JSONDecodeError, AsyncValidatio
 
 
 def _finalize_parsed_response(parsed: Any, response: Any, total_usage: Any = None, *, owned: bool = False) -> Any:
-    # Only the successful retry loop can transfer its accumulator to the result.
-    usage = total_usage if owned or total_usage is None else _usage_snapshot(total_usage)
-    if usage is None and isinstance(parsed, ListResponse):
-        parsed._total_usage = None
-    return _finish(parsed, response, usage)
+    return _finish(parsed, response, total_usage if owned else _usage_snapshot(total_usage))
 
 
 def _initialize_usage(provider: Provider | Mode) -> Any:
@@ -210,9 +205,8 @@ class _RetryState(Generic[Policy]):
                     with suppress(StopIteration):
                         parsed = owned(parsed, parsed.__iter__, next(parsed))
             logger.debug("Successfully parsed response on attempt %d", self.attempt)
-            return _finalize_parsed_response(
-                parsed, response, total_usage=self.usage if self.usage_complete else None, owned=True
-            )
+            # No further retry can mutate this accumulator after success.
+            return _finish(parsed, response, self.usage if self.usage_complete else None)
         except _RETRYABLE_PARSE_ERRORS as exc:
             self.reask(response, exc)
             raise

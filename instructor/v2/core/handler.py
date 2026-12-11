@@ -64,6 +64,6 @@ def _finish(parsed: Any, raw: Any, usage: Any = None, *, wrapped: bool = True, p
         return ListResponse(parsed, raw, usage)
     if BaseModel in mro or (wrapped and ListResponse in mro):
         object.__setattr__(parsed, "_raw_response", raw)
-        if usage is not None:
+        if usage is not None or ListResponse in mro:
             object.__setattr__(parsed, "_total_usage", usage)
     return parsed

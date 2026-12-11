@@ -126,7 +126,9 @@ class _Scanner(_Delimiters, Generic[T]):
 
     def _scan(self, chunk: str, pos: int) -> Generator[T]:
         start = 0
-        for i in self._boundaries(chunk, pos):
+        # feed() already consumed ordinary single characters.
+        edges = (0,) if len(chunk) == 1 and not (self.quoted or pos) else self._boundaries(chunk, pos)
+        for i in edges:
             c, pos = chunk[i], i + 1
             if self.wrapper and not self.in_array:
                 # Sibling fields after the tasks array are not tasks.

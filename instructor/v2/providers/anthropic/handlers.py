@@ -162,7 +162,7 @@ class AnthropicHandlerBase(TextStream):
 
     def _parse_completion(self, response: Any, model: Model, validate: Validation) -> Any:
         text = self._text(response)
-        # Older SDKs downgrade structured output to a JSON prompt and may return a fence.
+        # Replayed Messages can wrap JSON in a Markdown fence.
         if self._markdown or text.lstrip().startswith("```"):
             text = extract_json_from_codeblock(text)
         if self._markdown and not validate.strict:
