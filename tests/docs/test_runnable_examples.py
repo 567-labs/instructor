@@ -35,6 +35,24 @@ async def test_cache_example_sends_one_request():
     assert len(calls) == 1
 
 
+async def test_citation_example_keeps_source_text_and_treats_patterns_literally(monkeypatch):
+    example = run_path("examples/citation_with_extraction/citation_fuzzy_match.py")
+    ask = example["ask_ai"]
+    question, source = "Where did Mina study?", "Mina studied at Waterloo."
+    generated = example["QuestionAnswer"](
+        question=question,
+        answer=[
+            {"statement": "at Waterloo", "substring_quotes": ["Waterlo0"]},
+            {"statement": "elsewhere", "substring_quotes": [".*"]},
+        ],
+    )
+    async with connected("https://example.invalid", False, chat_reply([], generated)) as sdk:
+        monkeypatch.setitem(ask.__globals__, "OpenAI", lambda: nullcontext(sdk))
+        assert ask(question, source).model_dump()["answer"] == [
+            {"statement": "at Waterloo", "substring_quotes": ["Waterloo"]}
+        ]
+
+
 def test_sql_example_keeps_database_id_out_of_the_prompt():
     sqlmodel = pytest.importorskip("sqlmodel")
     example = run_path("examples/sqlmodel/run.py")

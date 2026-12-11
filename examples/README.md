@@ -14,6 +14,7 @@ Live examples send data to a service and may incur charges.
 - [Generate a program](gpt-engineer/generate.py) or [propose a change](gpt-engineer/refactor.py).
   Both print untrusted model output for review. Neither writes or executes it.
 - [Build a FastAPI endpoint](codegen-from-schema/readme.md) from an OpenAPI document.
+- [Check source quotes](citation_with_extraction/README.md) or stream them from a local FastAPI app.
 
 ## Where earlier examples moved
 
@@ -24,6 +25,7 @@ fixtures, images and example results.
 
 | Earlier example | Maintained example |
 | --- | --- |
+| Citation deployment and diagram scripts | [Quote validation](../docs/examples/exact_citations.md) and [local app](citation_with_extraction/README.md) |
 | `simple-extraction`, `automodel`, `patching` | [First extraction](../docs/getting-started.md), [client setup](../docs/concepts/from_provider.md), [parallel tools](../docs/concepts/parallel.md) |
 | `batch_api/run_batch_test.py` | [Batch CLI](../docs/cli/batch.md) and [processing results](../docs/concepts/batch.md) |
 | `caching_prototype`, `caching/lru.py` | [Caching and isolation](../docs/concepts/caching.md) |
