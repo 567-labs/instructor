@@ -20,6 +20,8 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 - `BatchProcessor.get_results(id, file_path)` downloads once and parses the saved snapshot. It no longer fetches a second copy.
 
 ### Fixed
+- Batch parsers validate JSON `null` for nullable root models and still reject missing data (#3217). `BatchJob` accepts matching tool arguments when the message text is blank. ([#3213](https://github.com/567-labs/instructor/pull/3213))
+- `instructor batch create` exits with status 1 on generation errors and preserves any existing file. ([#3216](https://github.com/567-labs/instructor/pull/3216))
 - Chat, Mistral and Writer pair each replayed tool call with its correction. They omit undeclared calls and keep text-only retries free of unanswered calls. Provider extensions can call the parent handler's `handle_reask` directly.
 - Response caching skips opaque credentials and malformed Unicode. The standalone `make_cache_key` helper raises `UnicodeError` on literal surrogates. Existing hashes for valid text remain stable.
 - **CLI**: `instructor files download` uses `files.content` and writes raw bytes. `files list` reads every page, and `files delete` exits nonzero on failure. ([#2979](https://github.com/567-labs/instructor/issues/2979), [#2984](https://github.com/567-labs/instructor/issues/2984))

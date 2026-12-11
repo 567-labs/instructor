@@ -38,6 +38,9 @@ module, because importing it runs Python code.
 instructor batch create --model openai/gpt-6-luna --messages-file messages.jsonl --response-model records.User --output-file requests.jsonl
 ```
 
+If generation fails, `batch create` exits with status 1 and leaves any
+existing output file untouched. Submit the file only after a successful exit.
+
 ### Create From File with Metadata Support
 
 Inspect the request file before submitting it. Submission sends your data to

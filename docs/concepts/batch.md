@@ -140,6 +140,14 @@ the original record in `raw_data` when available. Output cut off by a
 token limit produces `error_type="incomplete_output"` even when part
 of the answer parses successfully.
 
+Both `BatchProcessor` and `BatchJob` validate the JSON value `null`.
+For example, `RootModel[int | None]` accepts it and returns a model
+whose `.root` is `None`. In `BatchProcessor`, a model that rejects
+`null` produces a `parsing_error`. Missing content produces an
+`extraction_error` unless the provider reported a more specific error.
+For older Chat Completions files, `BatchJob` reads the matching tool
+arguments when the message text is empty or contains only whitespace.
+
 For a materialized collection, `get_results_by_custom_id()` indexes
 rows, `filter_errors()` and `filter_successful()` keep matching rows,
 and `extract_results()` returns just the successful values. Import these

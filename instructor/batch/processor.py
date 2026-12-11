@@ -10,12 +10,13 @@ from functools import cached_property
 from typing import Any, Generic, overload
 
 from pydantic import JsonValue
+from pydantic_core import PydanticUndefined
 
 from instructor._factory import split_model
 from instructor.v2.core.errors import IncompleteOutputException
 from instructor.v2.core.protocols import Payload
 
-from ._results import _decode, _error, _extract, _lines, _row_usage
+from ._results import M, _decode, _error, _extract, _lines, _row_usage
 from .models import BatchError, BatchJobInfo, BatchSuccess, T
 from .providers import _NAMES, BatchProvider, get_provider
 from .providers.base import _atomic_result_file
@@ -179,15 +180,14 @@ class BatchProcessor(Generic[T]):
             )
 
         try:
-            value = self._extract_from_response(data)
-            if value is None:
+            value = self._extract_from_response(data, missing=PydanticUndefined)
+            if value is PydanticUndefined:
                 kind, message = _error(self.provider_name, data) or ("extraction_error", "Unknown error")
             else:
                 usage = _row_usage(data, self.provider_name)
                 if isinstance(value, dict):
                     data = value
-                result = self.response_model.model_validate(value)
-                row = BatchSuccess(custom_id=ref, result=result)
+                row = BatchSuccess(custom_id=ref, result=self.response_model.model_validate(value))
                 object.__setattr__(row, "_usage", usage)
                 return row
         except IncompleteOutputException as exc:
@@ -196,5 +196,5 @@ class BatchProcessor(Generic[T]):
             kind, message = "parsing_error", f"Failed to parse into {self.response_model.__name__}: {exc}"
         return BatchError(custom_id=ref, error_type=kind, error_message=message, raw_data=data)
 
-    def _extract_from_response(self, data: Payload) -> JsonValue:
-        return _extract(data, self.provider_name, self.response_model.__name__)
+    def _extract_from_response(self, data: Payload, missing: M | None = None) -> JsonValue | M:
+        return _extract(data, self.provider_name, self.response_model.__name__, missing)

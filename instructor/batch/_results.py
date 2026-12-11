@@ -6,7 +6,7 @@ import json
 from collections.abc import Iterable, Iterator
 from typing import TYPE_CHECKING, Any, TypeVar
 
-from pydantic_core import from_json
+from pydantic_core import PydanticUndefined, from_json
 
 from instructor._types import Payload
 from instructor.v2.core.errors import IncompleteOutputException, check_stop
@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from pydantic import BaseModel, JsonValue
 
 T = TypeVar("T", bound="BaseModel")
+M = TypeVar("M")
 
 
 def _decode(text: str) -> Any:
@@ -41,15 +42,16 @@ def _chat_result(data: Payload, provider: str | None, target: str | None) -> Jso
     msg = choice.get("message") or {}
     if check_stop(data, choice.get("finish_reason"), msg.get("refusal")):
         raise IncompleteOutputException(last_completion=data)
-    if provider is None and not isinstance(msg.get("content"), str):
-        return _decode(function_json(data, msg["tool_calls"], target))
-    return _decode(msg["content"])
+    content = msg.get("content") or ""
+    if provider is None and (not isinstance(content, str) or not content.strip()):
+        content = function_json(data, msg["tool_calls"], target)
+    return _decode(content)
 
 
-def _message_result(data: Payload, legacy: bool, target: str | None) -> JsonValue:
+def _message_result(data: Payload, legacy: bool, target: str | None, missing: M) -> JsonValue | M:
     result = data["result"]
     if result.get("type", "succeeded" if legacy else None) != "succeeded":
-        return None
+        return missing
     msg = result["message"]
     if check_stop(data, msg.get("stop_reason")):
         raise IncompleteOutputException(last_completion=data)
@@ -57,10 +59,9 @@ def _message_result(data: Payload, legacy: bool, target: str | None) -> JsonValu
     tools = [block for block in blocks if block.get("type") == "tool_use"]
     if tools:
         # Typed batch requests declare extract_data. Old files may use the model name.
-        calls = named(tools, "extract_data")
-        if not calls and legacy:
-            calls = named(tools, target)
-        return calls[0].get("input") if len(calls) == 1 else None
+        calls = named(tools, "extract_data") or (named(tools, target) if legacy else [])
+        value = calls[0].get("input") if len(calls) == 1 else None
+        return missing if value is None else value
     for block in blocks:
         if block.get("type") == "text":
             try:
@@ -68,25 +69,27 @@ def _message_result(data: Payload, legacy: bool, target: str | None) -> JsonValu
             except json.JSONDecodeError:
                 if legacy:
                     break
-    return None
+    return missing
 
 
-def _extract(data: Payload, provider: str | None = None, target: str | None = None) -> JsonValue:
-    """BatchJob accepts legacy envelopes. Typed results distinguish incomplete output."""
+def _extract(
+    data: Payload, provider: str | None = None, target: str | None = None, missing: M | None = None
+) -> JsonValue | M:
+    """Return decoded JSON (including null) or the caller's marker for missing data."""
     try:
         family = provider or ("openai" if "response" in data else "anthropic")
         if _error(family, data):
-            return None
+            return missing
         if family in ("openai", "mistral"):
             return _chat_result(data, provider, target)
         if family == "anthropic":
-            return _message_result(data, provider is None, target)
+            return _message_result(data, provider is None, target, missing)
     except IncompleteOutputException:
         if provider is not None:
             raise
     except (KeyError, IndexError, AttributeError, TypeError, ValueError, RecursionError):
         pass  # Missing envelopes and malformed output become per-row failures.
-    return None
+    return missing
 
 
 def _object(value: Any) -> Payload:
@@ -149,8 +152,8 @@ class BatchJob:
             except (ValueError, RecursionError):
                 errors.append({"error": "Failed to parse JSON", "raw_line": line})
                 continue
-            value = cls._extract_structured_data(data, target=model.__name__)
-            if value is not None:
+            value = cls._extract_structured_data(data, target=model.__name__, missing=PydanticUndefined)
+            if value is not PydanticUndefined:
                 try:
                     successes.append(model.model_validate(value))
                     continue

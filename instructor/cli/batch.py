@@ -221,3 +221,4 @@ def create(
         console.print(f"Submit with instructor batch create-from-file --model {model} --file-path {output_file}")
     except Exception as exc:
         console.log(f"Error creating batch: {exc}", style="red")
+        raise typer.Exit(1) from exc

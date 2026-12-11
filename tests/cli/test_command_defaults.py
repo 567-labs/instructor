@@ -41,13 +41,17 @@ def test_unsupported_batch_delete_does_not_claim_success(monkeypatch) -> None:
     assert "Unsupported" in result.output and "successfully" not in result.output
 
 
-def test_malformed_final_row_keeps_previous_batch(tmp_path):
+@pytest.mark.parametrize("missing", [False, True])
+def test_failed_batch_creation_exits_nonzero_and_preserves_output(tmp_path, missing):
     source, target = tmp_path / "messages", tmp_path / "result"
-    source.write_bytes(b'[]\n\n{"truncated":')
+    if not missing:
+        source.write_bytes(b'[]\n\n{"truncated":')
     target.write_bytes(b"previous")
-    batch.create(str(source), "openai/local", "instructor.batch.models.BatchErrorInfo", str(target))
+    args = ["batch", "create", "--messages-file", str(source), "--output-file", str(target)]
+    result = CliRunner().invoke(app, [*args, "--response-model", "instructor.batch.models.BatchErrorInfo"])
+    assert result.exit_code == 1 and "Error creating batch" in result.output
     assert target.read_bytes() == b"previous"
-    assert set(tmp_path.iterdir()) == {source, target}
+    assert set(tmp_path.iterdir()) == ({target} if missing else {source, target})
 
 
 @given(size=st.integers(1, 180), duration=st.integers(0, 600))
