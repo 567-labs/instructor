@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.provider_test_evidence import summarize
+from scripts.provider_test_evidence import credit_only, summarize
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts/provider_test_evidence.py"
 
@@ -114,3 +114,16 @@ def test_cli_missing_primary_report_is_unknown(tmp_path: Path, documented_only: 
         assert "| 1 | 0 | 0 | 0 |" in run.stdout
     else:
         assert "| 0 |" not in run.stdout
+
+
+def test_only_confirmed_billing_failures_stop_the_retry(tmp_path: Path):
+    report = tmp_path / "cases.xml"
+    assert not credit_only(report)
+    blocked = (
+        '<testcase><failure message="private: Your credit balance is too low to access the Anthropic API."/></testcase>'
+    )
+    for other in ("<failure/>", "<error/>", ""):
+        report.write_text(f"<testsuite>{blocked}<testcase>{other}</testcase></testsuite>")
+        assert credit_only(report) is (not other)
+        summary = summarize(report)
+        assert "Anthropic credit exhausted: 1" in summary and "private" not in summary

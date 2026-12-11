@@ -21,6 +21,10 @@ if [[ "$status" == 5 ]]; then
   exit 0
 fi
 if [[ "$status" == 1 && "$retry_failures" == true ]]; then
+  if python -m scripts.provider_test_evidence --reports "$RUNNER_TEMP" --credit-only; then
+    echo "::error::Anthropic credit exhausted. The live checks failed and need a funded account."
+    exit "$status"
+  fi
   echo "Retrying only failed live-provider tests once."
   run_tests retry "$@" --last-failed
 else

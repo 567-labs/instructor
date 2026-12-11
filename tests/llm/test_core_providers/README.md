@@ -25,6 +25,9 @@ The [Test workflow](../../../.github/workflows/test.yml) uses the shared
   collection or selection cannot be inferred from XML, and jobs that never start
   cannot emit a summary.
 
+If every failure reports insufficient Anthropic credit, the provider job fails
+without retrying those requests. The summary shows a count and omits the raw error.
+
 The [retry tests](test_retries.py) accept retry settings without forcing a failed
 attempt. [Raw-response tests](test_response_modes.py) check non-null completions;
 [local Responses SDK contracts](../../v2/test_responses_sdk_contract.py) separately
