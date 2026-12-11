@@ -33,7 +33,7 @@ def handler(request):
 )
 @example(dose=10)
 @given(dose=st.integers(1, 20))
-def test_only_token_truncation_invalidates_a_parseable_order(handler, reason, dose):
+def test_terminal_failures_invalidate_even_a_parseable_order(handler, reason, dose):
     """a8fc1988, f539bf2b. A default can hide a field the model never finished emitting."""
     order = Order(drug="warfarin", dose_mg=dose)
     if isinstance(handler, GenAIToolsHandler):
@@ -41,7 +41,7 @@ def test_only_token_truncation_invalidates_a_parseable_order(handler, reason, do
     else:
         part = types.Part(text=order.model_dump_json(exclude_unset=True))
     raw = response(types.Content(role="model", parts=[part]), reason)
-    if reason == types.FinishReason.MAX_TOKENS:
+    if reason in (types.FinishReason.MAX_TOKENS, types.FinishReason.SAFETY):
         with pytest.raises(IncompleteOutputException) as caught:
             handler.parse_response(raw, Order)
         assert caught.value.last_completion is raw
