@@ -5,9 +5,9 @@ description: "Look up the model string to pass to from_provider for OpenAI, Anth
 
 # Model IDs used in provider examples
 
-OpenAI and Anthropic entries were reviewed November 13, 2026. Pass the full
-identifier below to `from_provider()`. Direct SDK calls take the model ID after
-the first slash.
+Pass the full identifier to `from_provider()`. When wrapping an SDK client,
+pass the model ID after the first slash. Editors can suggest the IDs below
+through `KnownModelName`. You can also pass an unlisted model string.
 
 | Provider | Instructor model string | Provider reference |
 | --- | --- | --- |
@@ -28,14 +28,90 @@ the first slash.
 | Bedrock | `bedrock/global.anthropic.claude-haiku-5-5` | [Model and regions](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-haiku-5-5.html) |
 | [Vertex AI](vertex.md) | `google/gemini-3.8-flash` with `vertexai=True` | [Model guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/guides/gemini-3-8-flash) |
 
+For [Azure OpenAI](azure.md), use your deployment name after `azure/` or
+`azure_openai/`. For example, `azure_openai/gpt-4o-mini` works only if your
+deployment is named `gpt-4o-mini`.
+
+## OpenAI request defaults
+
+As of December 11, 2026, the default structured call uses the following
+rules. They apply to `client.create()` and `client.chat.completions.create()`
+in `Mode.TOOLS`. A dated snapshot inherits its model family's rule.
+
+<!-- BEGIN generated openai -->
+
+| Default for extraction | Model IDs |
+| --- | --- |
+| Chat with compatible reasoning | `gpt-5.4`, `gpt-5.4-mini`, `gpt-5.4-nano`, `gpt-5.5`, `gpt-5.6`, `gpt-5.6-luna`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-6-luna`, `gpt-6-sol` |
+| Responses with structured text | `gpt-5-pro`, `gpt-5.5-pro`, `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6.2-astra`, `gpt-6.2-sol`, `o1-pro`, `o3-pro` |
+| Responses with a function | `gpt-5.2-pro`, `gpt-5.4-pro` |
+
+<!-- END generated openai -->
+
+- **Chat with compatible reasoning** sets `reasoning_effort="none"` when
+  tools, temperature or top-p are present, unless you set an effort.
+  Structured requests and batches translate `max_tokens` to
+  [`max_completion_tokens`](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create).
+  If you supply both, the native `max_completion_tokens` value wins.
+  Use [Responses](openai-responses.md) to combine reasoning with tools.
+- **Responses with structured text** sends a strict JSON schema in `text.format`.
+  The model chooses its default reasoning effort. Avoid sampling options on
+  models that do not accept them.
+- **Responses with a function** uses a named function and validates its
+  arguments locally. These Pro models do not support strict structured text.
+
+An explicit `tool_choice` takes precedence in tool modes, including
+parallel calls. Choose a policy that permits the model to return the
+required fields. Disabling tool calls can cause extraction to fail.
+
+The table includes historical routes. OpenAI lists October 23, 2026 as
+the shutdown date for `o1-pro` and December 11, 2026 for `gpt-5-pro`
+and `o3-pro`. For new work, check the
+[retirement schedule](https://developers.openai.com/api/docs/deprecations)
+and [supported replacements](deprecations.md). A routing rule does not
+guarantee provider availability.
+
+Only an OpenAI host can switch a Chat call to Responses automatically.
+On that route Instructor sets `store=False` unless you override it.
+Custom and unrecognized model IDs and gateway endpoints keep Chat.
+Raw Chat calls keep their token-limit field. Passing `Mode.TOOLS`
+explicitly uses the same routing rules as the default. Other modes keep
+their endpoint. Explicit reasoning settings take precedence. The API can
+still reject an unsupported option.
+
+Check the [latest models](https://developers.openai.com/api/docs/guides/latest-model),
+[Luna](https://developers.openai.com/api/docs/models/gpt-6-luna),
+[GPT-5.2 Pro](https://developers.openai.com/api/docs/models/gpt-5.2-pro)
+and [GPT-5.4 Pro](https://developers.openai.com/api/docs/models/gpt-5.4-pro)
+for availability and supported settings.
+
+## Claude request defaults
+
+For single-record extraction in `Mode.TOOLS`, Instructor uses these
+defaults on Anthropic and Bedrock. Region prefixes and version suffixes
+preserve the model family's behavior.
+
+<!-- BEGIN generated anthropic -->
+
+| Default tool choice | Model IDs |
+| --- | --- |
+| Named tool | `claude-haiku-5-5` |
+| Automatic | `claude-fable-5-1`, `claude-fable-5-2`, `claude-mythos-5-1`, `claude-mythos-5-2`, `claude-opus-5-5`, `claude-sonnet-5-5` |
+
+<!-- END generated anthropic -->
+
+Enabling adaptive thinking switches Haiku 5.5 to automatic tool choice.
+Omit `temperature`, `top_p` and `top_k` for these models. Batch jobs
+omit the default temperature. On other Claude models, enabled or adaptive
+thinking also selects automatic tools. Explicit overrides must be
+supported by your model. Check
+[Claude models](https://platform.claude.com/docs/en/about-claude/models/overview)
+and [Fable 5.2 restrictions](https://platform.claude.com/docs/en/models/fable-5-2/overview)
+for availability, tool support and retention requirements.
+
 ## Request differences
 
-- Luna Chat Completions tool calls need `reasoning_effort="none"`. Set output
-  limits with `max_completion_tokens`. Use Responses for reasoning with tools.
 - Luna does not accept audio. Transcribe audio with `gpt-transcribe` first.
-- Haiku 5.5 skips thinking when the request forces a tool call. To use adaptive
-  thinking before tool calls, set `tool_choice={"type": "auto"}`. Omit
-  `temperature`, `top_p`, and `top_k`.
 - Fireworks requires the full `accounts/fireworks/models/...` name.
 - Bedrock and Vertex availability depends on region and account permissions.
   Check the provider reference before using a different region or inference profile.

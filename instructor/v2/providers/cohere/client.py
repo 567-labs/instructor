@@ -1,134 +1,45 @@
-"""v2 Cohere client factory.
-
-Creates Instructor instances using v2 hierarchical registry system.
-Supports both Cohere V1 and V2 client APIs.
-"""
+"""Cohere SDK client bindings."""
 
 from __future__ import annotations
 
-import inspect
-from collections.abc import Awaitable
-from typing import TYPE_CHECKING, Any, cast, overload
+from typing import Any, overload
 
-from instructor.v2.core.client import AsyncInstructor, Instructor, _require_client
-from instructor.v2.core.mode import Mode
-from instructor.v2.core.providers import Provider
-from instructor.v2.core.patch import patch_v2
+import instructor as api
+from instructor import _optional as optional
+from instructor.v2.core.providers import Mode, Provider
+from instructor.v2.providers._clients import bind, check_type, client_exports, require_sdk
 
-# Ensure handlers are registered (decorators auto-register on import)
-from instructor.v2.providers.cohere import handlers  # noqa: F401
-
-if TYPE_CHECKING:
-    import cohere
-else:
-    try:
-        import cohere
-    except ImportError:
-        cohere = None  # type: ignore[assignment]
+__getattr__ = client_exports(globals(), cohere="cohere")
 
 
 @overload
 def from_cohere(
-    client: cohere.Client,
-    mode: Mode = Mode.TOOLS,
-    **kwargs: Any,
-) -> Instructor: ...
+    client: optional.cohere.Client | optional.cohere.ClientV2, mode: Mode = Mode.TOOLS, **kwargs: Any
+) -> api.Instructor: ...
 
 
 @overload
 def from_cohere(
-    client: cohere.ClientV2,
-    mode: Mode = Mode.TOOLS,
-    **kwargs: Any,
-) -> Instructor: ...
+    client: optional.cohere.AsyncClient | optional.cohere.AsyncClientV2, mode: Mode = Mode.TOOLS, **kwargs: Any
+) -> api.AsyncInstructor: ...
 
 
-@overload
-def from_cohere(
-    client: cohere.AsyncClient,
-    mode: Mode = Mode.TOOLS,
-    **kwargs: Any,
-) -> AsyncInstructor: ...
-
-
-@overload
-def from_cohere(
-    client: cohere.AsyncClientV2,
-    mode: Mode = Mode.TOOLS,
-    **kwargs: Any,
-) -> AsyncInstructor: ...
-
-
-def from_cohere(
-    client: cohere.Client | cohere.AsyncClient | cohere.ClientV2 | cohere.AsyncClientV2,
-    mode: Mode = Mode.TOOLS,
-    **kwargs: Any,
-) -> Instructor | AsyncInstructor:
-    """Wrap a sync or async Cohere SDK client for structured output.
-
-    Accepts V1 and V2 clients. Streaming uses chat_stream.
-    Extra options supply defaults for requests.
-    Invalid clients raise ClientError. Unsupported modes raise ModeError.
-
-    Examples:
-        >>> import cohere
-        >>> from instructor import Mode
-        >>> from instructor.v2.providers.cohere import from_cohere
-        >>>
-        >>> # V2 client (recommended)
-        >>> client = cohere.ClientV2()
-        >>> instructor_client = from_cohere(client, mode=Mode.TOOLS)
-        >>>
-        >>> # V1 client
-        >>> client = cohere.Client()
-        >>> instructor_client = from_cohere(client, mode=Mode.JSON_SCHEMA)
-    """
+def from_cohere(client: Any, mode: Mode = Mode.TOOLS, **kwargs: Any) -> api.Instructor | api.AsyncInstructor:
+    """Bind the matching version of Cohere's chat and streaming API."""
     from instructor.v2.core.registry import require_mode
 
-    if cohere is None:
-        from instructor.v2.core.errors import ClientError
-
-        raise ClientError(
-            "cohere is not installed. Install it with: pip install cohere"
-        )
-
+    cohere = require_sdk(__getattr__("cohere"), "cohere")
     mode = require_mode(Provider.COHERE, mode)
 
-    _require_client(
-        client, cohere.Client, cohere.AsyncClient, cohere.ClientV2, cohere.AsyncClientV2
-    )
+    check_type(client, (cohere.Client, cohere.AsyncClient, cohere.ClientV2, cohere.AsyncClientV2))
 
     # Detect client version for request formatting
-    if isinstance(client, (cohere.ClientV2, cohere.AsyncClientV2)):
-        client_version = "v2"
-    else:
-        client_version = "v1"
-
-    kwargs["_cohere_client_version"] = client_version
-
-    # Determine if async client
+    v2 = isinstance(client, (cohere.ClientV2, cohere.AsyncClientV2))
+    kwargs["_cohere_client_version"] = "v2" if v2 else "v1"
     is_async = isinstance(client, (cohere.AsyncClient, cohere.AsyncClientV2))
 
-    if is_async:
+    def chat(*args: Any, **options: Any):
+        method = client.chat_stream if options.pop("stream", False) else client.chat
+        return method(*args, **options)
 
-        async def async_wrapper(*args: Any, **call_kwargs: Any) -> Any:
-            if call_kwargs.pop("stream", False):
-                return client.chat_stream(*args, **call_kwargs)
-            result = client.chat(*args, **call_kwargs)
-            if inspect.isawaitable(result):
-                return await cast(Awaitable[Any], result)
-            return result
-
-        create = async_wrapper
-        wrapper = AsyncInstructor
-    else:
-
-        def sync_wrapper(*args: Any, **call_kwargs: Any) -> Any:
-            if call_kwargs.pop("stream", False):
-                return client.chat_stream(*args, **call_kwargs)
-            return client.chat(*args, **call_kwargs)
-
-        create = sync_wrapper
-        wrapper = Instructor
-
-    return wrapper._from_sdk(patch_v2, client, create, Provider.COHERE, mode, kwargs)
+    return bind(__getattr__, Provider.COHERE, mode, client, chat, is_async, kwargs)

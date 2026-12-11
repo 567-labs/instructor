@@ -1,8 +1,7 @@
-"""v2 Groq provider."""
+from instructor.v2.providers import TYPE_CHECKING, _exports
 
-try:
-    from instructor.v2.providers.groq.client import from_groq
-except ImportError:
-    from_groq = None
+if TYPE_CHECKING:
+    from .client import from_groq
 
 __all__ = ["from_groq"]
+__getattr__ = _exports(globals())

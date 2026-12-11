@@ -1,7 +1,5 @@
 """Compatibility facade for ``instructor.providers.anthropic.utils``."""
 
-from instructor.providers._compat import make_getattr
+from . import _helpers
 
-__getattr__ = make_getattr(
-    "anthropic", ("handlers", "schema", "multimodal", "parallel", "templating", "usage")
-)
+__getattr__ = _helpers

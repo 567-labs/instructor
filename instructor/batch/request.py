@@ -1,16 +1,26 @@
-"""
-Batch request models and schema utilities.
-
-This module contains the BatchRequest class and related models for creating
-provider-specific batch requests with JSON schema generation.
-"""
+"""Provider-specific JSONL request envelopes."""
 
 from __future__ import annotations
-from typing import Any, Generic
-from pydantic import BaseModel, Field, ConfigDict
+
 import json
-import io
+from collections.abc import Callable
+from typing import Any, Generic
+
+from pydantic import BaseModel, ConfigDict
+
+from instructor.v2.core.openai_endpoints import _protocol, chat_defaults
+from instructor.v2.core.protocols import Payload
+from instructor.v2.core.wire_schema import wire_schema
+from instructor.v2.providers.claude import adaptive_tool_choice, combine_system_messages
+
 from .models import T
+from .providers.base import Source, _source
+
+_RESPONSES = "/v1/responses"
+
+
+def _uses_responses(provider: str, model: str) -> bool:
+    return provider == "openai" and _protocol(model) in ("responses", "responses_function")
 
 
 class Function(BaseModel):
@@ -26,11 +36,11 @@ class Tool(BaseModel):
 
 class RequestBody(BaseModel):
     model: str
-    messages: list[dict[str, Any]]
-    max_tokens: int | None = Field(default=1000)
-    temperature: float | None = Field(default=1.0)
+    messages: list[Payload]
+    max_tokens: int | None = 1000
+    temperature: float | None = 1.0
     tools: list[Tool] | None
-    tool_choice: dict[str, Any] | None
+    tool_choice: Payload | None
 
 
 class BatchModel(BaseModel):
@@ -40,152 +50,114 @@ class BatchModel(BaseModel):
     method: str
 
 
-class BatchRequest(BaseModel, Generic[T]):
-    """Unified batch request that works across all providers using JSON schema"""
-
+class _Row(BaseModel):
     custom_id: str
-    messages: list[dict[str, Any]]
+    messages: list[Payload]
+
+    def _record(self, provider: str, options: Payload) -> Payload:
+        row: Payload = {"custom_id": self.custom_id}
+        if provider == _RESPONSES:
+            from instructor.v2.core.messages import convert_messages
+            from instructor.v2.core.mode import Mode
+
+            row.update(method="POST", url=provider)
+            row["body"] = {"input": convert_messages(self.messages, Mode.RESPONSES_TOOLS), **options}
+            return row
+        if provider == "openai":
+            row.update(method="POST", url="/v1/chat/completions")
+        if provider != "anthropic":
+            row["body"] = {"messages": self.messages, **options}
+        else:
+            params: Payload = {"messages": []}
+            for message in self.messages:
+                if message.get("role") != "system":
+                    params["messages"].append(message)
+                elif content := message.get("content"):
+                    params["system"] = combine_system_messages(params.get("system"), content)
+            row["params"] = {**params, **options}
+        return row
+
+
+class BatchRequest(_Row, Generic[T]):
+    """Compile a homogeneous request once and add each row's ID and messages."""
+
     response_model: type[T]
     model: str
-    max_tokens: int | None = Field(default=1000)
-    temperature: float | None = Field(default=0.1)
-
+    max_tokens: int | None = 1000
+    temperature: float | None = 0.1
     strict: bool = True
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
-    def get_json_schema(self) -> dict[str, Any]:
-        """Generate JSON schema from response_model"""
-        return self.response_model.model_json_schema()
+    def get_json_schema(self) -> Payload:
+        return wire_schema(self.response_model)
 
-    def to_openai_format(self) -> dict[str, Any]:
-        """Convert to OpenAI batch format with JSON schema"""
+    def _envelope(self, provider: str) -> tuple[str, Payload]:
+        if _uses_responses(provider, self.model):
+            from instructor.v2.providers.openai.handlers import _native_handler
+
+            options = dict(model=self.model, store=False, max_tokens=self.max_tokens, strict=self.strict)
+            _, prepared = _native_handler(self.model).request_handler(
+                response_model=self.response_model, kwargs=options
+            )
+            prepared.pop("messages")
+            return _RESPONSES, prepared
+        body: Payload = {"max_tokens": self.max_tokens, "temperature": self.temperature}
+        if provider == "mistral":
+            from mistralai.extra import response_format_from_pydantic_model
+
+            fmt = response_format_from_pydantic_model(self.response_model)
+            body["response_format"] = (
+                fmt.model_dump(by_alias=True, exclude_none=True) if isinstance(fmt, BaseModel) else fmt
+            )
+            return provider, body
+        if provider not in ("anthropic", "openai"):
+            raise ValueError(f"Unsupported provider: {provider}")
+        body["model"] = self.model
+        schema = self.get_json_schema()
+        name = self.response_model.__name__
+        if provider == "anthropic":
+            tool = {
+                "name": "extract_data",
+                "description": f"Extract data matching the {name} schema",
+                "input_schema": {"type": "object", "additionalProperties": False, **schema},
+            }
+            default = adaptive_tool_choice(self.model)
+            choice = {"type": "auto"} if default == "auto" else {"type": "tool", "name": tool["name"]}
+            body.update(tools=[tool], tool_choice=choice)
+            if self.temperature is None or default is not None:
+                del body["temperature"]
+            return provider, body
+
         from instructor.v2.providers.openai.schema import make_strict_schema
 
-        schema = self.get_json_schema()
-        if self.strict:
-            schema = make_strict_schema(schema)
+        chat_defaults(body)
+        spec = {"name": name, "strict": self.strict, "schema": make_strict_schema(schema) if self.strict else schema}
+        body["response_format"] = {"type": "json_schema", "json_schema": spec}
+        return provider, body
 
-        if self.model == "gpt-6-luna":
-            options: dict[str, Any] = {
-                "max_completion_tokens": self.max_tokens,
-                "reasoning_effort": "none",
-            }
-        else:
-            options = {"max_tokens": self.max_tokens}
-        return {
-            "custom_id": self.custom_id,
-            "method": "POST",
-            "url": "/v1/chat/completions",
-            "body": {
-                "model": self.model,
-                "messages": self.messages,
-                **options,
-                "temperature": self.temperature,
-                "response_format": {
-                    "type": "json_schema",
-                    "json_schema": {
-                        "name": self.response_model.__name__,
-                        "strict": self.strict,
-                        "schema": schema,
-                    },
-                },
-            },
-        }
+    def to_openai_format(self) -> Payload:
+        return self._record(*self._envelope("openai"))
 
-    def to_mistral_format(self) -> dict[str, Any]:
-        """Serialize one Mistral request. The job sets the model for all requests."""
-        from mistralai.extra import response_format_from_pydantic_model
+    def to_mistral_format(self) -> Payload:
+        return self._record(*self._envelope("mistral"))
 
-        response_format = response_format_from_pydantic_model(self.response_model)
-        # SDK 1 returns a Pydantic model; SDK 2 returns the wire dictionary.
-        if isinstance(response_format, BaseModel):
-            response_format = response_format.model_dump(
-                by_alias=True, exclude_none=True
-            )
-        return {
-            "custom_id": self.custom_id,
-            "body": {
-                "messages": self.messages,
-                "max_tokens": self.max_tokens,
-                "temperature": self.temperature,
-                "response_format": response_format,
-            },
-        }
+    def to_anthropic_format(self) -> Payload:
+        return self._record(*self._envelope("anthropic"))
 
-    def to_anthropic_format(self) -> dict[str, Any]:
-        """Convert to Anthropic batch format with JSON schema"""
-        from instructor.v2.providers.anthropic.handlers import (
-            combine_system_messages,
-        )
+    def _encoder(self, provider: str) -> Callable[[_Row], bytes]:
+        # _record always ends in a nonempty body object. Append the encoded
+        # options inside it. IDs, messages and options all use the JSON encoder.
+        provider, options = self._envelope(provider)
+        suffix = b", " + json.dumps(options)[1:].encode() + b"}\n"
 
-        schema = self.get_json_schema()
+        def encode(row: _Row) -> bytes:
+            return json.dumps(row._record(provider, {}))[:-2].encode() + suffix
 
-        # Ensure schema has proper format for Anthropic
-        if "type" not in schema:
-            schema["type"] = "object"
-        if "additionalProperties" not in schema:
-            schema["additionalProperties"] = False
+        return encode
 
-        # Extract system message and convert to system parameter
-        system_message = None
-        filtered_messages = []
-
-        for message in self.messages:
-            if message.get("role") == "system":
-                content = message.get("content", "")
-                if content:
-                    system_message = combine_system_messages(system_message, content)
-            else:
-                filtered_messages.append(message)
-
-        params: dict[str, Any] = {
-            "model": self.model,
-            "max_tokens": self.max_tokens,
-            "messages": filtered_messages,
-            "tools": [
-                {
-                    "name": "extract_data",
-                    "description": f"Extract data matching the {self.response_model.__name__} schema",
-                    "input_schema": schema,
-                }
-            ],
-            "tool_choice": {"type": "tool", "name": "extract_data"},
-        }
-
-        if self.temperature is not None and self.model != "claude-haiku-5-5":
-            params["temperature"] = self.temperature
-
-        # Add system parameter if system message exists
-        if system_message:
-            params["system"] = system_message
-
-        return {
-            "custom_id": self.custom_id,
-            "params": params,
-        }
-
-    def save_to_file(
-        self, file_path_or_buffer: str | io.BytesIO, provider: str
-    ) -> None:
-        """Save batch request to file or BytesIO buffer in provider-specific format"""
-        if provider == "openai":
-            data = self.to_openai_format()
-        elif provider == "mistral":
-            data = self.to_mistral_format()
-        elif provider == "anthropic":
-            data = self.to_anthropic_format()
-        else:
-            raise ValueError(f"Unsupported provider: {provider}")
-
-        json_line = json.dumps(data) + "\n"
-
-        if isinstance(file_path_or_buffer, str):
-            with open(file_path_or_buffer, "a", encoding="utf-8") as f:
-                f.write(json_line)
-        elif isinstance(file_path_or_buffer, io.BytesIO):
-            file_path_or_buffer.write(json_line.encode("utf-8"))
-        else:
-            raise ValueError(
-                f"Unsupported file_path_or_buffer type: {type(file_path_or_buffer)}"
-            )
+    def save_to_file(self, file_path_or_buffer: Source, provider: str) -> None:
+        """Append one JSONL record. A caller-owned buffer is left open."""
+        line = self._encoder(provider)(self)
+        with _source(file_path_or_buffer, append=True) as output:
+            output.write(line)

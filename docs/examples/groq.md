@@ -15,7 +15,7 @@ Go to [GroqCloud](https://console.groq.com) and log in. Select API Keys from the
 ## Use example
 Some pip packages need to be installed to use the example:
 ```
-pip install instructor groq pydantic openai anthropic
+pip install "instructor[groq]"
 ```
 You need to export the groq API key:
 ```

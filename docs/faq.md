@@ -55,15 +55,17 @@ The optimal mode depends on your provider and use case. See [Patching](./concept
 
 ### How do I install Instructor?
 
-Basic installation:
+Install the core library without provider SDKs.
 ```bash
 pip install instructor
 ```
 
-For specific providers:
+Choose the extra for your provider.
+
 ```bash
+pip install "instructor[openai]"
 pip install "instructor[anthropic]"  # For Anthropic
-pip install "instructor[google-generativeai]"  # For Google/Gemini
+pip install "instructor[google-genai]"  # For Google/Gemini
 ```
 
 ### What environment variables do I need?

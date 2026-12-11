@@ -1,0 +1,9 @@
+extend = "../instructor/.ruff.toml"
+
+[lint]
+# Some tests exercise the legacy typing.Union and typing.Optional spellings.
+extend-ignore = ["UP007", "UP045"]
+
+[lint.isort]
+combine-as-imports = true
+known-first-party = ["instructor", "scripts", "tests"]

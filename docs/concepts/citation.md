@@ -11,6 +11,12 @@ CitationMixin is a Pydantic mixin that helps extract and validate citations from
 
 CitationMixin adds citation validation to your Pydantic models. When you use it, your model gets a `substring_quotes` field that contains quotes from the source text. The mixin automatically validates that these quotes exist in the source and corrects them to match exact spans.
 
+Exact matches work with the core package. Install `instructor[citations]` to
+correct near matches, or combine it with your provider, for example
+`uv add "instructor[anthropic,citations]"`. An unmatched quote that requires
+fuzzy search raises an installation error if `regex` is missing. Use a list
+of source texts to keep each document's quotations separate.
+
 ## Basic Usage
 
 Inherit from CitationMixin to add citation support to your model:

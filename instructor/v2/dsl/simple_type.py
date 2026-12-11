@@ -1,13 +1,20 @@
 from __future__ import annotations
-from inspect import isclass
+
 import typing
+from dataclasses import is_dataclass
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal
+from enum import Enum
+from inspect import isclass
+from uuid import UUID
+
 from pydantic import BaseModel, TypeAdapter, create_model
 from pydantic.errors import PydanticSchemaGenerationError
-from enum import Enum
+from typing_extensions import TypeIs, is_typeddict
 
+from instructor.v2.core.protocols import Model, TypeForm
+from instructor.v2.core.utils import TYPE_ALIASES, UNION_ORIGINS, is_model
 from instructor.v2.dsl.partial import Partial
-
-from instructor.v2.core.utils import UNION_ORIGINS
 
 T = typing.TypeVar("T")
 
@@ -26,19 +33,13 @@ class AdapterBase(BaseModel):
 
 
 def unwrap_adapter(value: typing.Any) -> typing.Any:
-    return (
-        typing.cast(typing.Any, value).content
-        if isinstance(value, AdapterBase)
-        else value
-    )
+    return value.content if AdapterBase in type(value).__mro__ else value
 
 
 class ModelAdapter(typing.Generic[T]):
-    """
-    Accepts a response model and returns a BaseModel with the response model as the content.
-    """
+    """Represent simple response types in a single content field."""
 
-    def __class_getitem__(cls, response_model: type[BaseModel]) -> type[BaseModel]:
+    def __class_getitem__(cls, response_model: TypeForm[typing.Any]) -> Model:
         # Import at runtime to avoid circular import
         from instructor.v2.core.function_calls import ResponseSchema
 
@@ -51,108 +52,38 @@ class ModelAdapter(typing.Generic[T]):
         )
 
 
-def validateIsSubClass(response_model: type):
-    """Only concrete classes can be checked with issubclass, including on 3.9."""
-    if typing.get_origin(response_model) is not None:
-        return False
-    return issubclass(response_model, BaseModel)
+def validateIsSubClass(response_model: object) -> TypeIs[Model]:
+    return is_model(response_model)
 
 
-def is_simple_type(
-    response_model: type[BaseModel] | str | int | float | bool | typing.Any,
-) -> bool:
-    # ! we're getting mixes between classes and instances due to how we handle some
-    # ! response model types, we should fix this in later PRs
+_NAMED = (*TYPE_ALIASES, typing.NewType)
+_NATIVE_VALUES = (bytes, date, datetime, time, timedelta, Decimal, UUID, frozenset)
+_SCALARS = (str, int, float, bool, *_NATIVE_VALUES)
+_CONTAINERS = (dict, set, frozenset, tuple)
 
-    try:
-        if isclass(response_model) and validateIsSubClass(response_model):
-            return False
-    except TypeError:
-        # ! In versions < 3.11, typing.Iterable is not a class, so we can't use isclass
-        # ! for now if `response_model` is an Iterable isclass and issubclass will raise
-        # ! TypeError, so we need to check if `response_model` is an Iterable
-        # ! This is a workaround for now, we should fix this in later PRs
-        return False
 
-    # Get the origin of the response model
+def is_simple_type(response_model: TypeForm[typing.Any]) -> bool:
+    """Decide whether Python and Pydantic can represent a single content field."""
     origin = typing.get_origin(response_model)
-
-    # Handle special case for list[int | str], list[Union[int, str]] or similar type patterns
-    # Identify a list type by checking for various origins it might have
-    if origin in {typing.Iterable, Partial, list}:
-        # For list types, check the contents before deciding
-        if origin is list:
-            # Extract the inner types from the list
-            args = typing.get_args(response_model)
-            if args and len(args) == 1:
-                inner_arg = args[0]
-                # Special handling for Union types
-                inner_origin = typing.get_origin(inner_arg)
-
-                if inner_origin in UNION_ORIGINS:
-                    return True
-
-                # Check if inner type is a BaseModel - if so, not a simple type
-                try:
-                    if isclass(inner_arg) and issubclass(inner_arg, BaseModel):
-                        return False
-                except TypeError:
-                    pass
-
-                # Leave invalid annotations to the response-model guard.
-                if not isclass(inner_arg) and inner_origin is None:
-                    return False
-
-                if isclass(inner_arg) and not has_pydantic_schema(inner_arg):
-                    return False
-
-                # Preserve adapters for all supported Pydantic scalar types.
-                return True
-
-            # If no args or unknown pattern, treat as simple list
-            return len(args) == 0
-
-        # Extract the inner types from the list for other iterable types
+    if origin in (list, typing.Iterable, Partial):
         args = typing.get_args(response_model)
-        if args and len(args) == 1:
-            inner_arg = args[0]
-            # Special handling for Union types
-            inner_origin = typing.get_origin(inner_arg)
+        if len(args) != 1:
+            return origin is list and not args
+        item = args[0]
+        base = typing.get_origin(item)
+        if item in _SCALARS or base in UNION_ORIGINS:
+            return True
+        if origin is not list or is_typeddict(base or item):
+            return False
+        if base is not None or isinstance(item, _NAMED):
+            return True
+        return isclass(item) and BaseModel not in item.__mro__ and has_pydantic_schema(item)
 
-            if inner_origin in UNION_ORIGINS:
-                return True
-
-            # Preserve the legacy scalar-only rule for typing.Iterable origins.
-            if inner_arg in {str, int, float, bool}:
-                return True
-
-        # For other iterable patterns, return False (e.g., streaming types)
-        return False
-
-    if response_model in {
-        str,
-        int,
-        float,
-        bool,
-        dict,
-        set,
-        tuple,
-    }:
-        return True
-
-    # If the response_model is a simple type like annotated
-    if origin in {
-        typing.Annotated,
-        typing.Literal,
-        *UNION_ORIGINS,
-        list,  # origin of List[T] is list
-        dict,
-        set,
-        tuple,
-    }:
-        return True
-
-    if isclass(response_model) and issubclass(response_model, Enum):
-        return True
-
-    return False
+    return (
+        response_model in _SCALARS + _CONTAINERS
+        or origin in (typing.Annotated, typing.Literal, *UNION_ORIGINS, *_CONTAINERS)
+        or isinstance(origin or response_model, _NAMED)
+        or is_dataclass(origin or response_model)
+        or isclass(response_model)
+        and issubclass(response_model, Enum)
+    )

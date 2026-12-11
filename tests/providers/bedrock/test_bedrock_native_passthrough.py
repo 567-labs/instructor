@@ -1,4 +1,5 @@
 from __future__ import annotations
+
 from instructor.v2.providers.bedrock.handlers import _to_bedrock_content_items
 
 

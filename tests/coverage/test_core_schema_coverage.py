@@ -6,19 +6,18 @@ import warnings
 from collections.abc import Iterable
 from types import GenericAlias, SimpleNamespace
 from typing import Any, ForwardRef, cast
+from unittest.mock import AsyncMock, Mock
 
 import pytest
-from anthropic.types import Message
+from anthropic.types import TextBlock
+from hypothesis import given, strategies as st
 from openai.types.responses import ResponseFunctionToolCall
 from pydantic import BaseModel, ValidationError, ValidationInfo, field_validator
 from typing_extensions import TypedDict
 
+from instructor.v2.core import response_model as response_model_module
 from instructor.v2.core.errors import IncompleteOutputException, MultimodalError
-from instructor.v2.core.exceptions import (
-    RegistryError,
-    RegistryValidationMixin,
-    ValidationContextError,
-)
+from instructor.v2.core.exceptions import RegistryError, RegistryValidationMixin, ValidationContextError
 from instructor.v2.core.function_calls import (
     ResponseSchema,
     _extract_text_content,
@@ -27,11 +26,11 @@ from instructor.v2.core.function_calls import (
 )
 from instructor.v2.core.mode import Mode
 from instructor.v2.core.providers import Provider
-from instructor.v2.core import response_model as response_model_module
 from instructor.v2.core.response_model import prepare_response_model
 from instructor.v2.core.schema import generate_gemini_schema
 from instructor.v2.dsl.iterable import IterableBase
 from instructor.v2.providers.openai.handlers import OpenAIToolsHandler
+from tests.coverage._anthropic import message, tool
 from tests.coverage._openai import chat_completion, tool_call
 
 
@@ -43,6 +42,7 @@ class Answer(ResponseSchema):
     def validate_context(cls, value: int, info: ValidationInfo) -> int:
         if info.context is not None:
             assert info.context["source"] == "coverage"
+            return value + info.context.get("offset", 0)
         return value
 
 
@@ -50,31 +50,12 @@ class Row(TypedDict):
     value: int
 
 
-def _anthropic_message(*, text: str | None = None, tool: bool = False) -> Message:
-    content: list[dict[str, Any]] = []
-    if text is not None:
-        content.append({"type": "text", "text": text})
-    if tool:
-        content.append(
-            {
-                "type": "tool_use",
-                "id": "toolu_1",
-                "name": "Answer",
-                "input": {"value": 7},
-            }
-        )
-    return Message.model_validate(
-        {
-            "id": "msg_1",
-            "type": "message",
-            "role": "assistant",
-            "model": "claude-3-5-haiku-20241022",
-            "content": content,
-            "stop_reason": "tool_use" if tool else "end_turn",
-            "stop_sequence": None,
-            "usage": {"input_tokens": 1, "output_tokens": 1},
-        }
-    )
+def _text(text: str):
+    return message(TextBlock(text=text, type="text"))
+
+
+def _tool():
+    return message(tool("Answer", {"value": 7}), stop_reason="tool_use")
 
 
 def test_incomplete_openai_and_anthropic_outputs_keep_last_completion() -> None:
@@ -83,26 +64,22 @@ def test_incomplete_openai_and_anthropic_outputs_keep_last_completion() -> None:
         _handle_incomplete_output(openai_completion)
     assert openai_error.value.last_completion is openai_completion
 
-    anthropic_completion = _anthropic_message(text="partial").model_copy(
-        update={"stop_reason": "max_tokens"}
-    )
+    anthropic_completion = _text("partial").model_copy(update={"stop_reason": "max_tokens"})
     with pytest.raises(IncompleteOutputException) as anthropic_error:
         _handle_incomplete_output(anthropic_completion)
     assert anthropic_error.value.last_completion is anthropic_completion
 
 
-def test_completed_openai_and_anthropic_outputs_are_not_reported_as_incomplete() -> (
-    None
-):
+def test_completed_openai_and_anthropic_outputs_are_not_reported_as_incomplete() -> None:
     openai_completion = chat_completion(content="complete", finish_reason="stop")
-    anthropic_completion = _anthropic_message(text="complete")
+    anthropic_completion = _text("complete")
 
     assert _handle_incomplete_output(openai_completion) is None
     assert _handle_incomplete_output(anthropic_completion) is None
 
 
 def test_extract_text_content_returns_empty_for_anthropic_tool_only_response() -> None:
-    completion = _anthropic_message(tool=True)
+    completion = _tool()
 
     assert completion.content[0].type == "tool_use"
     assert _extract_text_content(completion) == ""
@@ -118,59 +95,44 @@ def test_extract_text_content_returns_empty_for_anthropic_tool_only_response() -
         {"output": {"message": {"content": [None]}}},
     ],
 )
-def test_extract_text_content_tolerates_malformed_bedrock_responses(
-    completion: dict[str, Any],
-) -> None:
+def test_extract_text_content_tolerates_malformed_bedrock_responses(completion: dict[str, Any]) -> None:
     assert _extract_text_content(completion) == ""
 
 
-def test_validate_non_model_type_uses_type_adapter_and_honors_strictness() -> None:
-    assert _validate_model_from_json(list[int], '["1", 2]', strict=False) == [1, 2]
-    assert _validate_model_from_json(list[int], "[1, 2]", strict=True) == [1, 2]
-
-    with pytest.raises(ValidationError, match="valid integer"):
-        _validate_model_from_json(list[int], '["1", 2]', strict=True)
+@given(st.integers(-(2**31), 2**31 - 1))
+def test_model_and_type_adapter_preserve_strict_pydantic_validation_errors(n: int):
+    """b6a47d92. Retries need the original structured validation error."""
+    assert _validate_model_from_json(list[int], f'["{n}", 2]', strict=False) == [n, 2]
+    assert _validate_model_from_json(list[int], f"[{n}, 2]", strict=True) == [n, 2]
+    for cls, value, loc in [(list[int], f'["{n}"]', (0,)), (Answer, f'{{"value":"{n}"}}', ("value",))]:
+        with pytest.raises(ValidationError) as exc:
+            _validate_model_from_json(cls, value, strict=True)
+        assert exc.value.errors()[0]["loc"] == loc
 
 
 @pytest.mark.parametrize(
     ("method_name", "completion"),
     [
-        ("parse_anthropic_tools", _anthropic_message(tool=True)),
-        ("parse_anthropic_json", _anthropic_message(text='{"value": 7}')),
-        (
-            "parse_functions",
-            chat_completion(function_call=("Answer", '{"value": 7}')),
-        ),
+        ("parse_anthropic_tools", _tool()),
+        ("parse_anthropic_json", _text('{"value": 7}')),
+        ("parse_functions", chat_completion(function_call=("Answer", '{"value": 7}'))),
         (
             "parse_responses_tools",
             SimpleNamespace(
                 output=[
                     ResponseFunctionToolCall(
-                        type="function_call",
-                        id="fc_1",
-                        call_id="call_1",
-                        name="Answer",
-                        arguments='{"value": 7}',
+                        type="function_call", id="fc_1", call_id="call_1", name="Answer", arguments='{"value": 7}'
                     )
                 ]
             ),
         ),
-        (
-            "parse_tools",
-            chat_completion(tool_calls=[tool_call("Answer", '{"value": 7}')]),
-        ),
+        ("parse_tools", chat_completion(tool_calls=[tool_call("Answer", '{"value": 7}')])),
         ("parse_json", chat_completion(content='{"value": 7}')),
     ],
 )
-def test_legacy_parsers_accept_real_provider_response_shapes(
-    method_name: str, completion: Any
-) -> None:
+def test_legacy_parsers_accept_real_provider_response_shapes(method_name: str, completion: Any) -> None:
     with pytest.warns(DeprecationWarning) as warnings:
-        parsed = getattr(Answer, method_name)(
-            completion,
-            validation_context={"source": "coverage"},
-            strict=True,
-        )
+        parsed = getattr(Answer, method_name)(completion, validation_context={"source": "coverage"}, strict=True)
 
     assert any(f"{method_name} is deprecated" in str(item.message) for item in warnings)
     assert isinstance(parsed, Answer)
@@ -203,20 +165,16 @@ def test_multimodal_error_with_only_file_path_preserves_context() -> None:
     assert str(error) == "Unable to read file (file: /tmp/report.pdf)"
 
 
-def test_prepare_response_model_keeps_model_lists_and_converts_typed_dicts() -> None:
-    prepared_models = prepare_response_model(list[Answer])
-    prepared_rows = prepare_response_model(Iterable[Row])
-
-    assert prepared_models is not None
-    assert issubclass(prepared_models, IterableBase)
-    assert issubclass(prepared_models, BaseModel)
-    assert prepared_models.model_fields["tasks"].annotation == list[Answer]
-    assert prepared_rows is not None
-    assert issubclass(prepared_rows, IterableBase)
-    assert issubclass(prepared_rows, BaseModel)
-    row_type = prepared_rows.model_fields["tasks"].annotation.__args__[0]
-    assert issubclass(row_type, BaseModel)
-    assert row_type.model_validate({"value": "3"}).value == 3
+@given(st.lists(st.integers(), max_size=12))
+def test_prepare_response_model_keeps_model_lists_and_converts_typed_dicts(numbers):
+    """1d0ab9f2. Iterable envelopes keep the declared members and validate every item in order."""
+    for declared in (list[Answer], Iterable[Row]):
+        prepared = prepare_response_model(declared)
+        assert prepared is not None and issubclass(prepared, IterableBase) and issubclass(prepared, BaseModel)
+        annotation = prepared.model_fields["tasks"].annotation
+        assert annotation == list[Answer] if declared == list[Answer] else issubclass(annotation.__args__[0], BaseModel)
+        reply = prepared.model_validate({"tasks": [{"value": str(i)} for i in numbers]})
+        assert reply.model_dump()["tasks"] == [{"value": i} for i in numbers]
 
 
 def test_prepare_response_model_preserves_model_list_when_type_is_broadly_classified(
@@ -225,9 +183,7 @@ def test_prepare_response_model_preserves_model_list_when_type_is_broadly_classi
     model_list = list[Answer]
     original = response_model_module.is_simple_type
     monkeypatch.setattr(
-        response_model_module,
-        "is_simple_type",
-        lambda typehint: typehint == model_list or original(typehint),
+        response_model_module, "is_simple_type", lambda typehint: typehint == model_list or original(typehint)
     )
 
     prepared = prepare_response_model(model_list)
@@ -262,9 +218,7 @@ def test_mode_handler_repr_names_the_concrete_handler() -> None:
 
 def test_registry_validation_reports_provider_mode_and_available_modes() -> None:
     with pytest.raises(RegistryError) as error:
-        RegistryValidationMixin.validate_mode_registration(
-            Provider.ANTHROPIC, Mode.RESPONSES_TOOLS
-        )
+        RegistryValidationMixin.validate_mode_registration(Provider.ANTHROPIC, Mode.RESPONSES_TOOLS)
 
     message = str(error.value)
     assert "RESPONSES_TOOLS" in message
@@ -273,18 +227,26 @@ def test_registry_validation_reports_provider_mode_and_available_modes() -> None
     assert "OPENAI" in message
 
 
-def test_validation_context_prefers_context_and_warns_for_the_old_name() -> None:
-    assert RegistryValidationMixin.validate_context_parameters(
-        {"source": "new"}, None
-    ) == {"source": "new"}
+@given(value=st.integers())
+async def test_legacy_context_reaches_both_template_and_validator_without_leaking(asynchronous, value):
+    """a6803a28, 8ced667c. Patched sync and async calls must pass context to Pydantic."""
 
+    from instructor import patch
+    from tests.coverage._streams import resolve
+
+    context = {"source": "coverage", "n": value, "offset": 1}
+    raw = chat_completion(tool_calls=[tool_call("Answer", {"value": value})])
+    send = (AsyncMock if asynchronous else Mock)(return_value=raw)
+    create = patch(create=send)
+    messages = [{"role": "user", "content": "{{ source }} {{ n }}"}]
     with pytest.warns(DeprecationWarning, match="'validation_context' is deprecated"):
-        deprecated = RegistryValidationMixin.validate_context_parameters(
-            None, {"source": "old"}
+        answer = await resolve(
+            create(response_model=Answer, messages=messages, validation_context=context), asynchronous
         )
-    assert deprecated == {"source": "old"}
-
+    assert answer.value == value + 1
+    assert send.call_args.kwargs["messages"][0]["content"] == f"coverage {value}"
+    assert {"validation_context", "context"}.isdisjoint(send.call_args.kwargs)
     with pytest.raises(ValidationContextError, match="Cannot provide both"):
-        RegistryValidationMixin.validate_context_parameters(
-            {"source": "new"}, {"source": "old"}
-        )
+        await resolve(create(response_model=Answer, context={}, validation_context=context), asynchronous)
+    send.assert_called_once()
+    assert RegistryValidationMixin.validate_context_parameters(context, None) is context

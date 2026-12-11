@@ -1,52 +1,18 @@
-"""Reask handlers must survive responses without a usable completion choice.
-
-OpenAI-compatible gateways and Azure OpenAI can return HTTP 200 with an empty
-``choices`` list (for example when a prompt is rejected by content
-filtering). The parse layer already turns that into a retryable
-``ResponseParsingError``; the retry loop then hands the same response to the
-reask handler, which must append the validation feedback instead of indexing
-``response.choices[0]`` and crashing with ``IndexError``.
-"""
-
-from __future__ import annotations
+"""HTTP 200 can mean a content filter removed the entire completion."""
 
 from types import SimpleNamespace
-from typing import Any
 
 import pytest
-from openai.types.chat import ChatCompletion
-from pydantic import BaseModel
+from hypothesis import given, settings, strategies as st
 
 from instructor.v2.core.errors import InstructorRetryException, ResponseParsingError
-from instructor.v2.core.messages import isolate_retry_kwargs
-from instructor.v2.core.mode import Mode
-from instructor.v2.core.providers import Provider
+from instructor.v2.core.providers import Mode, Provider
 from instructor.v2.core.registry import mode_registry
 from instructor.v2.core.retry import retry_sync_v2
+from tests.coverage._openai import chat_completion, tool_call
+from tests.v2._answers import Answer
 
-# Importing the modules registers the lazy handlers.
-import instructor.v2.providers.openai.handlers  # noqa: E402, F401
-import instructor.v2.providers.perplexity.handlers  # noqa: E402, F401
-
-
-class Answer(BaseModel):
-    name: str
-
-
-def _empty_choices_response(provider: Provider) -> ChatCompletion | SimpleNamespace:
-    if provider is Provider.MISTRAL:
-        return SimpleNamespace(choices=[])
-    return ChatCompletion(
-        id="chatcmpl-empty-choices",
-        choices=[],
-        created=0,
-        model="gpt-4o-mini",
-        object="chat.completion",
-        usage=None,
-    )
-
-
-CASES: list[tuple[Provider, Mode]] = [
+CASES = [
     (Provider.OPENAI, Mode.TOOLS),
     (Provider.OPENAI, Mode.JSON),
     (Provider.OPENAI, Mode.MD_JSON),
@@ -57,104 +23,38 @@ CASES: list[tuple[Provider, Mode]] = [
 ]
 
 
-@pytest.mark.parametrize(
-    ("provider", "mode"), CASES, ids=[f"{p.value}-{m.value}" for p, m in CASES]
-)
-def test_reask_without_choices_appends_only_the_correction(
-    provider: Provider, mode: Mode
-) -> None:
-    handlers = mode_registry.get_handlers(provider, mode)
-    caller_messages = [{"role": "user", "content": "Ada is 37 years old"}]
-    kwargs = isolate_retry_kwargs({"model": "gpt-4o-mini", "messages": caller_messages})
+@pytest.mark.parametrize(("provider", "mode"), CASES, ids=[f"{p.value}-{m.value}" for p, m in CASES])
+@given(prompt=st.text(max_size=20), attempts=st.integers(1, 4), shape=st.sampled_from(["empty", "absent", "null"]))
+@settings(max_examples=14)
+def test_missing_choice_never_erases_caller_turns_or_masks_the_parse_error(provider, mode, prompt, attempts, shape):
+    """8da7a13f. Replay just the correction when no assistant turn exists."""
+    if shape == "empty":
+        raw = chat_completion()
+        raw.choices.clear()
+    else:
+        raw = SimpleNamespace(choices=[object() if shape == "absent" else SimpleNamespace(message=None)])
+    source = [dict(role="user", content=prompt)]
+    seen = []
 
-    reasked = handlers.reask_handler(
-        kwargs=kwargs,
-        response=_empty_choices_response(provider),
-        exception=ValueError("model returned no choice"),
-    )
+    def create(**kwargs):
+        seen.append(kwargs["messages"])
+        return raw
 
-    # The caller's own conversation is untouched, and with no assistant message
-    # to replay the reask only carries the correction prompt.
-    assert caller_messages == [{"role": "user", "content": "Ada is 37 years old"}]
-    assert [message["role"] for message in reasked["messages"]] == ["user", "user"]
-
-
-@pytest.mark.parametrize("provider", [Provider.OPENAI, Provider.MISTRAL])
-def test_empty_choices_response_retries_instead_of_crashing(provider: Provider) -> None:
-    calls = 0
-
-    def fake_create(**_kwargs: Any) -> ChatCompletion | SimpleNamespace:
-        nonlocal calls
-        calls += 1
-        return _empty_choices_response(provider)
-
-    with pytest.raises(InstructorRetryException) as excinfo:
-        retry_sync_v2(
-            func=fake_create,
-            response_model=Answer,
-            provider=provider,
-            mode=Mode.TOOLS,
-            context=None,
-            max_retries=1,
-            args=(),
-            kwargs={
-                "model": "gpt-4o-mini",
-                "messages": [{"role": "user", "content": "hi"}],
-            },
-            strict=True,
-        )
-
-    # The empty-choices response is retried like any other parse failure, and the
-    # final error is the usual retry exception rather than an IndexError from the
-    # reask handler.
-    assert isinstance(excinfo.value.__cause__, ResponseParsingError)
-    assert calls == excinfo.value.n_attempts == 2
-    assert excinfo.value.failed_attempts is not None
-    assert len(excinfo.value.failed_attempts) == 2
+    with pytest.raises(InstructorRetryException) as err:
+        retry_sync_v2(create, Answer, provider, mode, None, attempts - 1, (), dict(messages=source), True)
+    assert source == [dict(role="user", content=prompt)]
+    assert isinstance(err.value.__cause__, ResponseParsingError)
+    failures = err.value.failed_attempts
+    assert failures and len(failures) == len(seen) == err.value.n_attempts == attempts
+    for index, (failure, turns) in enumerate(zip(failures, seen, strict=True)):
+        assert failure.completion is raw and isinstance(failure.exception, ResponseParsingError)
+        assert turns[0] == source[0] and len(turns) == index + 1
+        assert all(m["role"] == "user" and "No " in m["content"] for m in turns[1:])
 
 
-def _tool_call_response(arguments: str = '{"name": "Ada"}') -> Any:
-    tool_call = SimpleNamespace(
-        id="call_1",
-        function=SimpleNamespace(name="Answer", arguments=arguments),
-    )
-    message = SimpleNamespace(
-        role="assistant",
-        content=None,
-        tool_calls=[tool_call],
-        model_dump=lambda: {
-            "role": "assistant",
-            "content": None,
-            "tool_calls": [
-                {
-                    "id": "call_1",
-                    "type": "function",
-                    "function": {"name": "Answer", "arguments": arguments},
-                }
-            ],
-        },
-    )
-    return SimpleNamespace(choices=[SimpleNamespace(message=message)])
-
-
-def test_reask_with_choice_still_replays_assistant_message() -> None:
-    """Positive control: a usable choice keeps the old replay behavior."""
+def test_mistral_replays_a_usable_tool_call():
     handlers = mode_registry.get_handlers(Provider.MISTRAL, Mode.TOOLS)
-    kwargs = isolate_retry_kwargs(
-        {
-            "model": "mistral-large-latest",
-            "messages": [{"role": "user", "content": "hi"}],
-        }
-    )
-
-    reasked = handlers.reask_handler(
-        kwargs=kwargs,
-        response=_tool_call_response('{"wrong": true}'),
-        exception=ValueError("boom"),
-    )
-
-    assert [message["role"] for message in reasked["messages"]] == [
-        "user",
-        "assistant",
-        "tool",
-    ]
+    kwargs = {"messages": [{"role": "user", "content": "hi"}]}
+    raw = chat_completion(tool_calls=[tool_call("Answer", {"wrong": True})])
+    result = handlers.reask_handler(kwargs, raw, ValueError("boom"))
+    assert [m["role"] for m in result["messages"]] == ["user", "assistant", "tool"]

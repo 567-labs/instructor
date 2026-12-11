@@ -1,10 +1,9 @@
-"""
-Retry and error handling tests that run across all core providers.
-"""
+"""Live calls accept retry limits. Offline tests force failures and count attempts."""
 
-from pydantic import BaseModel, Field, field_validator
 import pytest
-import instructor
+from pydantic import BaseModel, Field, field_validator
+
+from tests._models import turn
 
 
 class ValidatedUser(BaseModel):
@@ -19,40 +18,7 @@ class ValidatedUser(BaseModel):
         return v.strip()
 
 
-@pytest.mark.asyncio
-async def test_max_retries_parameter(provider_config):
-    """Test that max_retries parameter is accepted and works."""
-    model, mode = provider_config
-    client = instructor.from_provider(model, mode=mode, async_client=True)
-
-    user = await client.create(
-        response_model=ValidatedUser,
-        messages=[{"role": "user", "content": "Create a user: John Smith, age 30"}],
-        max_retries=3,
-    )
-
-    assert isinstance(user, ValidatedUser)
-    assert user.name.strip() == "John Smith"
-    assert 0 <= user.age <= 120
-
-
-@pytest.mark.asyncio
-async def test_validation_with_retries(provider_config):
-    """Test that validation errors trigger retries (if supported)."""
-    model, mode = provider_config
-    client = instructor.from_provider(model, mode=mode, async_client=True)
-
-    # This should work after potential retries
-    user = await client.create(
-        response_model=ValidatedUser,
-        messages=[
-            {
-                "role": "user",
-                "content": "Extract: Sarah Johnson is 25 years old",
-            }
-        ],
-        max_retries=2,
-    )
-
-    assert isinstance(user, ValidatedUser)
-    assert user.age >= 0 and user.age <= 120
+@pytest.mark.parametrize("name,age,retries", [("John Smith", 30, 3), ("Sarah Johnson", 25, 2)])
+async def test_max_retries_parameter(core_client, name, age, retries):
+    result = await core_client.create(ValidatedUser, turn(f"{name} is {age} years old"), max_retries=retries)
+    assert isinstance(result, ValidatedUser) and (result.name, result.age) == (name, age)

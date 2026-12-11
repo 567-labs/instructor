@@ -1,12 +1,9 @@
 import os
-import instructor
+
 from pydantic import BaseModel
-import pytest
 
-
-class User(BaseModel):
-    name: str
-    age: int
+import instructor
+from tests._models import User, turn
 
 
 class UserList(BaseModel):
@@ -16,28 +13,10 @@ class UserList(BaseModel):
 MODEL = os.getenv("GOOGLE_GENAI_MODEL", "google/gemini-pro")
 
 
-@pytest.mark.asyncio
 async def test_list_of_strings():
-    client = instructor.from_provider(
-        MODEL,
-        mode=instructor.Mode.GENAI_STRUCTURED_OUTPUTS,
-        async_client=True,
-    )
+    client = instructor.from_provider(MODEL, mode=instructor.Mode.GENAI_STRUCTURED_OUTPUTS, async_client=True)
 
-    users = [
-        {
-            "name": "Jason",
-            "age": 25,
-        },
-        {
-            "name": "Elizabeth",
-            "age": 12,
-        },
-        {
-            "name": "Chris",
-            "age": 27,
-        },
-    ]
+    users = [{"name": "Jason", "age": 25}, {"name": "Elizabeth", "age": 12}, {"name": "Chris", "age": 27}]
 
     prompt = """
     Extract a list of users from the following text:
@@ -48,11 +27,7 @@ async def test_list_of_strings():
     """
 
     result = await client.chat.completions.create(
-        response_model=UserList,
-        messages=[
-            {"role": "user", "content": prompt},
-        ],
-        context={"users": users},
+        response_model=UserList, messages=turn(prompt), context={"users": users}
     )
 
     assert isinstance(result, UserList), "Result should be an instance of UserList"

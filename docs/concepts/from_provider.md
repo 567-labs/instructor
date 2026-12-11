@@ -257,7 +257,7 @@ try:
     client = instructor.from_provider("anthropic/claude-haiku-5-5")
 except ImportError as e:
     print(f"Missing package: {e}")
-    # Install with: pip install anthropic
+    # Install with: pip install "instructor[anthropic]"
 ```
 
 ## Environment Variables
@@ -362,7 +362,7 @@ If you get an error about an unsupported provider:
 
 1. Check the provider name spelling
 2. Verify the provider is in the supported list
-3. Check if you need to install an extra package: `uv pip install "instructor[provider-name]"`
+3. Choose an [SDK extra](../learning/getting_started/installation.md) for your provider.
 
 ### Import Errors
 
@@ -371,10 +371,10 @@ If you get import errors:
 ```bash
 # Install the required package
 # For Anthropic
-uv pip install anthropic
+uv pip install "instructor[anthropic]"
 
 # For Google
-uv pip install google-genai
+uv pip install "instructor[google-genai]"
 
 # For others, see integration docs
 ```

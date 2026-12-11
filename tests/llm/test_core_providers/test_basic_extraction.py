@@ -1,21 +1,6 @@
-"""
-Basic extraction tests that run across all core providers.
-
-Tests basic functionality like simple extraction, lists, and nested models.
-"""
-
 from pydantic import BaseModel, Field
-import pytest
-import instructor
 
-
-class User(BaseModel):
-    name: str
-    age: int
-
-
-class UserList(BaseModel):
-    users: list[User]
+from tests._models import User, turn
 
 
 class Address(BaseModel):
@@ -30,92 +15,34 @@ class UserWithAddress(BaseModel):
     address: Address
 
 
-@pytest.mark.asyncio
-async def test_simple_extraction(provider_config):
-    """Test simple single object extraction."""
-    model, mode = provider_config
-    client = instructor.from_provider(model, mode=mode, async_client=True)
+class Product(BaseModel):
+    name: str = Field(description="Name of the product")
+    price: float = Field(description="Price in USD")
+    in_stock: bool = Field(description="Whether the product is in stock")
 
-    user = await client.create(
-        response_model=User,
-        messages=[{"role": "user", "content": "Extract: Jason is 25 years old"}],
+
+async def test_simple_extraction(core_client):
+    user = await core_client.messages.create(User, turn("Extract: Jason is 25 years old"))
+    assert isinstance(user, User) and (user.name, user.age) == ("Jason", 25)
+
+
+async def test_list_extraction(core_client):
+    result = await core_client.chat.completions.create(
+        list[User], turn("Extract: Alice is 30, Bob is 25, Charlie is 35")
     )
-
-    assert isinstance(user, User)
-    assert user.name == "Jason"
-    assert user.age == 25
+    assert isinstance(result, list) and all(isinstance(user, User) for user in result)
+    assert sorted((user.name, user.age) for user in result) == [("Alice", 30), ("Bob", 25), ("Charlie", 35)]
 
 
-@pytest.mark.asyncio
-async def test_list_extraction(provider_config):
-    """Test extracting multiple objects in a list."""
-    model, mode = provider_config
-    client = instructor.from_provider(model, mode=mode, async_client=True)
-
-    result = await client.create(
-        response_model=list[User],
-        messages=[
-            {
-                "role": "user",
-                "content": "Extract: Alice is 30, Bob is 25, Charlie is 35",
-            }
-        ],
-    )
-
-    assert isinstance(result, list)
-    assert len(result) == 3
-    assert {user.name for user in result} == {"Alice", "Bob", "Charlie"}
-    assert {user.age for user in result} == {30, 25, 35}
-
-
-@pytest.mark.asyncio
-async def test_nested_model_extraction(provider_config):
-    """Test extracting nested models."""
-    model, mode = provider_config
-    client = instructor.from_provider(model, mode=mode, async_client=True)
-
-    user = await client.create(
-        response_model=UserWithAddress,
-        messages=[
-            {
-                "role": "user",
-                "content": "Extract: John Doe, 28 years old, lives at 123 Main St, Springfield, USA",
-            }
-        ],
-    )
-
-    assert isinstance(user, UserWithAddress)
-    assert user.name == "John Doe"
-    assert user.age == 28
+async def test_nested_model_extraction(core_client):
+    text = "Extract: John Doe, 28 years old, lives at 123 Main St, Springfield, USA"
+    user = await core_client.create(UserWithAddress, turn(text))
+    assert isinstance(user, UserWithAddress) and (user.name, user.age) == ("John Doe", 28)
     assert isinstance(user.address, Address)
-    assert user.address.street == "123 Main St"
-    assert user.address.city == "Springfield"
-    assert user.address.country == "USA"
+    assert (user.address.street, user.address.city, user.address.country) == ("123 Main St", "Springfield", "USA")
 
 
-@pytest.mark.asyncio
-async def test_extraction_with_field_descriptions(provider_config):
-    """Test extraction with Pydantic Field descriptions."""
-    model, mode = provider_config
-
-    class Product(BaseModel):
-        name: str = Field(description="Name of the product")
-        price: float = Field(description="Price in USD")
-        in_stock: bool = Field(description="Whether the product is in stock")
-
-    client = instructor.from_provider(model, mode=mode, async_client=True)
-
-    product = await client.create(
-        response_model=Product,
-        messages=[
-            {
-                "role": "user",
-                "content": "iPhone 15 Pro costs $999 and is currently available",
-            }
-        ],
-    )
-
-    assert isinstance(product, Product)
-    assert "iphone" in product.name.lower() or "iPhone" in product.name
-    assert product.price == 999.0
-    assert product.in_stock is True
+async def test_extraction_with_field_descriptions(core_client):
+    product = await core_client.create(Product, turn("iPhone 15 Pro costs $999 and is currently available"))
+    assert isinstance(product, Product) and "iphone" in product.name.lower()
+    assert product.price == 999.0 and product.in_stock is True

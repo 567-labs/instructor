@@ -1,68 +1,49 @@
 ---
-title: OpenAI API Usage CLI Guide
-description: Learn how to monitor OpenAI API usage with the CLI tool, including commands for viewing data by model, date, and cost.
+title: Inspect OpenAI usage
+description: Report organization request and token counts or read historical project usage with the Instructor CLI.
 ---
 
 # Using the OpenAI API Usage CLI
 
-The OpenAI API Usage CLI tool provides functionalities for monitoring your OpenAI API usage, breaking it down by model, date, and cost.
+Install `instructor[cli]`. The same command supports two credential scopes.
 
-!!! warning "Legacy estimates"
-    This command uses a legacy OpenAI usage endpoint and a static model-price
-    table. It does not reconcile invoices or account for current cache, tool,
-    modality, batch, or service-tier pricing. Model-prefix fallback can also
-    apply the wrong rate to newer model variants. An empty result does not
-    establish zero usage. Use provider billing records for financial reporting.
+| Credentials in the process | Report |
+| --- | --- |
+| `OPENAI_ADMIN_KEY` only | Organization completions usage, grouped by model and UTC day |
+| `OPENAI_API_KEY`, with or without an admin key | Legacy project usage and historical price estimates |
+
+For organization usage, run the command in an environment with only the
+admin key. Supply it through your secret manager. The CLI requests
+`/v1/organization/usage/completions`, follows page cursors and displays
+reported requests, input tokens and output tokens. It never uses an admin
+key to retry a denied project request.
+
+The project endpoint may be unavailable. Its static prices can misstate
+costs for newer models, cache writes, tools, batches and service tiers.
+Use OpenAI billing records for financial reporting. An empty report does
+not establish zero usage.
 
 ## Monitoring API Usage
 
 ### View Usage Options
 
-```sh
-$ instructor usage --help
-
- Usage: instructor usage [OPTIONS] COMMAND [ARGS]...
-
- Check OpenAI API usage data
-
-╭─ Options ───────────────────────────────────────────────────────╮
-│ --help          Show this message and exit.                     │
-╰─────────────────────────────────────────────────────────────────╯
-╭─ Commands ──────────────────────────────────────────────────────╮
-│ list       Displays OpenAI API usage data for the past N days.  │
-╰─────────────────────────────────────────────────────────────────╯
+```bash
+instructor usage list --help
 ```
 
 ### List Usage for Specific Number of Days
 
-To display API usage for the past 3 days, use the following command:
+The range includes today.
 
-```sh
-$ instructor usage list --n 3
-```
-
-This will output a table similar to:
-
-```plaintext
-                 Usage Summary by Date, Snapshot, and Cost
-┏━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━┓
-┃ Date       ┃ Snapshot ID               ┃ Total Requests ┃ Total Cost ($) ┃
-┡━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━┩
-│ 2023-09-04 │ gpt-5.4-mini                │             44 │           0.68 │
-│ 2023-09-04 │ gpt-5.4-mini    │            195 │           0.84 │
-│ 2023-09-04 │ text-embedding-ada-002-v2 │            276 │           0.00 │
-│ 2023-09-04 │ gpt-4-32k-0613            │            328 │          49.45 │
-└────────────┴───────────────────────────┴────────────────┴────────────────┘
+```bash
+instructor usage list --n 7
 ```
 
 ### List Usage for Today
 
-To display the API usage for today, simply run:
-
-```sh
-$ instructor usage list
+```bash
+instructor usage list
 ```
 
-# Contributions
-
-We aim to provide a light wrapper around the API rather than offering a complete CLI. Contributions are welcome! Please feel free to make an issue at [jxnl/instructor/issues](https://github.com/jxnl/instructor/issues) or submit a pull request.
+For usage reported by a single Instructor call, see
+[token accounting and retry budgets](../concepts/usage.md).

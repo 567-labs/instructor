@@ -1,210 +1,116 @@
-"""
-OpenAI-specific batch processing implementation.
+"""OpenAI batch files, including partial results and delayed error files."""
 
-This module contains the OpenAI batch processing provider class.
-"""
+from __future__ import annotations
 
-from typing import Any, Optional, Union
 import io
-import logging
 import time
-from .base import BatchProvider, _atomic_result_file
+from collections.abc import Iterable
+from typing import TYPE_CHECKING, Any, BinaryIO
+
+from instructor.v2.core.protocols import Payload
+
 from ..models import BatchJobInfo
+from .base import Source, _SDKProvider, _source
 
-logger = logging.getLogger(__name__)
+if TYPE_CHECKING:
+    from openai import OpenAI
+    from openai.types import Batch
 
 
-class OpenAIProvider(BatchProvider):
-    """OpenAI batch processing provider"""
+def _result_ids(batch: Batch) -> tuple[str, ...] | None:
+    """None means wait. A cancelled or expired job may finish with no files."""
+    output, error = batch.output_file_id, batch.error_file_id
+    counts = batch.request_counts
+    if counts is not None and ((counts.completed and not output) or (counts.failed and not error)):
+        return None
+    if output or error:
+        return tuple(dict.fromkeys(ref for ref in (output, error) if ref))
+    return () if counts is not None and batch.status in {"cancelled", "expired"} else None
 
-    def submit_batch(
-        self,
-        file_path_or_buffer: Union[str, io.BytesIO],
-        metadata: Optional[dict[str, Any]] = None,
-        **kwargs,
-    ) -> str:
-        """Submit OpenAI batch job"""
-        if not isinstance(file_path_or_buffer, (str, io.BytesIO)):
-            raise ValueError(
-                f"Unsupported file_path_or_buffer type: {type(file_path_or_buffer)}"
-            )
 
-        try:
-            from openai import OpenAI
+def _copy_file(chunks: Iterable[bytes], output: BinaryIO, *, trim: bool) -> None:
+    """Preserve single files. Trim only the trailing line feeds of joined files."""
+    end = output.tell()
+    for chunk in chunks:
+        if trim and (length := len(chunk.rstrip(b"\n"))):
+            end = output.tell() + length
+        output.write(chunk)
+    if trim:
+        output.seek(end)
+        output.truncate()
 
-            client = OpenAI()
 
-            if metadata is None:
-                metadata = {"description": "Instructor batch job"}
+def _download(client: OpenAI, ref: str, output: BinaryIO, *, trim: bool = False) -> None:
+    streaming = getattr(client.files, "with_streaming_response", None)
+    if streaming is None:
+        _copy_file([client.files.content(ref).text.encode()], output, trim=trim)
+    else:
+        with streaming.content(ref) as result:
+            _copy_file(result.iter_bytes(chunk_size=65536), output, trim=trim)
 
-            logger.debug(f"Submitting batch job with metadata: {metadata}")
 
-            if isinstance(file_path_or_buffer, str):
-                logger.debug(f"Creating batch file from path: {file_path_or_buffer}")
-                with open(file_path_or_buffer, "rb") as f:
-                    batch_file = client.files.create(file=f, purpose="batch")
-            else:
-                logger.debug("Creating batch file from BytesIO buffer")
-                file_path_or_buffer.seek(0)
-                # Name in-memory uploads so the API sees a JSONL file.
-                batch_file = client.files.create(
-                    file=("batch.jsonl", file_path_or_buffer), purpose="batch"
-                )
+class OpenAIProvider(_SDKProvider["OpenAI"]):
+    _name = "OpenAI"
 
-            batch_job = client.batches.create(
-                input_file_id=batch_file.id,
-                endpoint="/v1/chat/completions",
-                completion_window=kwargs.get("completion_window", "24h"),
-                metadata=metadata,
-            )
-            logger.info(f"Successfully submitted batch job: {batch_job.id}")
-            return batch_job.id
-        except (ValueError, TypeError) as e:
-            # Re-raise validation errors as-is
-            logger.error(
-                "Validation error in OpenAI batch submission (%s)", type(e).__name__
-            )
-            raise
-        except Exception as e:
-            logger.error("Failed to submit OpenAI batch (%s)", type(e).__name__)
-            raise RuntimeError(f"Failed to submit OpenAI batch: {e}") from e
-
-    def get_status(self, batch_id: str) -> dict[str, Any]:
-        """Get OpenAI batch status"""
-        try:
-            from openai import OpenAI
-
-            client = OpenAI()
-            batch = client.batches.retrieve(batch_id)
-            return {
-                "id": batch.id,
-                "status": batch.status,
-                "created_at": batch.created_at,
-                "request_counts": {
-                    "total": getattr(batch.request_counts, "total", 0),
-                    "completed": getattr(batch.request_counts, "completed", 0),
-                    "failed": getattr(batch.request_counts, "failed", 0),
-                },
-            }
-        except Exception as e:
-            raise Exception(f"Failed to get OpenAI batch status: {e}") from e
-
-    def _get_results_text(self, batch_id: str) -> str:
-        """Return success and error records for a finished OpenAI batch."""
+    def _client(self) -> OpenAI:
         from openai import OpenAI
-        from openai.types import Batch
 
-        client = OpenAI()
-        batch = client.batches.retrieve(batch_id)
+        return OpenAI()
 
-        # Expired and cancelled batches keep records finished before they stopped.
-        result_statuses = {"completed", "expired", "cancelled"}
-        if batch.status not in result_statuses:
-            raise Exception(f"Batch not completed, status: {batch.status}")
+    def submit_batch(self, file_path_or_buffer: Source, metadata: Payload | None = None, **kwargs: Any) -> str:
+        if not isinstance(file_path_or_buffer, (str, io.BytesIO)):
+            raise ValueError(f"Unsupported file_path_or_buffer type: {type(file_path_or_buffer)}")
+        with self._session("submit") as client, _source(file_path_or_buffer) as source:
+            file = ("batch.jsonl", source) if isinstance(file_path_or_buffer, io.BytesIO) else source
+            upload = client.files.create(file=file, purpose="batch")
+            kwargs.setdefault("endpoint", "/v1/chat/completions")
+            kwargs.setdefault("completion_window", "24h")
+            return client.batches.create(
+                input_file_id=upload.id,
+                **kwargs,
+                metadata=metadata if metadata is not None else {"description": "Instructor batch job"},
+            ).id
 
-        def files_ready(batch: Batch) -> bool:
-            counts = batch.request_counts
-            if (
-                batch.status in {"expired", "cancelled"}
-                and counts is not None
-                and not counts.completed
-                and not counts.failed
-            ):
-                # No request finished, so no result file will ever appear.
-                return True
-            return bool(batch.output_file_id or batch.error_file_id) and (
-                counts is None
-                or (
-                    (not counts.completed or bool(batch.output_file_id))
-                    and (not counts.failed or bool(batch.error_file_id))
-                )
+    def get_status(self, batch_id: str) -> Payload:
+        with self._session("get") as client:
+            batch = client.batches.retrieve(batch_id)
+            counts = {key: getattr(batch.request_counts, key, 0) for key in ("total", "completed", "failed")}
+            return dict(id=batch.id, status=batch.status, created_at=batch.created_at, request_counts=counts)
+
+    def _write(self, client: OpenAI, batch_id: str, output: BinaryIO) -> None:
+        for attempt in range(11):
+            if attempt:
+                wait = 4 + attempt
+                print(f"Result files not ready, waiting {wait}s (attempt {attempt}/10)...")
+                time.sleep(wait)
+            batch = client.batches.retrieve(batch_id)
+            if batch.status not in {"completed", "expired", "cancelled"}:
+                if attempt:
+                    raise Exception(f"Batch status changed to {batch.status} while waiting for result files")
+                raise Exception(f"Batch not completed, status: {batch.status}")
+            if (files := _result_ids(batch)) is not None:
+                if attempt:
+                    print("Result files now available")
+                break
+        else:
+            raise RuntimeError(
+                f"No result files available after 10 retries over 95 seconds. Batch status: {batch.status}, Request counts: {batch.request_counts}."
             )
 
-        if not files_ready(batch):
-            max_retries = 10
-            for attempt in range(max_retries):
-                wait_time = min(5 + attempt, 15)
-                print(
-                    f"Result files not ready, waiting {wait_time}s (attempt {attempt + 1}/{max_retries})..."
-                )
-                time.sleep(wait_time)
-                batch = client.batches.retrieve(batch_id)
-                if batch.status not in result_statuses:
-                    raise Exception(
-                        f"Batch status changed to {batch.status} while waiting for result files"
-                    )
-                if files_ready(batch):
-                    print("Result files now available")
-                    break
-            else:
-                raise RuntimeError(
-                    f"No result files available after {max_retries} retries over {sum(range(5, 5 + max_retries))} seconds. "
-                    f"Batch status: {batch.status}, Request counts: {getattr(batch, 'request_counts', 'unknown')}."
-                )
+        for index, ref in enumerate(files):
+            if index:
+                output.write(b"\n")
+            _download(client, ref, output, trim=len(files) > 1)
 
-        file_ids = dict.fromkeys(
-            file_id
-            for file_id in (batch.output_file_id, batch.error_file_id)
-            if file_id is not None
-        )
-        contents = [client.files.content(file_id).text for file_id in file_ids]
-        if len(contents) == 1:
-            return contents[0]
-        # Each file is JSONL; the output file need not end with a newline.
-        return "\n".join(content.rstrip("\n") for content in contents)
+    def cancel_batch(self, batch_id: str) -> Payload:
+        with self._session("cancel") as client:
+            return client.batches.cancel(batch_id).model_dump()
 
-    def retrieve_results(self, batch_id: str) -> str:
-        """Retrieve OpenAI batch results"""
-        try:
-            return self._get_results_text(batch_id)
-        except Exception as e:
-            raise Exception(f"Failed to retrieve OpenAI results: {e}") from e
-
-    def download_results(self, batch_id: str, file_path: str) -> None:
-        """Download OpenAI batch results to a file"""
-        try:
-            results_text = self._get_results_text(batch_id)
-            with _atomic_result_file(file_path) as output:
-                output.write(results_text.encode("utf-8"))
-        except Exception as e:
-            raise Exception(f"Failed to download OpenAI results: {e}") from e
-
-    def cancel_batch(self, batch_id: str) -> dict[str, Any]:
-        """Cancel OpenAI batch job"""
-        try:
-            from openai import OpenAI
-
-            client = OpenAI()
-            batch = client.batches.cancel(batch_id)
-            return batch.model_dump()
-        except Exception as e:
-            raise Exception(f"Failed to cancel OpenAI batch: {e}") from e
-
-    def delete_batch(self, batch_id: str) -> dict[str, Any]:
-        """Delete OpenAI batch job"""
-        try:
-            from openai import OpenAI
-
-            client = OpenAI()
-            # OpenAI doesn't have a delete endpoint, so we'll return the batch info
+    def delete_batch(self, batch_id: str) -> Payload:
+        with self._session("delete") as client:
             batch = client.batches.retrieve(batch_id)
-            return {
-                "id": batch.id,
-                "status": batch.status,
-                "message": "OpenAI does not support batch deletion",
-            }
-        except Exception as e:
-            raise Exception(f"Failed to delete OpenAI batch: {e}") from e
+            return dict(id=batch.id, status=batch.status, message="OpenAI does not support batch deletion")
 
     def list_batches(self, limit: int = 10) -> list[BatchJobInfo]:
-        """List OpenAI batch jobs"""
-        try:
-            from openai import OpenAI
-
-            client = OpenAI()
-            batches = client.batches.list(limit=limit)
-            return [
-                BatchJobInfo.from_openai(batch.model_dump()) for batch in batches.data
-            ]
-        except Exception as e:
-            raise Exception(f"Failed to list OpenAI batches: {e}") from e
+        with self._session("list") as client:
+            return [BatchJobInfo.from_openai(job.model_dump()) for job in client.batches.list(limit=limit).data]

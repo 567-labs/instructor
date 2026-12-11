@@ -18,7 +18,7 @@ tags:
   - validation
 ---
 
-# Parea for Observing, Testing & Fine-tuning of Instructor
+# Observing and Testing Instructor with Parea
 
 [Parea](https://www.parea.ai) is a platform that enables teams to monitor, collaborate, test & label for LLM applications. In this blog we will explore how Parea can be used to enhance the OpenAI client alongside `instructor` and debug + improve `instructor` calls. Parea has some features which makes it particularly useful for `instructor`:
 
@@ -137,30 +137,10 @@ Below we can see a visualization of the average validation error count for our i
 
 ![](./img/parea/validation-error-chart.png)
 
-## Label Responses for Fine-Tuning
+## Review responses
 
-Sometimes you may want to let subject-matter experts (SMEs) label responses to use them for fine-tuning. Parea provides a way to do this via an annotation queue. Editing raw JSON objects to correct tool use & function calling responses can be error-prone, esp. for non-devs. For that purpose, Parea has a so-called [Form Mode](https://docs.parea.ai/manual-review/overview#labeling-function-calling-tool-use-responses) which allows the user to safely fill-out a form instead of editing the JSON object. The labeled data can then be exported and used for fine-tuning.
+Use Parea's annotation queue to review structured responses.
+[Form Mode](https://docs.parea.ai/manual-review/overview#labeling-function-calling-tool-use-responses)
+lets reviewers correct fields without editing the underlying JSON.
 
 ![Form Mode](img/parea/form-mode.gif)
-
-??? info "Export Labeled Data & Fine-Tune"
-
-    After labeling the data, you can export them as JSONL file:
-
-    ```python hl_lines="5 6"
-    from parea import Parea
-
-    p = Parea(api_key=os.getenv("PAREA_API_KEY"))
-
-    dataset = p.get_collection(DATASET_ID)  # (1)!
-    dataset.write_to_finetune_jsonl("finetune.jsonl")  # (2)!
-    ```
-
-    1. Replace `DATASET_ID` with the actual dataset ID
-    2. Writes the dataset to a JSONL file
-
-    Now we can use `instructor` to fine-tune the model:
-
-    ```bash
-    instructor jobs create-from-file finetune.jsonl
-    ```

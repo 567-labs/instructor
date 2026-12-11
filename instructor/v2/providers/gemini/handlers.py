@@ -2,327 +2,89 @@
 
 from __future__ import annotations
 
-import inspect
-import json
-from collections.abc import (
-    AsyncGenerator,
-    Generator,
-    Iterable as TypingIterable,
-)
+from importlib import import_module
 from typing import Any
 
 from pydantic import BaseModel
 
-from instructor.v2.core.mode import Mode
-from instructor.v2.core.providers import Provider
-from instructor.v2.dsl.iterable import IterableBase
-from instructor.v2.dsl.partial import PartialBase
-from instructor.v2.dsl.simple_type import AdapterBase
-from instructor.v2.providers.gemini.utils import (
-    is_truncated_at_max_tokens,
-    extract_gemini_chunk_text,
-    handle_gemini_json,
-    handle_gemini_tools,
-)
-from instructor.v2.core.decorators import register_mode_handler
-from instructor.v2.core.handler import ModeHandler
-from instructor.v2.core.streaming import parse_model_stream
-from instructor.v2.core.errors import IncompleteOutputException, ResponseParsingError
-from instructor.v2.core.json import (
-    extract_json_from_codeblock,
-)
+from instructor.v2.core.decorators import _publish
+from instructor.v2.core.errors import malformed
+from instructor.v2.core.function_calls import _validate_model_from_json
+from instructor.v2.core.handler import Context, Model, Payload
+from instructor.v2.core.json import extract_json_from_codeblock
+from instructor.v2.core.providers import Mode
+from instructor.v2.providers.gemini.base import GoogleHandler, _arguments, _call, _response_text, append_turns
+from instructor.v2.providers.gemini.utils import handle_gemini_json, handle_gemini_tools
 
 
-def _response_text(response: Any) -> str | None:
-    """The legacy SDK raises ValueError for blocked or empty candidates."""
+def reask_gemini_tools(kwargs: Payload, response: Any, exception: Exception) -> Payload:
     try:
-        return getattr(response, "text", None)
-    except ValueError:
-        return None
+        parts = getattr(response, "parts", None) or ()
+    except ValueError:  # Blocked candidates have no readable parts.
+        parts = ()
+    error = f"Validation Error(s) found:\n{exception}"
+    recall = "Recall the function arguments correctly and fix the errors"
+    call = _call(parts)
+    if getattr(call, "name", None):
+        glm = import_module("google.ai.generativelanguage")
 
-
-def reask_gemini_tools(
-    kwargs: dict[str, Any],
-    response: Any,
-    exception: Exception,
-):
-    """Build a Gemini tool reask payload after validation failure."""
-    try:
-        parts = getattr(response, "parts", None) or []
-    except ValueError:
-        parts = []
-    function_call = None
-    for part in parts:
-        candidate = getattr(part, "function_call", None)
-        # Protobuf exposes an empty function-call object on text-only parts.
-        if getattr(candidate, "name", None):
-            function_call = candidate
-            break
-    if function_call is None:
-        if text := _response_text(response):
-            kwargs["contents"].append({"role": "model", "parts": [text]})
-        kwargs["contents"].append(
-            {
-                "role": "user",
-                "parts": [
-                    f"Validation Error(s) found:\n{exception}\nRecall the function arguments correctly and fix the errors"
-                ],
-            }
+        reply = glm.FunctionResponse(name=call.name, response={"error": error})
+        return append_turns(
+            kwargs,
+            {"role": "model", "parts": [glm.FunctionCall(name=call.name, args=call.args)]},
+            {"role": "function", "parts": [glm.Part(function_response=reply)]},
+            {"role": "user", "parts": [recall]},
         )
-        return kwargs
-
-    from google.ai import generativelanguage as glm  # type: ignore
-
-    reask_msgs = [
-        {
-            "role": "model",
-            "parts": [
-                glm.FunctionCall(
-                    name=function_call.name,
-                    args=function_call.args,
-                )
-            ],
-        },
-        {
-            "role": "function",
-            "parts": [
-                glm.Part(
-                    function_response=glm.FunctionResponse(
-                        name=function_call.name,
-                        response={"error": f"Validation Error(s) found:\n{exception}"},
-                    )
-                ),
-            ],
-        },
-        {
-            "role": "user",
-            "parts": ["Recall the function arguments correctly and fix the errors"],
-        },
-    ]
-    kwargs["contents"].extend(reask_msgs)
-    return kwargs
+    text = _response_text(response)
+    previous = {"role": "model", "parts": [text]} if text else None
+    return append_turns(kwargs, previous, {"role": "user", "parts": [f"{error}\n{recall}"]})
 
 
-def reask_gemini_json(
-    kwargs: dict[str, Any],
-    response: Any,
-    exception: Exception,
-):
-    """Build a Gemini JSON reask payload after validation failure."""
+def reask_gemini_json(kwargs: Payload, response: Any, exception: Exception) -> Payload:
     text = _response_text(response) or "<no readable text in the previous response>"
-    kwargs["contents"].append(
-        {
-            "role": "user",
-            "parts": [
-                "Correct the following JSON response, based on the errors given below:\n\n"
-                f"JSON:\n{text}\n\nExceptions:\n{exception}"
-            ],
-        }
-    )
-    return kwargs
+    prompt = f"Correct the following JSON response, based on the errors given below:\n\nJSON:\n{text}\n\nExceptions:\n{exception}"
+    return append_turns(kwargs, {"role": "user", "parts": [prompt]})
 
 
 def parse_gemini_json(
-    response_model: type[BaseModel],
-    completion: Any,
-    validation_context: dict[str, Any] | None = None,
-    strict: bool | None = None,
+    response_model: Model, completion: Any, validation_context: Context = None, strict: bool | None = None
 ) -> BaseModel:
     """Parse Gemini text JSON responses."""
     text = _response_text(completion)
     if text is None:
-        raise ResponseParsingError(
+        raise malformed(
+            completion,
+            "GEMINI_JSON",
             "Unable to extract JSON from completion text. The response may have been blocked or empty.",
-            mode="GEMINI_JSON",
-            raw_response=completion,
         )
-    extra_text = extract_json_from_codeblock(text)
-    if strict:
-        return response_model.model_validate_json(
-            extra_text,
-            context=validation_context,
-            strict=True,
-        )
-    parsed = json.loads(extra_text, strict=False)
-    return response_model.model_validate(
-        parsed,
-        context=validation_context,
-        strict=False,
-    )
+    return _validate_model_from_json(response_model, extract_json_from_codeblock(text), validation_context, strict)
 
 
 def parse_gemini_tools(
-    response_model: type[BaseModel],
-    completion: Any,
-    validation_context: dict[str, Any] | None = None,
-    strict: bool | None = None,
+    response_model: Model, completion: Any, validation_context: Context = None, strict: bool | None = None
 ) -> BaseModel:
     """Parse Gemini tool-call responses."""
-    try:
-        function_call = completion.candidates[0].content.parts[0].function_call
-    except (AttributeError, IndexError, KeyError, TypeError) as exc:
-        raise ResponseParsingError(
-            "No tool call found in Gemini response",
-            mode="GEMINI_TOOLS",
-            raw_response=completion,
-        ) from exc
-    args = getattr(function_call, "args", None)
-    if args is None and hasattr(type(function_call), "to_dict"):
-        try:
-            resp_dict = type(function_call).to_dict(function_call)
-        except (AttributeError, TypeError, ValueError):
-            resp_dict = {}
-        args = resp_dict.get("args")
-    if args is None:
-        raise ResponseParsingError(
-            "No tool call args found in Gemini response",
-            mode="GEMINI_TOOLS",
-            raw_response=completion,
-        )
-    return response_model.model_validate(
-        args,
-        context=validation_context,
-        strict=strict,
-    )
+    args = _arguments(completion, required="Gemini")
+    return response_model.model_validate(args, context=validation_context, strict=strict)
 
 
-class GeminiHandlerBase(ModeHandler):
-    """Base handler for Gemini modes."""
-
-    mode: Mode
-
-    def extract_streaming_json(
-        self, completion: TypingIterable[Any]
-    ) -> Generator[str, None, None]:
-        """Extract JSON chunks from Gemini streaming responses."""
-        for chunk in completion:
-            try:
-                # `candidates` can be empty (e.g. a safety-blocked chunk),
-                # which raises IndexError rather than AttributeError — skip
-                # the chunk either way.
-                if self.mode == Mode.TOOLS:
-                    resp = chunk.candidates[0].content.parts[0].function_call
-                    resp_dict = type(resp).to_dict(resp)
-                    if "args" in resp_dict:
-                        yield json.dumps(resp_dict["args"])
-                else:
-                    yield extract_gemini_chunk_text(chunk)
-            except (AttributeError, IndexError):
-                continue
-
-    async def extract_streaming_json_async(
-        self, completion: AsyncGenerator[Any, None]
-    ) -> AsyncGenerator[str, None]:
-        """Extract JSON chunks from Gemini async streams."""
-        async for chunk in completion:
-            try:
-                if self.mode == Mode.TOOLS:
-                    resp = chunk.candidates[0].content.parts[0].function_call
-                    resp_dict = type(resp).to_dict(resp)
-                    if "args" in resp_dict:
-                        yield json.dumps(resp_dict["args"])
-                else:
-                    yield extract_gemini_chunk_text(chunk)
-            except (AttributeError, IndexError):
-                continue
-
-    def _parse_streaming(
-        self,
-        response_model: type[BaseModel],
-        response: Any,
-        validation_context: dict[str, Any] | None,
-        strict: bool | None,
-    ) -> Any:
-        return parse_model_stream(
-            response_model,
-            response,
-            validation_context,
-            strict,
-            self.extract_streaming_json,
-            self.extract_streaming_json_async,
-            select_last_json=self.mode == Mode.MD_JSON,
-        )
-
-    def _finalize(
-        self,
-        response_model: type[BaseModel],  # noqa: ARG002
-        response: Any,
-        parsed: Any,  # noqa: ARG002
-    ) -> Any:
-        if isinstance(parsed, AdapterBase):
-            return parsed.content
-        if isinstance(parsed, BaseModel):
-            parsed._raw_response = response  # type: ignore[attr-defined]
-        return parsed
-
-    def parse_response(
-        self,
-        response: Any,
-        response_model: type[BaseModel],
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-        stream: bool = False,
-        is_async: bool = False,  # noqa: ARG002
-    ) -> Any:
-        if (
-            stream
-            and inspect.isclass(response_model)
-            and issubclass(response_model, (IterableBase, PartialBase))
-        ):
-            return self._parse_streaming(
-                response_model, response, validation_context, strict
-            )
-        if is_truncated_at_max_tokens(response):
-            raise IncompleteOutputException(last_completion=response)
+class GeminiHandlerBase(GoogleHandler):
+    def _read(self, model: Model, response: Any, context: Context, strict: bool | None) -> Any:
         parse = parse_gemini_tools if self.mode == Mode.TOOLS else parse_gemini_json
-        parsed = parse(response_model, response, validation_context, strict)
-        return self._finalize(response_model, response, parsed)
+        return parse(model, response, context, strict)
 
 
-@register_mode_handler(Provider.GEMINI, Mode.TOOLS)
 class GeminiToolsHandler(GeminiHandlerBase):
-    """Handler for Gemini TOOLS mode."""
-
     mode = Mode.TOOLS
-
-    def prepare_request(
-        self,
-        response_model: type[BaseModel] | None,
-        kwargs: dict[str, Any],
-    ) -> tuple[type[BaseModel] | None, dict[str, Any]]:
-        new_kwargs = kwargs.copy()
-        return handle_gemini_tools(response_model, new_kwargs)
-
-    def handle_reask(
-        self,
-        kwargs: dict[str, Any],
-        response: Any,
-        exception: Exception,
-    ) -> dict[str, Any]:
-        return reask_gemini_tools(kwargs, response, exception)
+    _request = staticmethod(handle_gemini_tools)
+    handle_reask = staticmethod(reask_gemini_tools)
 
 
-@register_mode_handler(Provider.GEMINI, Mode.MD_JSON)
 class GeminiJSONHandler(GeminiHandlerBase):
-    """Handler for Gemini JSON mode."""
-
     mode = Mode.MD_JSON
-
-    def prepare_request(
-        self,
-        response_model: type[BaseModel] | None,
-        kwargs: dict[str, Any],
-    ) -> tuple[type[BaseModel] | None, dict[str, Any]]:
-        new_kwargs = kwargs.copy()
-        return handle_gemini_json(response_model, new_kwargs)
-
-    def handle_reask(
-        self,
-        kwargs: dict[str, Any],
-        response: Any,
-        exception: Exception,
-    ) -> dict[str, Any]:
-        return reask_gemini_json(kwargs, response, exception)
+    _markdown = True
+    _request = staticmethod(handle_gemini_json)
+    handle_reask = staticmethod(reask_gemini_json)
 
 
-__all__ = ["GeminiToolsHandler", "GeminiJSONHandler"]
+_HANDLERS, __all__ = _publish(GeminiToolsHandler, GeminiJSONHandler)

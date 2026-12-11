@@ -20,9 +20,11 @@ class UnitGroup(NamedTuple):
 UNIT_GROUPS = {
     "focused": UnitGroup(
         (
+            "tests/cli",
             "tests/coverage",
             "tests/test_batch_processor_coverage.py",
             "tests/v2/decisions",
+            "tests/v2/test_responses_native.py",
         ),
         2,
     ),
@@ -50,9 +52,7 @@ def pytest_arguments(name: str) -> list[str]:
         for path in separate
         if any(path.startswith(root + "/") for root in roots)
     )
-    args.extend(
-        ["--asyncio-mode=auto", "--strict-config", "--strict-markers", "-m", "not llm"]
-    )
+    args.extend(["--strict-config", "--strict-markers", "-m", "not llm"])
     if name == "focused":
         args.extend(
             [

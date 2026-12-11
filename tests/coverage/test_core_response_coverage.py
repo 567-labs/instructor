@@ -4,10 +4,10 @@ import importlib
 import json
 from collections.abc import Callable
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 
 import pytest
-from openai.types.chat import ChatCompletion
+from hypothesis import given, strategies as st
 from pydantic import BaseModel, ValidationError
 from typing_extensions import TypedDict
 
@@ -27,13 +27,9 @@ from instructor.v2.dsl.parallel import ParallelBase
 from instructor.v2.dsl.partial import Partial
 from instructor.v2.dsl.response_list import ListResponse
 from instructor.v2.dsl.simple_type import AdapterBase
+from tests._models import User, turn
 from tests.coverage._openai import chat_completion, tool_call, tool_chunks
-from tests.coverage._streams import async_items
-
-
-class User(BaseModel):
-    name: str
-    age: int
+from tests.coverage._streams import async_items, collect_items, resolve
 
 
 class UsersEnvelope(BaseModel, IterableBase):
@@ -41,55 +37,25 @@ class UsersEnvelope(BaseModel, IterableBase):
 
     @classmethod
     def from_response(
-        cls,
-        response: Any,
-        *,
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-        mode: Mode,
+        cls, response: Any, *, validation_context: dict[str, Any] | None = None, strict: bool | None = None, mode: Mode
     ) -> UsersEnvelope:
         assert mode is Mode.JSON
-        return cls.model_validate_json(
-            response.content[0].text,
-            context=validation_context,
-            strict=strict,
-        )
+        return cls.model_validate_json(response.content[0].text, context=validation_context, strict=strict)
 
 
 class IntegerAdapter(AdapterBase):
     content: int
 
 
-def _install_parser(
-    monkeypatch: pytest.MonkeyPatch,
-    parser: Callable[..., Any],
-) -> None:
+def _install_parser(monkeypatch: pytest.MonkeyPatch, parser: Callable[..., Any]) -> None:
     registry = ModeRegistry()
 
-    def request_handler(
-        response_model: Any, kwargs: dict[str, Any]
-    ) -> tuple[Any, dict[str, Any]]:
-        return response_model, kwargs
-
-    def reask_handler(
-        kwargs: dict[str, Any], response: Any, exception: Exception
-    ) -> dict[str, Any]:
-        del response, exception
-        return kwargs
-
-    registry.register(
-        Provider.UNKNOWN,
-        Mode.JSON,
-        request_handler=request_handler,
-        reask_handler=reask_handler,
-        response_parser=parser,
-    )
+    original = response_module.mode_registry.get_handlers(Provider.OPENAI, Mode.JSON)
+    registry.register(Provider.UNKNOWN, Mode.JSON, original.request_handler, original.reask_handler, parser)
     monkeypatch.setattr(response_module, "mode_registry", registry)
 
 
-def test_registry_load_failure_is_best_effort(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_registry_load_failure_is_best_effort(monkeypatch: pytest.MonkeyPatch) -> None:
     attempted: list[str] = []
 
     def unavailable(name: str) -> None:
@@ -102,343 +68,107 @@ def test_registry_load_failure_is_best_effort(
     assert attempted == ["instructor.v2"]
 
 
-@pytest.mark.asyncio
-async def test_raw_response_is_returned_unchanged_sync_and_async() -> None:
-    raw = chat_completion(content='{"name": "Ada", "age": 36}')
-
-    assert process_response(raw, response_model=None, stream=False) is raw
-    assert await process_response_async(raw, response_model=None) is raw
+USERS = [User(name="Ada", age=36), User(name="Lin", age=29)]
+TASKS = {"tasks": [user.model_dump() for user in USERS]}
 
 
-@pytest.mark.asyncio
-async def test_standard_tool_response_attaches_raw_completion_sync_and_async() -> None:
-    raw = chat_completion(tool_calls=[tool_call("User", {"name": "Ada", "age": 36})])
+@pytest.fixture
+def parse(asynchronous):
+    process = process_response_async if asynchronous else process_response
 
-    sync_result = process_response(
-        raw, response_model=User, stream=False, mode=Mode.TOOLS
-    )
-    async_result = await process_response_async(
-        raw, response_model=User, stream=False, mode=Mode.TOOLS
-    )
+    async def read(raw, model=None, *, stream=False, **options):
+        result = process(raw, response_model=model, stream=stream, **options)
+        return await resolve(result, asynchronous)
 
-    assert sync_result == User(name="Ada", age=36)
-    assert async_result == User(name="Ada", age=36)
-    assert sync_result._raw_response is raw
-    assert async_result._raw_response is raw
+    return read
 
 
-@pytest.mark.asyncio
-async def test_invalid_tool_arguments_raise_validation_error_sync_and_async() -> None:
-    raw = chat_completion(tool_calls=[tool_call("User", '{"name": "Ada"}')])
-
-    with pytest.raises(ValidationError, match="age"):
-        process_response(raw, response_model=User, stream=False, mode=Mode.TOOLS)
-
-    with pytest.raises(ValidationError, match="age"):
-        await process_response_async(
-            raw, response_model=User, stream=False, mode=Mode.TOOLS
-        )
-
-
-@pytest.mark.asyncio
-async def test_unsupported_provider_surfaces_registry_error_sync_and_async() -> None:
-    raw = chat_completion(content='{"name": "Ada", "age": 36}')
-
+async def test_raw_valid_and_invalid_tool_results(parse):
+    raw = chat_completion(tool_calls=[tool_call("User", USERS[0].model_dump())])
+    assert await parse(raw) is raw
+    result = await parse(raw, User)
+    assert result == USERS[0] and result._raw_response is raw
     with pytest.raises(KeyError, match="not registered"):
-        process_response(
-            raw,
-            response_model=User,
-            stream=False,
-            mode=Mode.JSON,
-            provider=Provider.UNKNOWN,
-        )
-
-    with pytest.raises(KeyError, match="not registered"):
-        await process_response_async(
-            raw,
-            response_model=User,
-            stream=False,
-            mode=Mode.JSON,
-            provider=Provider.UNKNOWN,
-        )
+        await parse(raw, User, mode=Mode.JSON, provider=Provider.UNKNOWN)
+    with pytest.raises(ValidationError, match="age"):
+        await parse(chat_completion(tool_calls=[tool_call("User", {"name": "Ada"})]), User)
 
 
-@pytest.mark.asyncio
-async def test_non_choice_iterable_response_becomes_list_response_sync_and_async() -> (
-    None
-):
-    raw = SimpleNamespace(
-        content=[
-            SimpleNamespace(type="text", text='{"tasks": [{"name": "Ada", "age": 36}]}')
-        ]
-    )
-
-    sync_result = process_response(
-        cast(Any, raw),
-        response_model=UsersEnvelope,
-        stream=False,
-        strict=True,
-        mode=Mode.JSON,
-    )
-    async_result = await process_response_async(
-        cast(Any, raw),
-        response_model=UsersEnvelope,
-        stream=False,
-        strict=True,
-        mode=Mode.JSON,
-    )
-
-    assert isinstance(sync_result, ListResponse)
-    assert isinstance(async_result, ListResponse)
-    assert list(sync_result) == [User(name="Ada", age=36)]
-    assert list(async_result) == [User(name="Ada", age=36)]
-    assert sync_result.get_raw_response() is raw
-    assert async_result.get_raw_response() is raw
+@pytest.mark.parametrize("choices", [True, False])
+async def test_wrapped_tasks_keep_order_and_raw_input(parse, choices):
+    if choices:
+        model = IterableModel(User)
+        raw = chat_completion(tool_calls=[tool_call(model.__name__, TASKS)])
+        result = await parse(raw, model)
+    else:
+        raw = SimpleNamespace(content=[SimpleNamespace(type="text", text=json.dumps(TASKS))])
+        result = await parse(raw, UsersEnvelope, mode=Mode.JSON, strict=True)
+    assert isinstance(result, ListResponse) and result == USERS
+    assert result.get_raw_response() is raw
 
 
-@pytest.mark.asyncio
-async def test_iterable_completion_list_is_wrapped_sync_and_async() -> None:
-    response_model = IterableModel(User)
-    raw = chat_completion(
-        tool_calls=[
-            tool_call(
-                response_model.__name__,
-                {"tasks": [{"name": "Ada", "age": 36}, {"name": "Lin", "age": 29}]},
-            )
-        ]
-    )
-
-    sync_result = process_response(
-        raw, response_model=response_model, stream=False, mode=Mode.TOOLS
-    )
-    async_result = await process_response_async(
-        raw, response_model=response_model, stream=False, mode=Mode.TOOLS
-    )
-
-    expected = [User(name="Ada", age=36), User(name="Lin", age=29)]
-    assert isinstance(sync_result, ListResponse)
-    assert isinstance(async_result, ListResponse)
-    assert list(sync_result) == expected
-    assert list(async_result) == expected
-    assert sync_result.get_raw_response() is raw
-    assert async_result.get_raw_response() is raw
-
-
-@pytest.mark.asyncio
-async def test_partial_sync_stream_is_preserved_by_sync_and_async_conversion() -> None:
-    response_model = Partial[User]
+async def test_stream_protocol_follows_the_input(parse, asynchronous):
     chunks = tool_chunks('{"name": "Ad', 'a", "age": 36}')
-
-    sync_result = process_response(
-        cast(Any, chunks), response_model=response_model, stream=True, mode=Mode.TOOLS
-    )
-    async_result = await process_response_async(
-        cast(Any, chunks), response_model=response_model, stream=True, mode=Mode.TOOLS
-    )
-
-    expected = [User.model_construct(name="Ad", age=None), User(name="Ada", age=36)]
-    assert list(sync_result) == expected
-    assert list(async_result) == expected
+    items = await parse(chunks, Partial[User], stream=True)
+    assert list(items) == [User.model_construct(name="Ad", age=None), USERS[0]]
+    chunks = tool_chunks(json.dumps(TASKS))
+    events = async_items(chunks) if asynchronous else chunks
+    result = await parse(events, IterableModel(User), stream=True)
+    assert await collect_items(result, asynchronous) == USERS
 
 
-def test_partial_sync_accepts_a_materialized_provider_result(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    raw = chat_completion(content="{}")
-    snapshots = [User(name="Ada", age=36)]
-
-    def parser(**_kwargs: Any) -> list[User]:
-        return snapshots
-
-    _install_parser(monkeypatch, parser)
-    assert (
-        process_response(
-            raw,
-            response_model=Partial[User],
-            stream=True,
-            mode=Mode.JSON,
-            provider=Provider.UNKNOWN,
-        )
-        is snapshots
-    )
-
-
-@pytest.mark.asyncio
-async def test_async_iterable_stream_remains_an_async_generator() -> None:
-    response_model = IterableModel(User)
-    raw = async_items(
-        tool_chunks(
-            '{"tasks": [{"name": "Ada", "age": 36},',
-            ' {"name": "Lin", "age": 29}]}',
-        )
-    )
-
-    result = await process_response_async(
-        cast(Any, raw), response_model=response_model, stream=True, mode=Mode.TOOLS
-    )
-    users = [user async for user in result]
-
-    assert users == [User(name="Ada", age=36), User(name="Lin", age=29)]
-
-
-@pytest.mark.asyncio
-async def test_custom_iterable_parser_is_wrapped_sync_and_async(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    raw = chat_completion(content='{"tasks": [{"name": "Ada", "age": 36}]}')
-
-    def parser(*, response: ChatCompletion, **_kwargs: Any) -> UsersEnvelope:
-        content = response.choices[0].message.content
-        assert content is not None
-        return UsersEnvelope.model_validate_json(content)
-
-    _install_parser(monkeypatch, parser)
-
-    sync_result = process_response(
-        raw,
-        response_model=UsersEnvelope,
-        stream=False,
-        mode=Mode.JSON,
-        provider=Provider.UNKNOWN,
-    )
-    async_result = await process_response_async(
-        raw,
-        response_model=UsersEnvelope,
-        stream=False,
-        mode=Mode.JSON,
-        provider=Provider.UNKNOWN,
-    )
-
-    assert isinstance(sync_result, ListResponse)
-    assert isinstance(async_result, ListResponse)
-    assert list(sync_result) == [User(name="Ada", age=36)]
-    assert list(async_result) == [User(name="Ada", age=36)]
-    assert sync_result.get_raw_response() is raw
-    assert async_result.get_raw_response() is raw
-
-
-@pytest.mark.asyncio
-async def test_custom_parallel_parser_preserves_results_and_raw_response(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+@pytest.mark.parametrize("shape", ["snapshots", "envelope", "parallel", "scalar", "mapping"])
+async def test_keyword_only_extensions_preserve_their_result_shape(monkeypatch, parse, asynchronous, shape):
+    models = {
+        "snapshots": Partial[User],
+        "envelope": UsersEnvelope,
+        "parallel": ParallelBase(User),
+        "scalar": IntegerAdapter,
+        "mapping": User,
+    }
     raw = chat_completion(
-        tool_calls=[
-            tool_call("User", {"name": "Ada", "age": 36}, "call-ada"),
-            tool_call("User", {"name": "Lin", "age": 29}, "call-lin"),
-        ]
+        content=json.dumps(TASKS), tool_calls=[tool_call("User", user.model_dump(), user.name) for user in USERS]
     )
-    response_model = ParallelBase(User)
 
-    def parser(
-        *, response: ChatCompletion, response_model: ParallelBase[User], **_kwargs: Any
-    ) -> ListResponse[User]:
-        models = list(response_model.from_response(response, mode=Mode.JSON))
-        return ListResponse.from_list(models, raw_response=None)
+    def parser(*, response, response_model, validation_context, strict, stream, is_async):
+        assert response is raw and response_model is models[shape]
+        assert validation_context == {"id": 2} and strict is True
+        assert stream == (shape == "snapshots") and is_async == asynchronous
+        if shape == "envelope":
+            return response_model.model_validate_json(response.choices[0].message.content)
+        if shape == "parallel":
+            return ListResponse.from_list(
+                list(response_model.from_response(response, mode=Mode.JSON)), raw_response=None
+            )
+        if shape == "snapshots":
+            return USERS
+        return IntegerAdapter(content=42) if shape == "scalar" else TASKS
 
     _install_parser(monkeypatch, parser)
-
-    sync_result = process_response(
+    result = await parse(
         raw,
-        response_model=cast(Any, response_model),
-        stream=False,
+        models[shape],
         mode=Mode.JSON,
         provider=Provider.UNKNOWN,
+        validation_context={"id": 2},
+        strict=True,
+        stream=shape == "snapshots",
     )
-    async_result = await process_response_async(
-        raw,
-        response_model=cast(Any, response_model),
-        stream=False,
-        mode=Mode.JSON,
-        provider=Provider.UNKNOWN,
-    )
-
-    expected = [User(name="Ada", age=36), User(name="Lin", age=29)]
-    assert list(sync_result) == expected
-    assert list(async_result) == expected
-    assert sync_result.get_raw_response() is raw
-    assert async_result.get_raw_response() is raw
-
-
-@pytest.mark.asyncio
-async def test_custom_adapter_parser_returns_simple_value_sync_and_async(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    raw = chat_completion(content='{"content": 42}')
-
-    def parser(*, response: ChatCompletion, **_kwargs: Any) -> IntegerAdapter:
-        content = response.choices[0].message.content
-        assert content is not None
-        return IntegerAdapter.model_validate_json(content)
-
-    _install_parser(monkeypatch, parser)
-
-    assert (
-        process_response(
-            raw,
-            response_model=IntegerAdapter,
-            stream=False,
-            mode=Mode.JSON,
-            provider=Provider.UNKNOWN,
-        )
-        == 42
-    )
-    assert (
-        await process_response_async(
-            raw,
-            response_model=IntegerAdapter,
-            stream=False,
-            mode=Mode.JSON,
-            provider=Provider.UNKNOWN,
-        )
-        == 42
-    )
-
-
-@pytest.mark.asyncio
-async def test_custom_parser_can_return_native_mapping_sync_and_async(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    raw = chat_completion(content='{"name": "Ada", "age": 36}')
-
-    def parser(*, response: ChatCompletion, **_kwargs: Any) -> dict[str, Any]:
-        content = response.choices[0].message.content
-        assert content is not None
-        return json.loads(content)
-
-    _install_parser(monkeypatch, parser)
-
-    expected = {"name": "Ada", "age": 36}
-    assert (
-        process_response(
-            raw,
-            response_model=User,
-            stream=False,
-            mode=Mode.JSON,
-            provider=Provider.UNKNOWN,
-        )
-        == expected
-    )
-    assert (
-        await process_response_async(
-            raw,
-            response_model=User,
-            stream=False,
-            mode=Mode.JSON,
-            provider=Provider.UNKNOWN,
-        )
-        == expected
-    )
+    if shape == "snapshots":
+        assert result is USERS
+    elif shape == "scalar":
+        assert result == 42
+    elif shape == "mapping":
+        assert result is TASKS
+    else:
+        assert isinstance(result, ListResponse) and result == USERS
+        assert result.get_raw_response() is raw
 
 
 def test_handle_response_model_without_schema_preserves_request_kwargs() -> None:
-    messages = [{"role": "user", "content": "Hello"}]
+    messages = turn("Hello")
 
-    response_model, kwargs = handle_response_model(
-        None,
-        mode=Mode.TOOLS,
-        provider=Provider.OPENAI,
-        messages=messages,
-    )
+    response_model, kwargs = handle_response_model(None, mode=Mode.TOOLS, provider=Provider.OPENAI, messages=messages)
 
     assert response_model is None
     assert kwargs == {"messages": messages}
@@ -453,3 +183,54 @@ def test_is_typed_dict_distinguishes_typed_dicts_from_other_inputs() -> None:
     assert is_typed_dict(UserDict)
     assert not is_typed_dict(User)
     assert not is_typed_dict({"name": "Ada", "age": 36})
+
+
+def test_iterable_without_custom_from_response_uses_registry(monkeypatch):
+    class Numbers(BaseModel, IterableBase):
+        tasks: list[int]
+
+    def parse(response, **_kwargs):
+        return Numbers.model_validate(response)
+
+    _install_parser(monkeypatch, parse)
+    raw = {"tasks": [2, 1]}
+    result = process_response(raw, response_model=Numbers, stream=False, mode=Mode.JSON, provider=Provider.UNKNOWN)
+    assert result == [2, 1]
+    assert result.get_raw_response() is raw
+
+
+@given(st.sampled_from(["keyword", "positional", "opaque"]), st.text(), st.booleans())
+def test_legacy_reask_invokes_an_extension_exactly_once(style, value, fail):
+    """01469b69. Isolate retry messages even when a custom correction raises."""
+    seen = []
+    original = {"messages": [{"content": value}]}
+
+    def positional(request, result, error, /):
+        seen.append((result, str(error)))
+        request["messages"][0]["content"] += "!"
+        if fail:
+            raise TypeError("inside handler")
+        return request
+
+    def keyword(*, kwargs, response, exception):
+        return positional(kwargs, response, exception)
+
+    class Opaque:
+        __call__ = staticmethod(positional)
+
+        @property
+        def __signature__(self):
+            raise ValueError("native signature")
+
+    handler = {"keyword": keyword, "positional": positional, "opaque": Opaque()}[style]
+    handlers = response_module.mode_registry.get_handlers(Provider.OPENAI, Mode.JSON)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(handlers, "reask_handler", handler)
+        args = (original, Mode.JSON, value, ValueError("error"))
+        if fail:
+            with pytest.raises(TypeError, match="inside handler"):
+                response_module.handle_reask_kwargs(*args)
+        else:
+            assert response_module.handle_reask_kwargs(*args) == {"messages": [{"content": value + "!"}]}
+    assert seen == [(value, "error")]
+    assert original == {"messages": [{"content": value}]}

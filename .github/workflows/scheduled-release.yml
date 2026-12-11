@@ -108,8 +108,7 @@ jobs:
         run: |
           uv run --no-sync ruff check instructor examples tests scripts/prepare_release.py
           uv run --no-sync ruff format --check instructor examples tests scripts/prepare_release.py
-          uv run --no-sync ty check --error-on-warning instructor/
-          uv run --no-sync ty check --config-file ty-tests.toml --error-on-warning tests
+          scripts/check_types.sh --output-format github
 
       - name: Build and validate distributions
         run: |

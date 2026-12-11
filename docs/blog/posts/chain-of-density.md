@@ -6,33 +6,26 @@ categories:
 - LLM Techniques
 comments: true
 date: 2023-11-05
-description: Learn to implement Chain of Density with GPT-3.5 for improved summarization,
-  achieving 20x latency reduction and 50x cost savings.
+description: Write and validate successive summaries with the Chain of Density technique.
 draft: false
 slug: chain-of-density
 tags:
-- GPT-3.5
 - Chain of Density
 - Summarization
 - LLM Techniques
-- Fine-tuning
 ---
 
-# Smarter Summaries w/ Finetuning GPT-3.5 and Chain of Density
+# Writing denser summaries with Chain of Density
 
-> Discover how to distil an iterative method like Chain Of Density into a single finetuned model using Instructor
-
-In this article, we'll guide you through implementing the original Chain of Density method using Instructor, then show how to distile a GPT 3.5 model to match GPT-4's iterative summarization capabilities. Using these methods were able to decrease latency by 20x, reduce costs by 50x and maintain entity density.
-
-By the end you'll end up with a GPT 3.5 model, (fine-tuned using Instructor's great tooling), capable of producing summaries that rival the effectiveness of Chain of Density [[Adams et al. (2023)]](https://arxiv.org/abs/2309.04269). As always, all code is readily available in our `examples/chain-of-density` folder in our repo for your reference.
+A terse summary can still omit the names, places and events that matter.
+[Chain of Density](https://arxiv.org/abs/2309.04269) rewrites a summary
+in several passes. Each pass adds missing entities while keeping the
+summary roughly the same length. Here we use Instructor and Pydantic to
+check each rewrite. The example code is in `examples/chain-of-density`.
 
 <!-- more -->
 
-??? abstract "Datasets and Colab Notebook"
-
-    We've also uploaded all our generated data to Hugging Face [here](https://huggingface.co/datasets/ivanleomk/gpt4-chain-of-density) for you to use if you'd like to try reproducing these experiments. We've also added a [Colab Instance](https://colab.research.google.com/drive/1iBkrEh2G5U8yh8RmI8EkWxjLq6zIIuVm?usp=sharing) for you to check our generated values.
-
-## Part 1) Chain of Density
+## Chain of Density
 
 Summarizing extensive texts with AI can be challenging, often relying on inconsistent techniques. Their novel method, Chain Of Density prompting, enhances AI-based text summarization, outperforming human-generated summaries.
 
@@ -115,7 +108,7 @@ Firstly, we'll need a data model for the initial summary that we will be generat
 
     Under the hood, Instructor parses the `response_model` that you give us into a function call for OpenAI to execute. This means that the final output will be closely linked to the Pydantic model you specify.
 
-    For instance, this simple model that we later use in fine-tuning.
+    The docstring describes what the summary should contain.
 
     ```py
     class GeneratedSummary(BaseModel):
@@ -391,170 +384,3 @@ This summarization function yields a result which triples the number of entities
 **Final Iteration**
 
 > Manny Pacquiao, the Filipino boxer, anticipates the forthcoming May 2 showdown at the MGM Grand as the fight of his life, against the undefeated American Floyd Mayweather, in a $300m bout. Despite being seen as the underdog in this high-stakes Las Vegas match, Pacquiao is confident, promising a warrior's spirit and assuring the fans who have been awaiting this encounter for a decade, that it will indeed be the biggest sporting spectacle in history worthy of their anticipation
-
-## Part 2) Fine-Tuning
-
-In this section, we'll look into how to fine-tune a GPT 3.5 model so that it is able to perform at an equivalent level as a GPT-4 model. We'll then compare the performance of our model against that of `GPT-4` to see how it stacks up.
-
-### Creating a Training Set
-
-In order to prevent any contamination of data during testing, we randomly sampled 120 articles from the `griffin/chain-of-density` dataset and split these articles into a `train.csv` and a `test.csv` file which we uploaded to [Hugging Face](https://huggingface.co/datasets/ivanleomk/gpt4-chain-of-density). Now, we just need to import the `Instructions` module from the `Instructor` package which allows you to generate a nicely formatted `.jsonl` file to be used for fine-tuning
-
-```py hl_lines="2 9 11 13-21 40 43"
-from typing import List
-from chain_of_density import summarize_article  # (1)!
-import csv
-import logging
-import instructor
-from pydantic import BaseModel
-
-client = instructor.from_provider("openai/gpt-5-nano")  # (2)!
-
-logging.basicConfig(level=logging.INFO)  # (3)!
-
-instructions = instructor.Instructions(  # (4)!
-    name="Chain Of Density",
-    finetune_format="messages",
-    # log handler is used to save the data to a file
-    # you can imagine saving it to a database or other storage
-    # based on your needs!
-    log_handlers=[logging.FileHandler("generated.jsonl")],
-    openai_client=client,
-)
-
-
-class GeneratedSummary(BaseModel):
-    """
-    This represents a highly concise summary that includes as many entities as possible from the original source article.
-
-    An Entity is a real-world object that's assigned a name - for example, a person, country a product or a book title.
-
-    Guidelines
-    - Make every word count
-    - The new summary should be highly dense and concise yet self-contained, eg., easily understood without the Article.
-    - Make space with fusion, compression, and removal of uninformative phrases like "the article discusses"
-    """
-
-    summary: str = Field(
-        ...,
-        description="This represents the final summary generated that captures the meaning of the original article which is as concise as possible. ",
-    )
-
-
-@instructions.distil  # (4)!
-def distil_summarization(text: str) -> GeneratedSummary:
-    summary_chain: List[str] = summarize_article(text)
-    return GeneratedSummary(summary=summary_chain[-1])  # (5)!
-
-
-with open("train.csv") as file:
-    reader = csv.reader(file)
-    next(reader)  # Skip the header
-    for article, _summary in reader:
-        # Run Distillisation to generate the values
-        distil_summarization(article)
-```
-
-1.  In this example, we're using the summarize_article that we defined up above. We saved it in a local file called `chain_of_density.py`,
-    hence the import
-
-2.  We patch the default OpenAI client so that we can use the Instructor library with it
-
-3.  We also need to configure logging at the `INFO` level. This is very important, if this is not configured, your output will not be generated.
-
-4.  We instantiate a `Instruction` object which will help us handle the conversion of our function calls into a valid `.jsonl` file. We also define
-    the name of the `.jsonl` file in the `log_handlers` parameter
-
-5.  We add in an `instructions.distil` annotation so that we automatically capture the input and output of the function we'd like to
-    fine-tune our model to output
-
-6.  We return a `Pydantic` object which matches the annotation that we use on our function. Note that we must specify a `Pydantic` object to
-    be returned when using the `instructions.distil` annotation
-
-!!! warning "Rate Limiting"
-
-    We recommend running this script on a small subset of the dataset first to test you've got everything configured nicely.
-    Don't forget to add in rate limiting error handling with `tenacity` and set the `OPENAI_API_KEY` shell environment variable
-    before running any subsequent commands
-
-### Creating Fine-Tuning Jobs
-
-Once we run this script, we'll have a new file called `generated.jsonl` in our local repository. Now all that's left is to run the command below to start fine-tuning your first model!
-
-```sh
-instructor jobs create-from-file generated.jsonl
-```
-
-??? notes "Finetuning Reference"
-
-    Checking out our [Finetuning CLI](../../cli/finetune.md) to learn about other hyperparameters that you can tune to improve your model's performance.
-
-Once the job is complete, all we need to do is to then change the annotation in the function call to `distil_summarization` in our original file above to start using our new model.
-
-```py
-@instructions.distil(model='gpt-5.4-mini:finetuned-123', mode="dispatch")  # (1)!
-def distil_summarization(text: str) -> GeneratedSummary:
-    summary_chain: List[str] = summarize_article(text)
-    return GeneratedSummary(summary=summary_chain[-1])
-```
-
-1. Don't forget to replace this with your new model id. OpenAI identifies fine tuned models with an id of
-   ft:gpt-5.4-mini:personal::<id> under their Fine-tuning tab on their dashboard
-
-With that, you've now got your own fine-tuned model ready to go and serve data in production. We've seen how Instructor can make your life easier, from fine-tuning to distillation.
-
-## Results and Benchmarks
-
-We'll be comparing the following models in 3 ways using 20 articles that were not used for fine-tuning.
-
-- Entity Density : This is entities per token, the higher the better for density.
-- Latency : Time to last token generated in seconds
-- Costs : Total cost to generate outputs - we break down the cost into training and inference costs for easy reference
-
-`3.5 Finetuned (n)`
-
-: This is a GPT 3.5 model that we fine-tuned on `n` examples. Each model was finetuned for 4-5 epochs ( This was automatically decided by the OpenAI scheduler )
-
-`GPT-4 (COD)`
-
-: This is a GPT4 model which we applied 3 rounds of Chain Of Density rewrites to generate a summary with using the methodology above
-
-`GPT-3.5 (Vanilla)`
-
-: This is a GPT 3.5 model that we asked to generate entity-dense summaries which were concise. Summaries were generated in a single pass targeting about 80-90 tokens.
-
-| Model              | Mean Latency (s) | Mean Entity Density |
-| ------------------ | ---------------- | ------------------- |
-| 3.5 Finetuned (20) | 2.1              | 0.15                |
-| 3.5 Finetuned (50) | 2.1              | 0.14                |
-| 3.5 Finetuned (76) | 2.1              | 0.14                |
-| GPT-3.5 (Vanilla)  | 16.8             | 0.12                |
-| GPT-4 (COD)        | 49.5             | 0.15                |
-
-??? notes "Finetuning Datasets"
-
-    For our finetuned models, we did a few optimisations to raise the performance.
-
-    We only included summaries that had a minimum density of 0.15 in the dataset, took the summary in the entire chain with the highest density as the final one, forced every regenerated summary to have a minimum density of 0.12 and regenerated summaries up to three times if they didn't meet the summaries. **This is a much more expensive strategy and can cost up to 2.5x or more what we do in this tutorial**
-
-    This resulted in the total cost of $63.46 to generate just 75 examples due to the stringent requirements, translating to about $0.85 per generated summary example.
-
-Using the OpenAI Usage Dashboard, we can calculate the cost of generating 20 summaries as seen below.
-
-| Model              | Training Cost ($) | Inference Cost ($) | Tokens Used | Total Cost ($) |
-| ------------------ | ----------------- | ------------------ | ----------- | -------------- |
-| GPT-3.5 (Vanilla)  | -                 | 0.20               | 51,162      | 0.2            |
-| 3.5 Finetuned (20) | 0.7               | 0.20               | 56,573      | 0.8            |
-| 3.5 Finetuned (50) | 1.4               | 0.17               | 49,057      | 1.3            |
-| 3.5 Finetuned (76) | 1.8               | 0.17               | 51,583      | 2.5            |
-| GPT-4 (COD)        | -                 | 12.9               | 409,062     | 12.9           |
-
-Here, we can see that `GPT-4` has an approximate inference cost of `0.65` per summary while our finetuned models have an inference cost of `0.0091` per summary which is ~ `72x` cheaper.
-
-Interestingly, the model finetuned with the least examples seems to outperform the others. While the reason for this is unknown, a few potential reasons could be that either we didn't train for sufficient epochs ( We chose the default 5 epochs ) or that the models started learning to imitate other behaviour such as more abstract writing styles from the larger variety of samples, resulting in a decrease in entity density.
-
-## Conclusions
-
-Finetuning this iterative method was 20-40x faster while improving overall performance, resulting in massive efficiency gains by finetuning and distilling capabilities into specialized models.
-
-We've seen how `Instructor` can make your life easier, from data modeling to distillation and finetuning. If you enjoy the content or want to try out `instructor` check out the [github](https://github.com/jxnl/instructor) and don't forget to give us a star!

@@ -1,817 +1,361 @@
+"""Exercise legacy media imports, source detection, download policy and wire formats."""
+
+import base64
+import errno
 from pathlib import Path
-from collections.abc import Iterator
-from typing import Any, TypeAlias
-from unittest.mock import MagicMock, patch
+from typing import Any
+from unittest.mock import Mock, call, patch
 
 import pytest
+import requests
+from hypothesis import example, given, strategies as st
 
-import instructor
-import instructor.v2.core.multimodal as multimodal_module
-from instructor.mode import Mode
-from instructor.processing.multimodal import (
-    PDF,
-    Audio,
-    Image,
-    autodetect_media,
-    convert_contents,
-    convert_messages,
-)
+from instructor import Mode
+from instructor.processing.multimodal import PDF, Audio, Image, autodetect_media, convert_contents, convert_messages
+from instructor.v2.core import multimodal as media
+from instructor.v2.core.errors import MultimodalError
+from instructor.v2.core.multimodal import ImageWithCacheControl, PDFWithGenaiFile
 from instructor.v2.core.remote import RemoteContent
 
+URL = "https://example.invalid/resource"
+PNG = "data:image/png;base64,iVBORw0KGgo="
+CACHE = {"type": "ephemeral"}
+SAMPLES = [
+    (Image, "jpg", "image/jpeg", b"\xff\xd8\xff"),
+    (Image, "png", "image/png", b"\x89PNG\r\n\x1a\n"),
+    (Image, "webp", "image/webp", b"RIFFabcdWEBP"),
+    (Image, "gif", "image/gif", b"GIF87a"),
+    (Image, "gif", "image/gif", b"GIF89a"),
+    (PDF, "pdf", "application/pdf", b"%PDF-1.7"),
+    (Audio, "wav", "audio/wav", b"RIFF"),
+    (Audio, "mp3", "audio/mpeg", b"ID3"),
+]
+samples = pytest.mark.parametrize(("cls", "suffix", "mime", "body"), SAMPLES)
+formats = pytest.mark.parametrize("cls", [Image, Audio, PDF])
 
-ContentItem: TypeAlias = str | dict[str, Any] | Image | Audio | PDF
-MessageItem: TypeAlias = ContentItem
-Message: TypeAlias = dict[str, MessageItem | list[MessageItem]]
 
-
-@pytest.fixture(autouse=True)
-def isolate_multimodal_http(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    def fetch(url: str, *, max_bytes: int, timeout: int) -> RemoteContent:  # noqa: ARG001
-        result = multimodal_module.requests.get(url, timeout=timeout)
-        result.raise_for_status()
-        return RemoteContent(
-            content=result.content,
-            content_type=multimodal_module._normalize_media_type(
-                result.headers.get("Content-Type") or result.headers.get("content-type")
-            ),
-            url=url,
-        )
-
-    def probe(url: str, *, timeout: int) -> str | None:
-        result = multimodal_module.requests.head(
-            url,
-            allow_redirects=True,
-            timeout=timeout,
-        )
-        result.raise_for_status()
-        return multimodal_module._normalize_media_type(
-            result.headers.get("Content-Type")
-        )
-
-    monkeypatch.setattr(multimodal_module, "fetch_remote_content", fetch)
-    monkeypatch.setattr(multimodal_module, "probe_remote_content_type", probe)
-    yield
+def encoded(body: bytes) -> str:
+    return base64.b64encode(body).decode("ascii")
 
 
 @pytest.fixture
-def base64_jpeg() -> str:
-    # Source: https://gist.github.com/trymbill/136dfd4bfc0736fae5b959430ec57373
-    return "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AKp//2Q=="  # noqa: E501
+def http(monkeypatch):
+    get, head = Mock(), Mock()
+    monkeypatch.setattr(media, "fetch_remote_content", get)
+    monkeypatch.setattr(media, "probe_remote_content_type", head)
+    return get, head
 
 
-@pytest.fixture
-def base64_png() -> str:
-    # Source: https://gist.github.com/ondrek/7413434
-    return "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="  # noqa: E501
+@samples
+def test_inline_and_local_sources(cls, suffix, mime, body, tmp_path):
+    path = tmp_path / f"item.{suffix}"
+    path.write_bytes(body)
+    local = cls.from_path(path)
+    data = encoded(body)
+    uri = f"data:{mime};base64,{data}"
+    inline = cls.from_url(uri)
+    assert cls.autodetect(str(path)) == cls.autodetect(path) == autodetect_media(path) == local
+    assert local.source == (str(path) if cls is Audio else path)
+    assert cls.autodetect(uri) == autodetect_media(uri) == inline
+    assert inline.source == uri
+    assert inline.media_type == local.media_type == mime
+    assert inline.data == local.data == data
+    assert autodetect_media(inline) is inline
+    if cls is not Audio:
+        raw = cls.autodetect(data)
+        assert raw.media_type == mime
+        assert raw.source == raw.data == data
+        assert raw == cls.from_raw_base64(data)
 
 
-def test_image_from_url():
-    url = "https://example.com/image.jpg"
-    image = Image.from_url(url)
-    assert image.source == url
-    assert image.media_type == "image/jpeg"
-    assert image.data is None
+@formats
+def test_file_errors_distinguish_missing_empty_and_unsupported(cls, tmp_path):
+    path = tmp_path / "item.txt"
+    assert cls.autodetect_safely(path) == cls.autodetect_safely(str(path)) == str(path)
+    with pytest.raises(FileNotFoundError, match=f"{cls.__name__} file not found"):
+        cls.from_path(path)
+    path.touch()
+    with pytest.raises(ValueError, match=f"{cls.__name__} file is empty"):
+        cls.autodetect(path)
+    path.write_text("text")
+    with pytest.raises(ValueError, match="format: text/plain"):
+        cls.from_path(path)
 
 
-def test_image_from_path(tmp_path: Path):
-    image_path = tmp_path / "test_image.jpg"
-    image_path.write_bytes(b"fake image data")
-
-    image = Image.from_path(image_path)
-    assert image.source == image_path
-    assert image.media_type == "image/jpeg"
-    assert image.data is not None
-
-
-@pytest.mark.skip(reason="Needs to download image")
-def test_image_to_anthropic():
-    image = Image(
-        source="http://example.com/image.jpg", media_type="image/jpeg", data=None
-    )
-    anthropic_format = image.to_anthropic()
-    assert anthropic_format["type"] == "image"
-    assert anthropic_format["source"]["type"] == "base64"
-    assert anthropic_format["source"]["media_type"] == "image/jpeg"
-
-
-def test_image_to_openai():
-    image = Image(
-        source="http://example.com/image.jpg", media_type="image/jpeg", data=None
-    )
-    openai_format = image.to_openai(mode=instructor.Mode.TOOLS)
-    assert openai_format["type"] == "image_url"
-    assert openai_format["image_url"]["url"] == "http://example.com/image.jpg"
-
-
-def test_convert_contents():
-    contents: list[ContentItem] = [
-        "Hello",
-        Image.from_url("http://example.com/image.jpg"),
-    ]
-    converted = convert_contents(contents, Mode.TOOLS)
-    assert isinstance(converted, list)
-    assert len(converted) == 2
-    assert converted[0] == {"type": "text", "text": "Hello"}
-    assert converted[1]["type"] == "image_url"
-    assert converted[1]["image_url"]["url"] == "http://example.com/image.jpg"
-
-
-def test_convert_messages():
-    messages: list[Message] = [
-        {
-            "role": "user",
-            "content": ["Hello", Image.from_url("http://example.com/image.jpg")],
-        },
-        {"role": "assistant", "content": "Hi there!"},
-    ]
-    converted = list(convert_messages(messages, Mode.TOOLS))
-    assert len(converted) == 2
-    assert converted[0]["role"] == "user"
-    assert len(converted[0]["content"]) == 2
-    assert converted[0]["content"][0] == {"type": "text", "text": "Hello"}
-    assert converted[0]["content"][1]["type"] == "image_url"
-    assert converted[1]["role"] == "assistant"
-    assert converted[1]["content"] == "Hi there!"
-
-
-def test_convert_messages_anthropic():
-    messages: list[Message] = [
-        {
-            "role": "user",
-            "content": [
-                "Hello",
-                Image(source="base64data", media_type="image/jpeg", data="fakedata"),
-            ],
-        }
-    ]
-    converted = list(convert_messages(messages, Mode.ANTHROPIC_JSON))
-    assert len(converted) == 1
-    assert converted == [
-        {
-            "role": "user",
-            "content": [
-                {"type": "text", "text": "Hello"},
-                {
-                    "type": "image",
-                    "source": {
-                        "type": "base64",
-                        "media_type": "image/jpeg",
-                        "data": "fakedata",
-                    },
-                },
-            ],
-        }
-    ]
-
-
-def test_convert_messages_gemini():
-    messages: list[Message] = [
-        {
-            "role": "user",
-            "content": ["Hello", Image.from_url("http://example.com/image.jpg")],
-        }
-    ]
-    with pytest.raises(NotImplementedError):
-        list(convert_messages(messages, Mode.GEMINI_JSON))
-
-
-# Additional tests
-
-
-def test_image_from_path_unsupported_format(tmp_path: Path):
-    image_path = tmp_path / "test_image.txt"
-    image_path.write_bytes(b"fake gif data")
-
-    with pytest.raises(ValueError, match="Unsupported image format: text/plain"):
-        Image.from_path(image_path)
-
-
-def test_image_from_path_empty_file(tmp_path: Path):
-    image_path = tmp_path / "empty_image.jpg"
-    image_path.touch()
-
-    with pytest.raises(ValueError, match="Image file is empty"):
-        Image.from_path(image_path)
-
-
-def test_image_to_openai_base64():
-    image = Image(
-        source="local_file.jpg", media_type="image/jpeg", data="base64encodeddata"
-    )
-    openai_format = image.to_openai(mode=instructor.Mode.TOOLS)
-    assert openai_format["type"] == "image_url"
-    assert openai_format["image_url"]["url"].startswith("data:image/jpeg;base64,")
-
-
-def test_convert_contents_single_string():
-    content = "Hello, world!"
-    converted = convert_contents(content, Mode.TOOLS)
-    assert converted == "Hello, world!"
-
-
-def test_convert_contents_single_image():
-    image = Image.from_url("http://example.com/image.jpg")
-    converted = list(convert_contents(image, Mode.TOOLS))
-    assert len(converted) == 1
-    assert converted == [
-        {"type": "image_url", "image_url": {"url": "http://example.com/image.jpg"}}
-    ]
-
-
-def test_convert_messages_mixed_content():
-    messages: list[Message] = [
-        {"role": "user", "content": "Hello"},
-        {"role": "assistant", "content": "Hi there!"},
-        {"role": "user", "content": Image.from_url("http://example.com/image.jpg")},
-    ]
-    converted = list(convert_messages(messages, Mode.TOOLS))
-    assert len(converted) == 3
-    assert converted[0]["content"] == "Hello"
-    assert converted[1]["content"] == "Hi there!"
-    assert converted[2]["content"][0]["type"] == "image_url"
-
-
-def test_convert_contents_invalid_type():
-    with pytest.raises(ValueError, match="Unsupported content type"):
-        list(
-            convert_contents(
-                [
-                    1,
-                    2,
-                    3,
-                ],  # ty: ignore[invalid-argument-type] - deliberately invalid input
-                Mode.TOOLS,
-            )
-        )
-
-
-def test_convert_contents_anthropic_mode():
-    contents: list[ContentItem] = [
-        "Hello",
-        Image(source="base64data", media_type="image/png", data="fakedata"),
-    ]
-    converted = convert_contents(contents, Mode.ANTHROPIC_JSON)
-    assert isinstance(converted, list)
-    assert converted[1]["type"] == "image"
-    assert converted[1]["source"]["type"] == "base64"
-    assert converted[1]["source"]["media_type"] == "image/png"
-
-
-def test_convert_contents_custom_dict():
-    contents = {
-        "type": "image_url",
-        "image_url": {"url": f"data:image/png;base64,base64_img"},
-    }
-    converted = list(convert_contents(contents, Mode.TOOLS))
-    assert len(converted) == 1
-    assert converted == [contents]
-
-
-def test_image_from_base64_url(base64_png: str):
-    image = Image.from_url(base64_png)
-    assert image.source == base64_png
-    assert image.media_type == "image/png"
-    assert image.data is not None
-    assert image.data == base64_png.split(",")[-1]
-
-
-def test_image_from_url_with_query_params():
-    url = "https://example.com/image.jpg?param1=value1&param2=value2"
-    image = Image.from_url(url)
-    assert image.source == url
-    assert image.media_type == "image/jpeg"
-    assert image.data is None
-
-
-def test_image_from_url_with_unusual_extension():
-    url = "https://example.com/image.webp"
-    image = Image.from_url(url)
-    assert image.source == url
-    assert image.media_type == "image/webp"
-    assert image.data is None
-
-
-def test_image_to_openai_with_base64_source(base64_png: str):
-    base64_data = base64_png.split(",")[-1]
-    image = Image(
-        source=f"data:image/png;base64,{base64_data}",
-        media_type="image/png",
-        data=base64_data,
-    )
-    openai_format = image.to_openai(mode=instructor.Mode.TOOLS)
-    assert openai_format["type"] == "image_url"
-    assert openai_format["image_url"]["url"] == f"data:image/png;base64,{base64_data}"
-
-
-def test_image_to_anthropic_with_base64_source(base64_png: str):
-    base64_data = base64_png.split(",")[-1]
-    image = Image(
-        source=f"data:image/png;base64,{base64_data}",
-        media_type="image/png",
-        data=base64_data,
-    )
-    anthropic_format = image.to_anthropic()
-    assert anthropic_format["type"] == "image"
-    assert anthropic_format["source"]["type"] == "base64"
-    assert anthropic_format["source"]["media_type"] == "image/png"
-    assert anthropic_format["source"]["data"] == base64_data
-
-
-@pytest.mark.parametrize(
-    "url",
-    [
-        "http://example.com/image.jpg",
-        "https://example.com/image.png",
-        "https://example.com/image.webp",
-        "https://example.com/image.jpg?param=value",
-        "base64_png",
-    ],
-)
-def test_image_from_various_urls(url: str, request: pytest.FixtureRequest):
-    if url.startswith("base64"):
-        url = request.getfixturevalue(url)
-    image = Image.from_url(url)
-    assert image.source == url
-    if image.is_base64(url):
-        assert image.data is not None
-    else:
-        assert image.data is None
-
-
-def test_convert_contents_with_base64_image(base64_png: str):
-    contents: list[ContentItem] = ["Hello", Image.from_url(base64_png)]
-    converted = convert_contents(contents, Mode.TOOLS)
-    assert isinstance(converted, list)
-    assert len(converted) == 2
-    assert converted[0] == {"type": "text", "text": "Hello"}
-    assert converted[1]["type"] == "image_url"
-    assert converted[1]["image_url"]["url"] == base64_png
-
-
-@pytest.mark.parametrize(
-    "input_data, expected_type, expected_media_type",
-    [
-        # URL tests
-        ("http://example.com/image.jpg", "url", "image/jpeg"),
-        ("https://example.com/image.png", "url", "image/png"),
-        ("https://example.com/image.webp", "url", "image/webp"),
-        ("https://example.com/image.jpg?param=value", "url", "image/jpeg"),
-        (
-            "https://example.com/image",
-            "url",
-            "image/jpeg",
-        ),  # Default to JPEG if no extension
-        # Base64 data URI tests
-        (
-            "base64_png",
-            "base64",
-            "image/png",
-        ),
-        (
-            "base64_jpeg",
-            "base64",
-            "image/jpeg",
-        ),
-        # File path tests (mocked)
-        ("/path/to/image.jpg", "file", "image/jpeg"),
-        ("/path/to/image.png", "file", "image/png"),
-        ("/path/to/image.webp", "file", "image/webp"),
-    ],
-)
-def test_image_autodetect(
-    input_data: str,
-    expected_type: str,
-    expected_media_type: str,
-    request: pytest.FixtureRequest,
-):
-    with (
-        patch("pathlib.Path.is_file", return_value=True),
-        patch("pathlib.Path.stat", return_value=MagicMock(st_size=1000)),
-        patch("pathlib.Path.read_bytes", return_value=b"fake image data"),
-        patch("requests.head") as mock_head,
-    ):
-        mock_head.return_value = MagicMock(
-            headers={"Content-Type": expected_media_type}
-        )
-        if input_data.startswith("base64"):
-            input_data = request.getfixturevalue(input_data)
-
-        image = Image.autodetect(input_data)
-
-        if isinstance(image.source, Path):
-            assert image.source == Path(input_data)
+@samples
+def test_http_selection_and_timeouts(cls, suffix, mime, body, http):
+    get, head = http
+    head.return_value = media._normalize_media_type(f"{mime.upper()}; charset=utf-8")
+    get.return_value = RemoteContent(body, head.return_value, URL)
+    for url in (URL, f"{URL}.{suffix}?download=1"):
+        item = cls.from_url(url)
+        assert autodetect_media(url) == item
+        assert item.source == url and item.media_type == mime
+        if cls is Audio:
+            assert item.data == encoded(body)
+            get.assert_called_with(url, timeout=30, max_bytes=media.MAX_AUDIO_BYTES)
         else:
-            assert image.source == input_data
-        assert image.media_type == expected_media_type
-
-        if expected_type == "url":
-            assert image.data is None
-        elif expected_type == "base64":
-            assert image.data is not None
-            assert image.data.startswith("iVBOR") or image.data.startswith("/9j/")
-        elif expected_type == "file":
-            assert image.data is not None
-            assert image.data == "ZmFrZSBpbWFnZSBkYXRh"  # base64 of 'fake image data'
+            assert item.data is None
+            get.assert_not_called()
+    assert head.call_args_list == [call(URL, timeout=30)] * (1 if cls is Audio else 2)
 
 
-def test_image_autodetect_invalid_input():
-    with pytest.raises(ValueError, match="Invalid or unsupported base64 image data"):
-        Image.autodetect("not_an_image_input")
-
-    # Test safely converting an invalid image
-    assert Image.autodetect_safely("hello") == "hello"
-
-
-def test_image_autodetect_empty_file(tmp_path: Path):
-    empty_file = tmp_path / "empty.jpg"
-    empty_file.touch()
-    with pytest.raises(ValueError, match="Image file is empty"):
-        Image.autodetect(empty_file)
-
-
-def test_raw_base64_autodetect_jpeg(base64_jpeg: str):
-    raw_base_64 = base64_jpeg.split(",")[-1]
-    image = Image.autodetect(raw_base_64)
-    assert image.media_type == "image/jpeg"
-    assert image.source == image.data == raw_base_64
+@samples
+@given(timeout=st.integers(1, 600), tail=st.binary(max_size=40))
+def test_public_gcs_download(cls, suffix, mime, body, timeout, tail):
+    """d3f80463. Forward GCS timeouts and preserve binary content and the original URI."""
+    body += tail
+    get, head = Mock(), Mock()
+    path = f"bucket/a/b.{suffix}"
+    uri, url = f"gs://{path}", f"https://storage.googleapis.com/{path}"
+    get.return_value = RemoteContent(body, mime, url)
+    with patch.multiple(media, fetch_remote_content=get, probe_remote_content_type=head):
+        item = cls.from_gs_url(uri, timeout=timeout)
+        assert item.source == uri and item.data == encoded(body) and item.media_type == mime
+        assert cls.from_url(uri) == cls.autodetect(uri) == item
+    limits = {Image: media.MAX_IMAGE_BYTES, PDF: media.MAX_PDF_BYTES, Audio: media.MAX_AUDIO_BYTES}
+    assert get.call_args_list == [call(url, timeout=t, max_bytes=limits[cls]) for t in (timeout, 30, 30)]
+    head.assert_not_called()
 
 
-def test_raw_base64_autodetect_png(base64_png: str):
-    raw_base_64 = base64_png.split(",")[-1]
-    image = Image.autodetect(raw_base_64)
-    assert image.media_type == "image/png"
-    assert image.source == image.data == raw_base_64
+@formats
+def test_gcs_requires_public_supported_content(cls, http):
+    get, _ = http
+    with pytest.raises(ValueError, match="must start with gs://"):
+        cls.from_gs_url(URL)
+    get.assert_not_called()
+    get.return_value = RemoteContent(b"bad", "text/plain", URL)
+    with pytest.raises(ValueError, match="format: text/plain"):
+        cls.from_gs_url("gs://bucket/readme")
+    get.side_effect = requests.HTTPError("private")
+    with pytest.raises(ValueError, match="Failed to access GCS") as caught:
+        cls.from_gs_url("gs://bucket/missing")
+    assert caught.value.__cause__ is get.side_effect
 
 
-def test_autodetect_media_data_uris():
-    img_uri = (
-        "data:image/png;base64,"
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNgYAAAAAMAASsJTYQAAAAASUVORK5CYII="
-    )
-    pdf_uri = "data:application/pdf;base64,JVBERi0xLjQK"  # "%PDF-1.4\n"
-    aud_uri = "data:audio/wav;base64,UklGRiQAAABXQVZF"  # minimal header-ish
-
-    img = autodetect_media(img_uri)
-    pdf = autodetect_media(pdf_uri)
-    aud = autodetect_media(aud_uri)
-
-    assert isinstance(img, Image)
-    assert img.media_type == "image/png"
-
-    assert isinstance(pdf, PDF)
-    assert pdf.media_type == "application/pdf"
-
-    assert isinstance(aud, Audio)
-    assert aud.media_type == "audio/wav"
+@pytest.mark.parametrize("cls", [Image, PDF])
+def test_unsupported_url_or_failed_probe_never_downloads(cls, http):
+    get, head = http
+    with pytest.raises(ValueError, match="format: text/plain"):
+        cls.from_url(URL + ".txt")
+    head.return_value = "text/html"
+    assert autodetect_media(URL) == URL
+    head.assert_called_once_with(URL, timeout=30)
+    head.side_effect = requests.HTTPError()
+    with pytest.raises(ValueError, match="Failed to fetch") as caught:
+        cls.from_url(URL)
+    assert caught.value.__cause__ is head.side_effect
+    get.assert_not_called()
 
 
-def test_convert_messages_autodetect_media():
-    img_uri = (
-        "data:image/png;base64,"
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNgYAAAAAMAASsJTYQAAAAASUVORK5CYII="
-    )
-    pdf_uri = "data:application/pdf;base64,JVBERi0xLjQK"
-
-    messages: list[Message] = [
-        {"role": "user", "content": ["hello", img_uri, pdf_uri]},
-    ]
-
-    out = convert_messages(messages, mode=Mode.RESPONSES_TOOLS, autodetect_images=True)
-    assert isinstance(out, list) and len(out) == 1
-
-    content = out[0]["content"]
-    assert isinstance(content, list) and len(content) == 3
-
-    # Text
-    assert content[0]["type"] in {"input_text", "text"}
-    assert content[0]["text"] == "hello"
-
-    # Image → input_image with data URI
-    assert content[1]["type"] == "input_image"
-    assert isinstance(content[1].get("image_url"), str)
-    assert content[1]["image_url"].startswith("data:image/png;base64,")
-
-    # PDF → input_file with data URI
-    assert content[2]["type"] == "input_file"
-    assert isinstance(content[2].get("file_data"), str)
-    assert content[2]["file_data"].startswith("data:application/pdf;base64,")
-
-
-def test_pdf_from_url():
-    # URL without extension → should HEAD and set media_type; data stays None.
-    with patch("instructor.processing.multimodal.requests.head") as mock_head:
-        resp = MagicMock()
-        resp.headers = {"Content-Type": "application/pdf"}
-        resp.raise_for_status = MagicMock()
-        mock_head.return_value = resp
-
-        pdf = PDF.from_url("https://example.com/file")
-
-    assert isinstance(pdf, PDF)
-    assert pdf.source == "https://example.com/file"
-    assert pdf.media_type == "application/pdf"
-    assert pdf.data is None
-
-
-def test_pdf_from_gs_url():
-    # gs:// → https://storage.googleapis.com/... (GET) and bytes are base64-encoded.
-    pdf_bytes = b"%PDF-1.4\n..."
-    with patch("instructor.processing.multimodal.requests.get") as mock_get:
-        resp = MagicMock()
-        resp.headers = {"Content-Type": "application/pdf"}
-        resp.content = pdf_bytes
-        resp.raise_for_status = MagicMock()
-        mock_get.return_value = resp
-
-        pdf = PDF.from_gs_url("gs://bucket/doc.pdf")
-
-    assert isinstance(pdf, PDF)
-    assert pdf.source == "gs://bucket/doc.pdf"
-    assert pdf.media_type == "application/pdf"
-    # Optional strictness without adding global imports:
-    import base64 as _b64
-
-    assert pdf.data == _b64.b64encode(pdf_bytes).decode("utf-8")
-
-
-def test_audio_from_url():
-    # Audio URL → GET; implementation reads headers.get('content-type')
-    audio_bytes = b"RIFFxxxxWAVEfmt "
-    with patch("instructor.processing.multimodal.requests.get") as mock_get:
-        resp = MagicMock()
-        resp.headers = {"content-type": "audio/wav"}
-        resp.content = audio_bytes
-        resp.raise_for_status = MagicMock()
-        mock_get.return_value = resp
-
-        audio = Audio.from_url("https://cdn.example.com/a.wav")
-
-    assert isinstance(audio, Audio)
-    assert audio.source == "https://cdn.example.com/a.wav"
-    assert audio.media_type == "audio/wav"
-    import base64 as _b64
-
-    assert audio.data == _b64.b64encode(audio_bytes).decode("utf-8")
-
-
-def test_audio_from_gs_url():
-    # gs:// audio → public GCS GET and base64-encode.
-    audio_bytes = b"\x00\x01\x02\x03"
-    with patch("instructor.processing.multimodal.requests.get") as mock_get:
-        resp = MagicMock()
-        resp.headers = {"Content-Type": "audio/mpeg"}
-        resp.content = audio_bytes
-        resp.raise_for_status = MagicMock()
-        mock_get.return_value = resp
-
-        audio = Audio.from_gs_url("gs://bkt/path/song.mp3")
-
-    assert isinstance(audio, Audio)
-    assert audio.source == "gs://bkt/path/song.mp3"
-    assert audio.media_type == "audio/mpeg"
-    import base64 as _b64
-
-    assert audio.data == _b64.b64encode(audio_bytes).decode("utf-8")
-
-
-def test_audio_from_base64():
-    # data:audio/* data URI → parsed without network.
-    import base64 as _b64
-
-    raw = b"\x11\x22\x33\x44"
-    uri = "data:audio/wav;base64," + _b64.b64encode(raw).decode("utf-8")
-
-    audio = Audio.from_base64(uri)
-
-    assert isinstance(audio, Audio)
-    assert audio.source == uri
-    assert audio.media_type == "audio/wav"
-    assert audio.data == _b64.b64encode(raw).decode("utf-8")
-
-
-def test_pdf_to_bedrock_with_s3_uri():
-    """Test PDF.to_bedrock with S3 URI source."""
-    pdf = PDF(
-        source="s3://my-bucket/path/to/document.pdf",
-        media_type="application/pdf",
-        data=None,
-    )
-    bedrock_format = pdf.to_bedrock()
-
-    assert bedrock_format == {
-        "document": {
-            "format": "pdf",
-            "name": "document",
-            "source": {"s3Location": {"uri": "s3://my-bucket/path/to/document.pdf"}},
+def test_remote_image_is_downloaded_only_for_anthropic_and_never_cached_globally(http):
+    url = "http://example.invalid/image.jpg"
+    get, _ = http
+    for body in (b"first", b"second"):
+        get.return_value = RemoteContent(body, "image/jpeg", url)
+        image = Image.from_url(url)
+        assert image.to_openai(Mode.TOOLS) == {"type": "image_url", "image_url": {"url": url}}
+        assert image.to_anthropic() == {
+            "type": "image",
+            "source": {"type": "base64", "media_type": "image/jpeg", "data": encoded(body)},
         }
+    assert get.call_args_list == [call(url, timeout=30, max_bytes=media.MAX_IMAGE_BYTES)] * 2
+
+
+def test_image_params_keep_anthropic_cache_control():
+    image = ImageWithCacheControl.from_image_params({"type": "image", "source": PNG, "cache_control": CACHE})
+    assert image.to_anthropic() == {
+        "type": "image",
+        "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="},
+        "cache_control": CACHE,
     }
 
 
-def test_pdf_to_bedrock_with_s3_uri_custom_name():
-    """Test PDF.to_bedrock with S3 URI and custom name."""
-    pdf = PDF(
-        source="s3://my-bucket/path/to/document.pdf",
-        media_type="application/pdf",
-        data=None,
+@pytest.mark.parametrize("mode", [Mode.TOOLS, Mode.ANTHROPIC_TOOLS, Mode.RESPONSES_TOOLS])
+def test_text_image_and_native_blocks_preserve_message_metadata(mode):
+    image = Image.from_url(PNG)
+    native = {"type": "custom", "value": 9}
+    text = {"type": "input_text" if mode is Mode.RESPONSES_TOOLS else "text", "text": "extract"}
+    block = image.to_anthropic() if mode is Mode.ANTHROPIC_TOOLS else image.to_openai(mode)
+    assert convert_contents("plain", mode) == "plain"
+    assert convert_contents(native, mode) == [native]
+    assert convert_contents(image, mode) == [block]
+    turns: list[dict[str, Any]] = [
+        {"role": "assistant", "content": "hello"},
+        {"role": "user", "name": "a", "content": ["extract", native, image]},
+        {"role": "user", "content": image},
+    ]
+    assert convert_messages(turns, mode) == [
+        turns[0],
+        {**turns[1], "content": [text, native, block]},
+        {**turns[2], "content": [block]},
+    ]
+
+
+def test_mixed_autodetection_and_typed_passthrough():
+    typed = {"type": "audio", "role": "user", "content": "unchanged"}
+    params = {"type": "image", "source": PNG, "cache_control": CACHE}
+    turns: list[dict[str, Any]] = [
+        typed,
+        {"role": "user", "content": [PNG, "data:audio/wav;base64,UklGRg=="]},
+        {"role": "user", "content": params},
+        {"role": "user", "content": Image.from_url(PNG)},
+    ]
+    kept, mixed, single, explicit = convert_messages(turns, Mode.TOOLS, autodetect_images=True)
+    image = {"type": "image_url", "image_url": {"url": PNG}}
+    assert kept is typed
+    assert mixed["content"] == [image, {"type": "input_audio", "input_audio": {"format": "wav", "data": "UklGRg=="}}]
+    assert single["content"] == explicit["content"] == [image]
+    with pytest.raises(NotImplementedError):
+        convert_messages(turns, Mode.GEMINI_TOOLS)
+
+
+def test_unsupported_and_corrupted_content():
+    assert media.requests is requests
+    assert media._normalize_media_type(None) is None
+    assert Image.autodetect_safely("hello") == "hello"
+    for cls in (Image, PDF):
+        with pytest.raises(ValueError, match="Invalid or unsupported base64"):
+            cls.from_raw_base64(encoded(b"RIFFabcdWAVE"))
+    with pytest.raises(ValueError, match="Unable to determine audio source"):
+        Audio.autodetect("bad")
+    with pytest.raises(ValueError, match="Unsupported audio format"):
+        Audio.from_base64("data:audio/ogg;base64,YQ==")
+    with pytest.raises(NotImplementedError, match="Anthropic"):
+        Audio.from_base64("data:audio/wav;base64,YQ==").to_anthropic()
+
+
+def test_opaque_sources_try_each_format(monkeypatch):
+    audio = Audio(source="sample", media_type="audio/wav")
+    monkeypatch.setattr(Audio, "autodetect_safely", lambda _: audio)
+    assert autodetect_media("opaque-source") is autodetect_media("text.unknown-extension") is audio
+
+
+def test_genai_pdf_methods_delegate_to_the_provider(monkeypatch):
+    from instructor.v2.providers.genai import multimodal
+
+    for name in ("pdf_to_genai", "upload_new_pdf_file", "load_existing_pdf_file"):
+        monkeypatch.setattr(multimodal, name, lambda *args: args)
+    pdf = PDF(source="report.pdf")
+    assert pdf.to_genai() == (pdf,)
+    assert PDFWithGenaiFile.from_new_genai_file("report.pdf", 2, 4) == (PDFWithGenaiFile, "report.pdf", 2, 4)
+    assert PDFWithGenaiFile.from_existing_genai_file("files/doc") == (PDFWithGenaiFile, "files/doc")
+
+
+@pytest.mark.parametrize("source", [URL + "?key=secret", URL + "#token", "HTTPS://user:secret@host/a.pdf", "a" * 256])
+def test_large_or_signed_pdf_names_are_bounded(source):
+    pdf = PDF(source=source, data="YQ==")
+    assert pdf.to_openai(Mode.RESPONSES_TOOLS)["filename"] == "document.pdf"
+    assert pdf.source == source
+
+
+@given(
+    raw=st.binary(min_size=1, max_size=256),
+    params=st.sampled_from(["", ";charset=utf-8", ";name=photo.jpg", ";charset=utf-8;name=report.pdf"]),
+    upper=st.booleans(),
+)
+def test_data_uri_payload_survives_normalization(raw: bytes, params: str, upper: bool) -> None:
+    """021c32d9, 8bbdc44a, 8ab9232e and 3a315b82."""
+    data = base64.b64encode(raw).decode()
+    for cls, mime in [(Image, "image/png"), (PDF, "application/pdf"), (Audio, "audio/x-wav")]:
+        prefix = f"data:{mime}{params};base64,"
+        uri = (prefix.upper() if upper else prefix) + data
+        assert cls.is_base64(uri)
+        item = autodetect_media(uri)
+        assert isinstance(item, (Image, PDF, Audio)) and type(item) is cls
+        assert item.data == data and item.source == uri
+        assert item.media_type == ("audio/wav" if cls is Audio else mime)
+        request = [{"role": "user", "content": [uri]}]
+        native = convert_messages(request, Mode.TOOLS, autodetect_images=True)
+        block = native[0]["content"][0]
+        canonical = f"data:{mime};base64,{data}"
+        if cls is Image:
+            assert Image(source=uri, media_type=mime).to_anthropic()["source"]["data"] == data
+            assert block["image_url"] == {"url": canonical}
+        elif cls is PDF:
+            assert PDF(source=uri).to_anthropic()["source"]["data"] == data
+            assert PDF(source=uri).to_openai(Mode.RESPONSES_TOOLS)["file_data"] == canonical
+            assert block["file"] == {"filename": uri if len(uri) <= 255 else "document.pdf", "file_data": canonical}
+        else:
+            assert block["input_audio"] == {"format": "wav", "data": data}
+        assert request[0]["content"] == [uri]
+
+
+def test_bad_or_mismatched_data_uris_are_rejected() -> None:
+    assert not Image.is_base64("data:image/png;charset=utf-8,aW1hZ2U=")
+    assert not PDF.is_base64("data:application/json;base64,e30=")
+    with pytest.raises(MultimodalError, match="Unsupported image format: image/tiff"):
+        Image.from_base64("data:image/TIFF;base64,aW1hZ2U=")
+    with pytest.raises(ValueError, match="Unsupported PDF format: image/png"):
+        PDF.from_base64("data:image/PNG;base64,JVBERi0=")
+
+
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        (FileNotFoundError("gone"), "PDF file not found"),
+        (OSError(errno.ENAMETOOLONG, "too long"), "PDF file name too long"),
+        (OSError(5, "read error"), "Unable to read PDF file"),
+    ],
+)
+def test_pdf_autodetect_reports_path_probe_errors(
+    error: OSError, message: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Path, "is_file", Mock(side_effect=error))
+
+    with pytest.raises(MultimodalError, match=message) as exc_info:
+        PDF.autodetect("report.pdf")
+
+    assert exc_info.value.content_type == "pdf"
+    assert exc_info.value.file_path == "report.pdf"
+
+
+def test_image_path_probe_falls_back_to_raw_base64(monkeypatch: pytest.MonkeyPatch) -> None:
+    encoded = base64.b64encode(b"\xff\xd8\xffimage").decode()
+    monkeypatch.setattr(Path, "is_file", Mock(side_effect=OSError))
+
+    image = Image.autodetect(encoded)
+
+    assert image.media_type == "image/jpeg"
+    assert image.data == encoded
+
+
+@given(st.binary(max_size=128), st.integers(0, 4))
+@example(bytes(100), 0)
+@example(b"\xe0" + bytes(100), 4)
+def test_suffixless_text_and_line_wrapped_base64_never_probe_local_files(tail, split):
+    """6ea26eb4. Every supported file signature survives whitespace inside its base64 prefix."""
+    with pytest.MonkeyPatch.context() as patch:
+        disk = Mock(side_effect=AssertionError("unexpected access to local filesystem"))
+        patch.setattr(Path, "is_file", disk)
+        for cls, _, mime, magic in SAMPLES:
+            if cls is Audio:  # No audio format accepts bare base64.
+                continue
+            data = encoded(magic + tail)
+            if cls is Image:
+                raw = Image.autodetect(magic + tail)
+                assert raw.media_type == mime and raw.data == data
+            wrapped = data[:split] + "\r\n" + data[split:]
+            item = autodetect_media(wrapped)
+            assert isinstance(item, (Image, PDF)) and type(item) is cls
+            assert item.media_type == mime and item.data == wrapped
+        for text in ("Explain this chart.", "背景に何がありますか？", "Which image is this?"):
+            assert autodetect_media(text) is text
+
+
+@given(payload=st.binary(min_size=1, max_size=128), detect=st.booleans())
+def test_anthropic_detects_bare_sources_but_preserves_explicit_blocks(payload, detect):
+    from instructor import Provider
+    from instructor.v2.core.registry import mode_registry
+
+    handler = mode_registry.get_handlers(Provider.ANTHROPIC, Mode.TOOLS)
+    data = encoded(payload)
+    uri = "data:image/png;base64," + data
+    image = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}}
+    text = {"type": "text", "text": uri}
+    parts = [uri, text, image, Image.from_base64(uri)]
+    _, options = handler.prepare(
+        None, {"messages": [{"role": "user", "content": parts}], "autodetect_images": detect}, False
     )
-    bedrock_format = pdf.to_bedrock(name="custom-name")
-
-    assert bedrock_format["document"]["name"] == "custom-name"
-    assert (
-        bedrock_format["document"]["source"]["s3Location"]["uri"]
-        == "s3://my-bucket/path/to/document.pdf"
-    )
-
-
-def test_pdf_to_bedrock_with_invalid_s3_uri():
-    """Test PDF.to_bedrock with invalid S3 URI format."""
-    pdf = PDF(
-        source="s3://invalid-uri-no-key",
-        media_type="application/pdf",
-        data=None,
-    )
-    with pytest.raises(ValueError, match="Invalid S3 URI format"):
-        pdf.to_bedrock()
-
-
-def test_pdf_to_bedrock_with_base64_data():
-    """Test PDF.to_bedrock with base64 encoded data."""
-    import base64
-
-    pdf_bytes = b"%PDF-1.4\nfake pdf content"
-    encoded_data = base64.b64encode(pdf_bytes).decode("utf-8")
-
-    pdf = PDF(
-        source="data:application/pdf;base64," + encoded_data,
-        media_type="application/pdf",
-        data=encoded_data,
-    )
-    bedrock_format = pdf.to_bedrock()
-
-    assert bedrock_format["document"]["format"] == "pdf"
-    assert bedrock_format["document"]["name"] == "document"
-    assert bedrock_format["document"]["source"]["bytes"] == pdf_bytes
-
-
-def test_pdf_to_bedrock_with_path_source(tmp_path):
-    """Test PDF.to_bedrock with local file path."""
-    pdf_file = tmp_path / "test_document.pdf"
-    pdf_content = b"%PDF-1.4\ntest content"
-    pdf_file.write_bytes(pdf_content)
-
-    pdf = PDF.from_path(pdf_file)
-    bedrock_format = pdf.to_bedrock()
-
-    assert bedrock_format["document"]["format"] == "pdf"
-    assert bedrock_format["document"]["name"] == "testdocumentpdf"
-    assert bedrock_format["document"]["source"]["bytes"] == pdf_content
-
-
-def test_pdf_to_bedrock_with_url_source():
-    """Test PDF.to_bedrock rejects HTTP URL source without data (SSRF prevention)."""
-    pdf = PDF(
-        source="https://example.com/doc.pdf",
-        media_type="application/pdf",
-        data=None,
-    )
-    with pytest.raises(
-        ValueError,
-        match="PDF data is missing. Provide base64-encoded data or use an s3:// source.",
-    ):
-        pdf.to_bedrock()
-
-
-def test_pdf_to_bedrock_name_sanitization():
-    """Test that PDF.to_bedrock sanitizes document names according to Bedrock requirements."""
-    import base64
-
-    pdf_bytes = b"%PDF-1.4\ntest"
-    encoded = base64.b64encode(pdf_bytes).decode("utf-8")
-
-    pdf = PDF(
-        source="test",
-        media_type="application/pdf",
-        data=encoded,
-    )
-
-    # Test with special characters that should be removed
-    bedrock_format = pdf.to_bedrock(name="my@doc#2024!.pdf")
-    # Special chars should be removed
-    assert bedrock_format["document"]["name"] == "mydoc2024pdf"
-
-    # Test with multiple spaces that should be consolidated
-    bedrock_format = pdf.to_bedrock(name="my   document    file.pdf")
-    assert bedrock_format["document"]["name"] == "my document filepdf"
-
-    # Test with allowed characters (alphanumeric, whitespace, hyphens, parentheses, brackets)
-    bedrock_format = pdf.to_bedrock(name="my-doc (2024) [final].pdf")
-    assert bedrock_format["document"]["name"] == "my-doc (2024) [final]pdf"
-
-
-def test_pdf_to_bedrock_name_from_path_source(tmp_path):
-    """Test that PDF.to_bedrock extracts name from Path source."""
-    pdf_file = tmp_path / "my-report.pdf"
-    pdf_file.write_bytes(b"%PDF-1.4\ntest")
-
-    pdf = PDF.from_path(pdf_file)
-    bedrock_format = pdf.to_bedrock()
-
-    assert bedrock_format["document"]["name"] == "my-reportpdf"
-
-
-def test_pdf_to_bedrock_name_from_url():
-    """Test that PDF.to_bedrock uses URL path for name when data is provided."""
-    import base64
-
-    pdf_bytes = b"%PDF-1.4\ntest"
-    encoded = base64.b64encode(pdf_bytes).decode("utf-8")
-
-    pdf = PDF(
-        source="https://example.com/reports/annual-report-2024.pdf",
-        media_type="application/pdf",
-        data=encoded,
-    )
-    bedrock_format = pdf.to_bedrock()
-
-    assert bedrock_format["document"]["name"] == "annual-report-2024pdf"
-
-
-def test_pdf_to_bedrock_name_from_gs_url():
-    """Test that PDF.to_bedrock extracts name from GCS URL."""
-    import base64
-
-    pdf_bytes = b"%PDF-1.4\ntest"
-    encoded = base64.b64encode(pdf_bytes).decode("utf-8")
-
-    pdf = PDF(
-        source="gs://my-bucket/docs/financial-report.pdf",
-        media_type="application/pdf",
-        data=encoded,
-    )
-    bedrock_format = pdf.to_bedrock()
-
-    assert bedrock_format["document"]["name"] == "financial-reportpdf"
-
-
-def test_pdf_to_bedrock_default_name():
-    """Test that PDF.to_bedrock uses default name when source doesn't provide one."""
-    import base64
-
-    pdf_bytes = b"%PDF-1.4\ntest"
-    encoded = base64.b64encode(pdf_bytes).decode("utf-8")
-
-    pdf = PDF(
-        source="https://example.com/",  # URL without filename
-        media_type="application/pdf",
-        data=encoded,
-    )
-    bedrock_format = pdf.to_bedrock()
-
-    assert bedrock_format["document"]["name"] == "document"
-
-
-def test_pdf_to_bedrock_missing_data_no_source():
-    """Test that PDF.to_bedrock raises error when data is missing and source can't be loaded."""
-    pdf = PDF(
-        source="nonexistent.pdf",
-        media_type="application/pdf",
-        data=None,
-    )
-
-    with pytest.raises(
-        ValueError,
-        match="PDF data is missing. Provide base64-encoded data or use an s3:// source.",
-    ):
-        pdf.to_bedrock()
-
-
-def test_url_to_base64_passes_timeout():
-    """Remote fetches must pass a request timeout so a slow or unresponsive host
-    cannot hang the caller indefinitely (uncontrolled resource consumption, CWE-400)."""
-    with patch("instructor.v2.core.multimodal.requests") as mock_requests:
-        mock_response = MagicMock()
-        mock_response.content = b"fake image bytes"
-        mock_requests.get.return_value = mock_response
-
-        Image.url_to_base64("https://example.com/timeout-regression.jpg")
-
-        mock_requests.get.assert_called_once()
-        _, kwargs = mock_requests.get.call_args
-        assert kwargs["timeout"] == 30
-
-
-def test_image_from_url_head_passes_timeout():
-    """The HEAD probe used to sniff an extensionless URL's content type must also
-    pass a timeout so it cannot hang the caller indefinitely (CWE-400)."""
-    with patch("instructor.v2.core.multimodal.requests") as mock_requests:
-        mock_requests.RequestException = Exception
-        mock_response = MagicMock()
-        mock_response.headers = {"Content-Type": "image/jpeg"}
-        mock_requests.head.return_value = mock_response
-
-        # URL has no file extension, forcing the HEAD content-type probe.
-        Image.from_url("https://example.com/no-extension")
-
-        mock_requests.head.assert_called_once()
-        _, kwargs = mock_requests.head.call_args
-        assert kwargs["timeout"] == 30
+    assert options["messages"][0]["content"] == [image if detect else text, text, image, image]
+    assert parts[0] is uri and isinstance(parts[-1], Image)

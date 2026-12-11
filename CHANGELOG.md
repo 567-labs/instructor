@@ -9,8 +9,34 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+### Instructor 2.0 development
+
+- Chat-compatible and Anthropic tool modes now preserve an explicit `tool_choice`, including for parallel calls. Omitting it keeps the model default.
+- Cohere, xAI and Vertex AI parallel tools raise `IncompleteOutputException` on token limits even if a partial response has valid JSON. An xAI iterable yields completed items before raising. Partial streams retain their latest snapshot.
+
+- **Breaking change.** Instructor no longer provides `instructor jobs`, `instructor.cli.jobs`, `instructor.distil`, `Instructions`, or `FinetuneFormat`. This includes the `distil(mode="dispatch")` shortcut. Use the normal structured inference API with your model ID. [File uploads](docs/cli/files.md) default to `user_data` and reject the training purpose. This change does not modify existing provider resources.
+- The OpenAI client uses the current Responses API for supported models that require it, including in batch jobs. Explicit settings take precedence. Extracted results exclude model commentary and unrelated tools.
+- Anthropic, Bedrock and batch jobs share tool defaults for current Claude families. The [model guide](docs/integrations/model-selection.md), type suggestions and test fixtures use the same model IDs.
+- A token budget stops validation retries when reported usage contradicts known input and output counts. Strict schema conversion rejects cyclic Python wrappers and preserves recursive references.
+- Decisions reuses the SDK or an available HTTPX transport. Anthropic-only installs omit the unused XML parser. OpenAI 3 installs do not need a second HTTPX generation.
+- Scaled decision scores stay inside narrow floating-point bounds. Oversized integer scores and bounds raise validation errors.
+- Native and gateway factories use the provider registry. Custom connection settings for Anthropic and OpenAI gateways stay on the SDK client. Missing transports retain their original import error.
+- `create_with_completion` can return the latest raw completion alongside scalars and parallel iterators.
+- `validation_feedback="compact"` limits retry corrections to schema fields and built-in error codes. Full feedback remains the default.
+- Patched functions infer scalar and collection results as well as models. Async stream extractors expose generators directly.
+- The first OpenAI Chat response seeds token totals. Retry totals and usage hooks keep independent copies of nested SDK records and metadata.
+- CLI batch refreshes keep the selected provider. OpenAI batch downloads now use the same atomic export and error files as the Python API. Upload polling stops checking files as soon as they finish.
+- Batch writers compile one schema per batch and stream rows to the destination. `BatchProcessor.iter_results` downloads one copy and yields typed successes or errors.
+- Provider adapters validate parallel calls before exposing results. Cohere V1 preserves native history, and Anthropic avoids rebuilding a validator for each successful tool response.
+- Shared JSON prompts keep the full schema and shorten the instructions around it.
+- The core install has no provider SDK. Choose `instructor[openai]`, `instructor[anthropic]` or both. `instructor[legacy]` restores the previous default dependencies.
+- CLI, remote media, templates, fuzzy citations and direct HTTP decision clients are optional. See the [installation guide](docs/installation.md).
+- xAI iterable streams yield each completed record immediately, close the source on early exit and report an unfinished record. Native streaming validation receives the request context.
+- Bedrock's asynchronous wrapper runs blocking boto3 calls in a worker thread.
+- Loading the public factory defers provider setup. Chat, Responses and Messages usage accounting runs without importing an unrelated SDK.
+
 ### Fixed
-- **CLI**: `instructor files download` uses `files.content` and writes raw bytes; `files list` reads every page; `files delete` and `jobs cancel` exit nonzero on failure. ([#2979](https://github.com/567-labs/instructor/issues/2979), [#2984](https://github.com/567-labs/instructor/issues/2984))
+- **CLI**: `instructor files download` uses `files.content` and writes raw bytes. `files list` reads every page, and `files delete` exits nonzero on failure. ([#2979](https://github.com/567-labs/instructor/issues/2979), [#2984](https://github.com/567-labs/instructor/issues/2984))
 - **CLI (Anthropic batch)**: `batch download-file` and `batch results` keep the existing file when the result stream fails.
 - **Batch (OpenAI)**: Result downloads replace the destination atomically, in-memory uploads are named `batch.jsonl`, cancelled batches return partial results, and stopped batches with no finished requests return immediately. ([#3008](https://github.com/567-labs/instructor/issues/3008), [#2996](https://github.com/567-labs/instructor/issues/2996))
 - **Batch (legacy)**: `BatchJob.parse_from_string` rejects OpenAI `length` and Anthropic `max_tokens` records even when their JSON validates.
@@ -53,7 +79,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 - Image, PDF and audio data URIs accept case-insensitive media types and optional parameters. Audio MIME aliases are normalized consistently across input sources.
 - Media probes retry unsupported HEAD requests with a streamed GET. Missing local paths fall back to text, Bedrock PDF names are normalized, and assistant tool-call turns preserve missing or null content.
 - Request preparation logs only the mode and response model, keeping provider credentials and custom authentication headers out of debug records.
-- OpenAI batch retrieval can download available records from expired batches, and the file and fine-tuning commands stop when uploaded files fail processing.
+- OpenAI batch retrieval can download available records from expired batches, and the file commands stop when uploaded files fail processing.
 - Parallel tools dispatch by their declared provider names and reject ambiguous names before sending a request.
 - Handler registration preserves constructor errors, opaque hook callbacks can run without a signature, and shallow client copies rebind their response helpers.
 - Gemini MD_JSON now prepares requests without changing the caller’s messages or nested content lists. ([#2716](https://github.com/567-labs/instructor/issues/2716))
@@ -72,14 +98,6 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 ### Tests / CI
 
 - Update the pinned checkout, artifact, setup-uv, and Codex actions.
-
-## [1.19.0] - 2026-12-03
-
-### Added
-- Set `snapshot_interval` on `create_partial` to reduce intermediate parsing. The default remains one snapshot per extracted chunk.
-
-### Changed
-- Share provider setup and retry handling, speed up citation matching and partial parsing, and preserve stream and tool boundaries. ([#3178](https://github.com/567-labs/instructor/pull/3178))
 
 ## [1.18.0] - 2026-09-26
 
@@ -480,8 +498,7 @@ previous published version is 1.16.0.
 ### Fixed
 - Pydantic v2 deprecation warnings resolved by migrating from class `Config` to `ConfigDict` ([#1782](https://github.com/567-labs/instructor/pull/1782))
 
-[Unreleased]: https://github.com/567-labs/instructor/compare/v1.19.0...HEAD
-[1.19.0]: https://github.com/567-labs/instructor/compare/v1.18.0...v1.19.0
+[Unreleased]: https://github.com/567-labs/instructor/compare/v1.18.0...HEAD
 [1.18.0]: https://github.com/567-labs/instructor/compare/v1.17.1...v1.18.0
 [1.17.1]: https://github.com/567-labs/instructor/compare/v1.17.0...v1.17.1
 [1.17.0]: https://github.com/567-labs/instructor/compare/v1.16.0...v1.17.0

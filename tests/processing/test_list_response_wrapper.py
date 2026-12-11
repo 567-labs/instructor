@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator, Generator
 
-import pytest
 from pydantic import BaseModel
 
 from instructor.dsl.iterable import IterableBase
@@ -16,11 +15,11 @@ class DummyIterableModel(BaseModel, IterableBase):
     tasks: list[int]
 
     @classmethod
-    def from_response(cls, completion, **kwargs):  # noqa: ANN001,ARG003
+    def from_response(cls, completion, **kwargs):  # noqa: ARG003
         return cls(tasks=[1, 2])
 
     @classmethod
-    def from_streaming_response(  # ty: ignore[invalid-method-override]  # noqa: ANN001
+    def from_streaming_response(  # ty: ignore[invalid-method-override]
         cls, _completion, mode: Mode, **_kwargs
     ) -> Generator[int, None, None]:
         del mode
@@ -28,7 +27,7 @@ class DummyIterableModel(BaseModel, IterableBase):
         yield 2
 
     @classmethod
-    def from_streaming_response_async(  # ty: ignore[invalid-method-override]  # noqa: ANN001
+    def from_streaming_response_async(  # ty: ignore[invalid-method-override]
         cls, _completion: AsyncGenerator[object, None], mode: Mode, **_kwargs
     ) -> AsyncGenerator[int, None]:
         del mode
@@ -47,12 +46,7 @@ class DummyCompletion(BaseModel):
 def test_process_response_returns_list_response_for_iterable_model():
     raw = DummyCompletion()
 
-    result = process_response(
-        raw,
-        response_model=DummyIterableModel,
-        stream=False,
-        mode=Mode.TOOLS,
-    )
+    result = process_response(raw, response_model=DummyIterableModel, stream=False, mode=Mode.TOOLS)
 
     assert isinstance(result, ListResponse)
     assert list(result) == [1, 2]
@@ -62,30 +56,19 @@ def test_process_response_returns_list_response_for_iterable_model():
 def test_process_response_streaming_returns_list_response_for_iterable_model():
     raw = DummyCompletion()
 
-    result = process_response(
-        raw,
-        response_model=DummyIterableModel,
-        stream=True,
-        mode=Mode.TOOLS,
-    )
+    result = process_response(raw, response_model=DummyIterableModel, stream=True, mode=Mode.TOOLS)
 
     # Streaming IterableBase should preserve generator behavior (used by create_iterable()).
     assert list(result) == [1, 2]
 
 
-@pytest.mark.asyncio
 async def test_process_response_async_streaming_returns_list_response_for_iterable_model():
     async def completion_stream() -> AsyncGenerator[object, None]:
         yield object()
 
     raw = completion_stream()
 
-    result = await process_response_async(
-        raw,  # ty: ignore[invalid-argument-type]
-        response_model=DummyIterableModel,
-        stream=True,
-        mode=Mode.TOOLS,
-    )
+    result = await process_response_async(raw, response_model=DummyIterableModel, stream=True, mode=Mode.TOOLS)
 
     # Streaming IterableBase should preserve async generator behavior (used by create_iterable()).
     collected: list[int] = []

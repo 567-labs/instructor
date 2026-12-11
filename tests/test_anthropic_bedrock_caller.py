@@ -9,8 +9,7 @@ GitHub Issue: https://github.com/instructor-ai/instructor/issues/2277
 """
 
 import pytest
-
-from pydantic import ValidationError, BaseModel, field_validator
+from pydantic import BaseModel, ValidationError, field_validator
 
 anthropic = pytest.importorskip("anthropic", reason="anthropic package required")
 
@@ -61,9 +60,7 @@ class TestBedrockCallerNoneReask:
         """Assistant content dicts must not contain 'caller': None after reask."""
         from instructor.v2.providers.anthropic.handlers import AnthropicToolsHandler
 
-        kwargs = {
-            "messages": [{"role": "user", "content": "extract something"}],
-        }
+        kwargs = {"messages": [{"role": "user", "content": "extract something"}]}
         response = _build_bedrock_message()
         exception = _make_validation_error()
 
@@ -74,17 +71,13 @@ class TestBedrockCallerNoneReask:
         assert assistant_msgs, "reask must append an assistant message"
 
         for block in assistant_msgs[0]["content"]:
-            assert "caller" not in block, (
-                f"'caller' field must be excluded when it is None, got: {block}"
-            )
+            assert "caller" not in block, f"'caller' field must be excluded when it is None, got: {block}"
 
     def test_reask_tool_use_id_is_preserved(self):
         """The tool_use_id in the follow-up user message must match the block id."""
         from instructor.v2.providers.anthropic.handlers import AnthropicToolsHandler
 
-        kwargs = {
-            "messages": [{"role": "user", "content": "extract something"}],
-        }
+        kwargs = {"messages": [{"role": "user", "content": "extract something"}]}
         response = _build_bedrock_message()
         exception = _make_validation_error()
 

@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from collections.abc import Generator, Iterable
+from collections.abc import Callable, Generator, Iterable
 from types import SimpleNamespace
-from typing import Any, Callable
+from typing import Any
 
 import pytest
 from pydantic import BaseModel, ValidationError, field_validator
@@ -15,18 +15,12 @@ from instructor.v2.providers.openai.handlers import (
     OpenAIMDJSONHandler,
     OpenAIToolsHandler,
 )
-
-
-class User(BaseModel):
-    name: str
+from tests.v2._answers import User
 
 
 def test_openai_tools_streaming_iterable_not_parallel():
     handler = OpenAIToolsHandler()
-    response_model, kwargs = handler.prepare_request(
-        Iterable[User],
-        {"stream": True},
-    )
+    response_model, kwargs = handler.prepare_request(Iterable[User], {"stream": True})
 
     assert kwargs["tool_choice"] != "auto"
     assert handler._consume_streaming_flag(response_model)
@@ -46,19 +40,9 @@ class _Foo(BaseModel):
 def _tool_stream(payload: str) -> Any:
     delta = SimpleNamespace(
         content=None,
-        tool_calls=[
-            SimpleNamespace(
-                index=0,
-                id="call-0",
-                function=SimpleNamespace(name="_Foo", arguments=payload),
-            )
-        ],
+        tool_calls=[SimpleNamespace(index=0, id="call-0", function=SimpleNamespace(name="_Foo", arguments=payload))],
     )
-    chunk = SimpleNamespace(
-        choices=[
-            SimpleNamespace(delta=delta, finish_reason="stop"),
-        ]
-    )
+    chunk = SimpleNamespace(choices=[SimpleNamespace(delta=delta, finish_reason="stop")])
     return iter([chunk])
 
 
@@ -81,23 +65,16 @@ def _markdown_stream(payload: str) -> Any:
     ],
 )
 def test_streaming_retry_recovers_after_flag_consumed(
-    handler: OpenAIHandlerBase,
-    stream_factory: Callable[[str], Any],
+    handler: OpenAIHandlerBase, stream_factory: Callable[[str], Any]
 ) -> None:
     response_model = Partial[_Foo]
     handler.mark_streaming_model(response_model, True)
 
     with pytest.raises(ValidationError):
-        list(
-            handler.parse_response(
-                stream_factory('{"name": "Jane"}'), response_model, stream=True
-            )
-        )
+        list(handler.parse_response(stream_factory('{"name": "Jane"}'), response_model, stream=True))
     assert handler._consume_streaming_flag(response_model) is False
 
-    result = handler.parse_response(
-        stream_factory('{"name": "Jane Doe"}'), response_model, stream=True
-    )
+    result = handler.parse_response(stream_factory('{"name": "Jane Doe"}'), response_model, stream=True)
     assert isinstance(result, Generator)
     final = list(result)[-1]
     assert isinstance(final, _Foo)
@@ -115,9 +92,7 @@ def test_sync_partial_yields_before_reading_next_chunk_and_closes() -> None:
         finally:
             closed = True
 
-    result = OpenAIJSONSchemaHandler().parse_response(
-        source(), Partial[User], stream=True
-    )
+    result = OpenAIJSONSchemaHandler().parse_response(source(), Partial[User], stream=True)
     assert next(result).name == "Jane"
     result.close()
     assert closed

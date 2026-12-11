@@ -1,74 +1,34 @@
-"""v2 Gemini client factory."""
+"""Gemini SDK client bindings."""
 
 from __future__ import annotations
 
-import importlib
-from typing import Any, Literal, overload
+from typing import Any, overload
 
-from instructor.v2.core.client import AsyncInstructor, Instructor
-from instructor.v2.core.mode import Mode
-from instructor.v2.core.providers import Provider
-from instructor.v2.core.patch import patch_v2
+import instructor as api
+from instructor.v2.core.providers import Mode, Provider
+from instructor.v2.providers._clients import Async, Sync, bind, check_type, client_exports, require_sdk
 
-# Ensure handlers are registered.
-from instructor.v2.providers.gemini import handlers  # noqa: F401
-
-try:
-    genai: Any = importlib.import_module("google.generativeai")
-except ImportError:
-    genai = None
+__getattr__ = client_exports(globals(), genai="google.generativeai")
 
 
 @overload
-def from_gemini(
-    client: Any,
-    mode: Mode = Mode.MD_JSON,
-    use_async: Literal[False] = False,
-    **kwargs: Any,
-) -> Instructor: ...
+def from_gemini(client: Any, mode: Mode = ..., use_async: Sync = False, **kw: Any) -> api.Instructor: ...
 
 
 @overload
-def from_gemini(
-    client: Any,
-    mode: Mode = Mode.MD_JSON,
-    use_async: Literal[True] = True,
-    **kwargs: Any,
-) -> AsyncInstructor: ...
+def from_gemini(client: Any, mode: Mode = ..., use_async: Async = ..., **kw: Any) -> api.AsyncInstructor: ...
 
 
 def from_gemini(
-    client: Any,
-    mode: Mode = Mode.MD_JSON,
-    use_async: bool = False,
-    **kwargs: Any,
-) -> Instructor | AsyncInstructor:
+    client: Any, mode: Mode = Mode.MD_JSON, use_async: bool = False, **kwargs: Any
+) -> api.Instructor | api.AsyncInstructor:
     from instructor.v2.core.registry import require_mode
 
-    normalized_mode = require_mode(Provider.GEMINI, mode)
-
-    if genai is None:
-        from instructor.v2.core.errors import ClientError
-
-        raise ClientError(
-            "google-generativeai is not installed. Install it with: "
-            "pip install google-generativeai"
-        )
-
-    generative_model_type = getattr(genai, "GenerativeModel", None)
-    if generative_model_type is None or not isinstance(client, generative_model_type):
-        from instructor.v2.core.errors import ClientError
-
-        raise ClientError(
-            "Client must be an instance of genai.GenerativeModel. "
-            f"Got: {type(client).__name__}"
-        )
-
+    mode = require_mode(Provider.GEMINI, mode)
+    sdk = require_sdk(__getattr__("genai"), "google-generativeai")
+    check_type(client, getattr(sdk, "GenerativeModel", None), "genai.GenerativeModel")
     create = client.generate_content_async if use_async else client.generate_content
-    wrapper = AsyncInstructor if use_async else Instructor
-    return wrapper._from_sdk(
-        patch_v2, client, create, Provider.GEMINI, normalized_mode, kwargs
-    )
+    return bind(__getattr__, Provider.GEMINI, mode, client, create, bool(use_async), kwargs)
 
 
 __all__ = ["from_gemini"]

@@ -1,31 +1,21 @@
-"""v2 retry mechanism using registry handlers.
-
-Custom retry logic for v2 that uses registry's reask and response_parser
-instead of v1's process_response.
-"""
+"""Shared retry policy, request accounting and completion validation."""
 
 from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Generator
-from typing import TYPE_CHECKING, Any, TypeVar
+from collections.abc import AsyncIterator, Awaitable, Callable, Generator
+from contextlib import suppress
+from functools import cached_property
+from time import monotonic
+from types import TracebackType
+from typing import Any, Generic, NoReturn, TypeVar
 
 from pydantic import BaseModel, ValidationError
-from tenacity import (
-    AsyncRetrying,
-    Retrying,
-    retry_if_exception_type,
-    stop_after_attempt,
-    stop_after_delay,
-)
+from typing_extensions import Self
 
-from instructor.v2.core.mode import Mode
-from instructor.v2.core.providers import Provider
-from instructor.v2.core.budget import (
-    _budget_error as _budget_error,
-    _validate_token_budget as _validate_token_budget,
-)
+from instructor import _optional as sdk
+from instructor.v2.core.budget import _budget_error, _validate_token_budget
 from instructor.v2.core.errors import (
     AsyncValidationError,
     FailedAttempt,
@@ -34,134 +24,80 @@ from instructor.v2.core.errors import (
     ResponseParsingError,
     TokenBudgetError,
 )
-from instructor.v2.dsl.iterable import IterableBase
+from instructor.v2.core.exceptions import RegistryValidationMixin
+from instructor.v2.core.handler import _finish
+from instructor.v2.core.hooks import HookName, Hooks
+from instructor.v2.core.messages import extract_messages, isolate_retry_kwargs
+from instructor.v2.core.protocols import AsyncRetry, Context, Payload, SyncRetry, parse
+from instructor.v2.core.providers import Mode, Provider
+from instructor.v2.core.registry import ModeHandlers, mode_registry
+from instructor.v2.core.usage import _EMPTY_CHAT, _first_usage, has_compatible_usage, update_total_usage
+from instructor.v2.core.usage import _usage_snapshot as _usage_snapshot
+from instructor.v2.core.usage import _usage_total_tokens as _usage_total_tokens
+from instructor.v2.dsl._stream import owned
 from instructor.v2.dsl.partial import PartialBase
 from instructor.v2.dsl.response_list import ListResponse
-from instructor.v2.dsl.simple_type import AdapterBase
-from instructor.v2.core.messages import extract_messages, isolate_retry_kwargs
-from instructor.v2.core.usage import (
-    _usage_snapshot as _usage_snapshot,
-    _usage_total_tokens as _usage_total_tokens,
-    has_compatible_usage,
-    update_total_usage,
-)
-from instructor.v2.core.exceptions import RegistryValidationMixin
-from instructor.v2.core.registry import ModeHandlers, mode_registry
-
-if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
-
-    from instructor.v2.core.hooks import Hooks
 
 logger = logging.getLogger("instructor.v2.retry")
 
 T_Model = TypeVar("T_Model", bound=BaseModel)
-_RETRYABLE_PARSE_ERRORS = (
-    ValidationError,
-    json.JSONDecodeError,
-    AsyncValidationError,
-    ResponseParsingError,
-)
+_TERMINAL = (IncompleteOutputException, TokenBudgetError)
+_RETRYABLE_PARSE_ERRORS = (ValidationError, json.JSONDecodeError, AsyncValidationError, ResponseParsingError)
 
 
-def _max_attempts(max_retries: int | Retrying | AsyncRetrying) -> int | None:
-    return max(max_retries, 0) + 1 if isinstance(max_retries, int) else None
-
-
-def _finalize_parsed_response(
-    parsed: Any,
-    response: Any,
-    total_usage: Any | None = None,
-) -> Any:
-    usage = _usage_snapshot(total_usage) if total_usage is not None else None
-    if isinstance(parsed, IterableBase):
-        parsed = [task for task in parsed.tasks]
-    if isinstance(parsed, AdapterBase):
-        return parsed.content
-    if isinstance(parsed, list) and not isinstance(parsed, ListResponse):
-        return ListResponse.from_list(
-            parsed,
-            raw_response=response,
-            total_usage=usage,
-        )
-    if isinstance(parsed, ListResponse):
-        parsed._raw_response = response
-        parsed._total_usage = usage
-        return parsed
-    if isinstance(parsed, BaseModel):
-        parsed._raw_response = response  # type: ignore[attr-defined]
-        if usage is not None:
-            parsed._total_usage = usage  # type: ignore[attr-defined]
-    return parsed
-
-
-def _replay_first_partial(
-    first: Any, stream: Generator[Any, None, None]
-) -> Generator[Any, None, None]:
-    try:
-        yield None  # The retry loop primes cleanup before returning the stream.
-        yield first
-        yield from stream
-    finally:
-        stream.close()
+def _finalize_parsed_response(parsed: Any, response: Any, total_usage: Any = None, *, owned: bool = False) -> Any:
+    # Only the successful retry loop can transfer its accumulator to the result.
+    usage = total_usage if owned or total_usage is None else _usage_snapshot(total_usage)
+    if usage is None and isinstance(parsed, ListResponse):
+        parsed._total_usage = None
+    return _finish(parsed, response, usage)
 
 
 def _initialize_usage(provider: Provider | Mode) -> Any:
-    from openai.types.completion_usage import (
-        CompletionTokensDetails,
-        CompletionUsage,
-        PromptTokensDetails,
-    )
-
-    total_usage: Any = CompletionUsage(
-        completion_tokens=0,
-        prompt_tokens=0,
-        total_tokens=0,
-        completion_tokens_details=CompletionTokensDetails(
-            audio_tokens=0, reasoning_tokens=0
-        ),
-        prompt_tokens_details=PromptTokensDetails(audio_tokens=0, cached_tokens=0),
-    )
-    anthropic_modes = {
-        Mode.ANTHROPIC_TOOLS,
-        Mode.ANTHROPIC_REASONING_TOOLS,
-        Mode.ANTHROPIC_JSON,
-        Mode.ANTHROPIC_PARALLEL_TOOLS,
-    }
-    if provider is Provider.ANTHROPIC or provider in anthropic_modes:
+    if provider is Provider.ANTHROPIC or (isinstance(provider, Mode) and provider.name.startswith("ANTHROPIC_")):
         from instructor.v2.providers.anthropic.usage import initialize_usage
 
-        total_usage = initialize_usage()
-    return total_usage
+        return initialize_usage()
+
+    # Other native SDKs do not produce Chat usage. Do not load OpenAI
+    # just to initialize accounting for them or for local create functions.
+    import sys
+
+    if "openai" not in sys.modules:
+        return None
+
+    from openai.types.completion_usage import CompletionUsage
+
+    return CompletionUsage.model_validate(_EMPTY_CHAT)
 
 
-Policy = TypeVar("Policy", Retrying, AsyncRetrying)
+async def _schedule(indices: range) -> AsyncIterator[int]:
+    """Check for cancellation between attempts even if the SDK never suspends."""
+    for index in indices:
+        yield index
+        from asyncio import sleep
+
+        await sleep(0)
 
 
-def _retry_policy(retries: int | Policy, factory: type[Policy], timeout: Any) -> Policy:
-    if not isinstance(retries, int):
-        return retries
-    stop = stop_after_attempt(max(retries, 0) + 1)
-    if isinstance(timeout, (int, float)):
-        stop = stop | stop_after_delay(timeout)
-    return factory(
-        stop=stop, retry=retry_if_exception_type(_RETRYABLE_PARSE_ERRORS), reraise=True
-    )
+Policy = TypeVar("Policy", "sdk.tenacity.Retrying", "sdk.tenacity.AsyncRetrying")
 
 
-class _RetryState:
-    """Request-local accounting and validation shared by both Tenacity loops."""
+class _RetryState(Generic[Policy]):
+    """Track failures, token usage and hooks for a single request."""
 
     def __init__(
         self,
         provider: Provider,
         mode: Mode,
-        kwargs: dict[str, Any],
-        retries: int | Retrying | AsyncRetrying,
+        kwargs: Payload,
+        retries: int | Policy,
         hooks: Hooks | None,
         budget: int | None,
         handlers: ModeHandlers | None,
     ) -> None:
+        self.provider = provider
+        self.standalone = handlers is None
         self.kwargs = isolate_retry_kwargs(kwargs)
         if handlers is None:
             RegistryValidationMixin.validate_mode_registration(provider, mode)
@@ -169,145 +105,138 @@ class _RetryState:
         self.handlers = handlers
         self.hooks = hooks
         self.budget = budget
-        self.max_attempts = _max_attempts(retries)
+        self.policy: Policy | range = range(1, max(retries, 0) + 2) if isinstance(retries, int) else retries
+        self.max_attempts = self.policy.stop - 1 if isinstance(self.policy, range) else None
+        timeout = kwargs.get("timeout") if self.max_attempts else None
+        self.deadline = monotonic() + timeout if isinstance(timeout, (int, float)) else None
+        self.manager: sdk.tenacity.AttemptManager | None = None
+        self.failure: Exception | None = None
         self.attempt = 0
         self.failed: list[FailedAttempt] = []
-        self.usage = _initialize_usage(provider)
         self.usage_complete = True
 
-    def metadata(self, last: bool) -> dict[str, Any]:
-        return {
-            "attempt_number": self.attempt,
-            "max_attempts": self.max_attempts,
-            "is_last_attempt": last,
-        }
+    @cached_property
+    def usage(self) -> Any:
+        return _initialize_usage(self.provider)
 
-    def begin(self, number: int) -> None:
-        self.attempt = number
-        if self.hooks:
-            self.hooks.emit_completion_arguments(**self.kwargs)
+    def metadata(self, last: bool) -> Payload:
+        return {"attempt_number": self.attempt, "max_attempts": self.max_attempts, "is_last_attempt": last}
 
-    def api_error(self, exc: Exception) -> None:
-        logger.error(
-            "API call failed on attempt %d (%s)", self.attempt, type(exc).__name__
+    def begin(self, attempt: sdk.tenacity.AttemptManager | int) -> Self:
+        if isinstance(attempt, int):
+            self.attempt = attempt
+        else:
+            self.attempt = attempt.retry_state.attempt_number
+            self.manager = attempt
+            attempt.__enter__()
+        self.received = False
+        return self
+
+    def _last(self) -> bool:
+        return self.attempt == self.max_attempts or (self.deadline is not None and monotonic() >= self.deadline)
+
+    def _listeners(self, event: HookName) -> Hooks | None:
+        hooks = self.hooks
+        return hooks if hooks and (type(hooks) is not Hooks or hooks._handlers.get(event)) else None
+
+    def __enter__(self) -> None:
+        if hooks := self._listeners(HookName.COMPLETION_KWARGS):
+            hooks.emit_completion_arguments(**self.kwargs)
+
+    def __exit__(self, kind: type[BaseException] | None, error: BaseException | None, tb: TracebackType | None) -> bool:
+        # Tenacity records and suppresses *every* exception. Honor its cleanup,
+        # but never hand cancellation, truncation or a budget stop to its retry predicate.
+        suppressed = (
+            self.manager.__exit__(kind, error, tb)
+            if self.manager is not None
+            else isinstance(error, _RETRYABLE_PARSE_ERRORS) and not self._last()
         )
-        if self.hooks:
-            last = self.max_attempts is not None and (
-                not isinstance(exc, ValidationError)
-                or self.attempt >= self.max_attempts
-            )
-            self.hooks.emit_completion_error(exc, **self.metadata(last))
+        if not isinstance(error, Exception) or isinstance(error, _TERMINAL):
+            return False
+        self.failure = error  # A custom policy can stop without re-raising.
+        if not self.received:
+            logger.error("API call failed on attempt %d (%s)", self.attempt, type(error).__name__)
+            if hooks := self._listeners(HookName.COMPLETION_ERROR):
+                hooks.emit_completion_error(error, **self.metadata(not suppressed))
+        return bool(suppressed)
 
-    def parse(
-        self,
-        response: Any,
-        model: type[T_Model],
-        context: dict[str, Any] | None,
-        strict: bool,
-        *,
-        is_async: bool,
-    ) -> T_Model:
-        if self.hooks:
-            self.hooks.emit_completion_response(response)
-        available = has_compatible_usage(response, self.usage)
-        self.usage_complete = self.usage_complete and available
-        update_total_usage(response=response, total_usage=self.usage)
-        if self.hooks and self.usage_complete:
-            self.hooks.emit_completion_usage(
-                _usage_snapshot(self.usage), attempt_number=self.attempt
-            )
+    def parse(self, response: Any, model: type[T_Model], context: Context, strict: bool, *, is_async: bool) -> T_Model:
+        self.received = True
+        if hooks := self._listeners(HookName.COMPLETION_RESPONSE):
+            hooks.emit_completion_response(response)
+        raw_usage = getattr(response, "usage", None)
+        if self.budget is not None and _usage_total_tokens(raw_usage, verify=True) is None:
+            self.usage_complete = False
+        elif (
+            raw_usage is not None
+            and self.attempt == 1
+            and (initial := _first_usage(raw_usage, self.provider is Provider.ANTHROPIC)) is not None
+        ):
+            self.usage = initial
+        elif self.standalone or raw_usage is not None:
+            self.usage_complete &= has_compatible_usage(response, self.usage)
+            update_total_usage(response=response, total_usage=self.usage)
+        else:
+            self.usage_complete = False
+        if self.usage_complete and (hooks := self._listeners(HookName.COMPLETION_USAGE)):
+            hooks.emit_completion_usage(_usage_snapshot(self.usage), attempt_number=self.attempt)
 
         try:
             stream = self.kwargs.get("stream", False)
-            parsed = self.handlers.response_parser(
-                response=response,
-                response_model=model,
-                validation_context=context,
-                strict=strict,
-                stream=stream,
-                is_async=is_async,
-            )
-            if (
-                not is_async
-                and stream
-                and isinstance(parsed, Generator)
-                and isinstance(model, type)
-                and issubclass(model, PartialBase)
-            ):
+            parsed = parse(self.handlers.response_parser, response, model, context, strict, stream, is_async)
+            if stream and not is_async and isinstance(parsed, Generator):
                 # Retry only before the first snapshot reaches the caller.
-                try:
-                    first = next(parsed)
-                except StopIteration:
-                    pass
-                else:
-                    replay = _replay_first_partial(first, parsed)
-                    next(replay)  # Enter cleanup even if closed before iteration.
-                    parsed = replay
+                if isinstance(model, type) and issubclass(model, PartialBase):
+                    with suppress(StopIteration):
+                        parsed = owned(parsed, parsed.__iter__, next(parsed))
             logger.debug("Successfully parsed response on attempt %d", self.attempt)
             return _finalize_parsed_response(
-                parsed,
-                response,
-                total_usage=self.usage if self.usage_complete else None,
+                parsed, response, total_usage=self.usage if self.usage_complete else None, owned=True
             )
-        except IncompleteOutputException:
-            raise
         except _RETRYABLE_PARSE_ERRORS as exc:
             self.reask(response, exc)
             raise
 
     def reask(self, response: Any, exc: Exception) -> None:
-        logger.debug(
-            "Validation error on attempt %d (%s)", self.attempt, type(exc).__name__
-        )
-        self.failed.append(
-            FailedAttempt(
-                attempt_number=self.attempt, exception=exc, completion=response
+        logger.debug("Validation error on attempt %d (%s)", self.attempt, type(exc).__name__)
+        self.failed.append(FailedAttempt(attempt_number=self.attempt, exception=exc, completion=response))
+        error = None
+        if self.budget is not None:
+            error = _budget_error(
+                self.budget, self.usage_complete, self.usage, self.attempt, response, self.kwargs, self.failed
             )
-        )
-        error = _budget_error(
-            token_budget=self.budget,
-            usage_available=self.usage_complete,
-            total_usage=self.usage,
-            attempt_number=self.attempt,
-            response=response,
-            kwargs=self.kwargs,
-            failed_attempts=self.failed,
-        )
-        if self.hooks:
-            self.hooks.emit_parse_error(
-                exc,
-                **self.metadata(self.max_attempts == self.attempt or error is not None),
-            )
+        if hooks := self._listeners(HookName.PARSE_ERROR):
+            hooks.emit_parse_error(exc, **self.metadata(error is not None or self._last()))
         if error is not None:
-            if self.hooks:
-                self.hooks.emit_completion_last_attempt(error, **self.metadata(True))
+            if hooks := self._listeners(HookName.COMPLETION_LAST_ATTEMPT):
+                hooks.emit_completion_last_attempt(error, **self.metadata(True))
             raise error from exc
-        self.kwargs = self.handlers.reask_handler(
-            kwargs=self.kwargs, response=response, exception=exc
-        )
+        self.kwargs = self.handlers.reask_handler(kwargs=self.kwargs, response=response, exception=exc)
 
-    def exhausted(self, exc: Exception | None = None) -> InstructorRetryException:
-        if exc is not None:
-            logger.error(
-                "Max retries exceeded. Total attempts: %d (%s)",
-                self.attempt,
-                type(exc).__name__,
-            )
-            if self.hooks:
-                self.hooks.emit_completion_last_attempt(exc, **self.metadata(True))
-            message = str(exc)
+    def exhausted(self, entry: str) -> NoReturn:
+        cause = self.failure
+        if cause is None:
+            logger.error("Unexpected code path in %s", entry)
         else:
-            # A custom policy can finish without re-raising its last error.
-            message = str(self.failed[-1].exception) if self.failed else "Unknown error"
-        return InstructorRetryException(
-            message,
+            logger.error("Max retries exceeded. Total attempts: %d (%s)", self.attempt, type(cause).__name__)
+            if hooks := self._listeners(HookName.COMPLETION_LAST_ATTEMPT):
+                hooks.emit_completion_last_attempt(cause, **self.metadata(True))
+        raise InstructorRetryException(
+            str(cause) if cause is not None else "Unknown error",
             last_completion=self.failed[-1].completion if self.failed else None,
             n_attempts=self.attempt,
             total_usage=self.usage,
             messages=extract_messages(self.kwargs),
             create_kwargs=self.kwargs,
             failed_attempts=self.failed,
-        )
+        ) from cause
+
+
+def _check_request(model: Any, budget: int | None, kwargs: Payload) -> None:
+    from instructor.v2.core.utils import reject_async_validators
+
+    reject_async_validators(model)
+    _validate_token_budget(budget, response_model=model, kwargs=kwargs)
 
 
 def retry_sync_v2(
@@ -315,75 +244,33 @@ def retry_sync_v2(
     response_model: type[T_Model] | None,
     provider: Provider,
     mode: Mode,
-    context: dict[str, Any] | None,
-    max_retries: int | Retrying,
+    context: Context,
+    max_retries: SyncRetry,
     args: tuple[Any, ...],
-    kwargs: dict[str, Any],
+    kwargs: Payload,
     strict: bool,
     hooks: Hooks | None = None,
     token_budget: int | None = None,
     *,
     _handlers: ModeHandlers | None = None,
 ) -> T_Model:
-    """Sync retry logic using v2 registry handlers.
-
-    Args:
-        func: API function to call
-        response_model: Pydantic model to extract
-        provider: Provider enum
-        mode: Mode enum
-        context: Validation context
-        max_retries: Maximum retries after the initial attempt, or Retrying instance
-        args: Positional args for func
-        kwargs: Keyword args for func
-        strict: Strict validation mode
-        hooks: Optional hooks
-        token_budget: Positive cumulative token budget for validation retries
-
-    Returns:
-        Validated Pydantic model instance
-
-    Raises:
-        InstructorRetryException: If max retries exceeded
-        TokenBudgetExceeded: If a failed attempt exhausts the retry budget
-        TokenUsageUnavailableError: If a retry budget cannot be enforced
-    """
-    from instructor.v2.validation.async_validators import reject_async_validators
-
-    reject_async_validators(response_model)
-    _validate_token_budget(
-        token_budget,
-        response_model=response_model,
-        kwargs=kwargs,
-    )
+    """Sync retry logic using v2 registry handlers."""
+    if _handlers is None or token_budget is not None:
+        _check_request(response_model, token_budget, kwargs)
     if response_model is None:
-        # No structured output, just call the API
         return func(*args, **kwargs)
 
-    state = _RetryState(
-        provider, mode, kwargs, max_retries, hooks, token_budget, _handlers
-    )
-    policy = _retry_policy(max_retries, Retrying, kwargs.get("timeout"))
+    state = _RetryState(provider, mode, kwargs, max_retries, hooks, token_budget, _handlers)
     try:
-        for attempt in policy:
-            with attempt:
-                state.begin(attempt.retry_state.attempt_number)
-                try:
-                    response = func(*args, **state.kwargs)
-                except IncompleteOutputException:
-                    raise
-                except Exception as exc:
-                    state.api_error(exc)
-                    raise
-                return state.parse(
-                    response, response_model, context, strict, is_async=False
-                )
-    except (IncompleteOutputException, TokenBudgetError):
+        for attempt in state.policy:
+            with state.begin(attempt):
+                response = func(*args, **state.kwargs)
+                return state.parse(response, response_model, context, strict, is_async=False)
+    except _TERMINAL:
         raise
     except Exception as exc:
-        raise state.exhausted(exc) from exc
-    logger.error("Unexpected code path in retry_sync_v2")
-    raise state.exhausted()
+        state.failure = exc
+    state.exhausted("retry_sync_v2")
 
 
 def retry_sync(
@@ -391,28 +278,18 @@ def retry_sync(
     response_model: type[T_Model] | None,
     args: Any,
     kwargs: Any,
-    context: dict[str, Any] | None = None,
-    max_retries: int | Retrying = 1,
+    context: Context = None,
+    max_retries: SyncRetry = 1,
     strict: bool | None = None,
     mode: Mode = Mode.TOOLS,
     provider: Provider = Provider.OPENAI,
     hooks: Hooks | None = None,
     token_budget: int | None = None,
 ) -> T_Model | None:
-    """Compatibility wrapper for the public retry API."""
-    strict_value = True if strict is None else strict
+    strict = True if strict is None else strict
+    opts = dict(kwargs)
     return retry_sync_v2(
-        func=func,
-        response_model=response_model,
-        provider=provider,
-        mode=mode,
-        context=context,
-        max_retries=max_retries,
-        args=tuple(args) if isinstance(args, tuple) else args,
-        kwargs=dict(kwargs),
-        strict=strict_value,
-        hooks=hooks,
-        token_budget=token_budget,
+        func, response_model, provider, mode, context, max_retries, args, opts, strict, hooks, token_budget
     )
 
 
@@ -421,28 +298,18 @@ async def retry_async(
     response_model: type[T_Model] | None,
     args: Any,
     kwargs: Any,
-    context: dict[str, Any] | None = None,
-    max_retries: int | AsyncRetrying = 1,
+    context: Context = None,
+    max_retries: AsyncRetry = 1,
     strict: bool | None = None,
     mode: Mode = Mode.TOOLS,
     provider: Provider = Provider.OPENAI,
     hooks: Hooks | None = None,
     token_budget: int | None = None,
 ) -> T_Model | None:
-    """Compatibility wrapper for the public retry API."""
-    strict_value = True if strict is None else strict
+    strict = True if strict is None else strict
+    opts = dict(kwargs)
     return await retry_async_v2(
-        func=func,
-        response_model=response_model,
-        provider=provider,
-        mode=mode,
-        context=context,
-        max_retries=max_retries,
-        args=tuple(args) if isinstance(args, tuple) else args,
-        kwargs=dict(kwargs),
-        strict=strict_value,
-        hooks=hooks,
-        token_budget=token_budget,
+        func, response_model, provider, mode, context, max_retries, args, opts, strict, hooks, token_budget
     )
 
 
@@ -451,72 +318,37 @@ async def retry_async_v2(
     response_model: type[T_Model] | None,
     provider: Provider,
     mode: Mode,
-    context: dict[str, Any] | None,
-    max_retries: int | AsyncRetrying,
+    context: Context,
+    max_retries: AsyncRetry,
     args: tuple[Any, ...],
-    kwargs: dict[str, Any],
+    kwargs: Payload,
     strict: bool,
     hooks: Hooks | None = None,
     token_budget: int | None = None,
     *,
     _handlers: ModeHandlers | None = None,
 ) -> T_Model:
-    """Async retry logic using v2 registry handlers.
-
-    Args:
-        func: Async API function to call
-        response_model: Pydantic model to extract
-        provider: Provider enum
-        mode: Mode enum
-        context: Validation context
-        max_retries: Maximum retries after the initial attempt, or AsyncRetrying instance
-        args: Positional args for func
-        kwargs: Keyword args for func
-        strict: Strict validation mode
-        hooks: Optional hooks
-        token_budget: Positive cumulative token budget for validation retries
-
-    Returns:
-        Validated Pydantic model instance
-
-    Raises:
-        InstructorRetryException: If max retries exceeded
-        TokenBudgetExceeded: If a failed attempt exhausts the retry budget
-        TokenUsageUnavailableError: If a retry budget cannot be enforced
-    """
-    from instructor.v2.validation.async_validators import reject_async_validators
-
-    reject_async_validators(response_model)
-    _validate_token_budget(
-        token_budget,
-        response_model=response_model,
-        kwargs=kwargs,
-    )
+    """Async retry logic using v2 registry handlers."""
+    if _handlers is None or token_budget is not None:
+        _check_request(response_model, token_budget, kwargs)
     if response_model is None:
-        # No structured output, just call the API
         return await func(*args, **kwargs)
 
-    state = _RetryState(
-        provider, mode, kwargs, max_retries, hooks, token_budget, _handlers
-    )
-    policy = _retry_policy(max_retries, AsyncRetrying, kwargs.get("timeout"))
+    state = _RetryState(provider, mode, kwargs, max_retries, hooks, token_budget, _handlers)
     try:
-        async for attempt in policy:
-            with attempt:
-                state.begin(attempt.retry_state.attempt_number)
-                try:
-                    response = await func(*args, **state.kwargs)
-                except IncompleteOutputException:
-                    raise
-                except Exception as exc:
-                    state.api_error(exc)
-                    raise
-                return state.parse(
-                    response, response_model, context, strict, is_async=True
-                )
-    except (IncompleteOutputException, TokenBudgetError):
+        async for attempt in _schedule(state.policy) if isinstance(state.policy, range) else state.policy:
+            with state.begin(attempt):
+                response = await func(*args, **state.kwargs)
+                return state.parse(response, response_model, context, strict, is_async=True)
+    except _TERMINAL:
         raise
     except Exception as exc:
-        raise state.exhausted(exc) from exc
-    logger.error("Unexpected code path in retry_async_v2")
-    raise state.exhausted()
+        state.failure = exc
+    state.exhausted("retry_async_v2")
+
+
+def __getattr__(name: str) -> Any:
+    """Keep legacy policy imports available without loading Tenacity on plain calls."""
+    if name in ("Retrying", "AsyncRetrying", "retry_if_exception_type", "stop_after_attempt", "stop_after_delay"):
+        return getattr(sdk.tenacity, name)
+    raise AttributeError(name)

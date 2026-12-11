@@ -1,12 +1,6 @@
-"""
-Validation and retry tests that run across all core providers.
-
-Tests validation logic, custom validators, and retry mechanisms.
-"""
-
 from pydantic import BaseModel, Field, field_validator
-import pytest
-import instructor
+
+from tests._models import turn
 
 
 class UserWithValidation(BaseModel):
@@ -37,95 +31,22 @@ class TemperatureReading(BaseModel):
     location: str
 
 
-@pytest.mark.asyncio
-async def test_basic_validation(provider_config):
-    """Test that basic field validation works."""
-    model, mode = provider_config
-    client = instructor.from_provider(model, mode=mode, async_client=True)
-
-    user = await client.create(
-        response_model=UserWithValidation,
-        messages=[{"role": "user", "content": "John Doe is 30 years old"}],
-    )
-
-    assert isinstance(user, UserWithValidation)
-    assert user.name == "John Doe"
-    assert user.age == 30
-    assert 0 <= user.age <= 150
+async def test_basic_validation(core_client):
+    user = await core_client.create(UserWithValidation, turn("John Doe is 30 years old"), max_retries=2)
+    assert isinstance(user, UserWithValidation) and (user.name, user.age) == ("John Doe", 30)
 
 
-@pytest.mark.asyncio
-async def test_list_with_validation(provider_config):
-    """Test validation with lists of validated models."""
-    model, mode = provider_config
-    client = instructor.from_provider(model, mode=mode, async_client=True)
-
-    users = await client.create(
-        response_model=list[UserWithValidation],
-        messages=[
-            {
-                "role": "user",
-                "content": "Extract: Alice is 25, Bob is 30, Carol is 35",
-            }
-        ],
-    )
-
-    assert isinstance(users, list)
-    assert len(users) == 3
-    for user in users:
-        assert isinstance(user, UserWithValidation)
-        assert 0 <= user.age <= 150
+async def test_list_with_validation(core_client):
+    users = await core_client.create(list[UserWithValidation], turn("Extract: Alice is 25, Bob is 30, Carol is 35"))
+    assert isinstance(users, list) and all(isinstance(user, UserWithValidation) for user in users)
+    assert sorted((u.name, u.age) for u in users) == [("Alice", 25), ("Bob", 30), ("Carol", 35)]
 
 
-@pytest.mark.asyncio
-async def test_custom_validator(provider_config):
-    """Test custom field validators work correctly."""
-    model, mode = provider_config
-    client = instructor.from_provider(model, mode=mode, async_client=True)
-
-    email = await client.create(
-        response_model=Email,
-        messages=[{"role": "user", "content": "My email is john@example.com"}],
-    )
-
-    assert isinstance(email, Email)
-    assert "@" in email.email
-    assert "." in email.email
+async def test_custom_validator(core_client):
+    email = await core_client.create(Email, turn("My email is john@example.com"))
+    assert isinstance(email, Email) and email.email == "john@example.com"
 
 
-@pytest.mark.asyncio
-async def test_field_constraints(provider_config):
-    """Test Pydantic field constraints (ge, le, etc)."""
-    model, mode = provider_config
-    client = instructor.from_provider(model, mode=mode, async_client=True)
-
-    reading = await client.create(
-        response_model=TemperatureReading,
-        messages=[
-            {
-                "role": "user",
-                "content": "The temperature in Paris is 20 degrees Celsius",
-            }
-        ],
-    )
-
-    assert isinstance(reading, TemperatureReading)
-    assert reading.celsius >= -273.15  # Absolute zero constraint
-    assert reading.location == "Paris"
-
-
-@pytest.mark.asyncio
-async def test_max_retries(provider_config):
-    """Test that max_retries parameter is accepted."""
-    model, mode = provider_config
-    client = instructor.from_provider(model, mode=mode, async_client=True)
-
-    user = await client.create(
-        response_model=UserWithValidation,
-        messages=[{"role": "user", "content": "Jane Smith is 28 years old"}],
-        max_retries=2,
-    )
-
-    assert isinstance(user, UserWithValidation)
-    assert user.name == "Jane Smith"
-    assert user.age == 28
+async def test_field_constraints(core_client):
+    reading = await core_client.create(TemperatureReading, turn("The temperature in Paris is 20 degrees Celsius"))
+    assert isinstance(reading, TemperatureReading) and (reading.location, reading.celsius) == ("Paris", 20)

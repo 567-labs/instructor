@@ -10,6 +10,7 @@ from instructor import Mode, Provider
 from instructor.v2.core.patch import patch
 from instructor.v2.core.response_model import prepare_response_model
 from instructor.v2.dsl.response_list import ListResponse
+from tests._models import turn
 from tests.coverage._openai import chat_completion, tool_call
 
 
@@ -35,21 +36,13 @@ def test_create_returns_native_collection_values(annotation, wire, expected, jso
         return chat_completion(tool_calls=[tool_call(name, {"content": wire})])
 
     wrapped = cast(Any, patch(create=create, mode=Mode.TOOLS, provider=Provider.OPENAI))
-    result = wrapped(
-        messages=[{"role": "user", "content": "example"}], response_model=annotation
-    )
+    result = wrapped(messages=turn("example"), response_model=annotation)
     assert type(result) is type(expected)
     assert result == expected
 
 
-@pytest.mark.parametrize(
-    ("element", "items"),
-    [(str, ["hello", "world"]), (dict[str, int], [{"k": 1}, {"k": 2}])],
-)
-@pytest.mark.asyncio
-async def test_iterable_items_are_native_in_sync_async_and_nonstreaming_results(
-    element, items
-):
+@pytest.mark.parametrize(("element", "items"), [(str, ["hello", "world"]), (dict[str, int], [{"k": 1}, {"k": 2}])])
+async def test_iterable_items_are_native_in_sync_async_and_nonstreaming_results(element, items):
     import json
 
     annotation = Iterable[element]
@@ -72,9 +65,7 @@ async def test_iterable_items_are_native_in_sync_async_and_nonstreaming_results(
         return completion
 
     wrapped = cast(Any, patch(create=create, mode=Mode.TOOLS, provider=Provider.OPENAI))
-    result = wrapped(
-        messages=[{"role": "user", "content": "example"}], response_model=annotation
-    )
+    result = wrapped(messages=turn("example"), response_model=annotation)
     assert isinstance(result, ListResponse)
     assert result == items
     assert result._raw_response is completions[0]
@@ -85,8 +76,7 @@ def test_mixed_union_iterable_preserves_models_and_scalars():
         name: str
 
     prepared = cast(Any, prepare_response_model(Iterable[Union[Named, int]]))
-    assert list(
-        prepared.tasks_from_chunks(
-            ['{"tasks":[{"content":{"name":"Ada"}},{"content":9}]}']
-        )
-    ) == [Named(name="Ada"), 9]
+    assert list(prepared.tasks_from_chunks(['{"tasks":[{"content":{"name":"Ada"}},{"content":9}]}'])) == [
+        Named(name="Ada"),
+        9,
+    ]

@@ -22,12 +22,8 @@ def wav_bytes() -> bytes:
     return buffer.getvalue()
 
 
-@pytest.mark.parametrize(
-    "media_type", ["audio/wav", "audio/x-wav", "AUDIO/X-WAV;charset=utf-8"]
-)
-def test_wav_data_uri_matches_file_audio(
-    media_type: str, wav_bytes: bytes, tmp_path: Path
-) -> None:
+@pytest.mark.parametrize("media_type", ["audio/wav", "audio/x-wav", "AUDIO/X-WAV;charset=utf-8"])
+def test_wav_data_uri_matches_file_audio(media_type: str, wav_bytes: bytes, tmp_path: Path) -> None:
     path = tmp_path / "clip.wav"
     path.write_bytes(wav_bytes)
     encoded = base64.b64encode(wav_bytes).decode()
@@ -40,22 +36,9 @@ def test_wav_data_uri_matches_file_audio(
     assert from_data.source == source
     assert Audio.autodetect(source) == from_data
     assert autodetect_media(source) == from_data
-    assert from_data.to_openai(Mode.TOOLS) == from_file.to_openai(Mode.TOOLS)
-
-
-def test_wav_alias_is_converted_to_audio_message(wav_bytes: bytes) -> None:
-    encoded = base64.b64encode(wav_bytes).decode()
-    source = f"data:audio/x-wav;base64,{encoded}"
-
-    converted = convert_messages(
-        [{"role": "user", "content": [source]}],
-        Mode.TOOLS,
-        autodetect_images=True,
-    )
-
-    assert converted[0]["content"] == [
-        {"type": "input_audio", "input_audio": {"data": encoded, "format": "wav"}}
-    ]
+    wire = {"type": "input_audio", "input_audio": {"data": encoded, "format": "wav"}}
+    assert from_data.to_openai(Mode.TOOLS) == from_file.to_openai(Mode.TOOLS) == wire
+    assert convert_messages([{"role": "user", "content": [source]}], Mode.TOOLS, True)[0]["content"] == [wire]
 
 
 def test_wav_alias_preserves_bytes_in_genai_content(wav_bytes: bytes) -> None:
@@ -65,6 +48,7 @@ def test_wav_alias_preserves_bytes_in_genai_content(wav_bytes: bytes) -> None:
 
     part = audio.to_genai()
 
+    assert part.inline_data is not None
     assert part.inline_data.mime_type == "audio/wav"
     assert part.inline_data.data == wav_bytes
 
@@ -75,19 +59,6 @@ def test_unsupported_audio_data_uri_still_raises(wav_bytes: bytes) -> None:
         Audio.from_base64(f"data:video/mp4;base64,{encoded}")
 
 
-def test_aac_alias_data_uri_is_detected_and_normalized() -> None:
-    source = "data:audio/vnd.dlna.adts;base64,AA=="
-
-    assert Audio.is_base64(source)
-    audio = Audio.autodetect(source)
-    assert audio.media_type == "audio/aac"
-    assert audio.data == "AA=="
-    assert audio.source == source
-    assert autodetect_media(source) == audio
-    with pytest.raises(ValueError, match="Expected WAV or MP3"):
-        audio.to_openai(Mode.TOOLS)
-
-
 def test_audio_path_with_unknown_media_type(tmp_path: Path, wav_bytes: bytes) -> None:
     path = tmp_path / "clip.instructor-no-mime"
     path.write_bytes(wav_bytes)
@@ -95,43 +66,33 @@ def test_audio_path_with_unknown_media_type(tmp_path: Path, wav_bytes: bytes) ->
         Audio.from_path(path)
 
 
-@pytest.mark.parametrize("platform_db", [True, False], ids=["platform", "fallback"])
+@pytest.mark.parametrize("database", ["platform", "alias", "no entry"])
 @pytest.mark.parametrize(
-    ("suffix", "media_types"),
-    # Linux maps .m4a to audio/mp4; other platforms report an m4a alias.
-    [
-        (".flac", {"audio/flac"}),
-        (".m4a", {"audio/m4a", "audio/mp4"}),
-        (".aac", {"audio/aac"}),
-    ],
+    "suffix,alias",
+    [("flac", "x-flac"), ("aac", "x-aac"), ("aac", "vnd.dlna.adts"), ("m4a", "x-m4a"), ("m4a", "mp4a-latm")],
 )
-def test_audio_from_path_accepts_platform_aliases(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    suffix: str,
-    media_types: set[str],
-    platform_db: bool,
-) -> None:
-    if not platform_db:
-        # Simulate a mimetypes database with no entry for the suffix.
-        monkeypatch.setattr("mimetypes.guess_type", lambda _path: (None, None))
-    path = tmp_path / f"clip{suffix}"
-    path.write_bytes(b"audio-bytes")
+def test_native_and_inline_audio_aliases(tmp_path, monkeypatch, database, suffix, alias):
+    if database != "platform":
+        mime = f"audio/{alias}" if database == "alias" else None
+        monkeypatch.setattr("mimetypes.guess_type", lambda _: (mime, None))
+    path = tmp_path / f"clip.{suffix}"
+    path.write_bytes(b"abc")
+    uri = f"data:audio/{alias};base64,YWJj"
+    audio = Audio.from_base64(uri)
+    assert Audio.is_base64(uri) and audio == Audio.autodetect(uri) == autodetect_media(uri)
+    assert audio.media_type == "audio/" + suffix and audio.source == uri
+    local = Audio.from_path(path)
+    assert local.data == audio.data == "YWJj"
+    assert local.media_type == audio.media_type or (suffix == "m4a" and local.media_type == "audio/mp4")
+    with pytest.raises(ValueError, match="Expected WAV or MP3"):
+        audio.to_openai(Mode.TOOLS)
 
+
+@pytest.mark.parametrize("mime,fmt", [("audio/x-wav", "wav"), ("audio/mpeg", "mp3")])
+def test_chat_uses_the_normalized_audio_format(tmp_path, monkeypatch, mime, fmt):
+    path = tmp_path / f"clip.{fmt}"
+    path.write_bytes(b"fake")
+    monkeypatch.setattr("mimetypes.guess_type", lambda _: (mime, None))
     audio = Audio.from_path(path)
-
-    assert audio.media_type in media_types
-    assert audio.data == base64.b64encode(b"audio-bytes").decode()
-
-
-@pytest.mark.parametrize(
-    ("alias", "media_type"),
-    [
-        ("audio/x-flac", "audio/flac"),
-        ("audio/x-aac", "audio/aac"),
-        ("audio/x-m4a", "audio/m4a"),
-        ("audio/mp4a-latm", "audio/m4a"),
-    ],
-)
-def test_audio_data_uri_aliases_are_normalized(alias: str, media_type: str) -> None:
-    assert Audio.from_base64(f"data:{alias};base64,YWJj").media_type == media_type
+    assert audio.media_type == ("audio/wav" if fmt == "wav" else mime)
+    assert audio.to_openai(Mode.TOOLS)["input_audio"] == {"data": "ZmFrZQ==", "format": fmt}

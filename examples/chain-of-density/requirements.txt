@@ -1,5 +1,3 @@
-openai
-pydantic
-instructor
+instructor[openai]
 nltk
-rich
+spacy

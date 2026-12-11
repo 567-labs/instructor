@@ -18,23 +18,14 @@ class PlanCase(NamedTuple):
 CASES = {
     "docs": PlanCase(("docs/guide.md", "README.md", "tests/docs/test_guide.py")),
     "core-unit": PlanCase(("tests/test_hooks.py",), ("core",)),
-    "two-unit-groups": PlanCase(
-        ("tests/v2/test_parser.py", "tests/coverage/test_batch.py"), ("v2", "focused")
-    ),
+    "two-unit-groups": PlanCase(("tests/v2/test_parser.py", "tests/coverage/test_batch.py"), ("v2", "focused")),
     "mixed-provider-modes": PlanCase(
-        ("tests/v2/test_provider_modes.py",),
-        ("v2",),
-        tuple(ci.LIVE_JOBS - {"auto-client-test"}),
+        ("tests/v2/test_provider_modes.py",), ("v2",), tuple(ci.LIVE_JOBS - {"auto-client-test"})
     ),
-    "mixed-auto-client": PlanCase(
-        ("tests/providers/test_auto_client.py",), ("core",), ("auto-client-test",)
-    ),
-    "one-live-provider": PlanCase(
-        ("tests/llm/test_anthropic/test_tools.py",), providers=("Anthropic",)
-    ),
+    "mixed-auto-client": PlanCase(("tests/providers/test_auto_client.py",), ("core",), ("auto-client-test",)),
+    "one-live-provider": PlanCase(("tests/llm/test_anthropic/test_tools.py",), providers=("Anthropic",)),
     "shared-live-tests": PlanCase(
-        ("tests/llm/test_core_providers/test_client.py",),
-        live=tuple(ci.LIVE_JOBS - {"auto-client-test"}),
+        ("tests/llm/test_core_providers/test_client.py",), live=tuple(ci.LIVE_JOBS - {"auto-client-test"})
     ),
     "google-runtime": PlanCase(
         ("instructor/v2/providers/genai/client.py",),
@@ -54,18 +45,8 @@ def test_selects_affected_suites(config: PlanCase) -> None:
 
 @pytest.mark.parametrize(
     "path",
-    [
-        "instructor/v2/providers/openai/client.py",
-        "tests/conftest.py",
-        "uv.lock",
-        "scripts/new_tool.py",
-    ],
-    ids=[
-        "shared-openai-gateways",
-        "shared-fixture",
-        "dependencies",
-        "unrecognized-path",
-    ],
+    ["instructor/v2/providers/openai/client.py", "tests/conftest.py", "uv.lock", "scripts/new_tool.py"],
+    ids=["shared-openai-gateways", "shared-fixture", "dependencies", "unrecognized-path"],
 )
 def test_shared_inputs_run_all_suites(path: str) -> None:
     assert ci.select_tests([path]) == ci.full_plan()
@@ -80,14 +61,10 @@ def test_shared_inputs_run_all_suites(path: str) -> None:
     ],
     ids=["shared-fixture", "another-shard", "live-helper-used-by-unit"],
 )
-def test_cross_suite_import_disables_reuse(
-    tmp_path: Path, source: str, consumer: str
-) -> None:
+def test_cross_suite_import_disables_reuse(tmp_path: Path, source: str, consumer: str) -> None:
     path = tmp_path / consumer
     path.parent.mkdir(parents=True)
-    path.write_text(
-        f"from {source.removesuffix('.py').replace('/', '.')} import sample"
-    )
+    path.write_text(f"from {source.removesuffix('.py').replace('/', '.')} import sample")
     assert ci.shared_test_dependency([source], tmp_path)
 
 
@@ -100,17 +77,10 @@ def test_cross_suite_import_disables_reuse(
         pytest.param({"event": "pull_request"}, "success", "", id="pull-request"),
         pytest.param({"status": "in_progress"}, "success", "", id="unfinished-run"),
         pytest.param({"head_branch": "feature"}, "success", "", id="different-branch"),
-        pytest.param(
-            {"head_repository": {"full_name": "fork/repo"}},
-            "success",
-            "",
-            id="different-repository",
-        ),
+        pytest.param({"head_repository": {"full_name": "fork/repo"}}, "success", "", id="different-repository"),
     ],
 )
-def test_baseline_requires_success_on_the_exact_base(
-    monkeypatch, overrides, coverage, expected
-):
+def test_baseline_requires_success_on_the_exact_base(monkeypatch, overrides, coverage, expected):
     run = {
         "id": 42,
         "head_sha": "base",
@@ -124,16 +94,10 @@ def test_baseline_requires_success_on_the_exact_base(
 
     def api(command, **_kwargs):
         if "/jobs?" in command[-1]:
-            response = {
-                "jobs": [
-                    {"name": "Full Coverage (Python 3.11)", "conclusion": coverage}
-                ]
-            }
+            response = {"jobs": [{"name": "Full Coverage (Python 3.11)", "conclusion": coverage}]}
         else:
             # GitHub omits this concluded failed run when filtering by status=completed.
-            response = {
-                "workflow_runs": [] if "status=completed" in command[-1] else [run]
-            }
+            response = {"workflow_runs": [] if "status=completed" in command[-1] else [run]}
         return SimpleNamespace(stdout=json.dumps(response))
 
     monkeypatch.setattr(ci.subprocess, "run", api)

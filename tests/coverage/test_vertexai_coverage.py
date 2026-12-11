@@ -2,31 +2,30 @@
 
 from __future__ import annotations
 
-import builtins
 import importlib
-import runpy
+import json
 import sys
 from collections.abc import Iterable
 from types import SimpleNamespace
 from typing import Any, Union, cast
+from unittest.mock import Mock
 
 import pytest
 import vertexai.generative_models as gm
+from hypothesis import given, settings, strategies as st
 from pydantic import BaseModel
 
 from instructor import Mode
 from instructor.v2.core.client import AsyncInstructor, Instructor
-from instructor.v2.core.errors import ClientError, ModeError
+from instructor.v2.core.errors import ClientError, ConfigurationError, ModeError, ResponseParsingError
 from instructor.v2.core.providers import Provider
+from instructor.v2.core.templating import apply_template, handle_templating
 from instructor.v2.dsl.iterable import IterableModel
 from instructor.v2.dsl.partial import Partial
 from instructor.v2.dsl.simple_type import ModelAdapter
 from instructor.v2.providers.vertexai import handlers, templating
-from instructor.v2.providers.vertexai.parallel import (
-    VertexAIParallelBase,
-    VertexAIParallelModel,
-)
-from tests.coverage._streams import async_items
+from instructor.v2.providers.vertexai.parallel import VertexAIParallelBase, VertexAIParallelModel
+from tests.coverage._streams import async_items, collect_chunks, collect_items
 
 vertex_client = importlib.import_module("instructor.v2.providers.vertexai.client")
 
@@ -43,54 +42,27 @@ class Score(BaseModel):
     value: int
 
 
-def _part(
-    *,
-    name: str = "Weather",
-    args: dict[str, Any] | None = None,
-    text: str | None = None,
-) -> SimpleNamespace:
-    return SimpleNamespace(
-        function_call=SimpleNamespace(name=name, args=args or {}),
-        text=text,
-    )
+def _part(*, name: str = "Weather", args: dict[str, Any] | None = None, text: str | None = None) -> SimpleNamespace:
+    return SimpleNamespace(function_call=SimpleNamespace(name=name, args=args or {}), text=text)
 
 
 def _response(*parts: Any, text: str = "") -> SimpleNamespace:
-    return SimpleNamespace(
-        text=text,
-        candidates=[SimpleNamespace(content=SimpleNamespace(parts=list(parts)))],
-    )
+    return SimpleNamespace(text=text, candidates=[SimpleNamespace(content=SimpleNamespace(parts=list(parts)))])
 
 
-def test_vertexai_lazy_exports_resolve_and_unknown_exports_fail(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_vertexai_lazy_exports_resolve_and_unknown_exports_fail(monkeypatch: pytest.MonkeyPatch) -> None:
     package = importlib.import_module("instructor.v2.providers.vertexai")
 
     for name in package.__all__:
         monkeypatch.delitem(package.__dict__, name, raising=False)
         resolved = getattr(package, name)
         module_path, attr_name = package._LAZY_ATTRS[name]
-        expected = getattr(
-            importlib.import_module(module_path, package.__name__), attr_name
-        )
+        expected = getattr(importlib.import_module(module_path, package.__name__), attr_name)
         assert resolved is expected
         assert package.__dict__[name] is expected
 
     with pytest.raises(AttributeError, match="not_exported"):
         package.__getattr__("not_exported")
-
-
-def test_vertexai_client_without_optional_sdk_has_install_hint(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setitem(sys.modules, "vertexai.generative_models", None)
-
-    isolated = runpy.run_path(vertex_client.__file__, run_name="vertex_client_no_sdk")
-
-    assert isolated["gm"] is None
-    with pytest.raises(ClientError, match="pip install google-cloud-aiplatform"):
-        isolated["from_vertexai"](object(), mode=Mode.TOOLS)
 
 
 def test_vertexai_client_validates_mode_and_client_type() -> None:
@@ -106,364 +78,186 @@ def test_vertexai_client_validates_mode_and_client_type() -> None:
         vertex_client.from_vertexai(cast(gm.GenerativeModel, object()), mode=Mode.TOOLS)
 
 
-def test_vertexai_client_selects_and_patches_sync_and_async_methods(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+TOOLS = handlers.VertexAIToolsHandler()
+JSON = handlers.VertexAIJSONHandler()
+PARALLEL = handlers.VertexAIParallelToolsHandler()
+
+
+def test_sdk_method_is_bound_to_the_matching_client(monkeypatch, asynchronous):
     model = object.__new__(gm.GenerativeModel)
-    calls: list[tuple[str, Provider, Mode]] = []
-
-    def patch(*, func: Any, provider: Provider, mode: Mode) -> Any:
-        calls.append((func.__name__, provider, mode))
-        return func
-
+    patch = Mock(side_effect=lambda func, **_: func)
     monkeypatch.setattr(vertex_client, "patch_v2", patch)
-
-    sync_client = vertex_client.from_vertexai(model, mode=Mode.TOOLS)
-    async_client = vertex_client.from_vertexai(model, mode=Mode.MD_JSON, use_async=True)
-
-    assert isinstance(sync_client, Instructor)
-    assert isinstance(async_client, AsyncInstructor)
-    assert sync_client.client is model
-    assert async_client.client is model
-    assert (sync_client.provider, sync_client.mode) == (Provider.VERTEXAI, Mode.TOOLS)
-    assert (async_client.provider, async_client.mode) == (
-        Provider.VERTEXAI,
-        Mode.MD_JSON,
-    )
-    assert calls == [
-        ("generate_content", Provider.VERTEXAI, Mode.TOOLS),
-        ("generate_content_async", Provider.VERTEXAI, Mode.MD_JSON),
-    ]
+    mode = Mode.MD_JSON if asynchronous else Mode.TOOLS
+    client = vertex_client.from_vertexai(model, mode=mode, use_async=asynchronous)
+    assert type(client) is (AsyncInstructor if asynchronous else Instructor)
+    assert client.client is model and client.mode is mode and client.provider is Provider.VERTEXAI
+    method = model.generate_content_async if asynchronous else model.generate_content
+    patch.assert_called_once_with(func=method, mode=mode, provider=Provider.VERTEXAI)
 
 
-@pytest.mark.parametrize(
-    ("blocked", "helper"),
-    [
-        ("vertexai.generative_models", "_gm"),
-        ("vertexai.preview.generative_models", "_tool_config_cls"),
-    ],
-)
-def test_vertexai_handler_import_errors_explain_optional_dependency(
-    monkeypatch: pytest.MonkeyPatch, blocked: str, helper: str
-) -> None:
-    original_import = builtins.__import__
-
-    def missing_sdk(name: str, *args: Any, **kwargs: Any) -> Any:
-        if name == blocked:
-            raise ImportError(f"No module named {name}")
-        return original_import(name, *args, **kwargs)
-
-    monkeypatch.setattr(builtins, "__import__", missing_sdk)
-
-    with pytest.raises(ImportError, match="pip install google-cloud-aiplatform"):
-        getattr(handlers, helper)()
+def test_missing_sdk_and_missing_sdk_attributes_explain_the_extra(monkeypatch):
+    for target, lookup in [
+        ("vertexai.generative_models", handlers._gm),
+        ("vertexai.preview.generative_models", handlers._tool_config_cls),
+    ]:
+        monkeypatch.setitem(sys.modules, target, None)
+        with pytest.raises(ImportError, match="pip install google-cloud-aiplatform"):
+            lookup()
+    monkeypatch.setitem(sys.modules, "vertexai.preview.generative_models", SimpleNamespace())
+    with pytest.raises(ImportError, match="google-cloud-aiplatform"):
+        handlers._tool_config_cls()
 
 
-def test_vertexai_tools_build_one_declaration_per_parallel_model() -> None:
-    tool = handlers._create_vertexai_tool(Iterable[Union[Weather, Score]])
-    declarations = tool._raw_tool.function_declarations
+def test_schema_requires_a_model_and_jsonref(monkeypatch):
+    class New(Weather):
+        pass
 
-    assert [declaration.name for declaration in declarations] == ["Weather", "Score"]
-    assert declarations[0].description == "Weather requested for a city."
-    assert declarations[1].description == "A numeric score."
-
-
-def test_vertexai_handlers_prepare_tool_json_and_parallel_requests() -> None:
-    request = {"messages": [{"role": "user", "content": "Weather in Paris?"}]}
-    tools_handler = handlers.VertexAIToolsHandler()
-    json_handler = handlers.VertexAIJSONHandler()
-    parallel_handler = handlers.VertexAIParallelToolsHandler()
-
-    tool_model, tool_request = tools_handler.prepare_request(Weather, request)
-    json_model, json_request = json_handler.prepare_request(Weather, request)
-    no_model, untouched = parallel_handler.prepare_request(None, request)
-    parallel_model, parallel_request = parallel_handler.prepare_request(
-        cast(type[BaseModel], Iterable[Weather]), request
-    )
-
-    assert tool_model is Weather
-    assert tool_request["contents"][0].parts[0].text == "Weather in Paris?"
-    assert tool_request["tools"][0]._raw_tool.function_declarations[0].name == "Weather"
-    assert (
-        tool_request["tool_config"]._gapic_tool_config.function_calling_config.mode.name
-        == "ANY"
-    )
-    assert json_model is Weather
-    assert json_request["contents"][0].parts[0].text == "Weather in Paris?"
-    assert (
-        json_request["generation_config"]._raw_generation_config.response_mime_type
-        == "application/json"
-    )
-    assert no_model is None
-    assert untouched == request
-    assert isinstance(parallel_model, VertexAIParallelBase)
-    assert list(parallel_model.registry) == ["Weather"]
-    assert (
-        parallel_request["tools"][0]._raw_tool.function_declarations[0].name
-        == "Weather"
-    )
+    with pytest.raises(TypeError, match="Expected concrete model class"):
+        handlers._create_gemini_json_schema(cast(Any, list[New]))
+    monkeypatch.setitem(sys.modules, "jsonref", None)
+    with pytest.raises(ConfigurationError, match=r"instructor\[vertexai\]"):
+        handlers._create_gemini_json_schema(New)
 
 
-def test_vertexai_handlers_parse_reask_and_finalize_responses() -> None:
-    tools_handler = handlers.VertexAIToolsHandler()
-    json_handler = handlers.VertexAIJSONHandler()
-    parallel_handler = handlers.VertexAIParallelToolsHandler()
-    tool_response = _response(_part(args={"city": "Paris"}))
-    json_response = _response(text='{"city": "Paris"}')
-    error = ValueError("city is required")
+@pytest.mark.parametrize("bad,reason", [(123, "message content type"), (["ok", object()], "content type in list")])
+def test_invalid_message(bad, reason):
+    with pytest.raises(ValueError, match="Unsupported " + reason):
+        handlers.vertexai_message_parser({"role": "user", "content": bad})
 
-    parsed_tool = tools_handler.parse_response(
-        tool_response, Weather, validation_context={"request_id": "tool"}
-    )
-    parsed_json = json_handler.parse_response(
-        json_response,
-        Weather,
-        validation_context={"request_id": "json"},
+
+@given(st.integers(0, 100), st.booleans())
+@settings(max_examples=12)
+def test_native_declarations_preserve_schema_and_config(sample, mixed):
+    """3993d584. Optional fields may leave the schema without a required array."""
+
+    class Defaults(Score):
+        value: int = sample
+
+    assert handlers._create_gemini_json_schema(Defaults)["required"] == []
+    content = ["Paris?", gm.Part.from_text("now")] if mixed else "Paris?"
+    request = {"messages": [{"role": "user", "content": content}], "generation_config": {"temperature": sample / 100}}
+    assert PARALLEL.prepare_request(None, request) == (None, request)
+    for handler in (JSON, TOOLS, PARALLEL):
+        hint = cast(Any, Iterable[Weather]) if handler is PARALLEL else Weather
+        model, options = handler.prepare_request(hint, request)
+        assert [p.text for p in options["contents"][0].parts] == (["Paris?", "now"] if mixed else ["Paris?"])
+        if handler is PARALLEL:
+            assert isinstance(model, VertexAIParallelBase) and list(model.registry) == ["Weather"]
+        else:
+            assert model is Weather
+        if handler is JSON:
+            config = options["generation_config"]._raw_generation_config
+            assert config.response_mime_type == "application/json" and config.temperature == pytest.approx(sample / 100)
+        else:
+            assert options["tools"][0]._raw_tool.function_declarations[0].name == "Weather"
+            assert options["tool_config"]._gapic_tool_config.function_calling_config.mode.name == "ANY"
+    declarations = handlers._create_vertexai_tool(Iterable[Union[Weather, Score]])._raw_tool.function_declarations
+    assert [(d.name, d.description) for d in declarations] == [(c.__name__, c.__doc__) for c in (Weather, Score)]
+
+
+@given(st.text(max_size=25), st.integers(0, 5))
+@settings(max_examples=24)
+def test_vertex_parsing_and_retry_keep_the_native_turn(city, n):
+    item = Weather(city=city)
+    tools = _response(*(gm.Part.from_text("prose") for _ in range(n)), _part(args=item.model_dump()))
+    for handler in (JSON, TOOLS, PARALLEL):
+        raw = _response(text=item.model_dump_json()) if handler is JSON else tools
+        parsed = handler.parse_response(raw, Weather, validation_context={"request_id": "a"}, strict=True)
+        assert parsed == item and parsed._raw_response is raw
+        previous, correction = handler.handle_reask({"contents": []}, raw, ValueError("city required"))["contents"]
+        assert previous is raw.candidates[0].content
+        [part] = correction.parts
+        if handler is JSON:
+            assert "Validation Errors found" in part.text and "city required" in part.text
+        else:
+            assert part.function_response.name == "Weather"
+    scalar = _response(_part(name="Response", args={"content": n}))
+    assert TOOLS.parse_response(scalar, cast(Any, ModelAdapter[int])) == n
+
+
+@pytest.mark.parametrize("raw", [None, _response(), _response(gm.Part.from_text("prose"))])
+def test_vertex_missing_tool_is_retryable(raw):
+    with pytest.raises(ResponseParsingError) as error:
+        handlers.parse_vertexai_tools(Weather, raw)
+    assert error.value.raw_response is raw and error.value.mode == "VERTEXAI_TOOLS"
+    for handler in (TOOLS, JSON):
+        retry = handler.handle_reask({}, raw, ValueError("invalid"))["contents"]
+        assert retry[-1].role == "user" and "invalid" in retry[-1].parts[0].text
+
+
+@pytest.mark.parametrize("tools", [False, True])
+@given(cities=st.lists(st.text(max_size=12), min_size=1, max_size=4))
+@settings(max_examples=16)
+async def test_vertex_streams_skip_metadata_and_preserve_order(asynchronous, tools, cities):
+    handler = TOOLS if tools else JSON
+    data = {"tasks": [{"city": c} for c in cities]}
+    text = json.dumps(data) if tools else json.dumps(data, separators=(",", ":"))
+    part = _part(args=data) if tools else _part(text=text)
+    events = [object(), SimpleNamespace(candidates=[]), _response(part)]
+    assert await collect_chunks(handler, events, asynchronous) == [text]
+    rows = handler.parse_response(
+        async_items(events) if asynchronous else events,
+        IterableModel(Weather),
+        validation_context={"request_id": "stream"},
         strict=True,
-    )
-    adapted = tools_handler.parse_response(
-        _response(_part(name="Response", args={"content": 7})),
-        cast(type[BaseModel], ModelAdapter[int]),
-    )
-    tool_retry = tools_handler.handle_reask({"contents": []}, tool_response, error)
-    json_retry = json_handler.handle_reask({"contents": []}, json_response, error)
-    parallel_retry = parallel_handler.handle_reask(
-        {"contents": []}, tool_response, error
-    )
-
-    assert parsed_tool == Weather(city="Paris")
-    assert parsed_tool._raw_response is tool_response
-    assert parsed_json == Weather(city="Paris")
-    assert parsed_json._raw_response is json_response
-    assert adapted == 7
-    assert len(tool_retry["contents"]) == 2
-    assert tool_retry["contents"][1].parts[0].function_response.name == "Weather"
-    assert "city is required" in json_retry["contents"][1].parts[0].text
-    assert len(parallel_retry["contents"]) == 2
-
-
-def test_vertexai_sync_stream_extractors_skip_empty_chunks() -> None:
-    tools_handler = handlers.VertexAIToolsHandler()
-    json_handler = handlers.VertexAIJSONHandler()
-    tool_stream = [
-        object(),
-        SimpleNamespace(candidates=[]),  # e.g. a safety-blocked chunk
-        _response(_part(args={"city": "Paris"})),
-    ]
-    json_stream = [
-        object(),
-        SimpleNamespace(candidates=[]),  # e.g. a safety-blocked chunk
-        _response(_part(text='{"city":"Paris"}')),
-    ]
-
-    assert list(tools_handler.extract_streaming_json(tool_stream)) == [
-        '{"city": "Paris"}'
-    ]
-    assert list(json_handler.extract_streaming_json(json_stream)) == [
-        '{"city":"Paris"}'
-    ]
-
-
-@pytest.mark.asyncio
-async def test_vertexai_async_stream_extractors_skip_empty_chunks() -> None:
-    tools_handler = handlers.VertexAIToolsHandler()
-    json_handler = handlers.VertexAIJSONHandler()
-    tool_stream = [
-        object(),
-        SimpleNamespace(candidates=[]),  # e.g. a safety-blocked chunk
-        _response(_part(args={"city": "Paris"})),
-    ]
-    json_stream = [
-        object(),
-        SimpleNamespace(candidates=[]),  # e.g. a safety-blocked chunk
-        _response(_part(text='{"city":"Paris"}')),
-    ]
-
-    tool_chunks = [
-        chunk
-        async for chunk in tools_handler.extract_streaming_json_async(
-            async_items(tool_stream)
-        )
-    ]
-    json_chunks = [
-        chunk
-        async for chunk in json_handler.extract_streaming_json_async(
-            async_items(json_stream)
-        )
-    ]
-
-    assert tool_chunks == ['{"city": "Paris"}']
-    assert json_chunks == ['{"city":"Paris"}']
-
-
-@pytest.mark.asyncio
-async def test_vertexai_streaming_parsers_return_sync_and_async_iterable_items() -> (
-    None
-):
-    tools_handler = handlers.VertexAIToolsHandler()
-    json_handler = handlers.VertexAIJSONHandler()
-    weather_list = IterableModel(Weather)
-    tool_stream = [
-        _response(_part(args={"tasks": [{"city": "Paris"}, {"city": "London"}]}))
-    ]
-    json_stream = [_response(_part(text='{"tasks":[{"city":"Tokyo"}]}'))]
-
-    sync_tools = tools_handler.parse_response(
-        tool_stream,
-        weather_list,
         stream=True,
-        validation_context={"request_id": "sync"},
-        strict=True,
     )
-    async_tools = tools_handler.parse_response(
-        async_items(tool_stream),
-        weather_list,
-        stream=True,
-        validation_context={"request_id": "async-tool"},
-        strict=True,
+    assert [item.city for item in await collect_items(rows, asynchronous)] == cities
+
+
+async def test_vertex_partial_snapshots(asynchronous):
+    chunks = [_response(_part(text=s)) for s in ('{"city":"Par', 'is"}')]
+    rows = JSON.parse_response(
+        async_items(chunks) if asynchronous else chunks, Partial[Weather], {"id": "q"}, True, True
     )
-    async_json = json_handler.parse_response(
-        async_items(json_stream),
-        weather_list,
-        stream=True,
-        validation_context={"request_id": "async-json"},
-        strict=True,
-    )
-    default_json = json_handler.parse_response(json_stream, weather_list, stream=True)
-
-    assert [item.city for item in sync_tools] == ["Paris", "London"]
-    assert [item.city async for item in async_tools] == ["Paris", "London"]
-    assert [item.city async for item in async_json] == ["Tokyo"]
-    assert [item.city for item in default_json] == ["Tokyo"]
+    assert asynchronous or isinstance(rows, list)
+    assert [row.city for row in await collect_items(rows, asynchronous)] == ["Par", "Paris"]
 
 
-@pytest.mark.asyncio
-async def test_vertexai_streaming_parser_materializes_partial_and_custom_models() -> (
-    None
-):
-    handler = handlers.VertexAIJSONHandler()
-
-    class StreamingWeather(BaseModel):
-        city: str
-
+def test_custom_vertex_stream():
+    class Stream(Weather):
         @classmethod
-        def from_streaming_response(
-            cls,
-            completion: Iterable[Any],
-            stream_extractor: Any,
-            **kwargs: Any,
-        ) -> Iterable[StreamingWeather]:
-            assert kwargs == {"context": {"request_id": "custom"}, "strict": False}
-            payload = "".join(stream_extractor(completion))
-            yield cls.model_validate_json(payload, **kwargs)
+        def from_streaming_response(cls, events, stream_extractor, **options):
+            assert options == {"context": {"id": "q"}, "strict": False}
+            yield cls.model_validate_json("".join(stream_extractor(events)), **options)
 
-    partial = handler.parse_response(
-        [_response(_part(text='{"city":"Par')), _response(_part(text='is"}'))],
-        Partial[Weather],
-        stream=True,
-        validation_context={"request_id": "partial"},
-        strict=True,
+    rows = JSON._parse_streaming(Stream, [_response(_part(text='{"city":"Oslo"}'))], {"id": "q"}, False)
+    assert rows == [Stream(city="Oslo")]
+
+
+@given(st.text(max_size=24), st.integers())
+def test_parallel_calls_use_known_models_only(city, value):
+    model = VertexAIParallelModel(Iterable[Weather | Score])
+    for empty in (None, SimpleNamespace(candidates=[])):
+        assert list(model.from_response(empty, mode=Mode.VERTEXAI_TOOLS)) == []
+    raw = _response(
+        SimpleNamespace(text="prose"),
+        SimpleNamespace(function_call=None),
+        _part(args={"city": city}),
+        _part(name="Score", args={"value": value}),
     )
-    async_partial = [
-        item
-        async for item in handler.parse_response(
-            async_items(
-                [_response(_part(text='{"city":"Lon')), _response(_part(text='don"}'))]
-            ),
-            Partial[Weather],
-            stream=True,
-            validation_context={"request_id": "async-partial"},
-            strict=True,
-        )
-    ]
-    custom = handler._parse_streaming(
-        StreamingWeather,
-        [_response(_part(text='{"city":"Oslo"}'))],
-        validation_context={"request_id": "custom"},
-        strict=False,
-    )
-
-    assert isinstance(partial, list)
-    assert [item.city for item in partial] == ["Par", "Paris"]
-    assert async_partial[-1].model_dump() == {"city": "London"}
-    assert isinstance(custom, list)
-    assert [item.city for item in custom] == ["Oslo"]
+    raw.candidates[:0] = [SimpleNamespace(content=None), *_response().candidates]
+    for handler in (TOOLS, PARALLEL):
+        assert list(handler.parse_response(raw, model, {"id": "q"}, True)) == [Weather(city=city), Score(value=value)]
+    raw.candidates[-1].content.parts.append(_part(name="Unknown"))
+    with pytest.raises(ResponseParsingError, match="Unknown"):
+        list(model.from_response(raw, mode=Mode.VERTEXAI_TOOLS))
 
 
-def test_vertexai_parallel_parsers_validate_known_calls_and_skip_empty_candidates() -> (
-    None
-):
-    model = VertexAIParallelModel(Iterable[Union[Weather, Score]])
-    response = SimpleNamespace(
-        candidates=[
-            SimpleNamespace(content=None),
-            SimpleNamespace(content=SimpleNamespace(parts=[])),
-            SimpleNamespace(
-                content=SimpleNamespace(
-                    parts=[
-                        SimpleNamespace(text="No function call was requested."),
-                        SimpleNamespace(function_call=None),
-                        _part(name="Weather", args={"city": "Paris"}),
-                        _part(name="Score", args={"value": 9}),
-                    ]
-                )
-            ),
-        ]
-    )
-    tools_handler = handlers.VertexAIToolsHandler()
-    parallel_handler = handlers.VertexAIParallelToolsHandler()
+@given(st.text(alphabet="ABCÉ☃", min_size=1, max_size=18), st.binary(min_size=1, max_size=32))
+@settings(max_examples=24)
+def test_vertex_templates_only_render_native_text_parts(city, data):
+    """35ec30c2, c9246bae, f536202e. Preserve binary parts and native contents without a messages key."""
 
-    parsed_by_tools = list(
-        tools_handler.parse_response(
-            response,
-            model,
-            validation_context={"request_id": "tools"},
-            strict=True,
-        )
-    )
-    parsed_parallel = list(
-        parallel_handler.parse_response(
-            response,
-            model,
-            validation_context={"request_id": "parallel"},
-            strict=True,
-        )
-    )
-    single_response = _response(_part(name="Weather", args={"city": "Paris"}))
-    parsed_single = parallel_handler.parse_response(single_response, Weather)
-
-    assert parsed_by_tools == [Weather(city="Paris"), Score(value=9)]
-    assert parsed_parallel == [Weather(city="Paris"), Score(value=9)]
-    assert parsed_single == Weather(city="Paris")
-    assert parsed_single._raw_response is single_response
-
-
-def test_vertexai_message_templating_preserves_role_and_renders_each_part() -> None:
-    message = gm.Content(
-        role="user",
-        parts=[
-            gm.Part.from_text("Weather in {{ city }}?"),
-            gm.Part.from_text("Use {{ unit }}."),
-        ],
-    )
-    calls: list[tuple[str, dict[str, Any]]] = []
-
-    def apply_template(value: str, context: dict[str, Any]) -> str:
-        calls.append((value, context))
-        return value.replace("{{ city }}", context["city"]).replace(
-            "{{ unit }}", context["unit"]
-        )
-
-    rendered = templating.process_message(
-        message, {"city": "Paris", "unit": "Celsius"}, apply_template
-    )
-
-    assert rendered.role == "user"
-    assert [part.text for part in rendered.parts] == [
-        "Weather in Paris?",
-        "Use Celsius.",
-    ]
-    assert calls == [
-        ("Weather in {{ city }}?", {"city": "Paris", "unit": "Celsius"}),
-        ("Use {{ unit }}.", {"city": "Paris", "unit": "Celsius"}),
-    ]
+    media = gm.Part.from_data(data, mime_type="image/png")
+    turn = gm.Content(role="user", parts=[gm.Part.from_text("{{ city }}"), media, gm.Part.from_text("{{ unit }}")])
+    context = {"city": city, "unit": "C"}
+    render = Mock(wraps=apply_template)
+    direct = templating.process_message(turn, context, render)
+    assert [item.args for item in render.call_args_list] == [("{{ city }}", context), ("{{ unit }}", context)]
+    [prepared] = handle_templating({"contents": [turn]}, Mode.VERTEXAI_JSON, context=context)["contents"]
+    for result in (direct, prepared):
+        first, opaque, last = result.parts
+        assert result.role == "user" and (first.text, last.text) == (city, "C")
+        assert opaque.inline_data.data == data
+    assert turn.parts[0].text == "{{ city }}"

@@ -1,12 +1,42 @@
 # Local performance baseline
 
-Run from a checkout with Instructor's core dependencies installed:
+## Comparing 2.0 with a local revision
+
+Use one environment with both SDKs and the original runtime dependencies.
+The comparison runs each revision in its own interpreter and alternates the
+order between samples.
+
+```sh
+uv sync --locked --extra legacy --extra anthropic
+baseline=$(mktemp -d)
+git archive main instructor | tar -x -C "$baseline"
+uv run --no-sync python benchmarks/instructor_2.py "$baseline" --output comparison.json
+```
+
+The table shows medians in microseconds per operation. The JSON includes every
+sample and the package versions. Import and factory lookup start with a fresh
+interpreter and exclude process startup. Client construction loads the SDK.
+The chat and messages cases replay one fresh, validated SDK object per call.
+They include request preparation, usage accounting, and response validation.
+The HTTP case additionally runs the real SDK through a local mock transport.
+None measures network or model latency.
+
+The partial stream cases keep every snapshot of a two-field object sent one
+character at a time, with plain and escaped JSON strings. The iterable case
+parses 60 objects from a single chunk. The compilation stress test uses
+seven layers of distinct parents that reference the same child model.
+The batch case writes 200 JSONL requests to memory. Run on an idle machine
+and check the returned values before comparing speedups.
+
+## Fixed schema and stream workloads
+
+Install the OpenAI extra for the SDK fixtures.
 
 ```sh
 python scripts/benchmark_local.py --output /tmp/instructor-benchmark.json
 ```
 
-This uses only the standard library and existing core dependencies. No credentials,
+No credentials,
 clients, provider requests, network transport, or paid APIs are used. The script
 forces child processes to import this checkout, even when the Python environment
 has another editable Instructor installation. Installed distribution versions are

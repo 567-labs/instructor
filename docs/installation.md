@@ -1,31 +1,65 @@
 ---
 title: Install Instructor
-description: Check Python compatibility, install Instructor with pip or uv, and verify the version. The base package includes Pydantic and the OpenAI SDK.
+description: Select provider SDKs and optional features in Instructor 2.0, or restore the 1.x installation.
 ---
 
 # Install Instructor for Python
 
-Instructor 1.18 requires Python 3.10 or later. If you're upgrading from 1.17 on Python 3.9, create an environment with a newer Python interpreter first.
+Instructor 2.0 requires Python 3.10 or later. Choose the SDKs you need.
+For a uv project, use `uv add` in place of `python -m pip install`.
 
-## Install the package
+| Use | Install command |
+| --- | --- |
+| Local models, schemas and validation | `python -m pip install instructor` |
+| OpenAI, Azure OpenAI or compatible gateways | `python -m pip install "instructor[openai]"` |
+| Anthropic Claude | `python -m pip install "instructor[anthropic]"` |
+| Both SDKs | `python -m pip install "instructor[openai,anthropic]"` |
+| The 1.x default dependencies | `python -m pip install "instructor[legacy]"` |
 
-=== "pip"
+For Gemini and other integrations, see [provider SDKs and API keys](./learning/getting_started/installation.md).
+To try this development branch from a checkout, run `python -m pip install ".[openai,anthropic]"`.
 
-    In an activated virtual environment, run
+## Upgrade from 1.x
 
-    ```bash
-    python -m pip install instructor
-    ```
+Change your dependency declaration before upgrading. A bare `instructor`
+requirement no longer installs OpenAI, the CLI or the optional features below.
+Choose `instructor[legacy]` to restore the previous dependency set.
+Keep any additional providers you used, for example `instructor[legacy,anthropic]`.
 
-=== "uv"
+You can combine provider and feature extras in one requirement.
 
-    In a uv project, run
+| Extra | When you need it |
+| --- | --- |
+| `templates` | Render Jinja expressions in messages. Plain validation context works in core. |
+| `media` | Download or probe remote media with redirect, address and size checks. Inline data and local files work in core. |
+| `citations` | Match approximate quotations. Exact matching works in core. |
+| `decisions` | Call decision endpoints directly without an SDK. Borrowed HTTPX and HTTPX2 clients also work. |
+| `cli` | Run the `instructor` command. Add the provider used by that command. |
 
-    ```bash
-    uv add instructor
-    ```
+For example, `python -m pip install "instructor[anthropic,templates,media]"`
+enables Claude, templated messages and remote media. OpenAI stays optional.
 
-The base package includes Pydantic and the OpenAI SDK. For Claude, Gemini, or another provider, see [provider SDKs and API keys](./learning/getting_started/installation.md).
+### What to check in an existing application
+
+Keep using `from_provider`, `from_openai` or `from_anthropic` and your
+existing response models. Review these changes before upgrading.
+
+- If you log requests or restrict endpoints, check the
+  [model routing rules](./integrations/model-selection.md). Structured calls
+  for known Responses-only models on OpenAI use Responses. Your model ID stays
+  the same.
+- If you supply `tool_choice`, Instructor honors it. Omit it to use the
+  model default. A choice that prevents a tool call can prevent extraction.
+- If a provider stops at the token limit, even valid JSON can be incomplete.
+  Handle `IncompleteOutputException` when consuming streams as well as when
+  making a request.
+- The training CLI and dataset capture API have been removed from all
+  installations, including `[legacy]`. Existing model IDs still work for
+  inference when your provider serves them. The [file CLI](./cli/files.md)
+  now defaults to `user_data`.
+
+The [deprecation guide](./integrations/deprecations.md) lists older APIs
+that remain supported and their replacements.
 
 ## Check the installed version
 

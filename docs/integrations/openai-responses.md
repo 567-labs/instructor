@@ -1,11 +1,13 @@
 ---
-title: "OpenAI Responses API"
-description: "Use the OpenAI Responses API in Python to validate tool calls with Pydantic, stream results, and combine structured extraction with web or file search."
+title: OpenAI Responses API
+description: Extract a validated Python value, stream records, and use OpenAI search tools through the Responses API.
 ---
 
 # OpenAI Responses API structured outputs with Pydantic
 
-Set `OPENAI_API_KEY` and select `Mode.RESPONSES_TOOLS` to call the OpenAI Responses API. Pass the text as `input` and a Pydantic class as `response_model`. If your application uses `chat.completions.create`, see the [Chat Completions guide](openai.md).
+Install [`instructor[openai]`](../installation.md) and set `OPENAI_API_KEY`.
+Use the same client for [Chat Completions](openai.md) and Responses.
+Pass `input` and a `response_model` to `client.responses.create()`.
 
 ## Quick Start
 
@@ -13,447 +15,182 @@ Set `OPENAI_API_KEY` and select `Mode.RESPONSES_TOOLS` to call the OpenAI Respon
 import instructor
 from pydantic import BaseModel
 
-# Initialize the client
-client = instructor.from_provider(
-    "openai/gpt-6-luna", mode=instructor.Mode.RESPONSES_TOOLS
-)
 
-
-# Define your response model
 class User(BaseModel):
     name: str
     age: int
 
 
-# Create structured output
-profile = client.responses.create(
-    input="Extract out Ivan is 28 years old",
+client = instructor.from_provider("openai/gpt-6.2-sol")
+user = client.responses.create(
+    input="Ivan is 28 years old.",
     response_model=User,
+    store=False,
 )
-
-print(profile)
-#> name='Ivan' age=28
+print(user)  # name='Ivan' age=28
 ```
+
+The examples below reuse `User` and `client` from this example.
+Use a [model available to your account](model-selection.md#openai-request-defaults).
+Instructor keeps the model ID you supply.
 
 ## Response Modes
 
-Use `Mode.RESPONSES_TOOLS` for structured responses, including requests that supply [built-in tools](#built-in-tools). The older `Mode.RESPONSES_TOOLS_WITH_INBUILT_TOOLS` name maps to the same handler.
+On the default client, `client.responses.create()` asks for a JSON schema
+in `text.format`. The model returns structured text. Instructor validates
+the final answer and skips commentary. On models that only support
+function calling for extraction, Instructor requests a named function.
+
+Existing clients configured with `Mode.RESPONSES_TOOLS` keep the function
+protocol, including when called through `client.create()`.
+`Mode.RESPONSES_TOOLS_WITH_INBUILT_TOOLS` is an alias. Both accept a
+`tools` list. Neither enables search by itself.
 
 ## Core Methods
 
-The Responses API provides several methods for creating structured outputs. Here's how to use each one:
-
 ### Basic Creation
 
-The `create` method is the simplest way to get a structured output:
-
-=== "Sync"
-
-    ```python
-    from pydantic import BaseModel
-    import instructor
-
-    class User(BaseModel):
-        name: str
-        age: int
-
-    client = instructor.from_provider(
-        "openai/gpt-6-luna",
-        mode=instructor.Mode.RESPONSES_TOOLS
-    )
-
-    profile = client.responses.create(
-        input="Extract: Jason is 25 years old",
-        response_model=User,
-    )
-    print(profile)  # User(name='Jason', age=25)
-    ```
-
-=== "Async"
-
-    ```python
-    from pydantic import BaseModel
-    import instructor
-    import asyncio
-
-    class User(BaseModel):
-        name: str
-        age: int
-
-    client = instructor.from_provider(
-        "openai/gpt-6-luna",
-        mode=instructor.Mode.RESPONSES_TOOLS,
-        async_client=True
-    )
-
-    async def main():
-        profile = await client.responses.create(
-            input="Extract: Jason is 25 years old",
-            response_model=User,
-        )
-        print(profile)  # User(name='Jason', age=25)
-
-    asyncio.run(main())
-    ```
-
-### Create with Completion
-
-If you need the original completion object from OpenAI, you can do so with the `create_with_completion` method. This is useful when you have specific methods and data that you need to work from.
-
-=== "Sync"
-
-    ```python
-    from pydantic import BaseModel
-    import instructor
-
-    class User(BaseModel):
-        name: str
-        age: int
-
-    client = instructor.from_provider(
-        "openai/gpt-6-luna",
-        mode=instructor.Mode.RESPONSES_TOOLS
-    )
-
-    response, completion = client.responses.create_with_completion(
-        input="Extract: Jason is 25 years old",
-        response_model=User,
-    )
-    print(response)  # User(name='Jason', age=25)
-    print(completion)  # Raw completion object
-    ```
-
-=== "Async"
-
-    ```python
-    from pydantic import BaseModel
-    import instructor
-    import asyncio
-
-    class User(BaseModel):
-        name: str
-        age: int
-
-    client = instructor.from_provider(
-        "openai/gpt-6-luna",
-        mode=instructor.Mode.RESPONSES_TOOLS,
-        async_client=True
-    )
-
-    async def main():
-        response, completion = await client.responses.create_with_completion(
-            input="Extract: Jason is 25 years old",
-            response_model=User,
-        )
-        print(response)  # User(name='Jason', age=25)
-        print(completion)  # Raw completion object
-
-    asyncio.run(main())
-    ```
-
-### Iterable Creation
-
-If you're interested in extracting multiple instances of the same object, we provide a convenient wrapper to be able to do so.
-
-=== "Sync"
-
-    ```python
-    from pydantic import BaseModel
-    from typing import Iterable
-    import instructor
-
-    class User(BaseModel):
-        name: str
-        age: int
-
-    client = instructor.from_provider(
-        "openai/gpt-6-luna",
-        mode=instructor.Mode.RESPONSES_TOOLS
-    )
-
-    profiles = client.responses.create(
-        input="Generate three fake profiles",
-        response_model=Iterable[User],
-    )
-
-    for profile in profiles:
-        print(profile)
-
-    ```
-
-=== "Async"
-
-    ```python
-    from pydantic import BaseModel
-    from typing import Iterable
-    import instructor
-    import asyncio
-
-    class User(BaseModel):
-        name: str
-        age: int
-
-    client = instructor.from_provider(
-        "openai/gpt-6-luna",
-        mode=instructor.Mode.RESPONSES_TOOLS,
-        async_client=True
-    )
-
-    async def main():
-        profiles = await client.responses.create_iterable(
-            input="Generate three fake profiles",
-            response_model=User,
-        )
-
-        async for profile in profiles:
-            print(profile)
-
-    asyncio.run(main())
-    ```
-
-### Partial Creation
-
-We also provide validated outputs that you can stream in real time. This is incredibly useful for working with dynamic generative UI.
-
-=== "Sync"
-
-    ```python
-    from pydantic import BaseModel
-    import instructor
-
-    class User(BaseModel):
-        name: str
-        age: int
-
-    client = instructor.from_provider(
-        "openai/gpt-6-luna",
-        mode=instructor.Mode.RESPONSES_TOOLS
-    )
-
-    resp = client.responses.create_partial(
-        input="Generate a fake profile",
-        response_model=User,
-    )
-
-    for user in resp:
-        print(user)  # Will show partial updates as they come in
-    ```
-
-=== "Async"
-
-    ```python
-    from pydantic import BaseModel
-    import instructor
-    import asyncio
-
-    class User(BaseModel):
-        name: str
-        age: int
-
-    client = instructor.from_provider(
-        "openai/gpt-6-luna",
-        mode=instructor.Mode.RESPONSES_TOOLS,
-        async_client=True
-    )
-
-    async def main():
-        resp = client.responses.create_partial(
-            input="Generate a fake profile",
-            response_model=User,
-        )
-
-        async for user in resp:
-            print(user)  # Will show partial updates as they come in
-
-    asyncio.run(main())
-    ```
-
-## Built-In Tools
-
-The Responses API comes with powerful built-in tools that enhance the model's capabilities. These tools are managed by OpenAI, so you don't need to implement any additional code to use them.
-
-For the most up-to-date documentation on how to use these tools, please refer to the [OpenAI Documentation](https://platform.openai.com/docs/guides/tools-web-search?api-mode=responses)
-
-### Web Search
-
-The web search tool allows models to search the internet for real-time information. This is particularly useful for getting up-to-date information or verifying facts.
-
-Model responses that use the web search tool will include two parts:
-
-- A web_search_call output item with the ID of the search call.
-- A message output item containing:
-    1. The text result in message.content[0].text
-    2. Annotations message.content[0].annotations for the cited URLs
-
-By default, the model's response will include inline citations for URLs found in the web search results.
-
-In addition to this, the url_citation annotation object will contain the URL, title and location of the cited source. You can extract this information using the `create_with_completion` method.
-
-=== "Sync"
-
-    ```python
-    from pydantic import BaseModel
-    import instructor
-
-
-    class Citation(BaseModel):
-        id: int
-        url: str
-
-
-    class Summary(BaseModel):
-        citations: list[Citation]
-        summary: str
-
-
-    client = instructor.from_provider(
-        "openai/gpt-6-luna",
-        mode=instructor.Mode.RESPONSES_TOOLS,
-        async_client=False,
-    )
-
-    response, completion = client.responses.create_with_completion(
-        input="What are some of the best places to visit in New York for Latin American food?",
-        tools=[{"type": "web_search_preview"}],
-        response_model=Summary,
-    )
-
-    print(response)
-    # > citations=[Citation(id=1,url=....)]
-    # > summary = New York City offers a rich variety of ...
-    ```
-
-=== "Async"
-
-    ```python
-    from pydantic import BaseModel
-    import instructor
-    import asyncio
-
-
-    class Citation(BaseModel):
-        id: int
-        url: str
-
-
-    class Summary(BaseModel):
-        citations: list[Citation]
-        summary: str
-
-
-    client = instructor.from_provider(
-        "openai/gpt-6-luna",
-        mode=instructor.Mode.RESPONSES_TOOLS,
-        async_client=True,
-    )
-
-
-    async def main():
-        response = await client.responses.create(
-            input="What are some of the best places to visit in New York for Latin American food?",
-            tools=[{"type": "web_search_preview"}],
-            response_model=Summary,
-        )
-        print(response)
-
-
-    asyncio.run(main())
-    # > citations=[Citation(id=1,url=....)]
-    # > summary = New York City offers a rich variety of ...
-    ```
-
-You can customize the web search behavior with additional parameters:
+Use `input` or `messages` for a request. Native `reasoning`, `text` and
+`max_output_tokens` options take precedence over the corresponding Chat
+options. Instructor supplies the response schema and preserves
+`text.verbosity`. Omit reasoning settings to use the model's default.
 
 ```python
-response = client.responses.create(
-    input="What are the best restaurants around Granary Square?",
-    tools=[{
-        "type": "web_search_preview",
-        "user_location": {
-            "type": "approximate",
-            "country": "GB",
-            "city": "London",
-            "region": "London",
-        }
-    }],
-    response_model=Summary,
+user = client.responses.create(
+    input="Ivan just celebrated his 28th birthday.",
+    response_model=User,
+    reasoning={"effort": "medium"},
+    max_output_tokens=4096,
+    store=False,
 )
 ```
 
+Use named fields for a strict schema. If the model supports flexible
+schemas, pass `strict=False` for a field such as `dict[str, int]`.
+Validation still runs locally. A refusal or an incomplete response raises
+`instructor.core.IncompleteOutputException`. Instructor can retry
+validation failures with feedback from Pydantic.
+
+### Create with Completion
+
+```python
+user, response = client.responses.create_with_completion(
+    input="Ivan is 28 years old.",
+    response_model=User,
+    store=False,
+)
+print(response.id, response.usage)
+```
+
+An explicit Responses call follows the SDK's storage defaults unless you
+set `store`. When Instructor routes a default Chat call to Responses, it
+sets `store=False` unless you supply a value. Storage flags do not change
+your organization's data retention policies.
+
+For a stateful call, supply either `previous_response_id` or `conversation`.
+Resend top-level `instructions` on each new call. For stateless replay, keep
+complete output items, including reasoning and assistant phases. Omit
+`response_model` to get a raw response, for example to submit a background
+job. Retrieve a stored job with `client.responses.retrieve(response_id)`.
+
+### Iterable Creation
+
+Pass the element type to `create_iterable()`. It yields each complete record.
+
+```python
+profiles = client.responses.create_iterable(
+    input="Ivan is 28. Noor is 31.",
+    response_model=User,
+    store=False,
+)
+for profile in profiles:
+    print(profile)
+```
+
+### Partial Creation
+
+Use `create_partial()` to display successive snapshots of one record.
+Fields can be absent or unfinished. Consume the stream to completion
+before treating the result as final. An interrupted text stream raises an
+error even if the last snapshot looks complete.
+
+```python
+for snapshot in client.responses.create_partial(
+    input="Ivan is 28.", response_model=User, store=False
+):
+    print(snapshot)
+```
+
+### Async calls
+
+Await `create()`, `create_with_completion()` and `create_iterable()` on
+the async Responses client. Iterate over `create_partial()` directly.
+
+```python
+import asyncio
+
+
+async def extract():
+    client = instructor.from_provider("openai/gpt-6.2-sol", async_client=True)
+    profiles = await client.responses.create_iterable(
+        input="Ivan is 28. Noor is 31.", response_model=User, store=False
+    )
+    return [profile async for profile in profiles]
+
+
+users = asyncio.run(extract())
+```
+
+## Built-In Tools
+
+Pass the OpenAI tools your application needs. Check model availability and
+tool fees before enabling them. Instructor validates the resulting record.
+Your application is responsible for executing any custom function calls.
+
+### Web Search
+
+```python
+class Finding(BaseModel):
+    summary: str
+    source_urls: list[str]
+
+
+finding = client.responses.create(
+    input="Find the latest Python release and include the official source URL.",
+    tools=[{"type": "web_search"}],
+    response_model=Finding,
+    store=False,
+)
+```
+
+Use `create_with_completion()` and inspect the SDK output annotations when
+you need the provider's citations. A URL in a generated field is unverified.
+
 ### File Search
 
-The file search tool enables models to retrieve information from your knowledge base through semantic and keyword search. This is useful for augmenting the model's knowledge with your own documents.
+Set `OPENAI_VECTOR_STORE_ID` to a vector store your application can access.
 
-This makes it easy to build RAG applications out of the box
+```python
+import os
 
-=== "Sync"
-    ```python
-    from pydantic import BaseModel
-    import instructor
-
-    class Citation(BaseModel):
-        file_id: int
-        file_name: str
-        excerpt: str
-
-    class Response(BaseModel):
-        citations: list[Citation]
-        response: str
-
-    client = instructor.from_provider(
-        "openai/gpt-6-luna",
-        mode=instructor.Mode.RESPONSES_TOOLS
-    )
-
-    response = client.responses.create(
-        input="How much does the Kyoto itinerary cost?",
-        tools=[{
+user = client.responses.create(
+    input="Find Ivan's age in the account records.",
+    tools=[
+        {
             "type": "file_search",
-            "vector_store_ids": ["your_vector_store_id"],
-            "max_num_results": 2,
-        }],
-        response_model=Response,
-    )
-    ```
-
-=== "Async"
-    ```python
-    from pydantic import BaseModel
-    import instructor
-    import asyncio
-
-    class Citation(BaseModel):
-        file_id: int
-        file_name: str
-        excerpt: str
-
-    class Response(BaseModel):
-        citations: list[Citation]
-        response: str
-
-    client = instructor.from_provider(
-        "openai/gpt-6-luna",
-        mode=instructor.Mode.RESPONSES_TOOLS,
-        async_client=True
-    )
-
-    async def main():
-        response = await client.responses.create(
-            input="How much does the Kyoto itinerary cost?",
-            tools=[{
-                "type": "file_search",
-                "vector_store_ids": ["your_vector_store_id"],
-                "max_num_results": 2,
-            }],
-            response_model=Response,
-        )
-
-    asyncio.run(main())
-    ```
+            "vector_store_ids": [os.environ["OPENAI_VECTOR_STORE_ID"]],
+        }
+    ],
+    response_model=User,
+    store=False,
+)
+```
 
 ## Related Resources
 
-- [OpenAI Documentation](https://platform.openai.com/docs)
-- [Instructor Core Concepts](../concepts/index.md)
-- [Type Validation Guide](../concepts/validation.md)
-- [Advanced Usage Examples](../examples/index.md)
+- [OpenAI migration guide](https://developers.openai.com/api/docs/guides/migrate-to-responses)
+- [Supported JSON schemas](https://developers.openai.com/api/docs/guides/structured-outputs)
+- [Reasoning settings](https://developers.openai.com/api/docs/guides/reasoning)
+- [Web search](https://developers.openai.com/api/docs/guides/tools-web-search)
+- [File search](https://developers.openai.com/api/docs/guides/tools-file-search)
+- [Instructor usage and retry budgets](../concepts/usage.md)

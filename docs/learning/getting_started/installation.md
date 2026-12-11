@@ -9,11 +9,11 @@ Once you've [installed Instructor](../../installation.md), choose a provider and
 
 ## Choose an SDK and API key
 
-The base install includes the OpenAI SDK. For other providers, install the extra listed below. If you use a uv project, replace `python -m pip install` with `uv add`.
+Install the extra for each provider you use. If you use a uv project, replace `python -m pip install` with `uv add`.
 
 | Provider | Install command | Environment variable |
 | --- | --- | --- |
-| [OpenAI](../../integrations/openai.md) | `python -m pip install instructor` | `OPENAI_API_KEY` |
+| [OpenAI](../../integrations/openai.md) | `python -m pip install "instructor[openai]"` | `OPENAI_API_KEY` |
 | [Anthropic Claude](../../integrations/anthropic.md) | `python -m pip install "instructor[anthropic]"` | `ANTHROPIC_API_KEY` |
 | [Google Gemini](../../integrations/google.md) | `python -m pip install "instructor[google-genai]"` | `GOOGLE_API_KEY` |
 | [Cohere](../../integrations/cohere.md) | `python -m pip install "instructor[cohere]"` | `CO_API_KEY` |

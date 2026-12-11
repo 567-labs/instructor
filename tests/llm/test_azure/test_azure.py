@@ -1,93 +1,36 @@
-"""Integration tests for the Azure OpenAI / AI Foundry provider.
-
-Requires AZURE_OPENAI_API_KEY and AZURE_OPENAI_ENDPOINT to be set in the
-environment. These tests make real API calls and are skipped automatically
-when the key or endpoint is absent.
-"""
+"""Exercise Azure with both client types and a deployment selected by the operator."""
 
 import os
 
 import pytest
 from openai import AsyncAzureOpenAI, AzureOpenAI
-from pydantic import BaseModel
 
-import instructor
-from instructor import Mode
-
-
-pytestmark = [
-    pytest.mark.llm,
-    pytest.mark.skipif(
-        not os.getenv("AZURE_OPENAI_API_KEY") or not os.getenv("AZURE_OPENAI_ENDPOINT"),
-        reason="Azure deployment credentials are required for live tests",
-    ),
-]
+from instructor import Mode, from_azure
+from tests._models import User, turn
+from tests.coverage._streams import resolve
 
 
-class User(BaseModel):
-    name: str
-    age: int
-
-
-@pytest.fixture(scope="module")
-def sync_tools_client():
-    raw = AzureOpenAI(
-        api_key=os.environ["AZURE_OPENAI_API_KEY"],
-        api_version="2024-02-01",
-        azure_endpoint=os.environ["AZURE_OPENAI_ENDPOINT"],
-    )
-    return instructor.from_azure(raw, mode=Mode.TOOLS)
-
-
-@pytest.fixture(scope="module")
-def sync_json_client():
-    raw = AzureOpenAI(
-        api_key=os.environ["AZURE_OPENAI_API_KEY"],
-        api_version="2024-02-01",
-        azure_endpoint=os.environ["AZURE_OPENAI_ENDPOINT"],
-    )
-    return instructor.from_azure(raw, mode=Mode.JSON)
-
-
-@pytest.fixture(scope="module")
-def async_tools_client():
-    raw = AsyncAzureOpenAI(
-        api_key=os.environ["AZURE_OPENAI_API_KEY"],
-        api_version="2024-02-01",
-        azure_endpoint=os.environ["AZURE_OPENAI_ENDPOINT"],
-    )
-    return instructor.from_azure(raw, mode=Mode.TOOLS)
-
-
-def test_azure_tools_basic_extraction(sync_tools_client):
-    user = sync_tools_client.chat.completions.create(
+@pytest.mark.llm
+@pytest.mark.skipif(
+    not os.getenv("AZURE_OPENAI_API_KEY") or not os.getenv("AZURE_OPENAI_ENDPOINT"),
+    reason="Azure deployment credentials are required for live tests",
+)
+@pytest.mark.parametrize(
+    "sdk,mode,name,age",
+    [
+        (AzureOpenAI, Mode.TOOLS, "Jason", 25),
+        (AzureOpenAI, Mode.JSON, "Bob", 42),
+        (AsyncAzureOpenAI, Mode.TOOLS, "Alice", 30),
+    ],
+)
+async def test_azure_extraction(own_sdk, sdk, mode, name, age):
+    raw = await own_sdk(sdk(api_version=os.getenv("OPENAI_API_VERSION", "2024-10-21")))
+    client = from_azure(raw, mode=mode)
+    result = client.chat.completions.create(
         model=os.environ.get("AZURE_OPENAI_DEPLOYMENT", "gpt-4o-mini"),
-        messages=[{"role": "user", "content": "Extract: Jason is 25 years old"}],
+        messages=turn(f"Extract: {name} is {age} years old"),
         response_model=User,
     )
+    user = await resolve(result, sdk is AsyncAzureOpenAI)
     assert isinstance(user, User)
-    assert user.name == "Jason"
-    assert user.age == 25
-
-
-def test_azure_json_mode(sync_json_client):
-    user = sync_json_client.chat.completions.create(
-        model=os.environ.get("AZURE_OPENAI_DEPLOYMENT", "gpt-4o-mini"),
-        messages=[{"role": "user", "content": "Extract: Bob is 42 years old"}],
-        response_model=User,
-    )
-    assert isinstance(user, User)
-    assert user.name == "Bob"
-    assert user.age == 42
-
-
-@pytest.mark.asyncio
-async def test_azure_async_tools(async_tools_client):
-    user = await async_tools_client.chat.completions.create(
-        model=os.environ.get("AZURE_OPENAI_DEPLOYMENT", "gpt-4o-mini"),
-        messages=[{"role": "user", "content": "Extract: Alice is 30 years old"}],
-        response_model=User,
-    )
-    assert isinstance(user, User)
-    assert user.name == "Alice"
-    assert user.age == 30
+    assert (user.name, user.age) == (name, age)

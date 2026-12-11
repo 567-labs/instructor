@@ -1,29 +1,54 @@
 from __future__ import annotations
-import builtins
 
-from types import ModuleType
-from typing import Any, cast
+import builtins
+import sys
+from types import ModuleType, SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+from hypothesis import given, settings, strategies as st
 
-from instructor import Mode
+from instructor import Mode, Provider
+from instructor.cache import AutoCache
 from instructor.v2 import auto_client
 from instructor.v2.core.errors import ConfigurationError
+from tests.coverage.client_cleanup import close_provider_client
 
 
-class DummyCache:
-    pass
-
-
-def test_from_provider_requires_provider_prefix() -> None:
-    with pytest.raises(ConfigurationError, match="Model string must be in format"):
-        auto_client.from_provider("gpt-5")
-
-
-@pytest.mark.parametrize("model", ["openai/", "/gpt-4"])
-def test_from_provider_rejects_empty_model_parts(model: str) -> None:
-    with pytest.raises(ConfigurationError, match="Model string must be in format"):
-        auto_client.from_provider(model)
+@given(
+    provider=st.sampled_from(auto_client.supported_providers),
+    model=st.text(alphabet="awsX3:./é", min_size=1),
+    asynchronous=st.booleans(),
+)
+def test_provider_dispatch_splits_only_once(provider: str, model: str, asynchronous: bool) -> None:
+    """da354242, ddc099e9, b2237221, ee3fa1cf. Slashes inside model names are significant."""
+    builder = Mock()
+    cache = AutoCache()
+    with patch.dict(auto_client._PROVIDER_BUILDERS, {provider: builder}):
+        result = auto_client.from_provider(
+            f"{provider}/{model}",
+            async_client=asynchronous,
+            mode=Mode.JSON_SCHEMA,
+            api_key="secret",
+            cache=cache,
+            timeout=30,
+        )
+        assert result is builder.return_value
+        defaults = {"model": model} if provider == "litellm" else {}
+        builder.assert_called_once_with(
+            provider=provider,
+            model_name=model,
+            async_client=asynchronous,
+            mode=Mode.JSON_SCHEMA,
+            api_key="secret",
+            kwargs={"timeout": 30, "cache": cache, **defaults},
+            provider_info={"provider": provider, "operation": "initialize"},
+        )
+        for malformed in (provider, provider + "/", "/" + model):
+            with pytest.raises(ConfigurationError, match="Model string must be in format"):
+                auto_client.from_provider(malformed)
+        assert builder.call_count == 1
 
 
 def test_from_provider_rejects_unknown_provider() -> None:
@@ -31,39 +56,42 @@ def test_from_provider_rejects_unknown_provider() -> None:
         auto_client.from_provider("mystery/model")
 
 
-def test_from_provider_passes_cache_and_api_key_to_builder(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    captured: dict[str, Any] = {}
-    cache = DummyCache()
-
-    def fake_builder(**kwargs: Any) -> str:
-        captured.update(kwargs)
-        return "client"
-
-    monkeypatch.setitem(auto_client._PROVIDER_BUILDERS, "openai", fake_builder)
-
-    result = auto_client.from_provider(  # ty: ignore[no-matching-overload]
-        "openai/gpt-5-nano",
-        cache=cache,
-        api_key="secret",
-        mode=Mode.JSON_SCHEMA,
-        timeout=30,
-    )
-
-    assert result == "client"
-    assert captured["provider"] == "openai"
-    assert captured["model_name"] == "gpt-5-nano"
-    assert captured["api_key"] == "secret"
-    assert captured["mode"] == Mode.JSON_SCHEMA
-    assert captured["kwargs"]["cache"] is cache
-    assert captured["kwargs"]["timeout"] == 30
-    assert "api_key" not in captured["kwargs"]
+@given(name=st.text(alphabet="xyz012.", min_size=1, max_size=16))
+@settings(max_examples=32)
+def test_unrelated_transport_imports_propagate(name: str) -> None:
+    """069699b9. Driver imports can fail even when an SDK is installed."""
+    exc = ModuleNotFoundError(name="transport." + name)
+    for target, provider in [("openai.OpenAI", "openai"), ("boto3.client", "bedrock")]:
+        with patch(target, side_effect=exc), pytest.raises(ModuleNotFoundError) as err:
+            auto_client.from_provider(provider + "/model")
+        assert err.value is exc
 
 
-def test_build_openai_compatible_requires_api_key(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+@given(
+    host=st.text(alphabet="abcdef", min_size=1, max_size=10),
+    timeout=st.integers(0, 3600),
+    async_client=st.booleans(),
+    sample=st.integers(0, 100),
+)
+@settings(max_examples=32)
+def test_sdk_options_and_request_options_are_disjoint(host: str, timeout: int, async_client: bool, sample: int) -> None:
+    """09023376, 793055c3, 36248975. Keep constructor options private."""
+    endpoint = f"https://{host}.invalid/v1"
+    target = "openai.AsyncOpenAI" if async_client else "openai.OpenAI"
+    with patch(target) as sdk, patch("instructor.from_openai") as wrap:
+        auto_client.from_provider(
+            "openai/model",
+            async_client=async_client,
+            api_key="private",
+            base_url=endpoint,
+            timeout=timeout,
+            temperature=sample / 100,
+        )
+        sdk.assert_called_once_with(api_key="private", base_url=endpoint, timeout=timeout)
+        wrap.assert_called_once_with(sdk.return_value, model="model", mode=Mode.TOOLS, temperature=sample / 100)
+
+
+def test_build_openai_compatible_requires_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("ANYSCALE_API_KEY", raising=False)
 
     with pytest.raises(ConfigurationError, match="ANYSCALE_API_KEY is not set"):
@@ -83,8 +111,7 @@ def test_build_openai_compatible_requires_api_key(
 
 @pytest.mark.parametrize("async_client", [False, True])
 def test_build_openai_avoids_legacy_httpx_and_preserves_import_errors(
-    monkeypatch: pytest.MonkeyPatch,
-    async_client: bool,
+    monkeypatch: pytest.MonkeyPatch, async_client: bool
 ) -> None:
     openai_module = ModuleType("openai")
 
@@ -99,199 +126,110 @@ def test_build_openai_avoids_legacy_httpx_and_preserves_import_errors(
         def __init__(self, **_kwargs: Any) -> None:
             raise ImportError("Using SOCKS proxy, but socksio is not installed.")
 
-    setattr(openai_module, "OpenAI", FakeClient)  # noqa: B010
-    setattr(openai_module, "AsyncOpenAI", FakeClient)  # noqa: B010
-    setattr(openai_module, "DEFAULT_MAX_RETRIES", 2)  # noqa: B010
-    setattr(openai_module, "NotGiven", object)  # noqa: B010
-    setattr(openai_module, "Timeout", float)  # noqa: B010
-    setattr(openai_module, "not_given", object())  # noqa: B010
+    openai_module.__dict__.update(OpenAI=FakeClient, AsyncOpenAI=FakeClient)
+    monkeypatch.setitem(sys.modules, "openai", openai_module)
     monkeypatch.setattr(builtins, "__import__", reject_legacy_httpx)
-
-    monkeypatch.setitem(__import__("sys").modules, "openai", openai_module)
-
     with pytest.raises(ImportError, match="socksio"):
-        auto_client._build_openai(
-            provider="openai",
-            model_name="gpt-5",
-            async_client=async_client,
-            mode=Mode.TOOLS,
-            api_key="test-key",
-            kwargs={},
-            provider_info={"provider": "openai", "operation": "initialize"},
-        )
+        auto_client.from_provider("openai/gpt-5", async_client=async_client, api_key="test-key")
 
 
-def test_build_databricks_normalizes_base_url_and_forwards_client_kwargs(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("DATABRICKS_TOKEN", "db-token")
-    monkeypatch.setenv("DATABRICKS_HOST", "https://workspace.databricks.com")
+@pytest.mark.parametrize(
+    ("model", "mode"), [("anthropic.claude-3-7-sonnet", Mode.TOOLS), ("amazon.titan-text", Mode.MD_JSON)]
+)
+def test_build_bedrock_chooses_default_mode_from_model_name(monkeypatch, model, mode):
+    constructor, wrap = Mock(), Mock()
+    monkeypatch.setattr("boto3.client", constructor)
+    monkeypatch.setattr("instructor.v2.providers.bedrock.client.from_bedrock", wrap)
+    auto_client.from_provider(f"bedrock/{model}")
+    assert constructor.call_args.args == ("bedrock-runtime",)
+    assert wrap.call_args.kwargs["mode"] == mode
 
-    openai_module = ModuleType("openai")
-    seen: dict[str, Any] = {}
 
-    class FakeOpenAI:
-        def __init__(self, **kwargs: Any) -> None:
-            seen["client_kwargs"] = kwargs
+_TOOL_FAMILIES = (
+    "llama3.1",
+    "llama3.2",
+    "llama4",
+    "mistral-nemo",
+    "firefunction-v2",
+    "command-a",
+    "command-r",
+    "qwen2.5",
+    "qwen3",
+    "devstral",
+)
 
-    setattr(openai_module, "OpenAI", FakeOpenAI)  # noqa: B010
-    setattr(openai_module, "AsyncOpenAI", FakeOpenAI)  # noqa: B010
-    monkeypatch.setitem(__import__("sys").modules, "openai", openai_module)
 
-    import instructor
+@given(family=st.sampled_from((*_TOOL_FAMILIES, "phi4-mini", "llama3x1", "qwen2-5")), key=st.none() | st.just("sec"))
+@settings(max_examples=15)
+def test_ollama_keys_and_tagged_model_families(family, key, asynchronous):
+    model = f"ollama/namespace/{family.upper()}:8b"
+    client = auto_client.from_provider(model, async_client=asynchronous, api_key=key)
+    assert client.client is not None
+    try:
+        assert client.mode is (Mode.TOOLS if family in _TOOL_FAMILIES else Mode.JSON)
+        assert client.client.api_key == (key or "ollama")
+        assert client.client.base_url.host == "localhost"
+    finally:
+        close_provider_client(client.client, async_client=asynchronous)
 
-    def fake_from_openai(_client: Any, **kwargs: Any) -> dict[str, Any]:
-        seen["client"] = _client
-        seen["factory_kwargs"] = kwargs
-        return {"client": _client, "kwargs": kwargs}
 
-    monkeypatch.setattr(instructor, "from_openai", fake_from_openai)
+def test_legacy_fireworks_offers_the_constructor_in_its_client_module(monkeypatch):
+    module = ModuleType("fireworks")
+    module.__dict__["client"] = SimpleNamespace(Fireworks=lambda **kwargs: kwargs)
+    monkeypatch.setitem(sys.modules, "fireworks", module)
+    monkeypatch.setattr(auto_client, "_factory", lambda _: lambda sdk, **kw: (sdk, kw))
+    result = auto_client.from_provider("fireworks/model", api_key="test")
+    assert result == ({"api_key": "test"}, {"model": "model"})
 
-    result = cast(
-        dict[str, Any],
-        auto_client._build_databricks(
-            provider="databricks",
-            model_name="meta-llama",
-            async_client=False,
-            mode=None,
-            api_key=None,
-            kwargs={"timeout": 10, "max_retries": 4, "custom": "value"},
-            provider_info={"provider": "databricks", "operation": "initialize"},
-        ),
+
+def test_ollama_credentials_and_headers_stay_out_of_requests():
+    provider = "ollama"
+    client = auto_client.from_provider(
+        f"{provider}/model",
+        api_key="test",
+        base_url="https://example.invalid/v1",
+        default_headers={"X-Private": "test-only"},
+        max_tokens=42,
     )
+    assert client.client is not None
+    try:
+        assert client.client.default_headers["X-Private"] == "test-only"
+        assert str(client.client.base_url).rstrip("/") == "https://example.invalid/v1"
+        assert client.kwargs["max_tokens"] == 42
+        assert not {"default_headers", "base_url", "api_key"}.intersection(client.kwargs)
+    finally:
+        client.client.close()
 
-    assert result["kwargs"]["model"] == "meta-llama"
-    assert result["kwargs"]["mode"] == Mode.TOOLS
-    assert result["kwargs"]["custom"] == "value"
-    assert seen["client_kwargs"]["api_key"] == "db-token"
-    assert (
-        seen["client_kwargs"]["base_url"]
-        == "https://workspace.databricks.com/serving-endpoints"
+
+async def test_litellm_model_and_credentials_reach_the_completion(monkeypatch, asynchronous):
+    import litellm
+
+    from tests.coverage._openai import value_reply
+    from tests.coverage._streams import resolve
+    from tests.v2._answers import Value
+
+    create = (AsyncMock if asynchronous else Mock)(spec_set=[], return_value=value_reply(7))
+    monkeypatch.setattr(litellm, "acompletion" if asynchronous else "completion", create)
+    client = auto_client.from_provider(
+        "litellm/openai/local", mode=Mode.JSON, async_client=asynchronous, api_key="secret"
     )
-    assert seen["client_kwargs"]["timeout"] == 10
-    assert seen["client_kwargs"]["max_retries"] == 4
-    assert "max_retries" not in result["kwargs"]
+    assert "api_key" not in client.kwargs
+    for override in ({}, {"model": "other"}):
+        result = await resolve(client.create(response_model=Value, messages=[], **override), asynchronous)
+        assert result.value == 7
+        assert create.call_args.kwargs["model"] == override.get("model", "openai/local")
+        assert create.call_args.kwargs["api_key"] == "secret"
 
 
-def test_build_bedrock_chooses_default_mode_from_model_name(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    boto3_module = ModuleType("boto3")
-    boto3_calls: list[tuple[str, dict[str, Any]]] = []
-
-    def fake_client(service_name: str, **kwargs: Any) -> object:
-        boto3_calls.append((service_name, kwargs))
-        return object()
-
-    setattr(boto3_module, "client", fake_client)  # noqa: B010
-    monkeypatch.setitem(__import__("sys").modules, "boto3", boto3_module)
-
-    import instructor.v2.providers.bedrock.client as bedrock_client
-
-    calls: list[dict[str, Any]] = []
-
-    def fake_from_bedrock(_client: Any, **kwargs: Any) -> dict[str, Any]:
-        calls.append(kwargs)
-        return kwargs
-
-    monkeypatch.setattr(bedrock_client, "from_bedrock", fake_from_bedrock)
-
-    auto_client._build_bedrock(
-        provider="bedrock",
-        model_name="anthropic.claude-3-7-sonnet",
-        async_client=False,
-        mode=None,
-        api_key=None,
-        kwargs={},
-        provider_info={"provider": "bedrock", "operation": "initialize"},
-    )
-    auto_client._build_bedrock(
-        provider="bedrock",
-        model_name="amazon.titan-text",
-        async_client=False,
-        mode=None,
-        api_key=None,
-        kwargs={},
-        provider_info={"provider": "bedrock", "operation": "initialize"},
-    )
-
-    assert boto3_calls[0][0] == "bedrock-runtime"
-    assert calls[0]["mode"] == Mode.TOOLS
-    assert calls[1]["mode"] == Mode.MD_JSON
-
-
-def test_build_ollama_uses_tool_mode_only_for_tool_capable_models(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    openai_module = ModuleType("openai")
-
-    class FakeOpenAI:
-        def __init__(self, **kwargs: Any) -> None:
-            self.kwargs = kwargs
-
-    setattr(openai_module, "OpenAI", FakeOpenAI)  # noqa: B010
-    setattr(openai_module, "AsyncOpenAI", FakeOpenAI)  # noqa: B010
-    monkeypatch.setitem(__import__("sys").modules, "openai", openai_module)
-
-    import instructor.v2.providers.openai.client as openai_client_module
-
-    calls: list[dict[str, Any]] = []
-
-    def fake_from_openai(_client: Any, **kwargs: Any) -> dict[str, Any]:
-        calls.append(kwargs)
-        return kwargs
-
-    monkeypatch.setattr(openai_client_module, "from_openai", fake_from_openai)
-
-    auto_client._build_ollama(
-        provider="ollama",
-        model_name="llama3.1:8b",
-        async_client=False,
-        mode=None,
-        api_key=None,
-        kwargs={},
-        provider_info={"provider": "ollama", "operation": "initialize"},
-    )
-    auto_client._build_ollama(
-        provider="ollama",
-        model_name="phi4-mini",
-        async_client=False,
-        mode=None,
-        api_key=None,
-        kwargs={},
-        provider_info={"provider": "ollama", "operation": "initialize"},
-    )
-
-    assert calls[0]["mode"] == Mode.TOOLS
-    assert calls[1]["mode"] == Mode.JSON
-
-
-@pytest.mark.parametrize("async_client", [False, True])
-@pytest.mark.parametrize(("api_key", "expected"), [("sec", "sec"), (None, "ollama")])
-def test_from_provider_ollama_api_key(
-    async_client: bool, api_key: str | None, expected: str
-) -> None:
-    client = cast(
-        Any,
-        auto_client.from_provider(
-            "ollama/llama3.2", async_client=async_client, api_key=api_key
-        ),
-    )
-
-    assert client.client.api_key == expected
-
-
-@pytest.mark.parametrize("provider", ["anyscale", "together", "databricks", "deepseek"])
-def test_model_or_client_factories_keep_positional_options(provider: str) -> None:
-    import inspect
-
-    import instructor
-
-    name = f"from_{provider}"
-    factory = getattr(instructor, name)
-    assert factory.__name__ == factory.__qualname__ == name
-    signature = inspect.signature(factory)
-    assert signature.parameters["mode"].default is Mode.TOOLS
-    bound = signature.bind("model", Mode.MD_JSON, None, True)
-    assert bound.arguments["model"] is None
-    assert bound.arguments["async_client"] is True
+@pytest.mark.parametrize("provider", [*auto_client.OPENAI_ENDPOINTS, Provider.OLLAMA])
+def test_omitted_url_never_reroutes_gateway_credentials(provider, monkeypatch, asynchronous):
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://unrelated.invalid")
+    sdk = auto_client.from_provider(
+        f"{provider.value}/local", async_client=asynchronous, base_url=None, api_key="placeholder"
+    ).client
+    endpoint = auto_client.OPENAI_ENDPOINTS.get(provider)
+    try:
+        expected = endpoint.base_url if endpoint else "http://localhost:11434/v1"
+        assert str(sdk.base_url).rstrip("/") == expected.rstrip("/")
+    finally:
+        close_provider_client(sdk, async_client=asynchronous)

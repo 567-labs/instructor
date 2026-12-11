@@ -7,9 +7,7 @@ import pytest
 from instructor import Mode
 
 
-def test_from_provider_constructs_real_bedrock_sdk_client_without_network(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_from_provider_constructs_real_bedrock_sdk_client_without_network(monkeypatch: pytest.MonkeyPatch) -> None:
     pytest.importorskip("boto3")
     from botocore.client import BaseClient
 
@@ -39,57 +37,12 @@ def test_from_provider_constructs_real_bedrock_sdk_client_without_network(
     assert credentials.secret_key == "explicit-secret"
 
 
-class TestBedrockClientWithSDK:
-    """Tests for Bedrock client factory that require botocore."""
+def test_bedrock_rejects_invalid_modes_and_clients():
+    sdk = pytest.importorskip("botocore.client")
+    from instructor.core.exceptions import ClientError, ModeError
+    from instructor.v2.providers.bedrock.client import from_bedrock
 
-    @pytest.fixture
-    def bedrock_available(self):
-        """Check if botocore is available."""
-        try:
-            from botocore.client import BaseClient  # noqa: F401
-
-            return True
-        except ImportError:
-            return False
-
-    def test_from_bedrock_raises_without_sdk(self, bedrock_available):
-        """from_bedrock should raise when botocore is missing."""
-        if bedrock_available:
-            pytest.skip("botocore is installed")
-
-        from instructor.v2.providers.bedrock.client import from_bedrock
-        from instructor.core.exceptions import ClientError
-
-        with pytest.raises(ClientError, match="botocore is not installed"):
-            from_bedrock(None)  # ty: ignore[no-matching-overload]
-
-    def test_from_bedrock_with_invalid_client(self, bedrock_available):
-        """from_bedrock should reject non-BaseClient objects."""
-        if not bedrock_available:
-            pytest.skip("botocore not installed")
-
-        from instructor.v2.providers.bedrock.client import from_bedrock
-        from instructor.core.exceptions import ClientError
-
-        with pytest.raises(ClientError, match="BaseClient"):
-            from_bedrock("not a client")  # ty: ignore[no-matching-overload]
-
-    def test_from_bedrock_with_invalid_mode(
-        self, bedrock_available, monkeypatch: pytest.MonkeyPatch
-    ):
-        """from_bedrock should raise for unsupported modes."""
-        if not bedrock_available:
-            pytest.skip("botocore not installed")
-
-        from botocore.client import BaseClient
-        from instructor.v2.providers.bedrock.client import from_bedrock
-        from instructor.core.exceptions import ModeError
-
-        def _converse(**_kwargs):
-            return {}
-
-        client = BaseClient.__new__(BaseClient)
-        monkeypatch.setitem(vars(client), "converse", _converse)
-
-        with pytest.raises(ModeError):
-            from_bedrock(client, mode=Mode.PARALLEL_TOOLS)
+    with pytest.raises(ClientError, match="BaseClient"):
+        from_bedrock("not a client")  # ty: ignore[no-matching-overload]
+    with pytest.raises(ModeError):
+        from_bedrock(sdk.BaseClient.__new__(sdk.BaseClient), mode=Mode.PARALLEL_TOOLS)

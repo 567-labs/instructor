@@ -4,17 +4,29 @@ from __future__ import annotations
 
 import inspect
 import re
-from collections.abc import Callable
+import sys
+import typing
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import is_dataclass
 from functools import partial
 from types import UnionType
-from typing import Any, Generic, TypeVar, Union, cast
+from typing import Any, Generic, TypeVar, Union, cast, get_args, get_origin
 
-from pydantic import ValidationError
+from typing_extensions import TypeAliasType, TypeIs, is_typeddict
+
+from instructor import _optional as sdk
 
 UNION_ORIGINS = (Union, UnionType)
+# typing_extensions and Python 3.12+ may expose distinct alias classes.
+TYPE_ALIASES = (TypeAliasType, getattr(typing, "TypeAliasType", TypeAliasType))
 
 R_co = TypeVar("R_co", covariant=True)
-_validation_error_original_str: Callable[[ValidationError], str] | None = None
+_validation_error_original_str: Callable[[sdk.pydantic.ValidationError], str] | None = None
+
+
+def is_model(hint: object) -> TypeIs[type[sdk.pydantic.BaseModel]]:
+    """Recognize a concrete model class, excluding typing aliases and proxy instances."""
+    return isinstance(hint, type) and sdk.pydantic.BaseModel in hint.__mro__
 
 
 def is_async(func: Callable[..., Any]) -> bool:
@@ -22,19 +34,106 @@ def is_async(func: Callable[..., Any]) -> bool:
     seen: set[int] = set()
     while id(func) not in seen:
         seen.add(id(func))
-        if inspect.iscoroutinefunction(func) or inspect.iscoroutinefunction(
-            type(func).__call__
-        ):
+        if inspect.iscoroutinefunction(func) or inspect.iscoroutinefunction(type(func).__call__):
             return True
-        wrapped = (
-            func.func
-            if isinstance(func, partial)
-            else getattr(func, "__wrapped__", None)
-        )
+        wrapped = func.func if isinstance(func, partial) else getattr(func, "__wrapped__", None)
         if not callable(wrapped):
             break
         func = wrapped
     return False
+
+
+_LEAVES = frozenset(map(id, (int, str, bool, float, list, dict, tuple, set)))
+
+
+def reject_async_validators(response_model: Any) -> None:
+    # No Instructor decorator can exist until its defining module loads.
+    # Look up the live module each time so late imports and new methods still count.
+    if "instructor.v2.validation.async_validators" in sys.modules:
+        from instructor.v2.validation.async_validators import reject_async_validators as check
+
+        check(response_model)
+
+
+V = TypeVar("V")
+
+
+def _per_revision(model: type[sdk.pydantic.BaseModel], build: Callable[[type[sdk.pydantic.BaseModel]], V]) -> V:
+    """Keep derived data on its model only, until Pydantic replaces the validator."""
+    revision = model.__pydantic_validator__
+    entry = vars(model).get("__instructor_compiled__")  # Never inherit a parent's results.
+    if entry is None or entry[0] is not revision:
+        entry = revision, {}
+        cast(Any, model).__instructor_compiled__ = entry
+    results = entry[1]
+    if build not in results:
+        results[build] = build(model)
+    return results[build]
+
+
+def _compiled_models(root: type[sdk.pydantic.BaseModel]) -> tuple[type[sdk.pydantic.BaseModel], ...]:
+    """Use Pydantic's resolved types, including references to function-local classes."""
+    models = {root: None}
+    visited: set[int] = set()
+    pending: list[Any] = [root.__pydantic_core_schema__]
+    while pending:
+        node = pending.pop()
+        if not isinstance(node, (list, tuple, dict)) or id(node) in visited:
+            continue
+        visited.add(id(node))
+        if isinstance(node, dict):
+            kind = node.get("type")
+            if kind == "model":
+                models[node["cls"]] = None
+            # Field maps can have properties named default, metadata or config.
+            pending.extend(
+                value
+                for key, value in reversed(node.items())
+                if not isinstance(kind, str) or key not in ("default", "metadata", "config", "serialization")
+            )
+        else:
+            pending.extend(reversed(node))
+    return tuple(models)
+
+
+def type_nodes(root: Any, *, metadata: bool = False) -> Iterator[Any]:
+    """Walk reachable models in field order, optionally including JSON schema metadata."""
+    pending = [root]
+    seen = set(_LEAVES)
+    while pending:
+        node = pending.pop()
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        if is_model(node):
+            if not metadata and node.__pydantic_complete__:
+                yield from _per_revision(node, _compiled_models)
+                continue
+            yield node
+            for field in reversed(node.model_fields.values()):
+                if metadata:
+                    pending.extend((field, *field.metadata))
+                pending.append(field.annotation)
+            continue
+        pending.extend(_hint_children(node))
+        if metadata:
+            yield node
+
+
+def _hint_children(hint: Any) -> Iterable[Any]:
+    if isinstance(hint, TYPE_ALIASES):
+        return (hint.__value__,)
+    if isinstance(hint, typing.NewType):
+        return (hint.__supertype__,)
+    if isinstance(hint, TypeVar):
+        return (hint.__bound__, getattr(hint, "__default__", None), *hint.__constraints__)
+    if (origin := get_origin(hint)) is not None:
+        return (origin, *reversed(get_args(hint)))
+    if isinstance(hint, type):
+        if is_typeddict(hint) or is_dataclass(hint):
+            return typing.get_type_hints(hint, include_extras=True).values()
+        return getattr(hint, "__annotations__", {}).values()
+    return getattr(hint, "models", ()) or ()
 
 
 class classproperty(Generic[R_co]):
@@ -51,20 +150,8 @@ def disable_pydantic_error_url() -> None:
     """Disable generated documentation links in Pydantic ValidationError messages."""
     global _validation_error_original_str
     if _validation_error_original_str is None:
-        _validation_error_original_str = ValidationError.__str__
+        from pydantic import ValidationError
 
-    original_str = _validation_error_original_str
-
-    def __str__(self: ValidationError) -> str:
-        output = original_str(self)
-        return "\n".join(
-            line
-            for line in output.split("\n")
-            if not re.fullmatch(
-                r"    For further information visit "
-                r"https://errors\.pydantic\.dev/\d+\.\d+/v/\w+",
-                line,
-            )
-        )
-
-    cast(Any, ValidationError).__str__ = __str__
+        _validation_error_original_str = original = ValidationError.__str__
+        link = re.compile(r"\n    For further information visit https://errors\.pydantic\.dev/\d+\.\d+/v/\w+$", re.M)
+        cast(Any, ValidationError).__str__ = lambda error: link.sub("", original(error))

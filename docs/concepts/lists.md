@@ -68,7 +68,6 @@ client = instructor.from_provider(
 )
 
 users = client.create(
-    reasoning_effort="none",
     response_model=Iterable[User],
     stream=False,
     messages=[

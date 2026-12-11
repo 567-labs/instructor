@@ -1,28 +1,31 @@
-"""Mode handler registry for v2.
-
-Central registry mapping Mode enum values to their handler implementations.
-Supports lazy loading, dynamic registration, and queryable API.
-"""
+"""Lazy registry of provider and mode handlers."""
 
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Callable
+from typing import Any
 
-from instructor.v2.core.mode import Mode
-from instructor.v2.core.providers import Provider
-from instructor.v2.core.provider_specs import HANDLER_SPECS, PROVIDER_SPECS
 from instructor.v2.core.protocols import (
     AsyncStreamExtractor,
     MessageConverter,
+    Payload,
     ReaskHandler,
+    Request,
     RequestHandler,
     ResponseParser,
     StreamExtractor,
     TemplateHandler,
+    TypeForm,
 )
+from instructor.v2.core.provider_specs import HANDLER_SPECS, PROVIDER_SPECS
+from instructor.v2.core.providers import Mode, Provider
+from instructor.v2.core.response_model import prepare_response_model
+from instructor.v2.core.utils import reject_async_validators
 
+_Primary = RequestHandler | ReaskHandler | ResponseParser
+_Handler = _Primary | StreamExtractor | AsyncStreamExtractor | MessageConverter | TemplateHandler
 _HANDLER_ATTRS = {
     "request": "request_handler",
     "reask": "reask_handler",
@@ -56,38 +59,44 @@ class ModeHandlers:
     template_handler: TemplateHandler | None = None
     supports_schema_strict: bool = False
 
+    @classmethod
+    def _bind(cls, handler: Any) -> ModeHandlers:
+        return cls(
+            request_handler=handler.prepare_request,
+            reask_handler=handler.handle_reask,
+            response_parser=handler.parse_response,
+            stream_extractor=getattr(handler, "extract_streaming_json", None),
+            stream_extractor_async=getattr(handler, "extract_streaming_json_async", None),
+            message_converter=getattr(handler, "convert_messages", None),
+            template_handler=getattr(handler, "apply_templates", None),
+            supports_schema_strict=getattr(handler, "supports_schema_strict", False),
+        )
+
+    def prepare(self, model: TypeForm[Any] | None, kwargs: Payload, parallel: bool) -> Request:
+        """Normalize once, preserving the member types of parallel tool requests."""
+        if parallel:
+            reject_async_validators(model)
+        else:
+            model = prepare_response_model(model)
+        detect = bool(kwargs.get("autodetect_images"))
+        prepared, request = self.request_handler(response_model=model, kwargs=kwargs.copy())
+        if prepared is not model and not parallel:
+            reject_async_validators(prepared)
+        request.pop("autodetect_images", None)
+        if self.message_converter and "messages" in request:
+            request["messages"] = self.message_converter(request["messages"], autodetect_images=detect)
+        return prepared, request
+
 
 class ModeRegistry:
-    """Central registry for mode handlers.
-
-    Maps (Provider, Mode) tuples to their handler implementations.
-    Supports lazy loading and dynamic registration.
-
-    Example:
-        >>> registry.register(
-        ...     provider=Provider.ANTHROPIC,
-        ...     mode=Mode.TOOLS,
-        ...     request_handler=handle_request,
-        ...     reask_handler=handle_reask,
-        ...     response_parser=parse_response,
-        ... )
-        >>> # Preferred: get all handlers at once
-        >>> handlers = registry.get_handlers(Provider.ANTHROPIC, Mode.TOOLS)
-        >>> handlers.request_handler(...)
-        >>> handlers.reask_handler(...)
-        >>> handlers.response_parser(...)
-    """
+    """Register, replace and resolve provider/model handlers on demand."""
 
     def __init__(self) -> None:
-        """Initialize empty registry."""
         self._handlers: dict[tuple[Provider, Mode], ModeHandlers] = {}
-        self._lazy_loaders: dict[tuple[Provider, Mode], Callable[[], ModeHandlers]] = {}
-        # Guards the lazy-load resolution (check -> pop -> import -> set) in
-        # get_handlers(). Without this, concurrent first-callers for the same
-        # mode_key race: one pops the loader, the others see neither dict
-        # populated yet and raise KeyError. Held for the whole resolution
-        # (not per-key) since lazy-loading only ever runs once per key.
-        self._lazy_load_lock = threading.Lock()
+        self._lazy_loaders: dict[tuple[Provider, Mode], str | Callable[[], ModeHandlers]] = {}
+        # Imports may load another provider on the same thread.
+        self._lazy_load_lock = threading.RLock()
+        self._registration_lock = threading.Lock()
 
     def register(
         self,
@@ -102,169 +111,58 @@ class ModeRegistry:
         template_handler: TemplateHandler | None = None,
         supports_schema_strict: bool = False,
     ) -> None:
-        """Register handlers for a mode.
-
-        Args:
-            provider: Provider enum value
-            mode: Mode enum value
-            request_handler: Handler to prepare request kwargs
-            reask_handler: Handler to handle validation failures
-            response_parser: Handler to parse responses
-            stream_extractor: Optional handler to extract streaming JSON chunks
-            stream_extractor_async: Optional handler to extract async streaming JSON
-            message_converter: Optional handler to convert multimodal messages
-            template_handler: Optional handler to apply template context
-
-        Raises:
-            ConfigurationError: If mode is already registered with different handlers
-        """
-        mode_key = (provider, mode)
-        if mode_key in self._lazy_loaders:
-            self._lazy_loaders.pop(mode_key, None)
-
-        self._handlers[mode_key] = ModeHandlers(
-            request_handler=request_handler,
-            reask_handler=reask_handler,
-            response_parser=response_parser,
-            stream_extractor=stream_extractor,
-            stream_extractor_async=stream_extractor_async,
-            message_converter=message_converter,
-            template_handler=template_handler,
-            supports_schema_strict=supports_schema_strict,
+        """Publish a new handler bundle, replacing a previous registration."""
+        handlers = ModeHandlers(
+            request_handler,
+            reask_handler,
+            response_parser,
+            stream_extractor,
+            stream_extractor_async,
+            message_converter,
+            template_handler,
+            supports_schema_strict,
         )
+        key = provider, normalize_mode(provider, mode)
+        with self._registration_lock:
+            self._handlers[key] = handlers
+            self._lazy_loaders.pop(key, None)
 
-    def register_lazy(
-        self,
-        provider: Provider,
-        mode: Mode,
-        loader: Callable[[], ModeHandlers],
-    ) -> None:
-        """Register a lazy loader for a mode.
-
-        The loader will be called on first access to load handlers.
-
-        Args:
-            provider: Provider enum value
-            mode: Mode enum value
-            loader: Callable that returns ModeHandlers when invoked
-
-        Raises:
-            ConfigurationError: If mode is already registered
-        """
+    def register_lazy(self, provider: Provider, mode: Mode, loader: Callable[[], ModeHandlers]) -> None:
+        """Add a loader without importing the SDK. Duplicate keys are rejected."""
         from instructor.v2.core.errors import ConfigurationError
 
-        mode_key = (provider, mode)
-        if mode_key in self._handlers or mode_key in self._lazy_loaders:
-            raise ConfigurationError(f"Mode {mode_key} is already registered")
-
-        self._lazy_loaders[mode_key] = loader
+        key = provider, normalize_mode(provider, mode)
+        with self._registration_lock:
+            if key in self._lazy_loaders or key in self._handlers:
+                raise ConfigurationError(f"Mode {key} is already registered")
+            self._lazy_loaders[key] = loader
 
     def get_handlers(self, provider: Provider, mode: Mode) -> ModeHandlers:
-        """Get all handlers for a mode.
-
-        This is the preferred method for retrieving handlers. It performs
-        a single registry lookup and returns all handlers at once, which is
-        more efficient than calling get_handler() multiple times.
-
-        Args:
-            provider: Provider enum value
-            mode: Mode enum value (provider-specific modes will be converted)
-
-        Returns:
-            ModeHandlers with all handler functions (request_handler,
-            reask_handler, response_parser)
-
-        Raises:
-            KeyError: If mode is not registered
-
-        Example:
-            >>> handlers = registry.get_handlers(Provider.ANTHROPIC, Mode.TOOLS)
-            >>> handlers.request_handler(...)
-            >>> handlers.reask_handler(...)
-            >>> handlers.response_parser(...)
-        """
-        # Convert provider-specific modes to generic modes
-        normalized_mode = normalize_mode(provider, mode)
-        mode_key = (provider, normalized_mode)
-
-        # Check if already loaded
-        if mode_key in self._handlers:
-            return self._handlers[mode_key]
-
-        # Try lazy loading. Locked because resolving and publishing a loader is
-        # not atomic; without the lock, concurrent first callers could run it
-        # repeatedly.
+        """Return the effective handlers. Failed imports remain retryable."""
+        # Registrations are canonical. Resolve aliases only on a direct miss.
+        handler = self._handlers.get((provider, mode))
+        if handler is not None:
+            return handler
+        key = (provider, normalize_mode(provider, mode))
         with self._lazy_load_lock:
-            # Re-check: another thread may have finished loading this key
-            # while we were waiting for the lock.
-            if mode_key in self._handlers:
-                return self._handlers[mode_key]
+            loader = self._lazy_loaders.get(key)
+            if loader is not None:
+                # Imports and custom loaders may register handlers, even on another thread.
+                loaded = _lazy_handler_loader(loader, *key) if isinstance(loader, str) else loader()
+                with self._registration_lock:
+                    self._handlers.setdefault(key, loaded)
+                    self._lazy_loaders.pop(key, None)
+            if key not in self._handlers:
+                raise KeyError(f"Mode {key} is not registered. Available modes: {self.list_modes()}")
+            return self._handlers[key]
 
-            if mode_key in self._lazy_loaders:
-                loader = self._lazy_loaders[mode_key]
-                handlers = loader()
-                self._handlers[mode_key] = handlers
-                self._lazy_loaders.pop(mode_key, None)
-                return handlers
-
-        raise KeyError(
-            f"Mode {mode_key} is not registered. "
-            f"Available modes: {list(self._handlers.keys())}"
-        )
-
-    def get_handler(
-        self,
-        provider: Provider,
-        mode: Mode,
-        handler_type: str = "request",
-    ) -> (
-        RequestHandler
-        | ReaskHandler
-        | ResponseParser
-        | StreamExtractor
-        | AsyncStreamExtractor
-        | MessageConverter
-        | TemplateHandler
-    ):
-        """Get a specific handler for a mode.
-
-        This is a convenience method that internally calls get_handlers().
-        For better performance when you need multiple handlers, use
-        get_handlers() instead and access handlers via the returned object.
-
-        Args:
-            provider: Provider enum value
-            mode: Mode enum value (provider-specific modes will be converted)
-            handler_type: One of 'request', 'reask', 'response', 'stream',
-                'stream_async', 'message', 'template'
-
-        Returns:
-            The requested handler function
-
-        Raises:
-            KeyError: If mode is not registered
-            ValueError: If handler_type is invalid
-
-        Example:
-            >>> # Prefer this when you need multiple handlers:
-            >>> handlers = registry.get_handlers(Provider.ANTHROPIC, Mode.TOOLS)
-            >>> handlers.request_handler(...)
-            >>> handlers.reask_handler(...)
-
-            >>> # Or use this convenience method for a single handler:
-            >>> handler = registry.get_handler(Provider.ANTHROPIC, Mode.TOOLS, "request")
-        """
-        # get_handlers already handles normalization
+    def get_handler(self, provider: Provider, mode: Mode, handler_type: str = "request") -> _Handler:
+        """Look up a single callback by name."""
         handlers = self.get_handlers(provider, mode)
 
-        if handler_type not in _HANDLER_ATTRS:
-            raise ValueError(
-                f"Invalid handler_type: {handler_type}. "
-                "Must be 'request', 'reask', 'response', 'stream', "
-                "'stream_async', 'message', or 'template'"
-            )
-
-        attr_name = _HANDLER_ATTRS[handler_type]
+        attr_name = _HANDLER_ATTRS.get(handler_type)
+        if attr_name is None:
+            raise ValueError(f"Invalid handler_type: {handler_type}. Expected one of {tuple(_HANDLER_ATTRS)}")
         handler = getattr(handlers, attr_name)
         if handler is None:
             raise KeyError(f"No {attr_name} registered for {provider}, {mode}")
@@ -273,17 +171,15 @@ class ModeRegistry:
     def is_registered(self, provider: Provider, mode: Mode) -> bool:
         """Check eager and lazy registrations without loading an SDK."""
         key = (provider, normalize_mode(provider, mode))
-        return key in self._handlers or key in self._lazy_loaders
+        return key in self._lazy_loaders or key in self._handlers
 
     def _keys(self) -> set[tuple[Provider, Mode]]:
-        # A lazy registration may also be present in the loaded handler table.
-        return self._lazy_loaders.keys() | self._handlers.keys()
+        with self._registration_lock:
+            return self._lazy_loaders.keys() | self._handlers.keys()
 
     def get_modes_for_provider(self, provider: Provider) -> list[Mode]:
         """List a provider's registered modes, sorted by value."""
-        return sorted(
-            (m for p, m in self._keys() if p == provider), key=lambda m: m.value
-        )
+        return sorted((m for p, m in self._keys() if p == provider), key=lambda m: m.value)
 
     def get_providers_for_mode(self, mode: Mode) -> list[Provider]:
         """List providers for a mode, sorted by value."""
@@ -302,7 +198,6 @@ class ModeRegistry:
         return owner.__class__ if owner is not None else None
 
 
-# Global registry instance
 mode_registry = ModeRegistry()
 
 
@@ -315,9 +210,7 @@ def require_mode(provider: Provider, mode: Mode, *, lookup: Mode | None = None) 
         raise ModeError(
             mode=str(mode.value),
             provider=provider.value,
-            valid_modes=[
-                str(m.value) for m in mode_registry.get_modes_for_provider(provider)
-            ],
+            valid_modes=[str(m.value) for m in mode_registry.get_modes_for_provider(provider)],
         )
     return resolved
 
@@ -325,26 +218,22 @@ def require_mode(provider: Provider, mode: Mode, *, lookup: Mode | None = None) 
 _DEFAULT_HANDLER_SPECS = HANDLER_SPECS
 
 
-def _lazy_handler_loader(
-    module_path: str, provider: Provider, mode: Mode
-) -> ModeHandlers:
-    __import__(module_path, fromlist=["__name__"])
-    return mode_registry._handlers[(provider, mode)]
+def _lazy_handler_loader(module_path: str, provider: Provider, mode: Mode) -> ModeHandlers:
+    module = __import__(module_path, fromlist=["__name__"])
+    # Extension modules can still register during import.
+    if handlers := mode_registry._handlers.get((provider, mode)):
+        return handlers
+    return ModeHandlers._bind(module._HANDLERS[mode]())
 
 
 def _register_default_lazy_handlers() -> None:
-    """Register built-in handlers without importing provider modules."""
-    for provider, (module_path, modes) in _DEFAULT_HANDLER_SPECS.items():
-        for mode in modes:
-            if mode_registry.is_registered(provider, mode):
-                continue
-            mode_registry.register_lazy(
-                provider,
-                mode,
-                lambda mp=module_path, p=provider, m=mode: _lazy_handler_loader(
-                    mp, p, m
-                ),
-            )
+    """Seed canonical keys without constructing a closure or importing a module per pair."""
+    with mode_registry._registration_lock:
+        for provider, (module, modes) in _DEFAULT_HANDLER_SPECS.items():
+            for mode in modes:
+                key = provider, mode
+                if key not in mode_registry._handlers:
+                    mode_registry._lazy_loaders.setdefault(key, module)
 
 
 _register_default_lazy_handlers()

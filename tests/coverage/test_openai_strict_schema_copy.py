@@ -10,11 +10,7 @@ def test_strict_schema_copy_keeps_shared_and_custom_metadata_isolated() -> None:
             return Metadata(copied=deepcopy(self["value"], memo))
 
     shared = {"values": [True, None, 1, 2.5, "example"]}
-    metadata = {
-        "first": shared,
-        "second": (Metadata(value=shared),),
-        b"custom key": shared,
-    }
+    metadata = {"first": shared, "second": (Metadata(value=shared),), b"custom key": shared}
     metadata["cycle"] = metadata
     source = {"type": "object", "properties": {}, "examples": [metadata]}
 

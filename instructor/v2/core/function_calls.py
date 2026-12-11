@@ -1,161 +1,93 @@
 from __future__ import annotations
 
-import inspect
 import json
 import logging
 import warnings
 import weakref
-from threading import RLock
+from collections.abc import Callable
+from dataclasses import is_dataclass
 from functools import wraps
-from typing import Any, TypeVar, cast
-from typing_extensions import Self
-from openai.types.chat import ChatCompletion
-from pydantic import (
-    BaseModel,
-    ConfigDict,
-    TypeAdapter,
-    create_model,
-)
+from importlib import import_module
+from threading import RLock
+from typing import Any, Literal, TypeVar, cast, get_args, get_origin
 
+from pydantic import BaseModel, ConfigDict, TypeAdapter, create_model
+from typing_extensions import NotRequired, ReadOnly, Required, Self
+
+from instructor.v2.core.errors import IncompleteOutputException
 from instructor.v2.core.messages import text_from_content_blocks
-from instructor.v2.core.errors import (
-    IncompleteOutputException,
-)
-from instructor.v2.core.mode import Mode
-from instructor.v2.core.providers import (
-    Provider,
-    normalize_mode_for_provider,
-    provider_from_mode,
-)
-from instructor.v2.core.utils import classproperty
-
+from instructor.v2.core.protocols import Context, Payload
+from instructor.v2.core.protocols import parse as _parse
+from instructor.v2.core.providers import Mode, Provider, _resolve
+from instructor.v2.core.utils import UNION_ORIGINS, classproperty, is_model
 
 T = TypeVar("T")
 Model = TypeVar("Model", bound=BaseModel)
 
 logger = logging.getLogger("instructor")
 
-# No schema cache
 
-
-# Utility functions for common JSON parsing operations
 def _handle_incomplete_output(completion: Any) -> None:
-    """Check if a completion was incomplete and raise appropriate exception."""
-    if (
-        hasattr(completion, "choices")
-        and completion.choices[0].finish_reason == "length"
-    ):
-        raise IncompleteOutputException(last_completion=completion)
-
-    # Handle Anthropic format
-    if hasattr(completion, "stop_reason") and completion.stop_reason == "max_tokens":
+    choices = getattr(completion, "choices", None)
+    if choices and choices[0].finish_reason == "length" or getattr(completion, "stop_reason", None) == "max_tokens":
         raise IncompleteOutputException(last_completion=completion)
 
 
 def _extract_text_content(completion: Any) -> str:
-    """Extract text content from various completion formats."""
-    # OpenAI format
-    if hasattr(completion, "choices"):
-        content = completion.choices[0].message.content
-        if isinstance(content, list):
-            return text_from_content_blocks(content) or ""
-        return content or ""
-
-    # Simple text format
+    """Extract text from Chat, Gemini, Messages or Converse completions."""
+    if choices := getattr(completion, "choices", None):
+        content = choices[0].message.content
+        return (text_from_content_blocks(content) if isinstance(content, list) else content) or ""
     if hasattr(completion, "text"):
         return completion.text
-
-    # Anthropic format
-    if hasattr(completion, "content"):
-        text_blocks = [c for c in completion.content if c.type == "text"]
-        if text_blocks:
-            return text_blocks[0].text
-
-    # Bedrock format
-    if isinstance(completion, dict) and "output" in completion:
-        try:
-            output = completion.get("output")
-            if not isinstance(output, dict):
-                return ""
-            message = output.get("message")
-            if not isinstance(message, dict):
-                return ""
-            content = message.get("content")
-            if not isinstance(content, list):
-                return ""
-            return content[0].get("text")
-        except (AttributeError, IndexError):
-            pass
-
+    for block in getattr(completion, "content", ()):
+        if block.type == "text":
+            return block.text
+    match completion:
+        case {"output": {"message": {"content": [{"text": text}, *_]}}}:
+            return text
     return ""
 
 
 def _validate_model_from_json(
-    cls: type[Any],
-    json_str: str,
-    validation_context: dict[str, Any] | None = None,
-    strict: bool | None = None,
+    cls: type[Any], json_str: str, validation_context: Context = None, strict: bool | None = None
 ) -> Any:
     """Validate model from JSON string with appropriate error handling."""
     stripped = json_str.strip()
     if stripped.startswith("```"):
         opening, newline, body = stripped.partition("\n")
-        if (
-            newline
-            and opening.strip().lower() in {"```", "```json"}
-            and body.endswith("```")
-        ):
+        if newline and opening.strip().lower() in {"```", "```json"} and body.endswith("```"):
             from instructor.v2.core.json import extract_json_from_codeblock
 
             json_str = extract_json_from_codeblock(body[:-3].strip())
     try:
         if hasattr(cls, "model_validate_json"):
-            if strict:
-                return cls.model_validate_json(
-                    json_str, context=validation_context, strict=True
-                )
-            # Allow control characters
-            parsed = json.loads(json_str, strict=False)
-            return cls.model_validate(parsed, context=validation_context, strict=False)
-
-        adapter = TypeAdapter(cls)
-        if strict:
-            return adapter.validate_json(
-                json_str, context=validation_context, strict=True
-            )
-        parsed = json.loads(json_str, strict=False)
-        return adapter.validate_python(parsed, context=validation_context, strict=False)
-    except json.JSONDecodeError as e:
-        logger.debug("JSON decode error (%s)", type(e).__name__)
-        raise
-    except Exception as e:
-        logger.debug("Model validation error (%s)", type(e).__name__)
+            validate = cls.model_validate_json if strict else cls.model_validate
+        else:
+            adapter = TypeAdapter(cls)
+            validate = adapter.validate_json if strict else adapter.validate_python
+        # Permissive parsing allows literal control characters inside strings.
+        value = json_str if strict else json.loads(json_str, strict=False)
+        return validate(value, context=validation_context, strict=bool(strict))
+    except Exception as exc:
+        kind = "JSON decode" if isinstance(exc, json.JSONDecodeError) else "Model validation"
+        logger.debug("%s error (%s)", kind, type(exc).__name__)
         raise
 
 
-def _legacy_parser(name: str, provider: Provider, mode: Mode):
+def _legacy_parser(name: str, provider: Provider, mode: Mode, default: bool | None = None):
     """Keep the deprecated class methods bound to the calling subclass."""
-    recommended = mode.name.removeprefix("ANTHROPIC_")
-    if mode is Mode.FUNCTIONS:
-        recommended = "TOOLS"
-    target = (
-        "" if provider is Provider.OPENAI else f"provider=Provider.{provider.name}, "
-    )
-    alternative = ""
-    if provider is Provider.OPENAI:
-        alternative = " or ResponseSchema.from_response"
-    elif provider is Provider.ANTHROPIC:
-        alternative = " or ResponseSchema.from_response with core modes"
-    warning = (
-        f"ResponseSchema.{name} is deprecated. "
-        f"Use process_response(..., {target}mode=Mode.{recommended}){alternative}."
-    )
+    recommended = "TOOLS" if mode is Mode.FUNCTIONS else mode.name.removeprefix("ANTHROPIC_")
+    target = "" if provider is Provider.OPENAI else f"provider=Provider.{provider.name}, "
+    alternative = {
+        Provider.OPENAI: " or ResponseSchema.from_response",
+        Provider.ANTHROPIC: " or ResponseSchema.from_response with core modes",
+    }.get(provider, "")
+    action = f"process_response(..., {target}mode=Mode.{recommended}){alternative}."
+    warning = f"ResponseSchema.{name} is deprecated. Use {action}"
 
     def parse(
-        cls: type[ResponseSchema],
-        completion: Any,
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
+        cls: type[ResponseSchema], completion: Any, validation_context: Context = None, strict: bool | None = default
     ) -> BaseModel:
         return cls._parse_with_registry(
             completion,
@@ -172,78 +104,35 @@ def _legacy_parser(name: str, provider: Provider, mode: Mode):
     return classmethod(parse)
 
 
+def _declaration(provider: str) -> Callable[[type[BaseModel]], Any]:
+    module = f"instructor.v2.providers.{provider}.schema"
+    name = f"generate_{provider}_schema"
+    return lambda cls: getattr(import_module(module), name)(cls)
+
+
 class ResponseSchema(BaseModel):
-    # Ignore classproperty, since Pydantic doesn't understand it like it would a normal property.
+    # Provider declarations resolve lazily on the concrete Pydantic subclass.
     model_config = ConfigDict(ignored_types=(classproperty,))
-
-    @classproperty
-    def openai_schema(cls) -> dict[str, Any]:
-        """
-        Return the schema in the format of OpenAI's schema as jsonschema
-
-        Note:
-            Its important to add a docstring to describe how to best use this class, it will be included in the description attribute and be part of the prompt.
-
-        Returns:
-            model_json_schema (dict): A dictionary in the format of OpenAI's schema as jsonschema
-        """
-        from instructor.v2.providers.openai.schema import generate_openai_schema
-
-        return generate_openai_schema(cls)
-
-    @classproperty
-    def anthropic_schema(cls) -> dict[str, Any]:
-        from instructor.v2.providers.anthropic.schema import generate_anthropic_schema
-
-        return generate_anthropic_schema(cls)
-
-    @classproperty
-    def gemini_schema(cls) -> Any:
-        from instructor.v2.providers.gemini.schema import generate_gemini_schema
-
-        return generate_gemini_schema(cls)
+    openai_schema = classproperty[Payload](_declaration("openai"))
+    anthropic_schema = classproperty[Payload](_declaration("anthropic"))
+    gemini_schema = classproperty[Any](_declaration("gemini"))
 
     @classmethod
     def from_response(
         cls: type[Self],
-        completion: ChatCompletion,
-        validation_context: dict[str, Any] | None = None,
+        completion: object,
+        validation_context: Context = None,
         strict: bool | None = None,
         mode: Mode = Mode.TOOLS,
         provider: Provider = Provider.OPENAI,
     ) -> Self:
-        """Execute the function from the response of an openai chat completion
-
-        Parameters:
-            completion (openai.ChatCompletion): The response from an openai chat completion
-            strict (bool): Whether to use strict json parsing
-            mode (Mode): The completion mode
-            provider (Provider): The provider for handler lookup
-
-        Returns:
-            cls (ResponseSchema): An instance of the class
-        """
-
-        from instructor.v2.validation.async_validators import reject_async_validators
+        """Parse a completion through the registered provider and mode."""
+        from instructor.v2.core.registry import mode_registry
+        from instructor.v2.core.utils import reject_async_validators
 
         reject_async_validators(cls)
-        import importlib
-
-        from instructor.v2.core.registry import mode_registry
-
-        importlib.import_module("instructor.v2")
-
-        provider = provider_from_mode(mode, provider)
-        mode = normalize_mode_for_provider(mode, provider)
-        handlers = mode_registry.get_handlers(provider, mode)
-        return handlers.response_parser(
-            response=completion,
-            response_model=cls,
-            validation_context=validation_context,
-            strict=strict,
-            stream=False,
-            is_async=False,
-        )
+        handlers = mode_registry.get_handlers(*_resolve(mode, provider))
+        return _parse(handlers.response_parser, completion, cls, validation_context, strict)
 
     @classmethod
     def _parse_with_registry(
@@ -252,128 +141,104 @@ class ResponseSchema(BaseModel):
         *,
         mode: Mode,
         provider: Provider,
-        validation_context: dict[str, Any] | None = None,
+        validation_context: Context = None,
         strict: bool | None = None,
         warning: str | None = None,
     ) -> Self:
         if warning:
             warnings.warn(warning, DeprecationWarning, stacklevel=2)
         return cls.from_response(
-            completion,
-            validation_context=validation_context,
-            strict=strict,
-            mode=mode,
-            provider=provider,
+            completion, validation_context=validation_context, strict=strict, mode=mode, provider=provider
         )
 
-    parse_genai_structured_outputs = _legacy_parser(
-        "parse_genai_structured_outputs", Provider.GENAI, Mode.JSON
-    )
+    parse_genai_structured_outputs = _legacy_parser("parse_genai_structured_outputs", Provider.GENAI, Mode.JSON)
     parse_genai_tools = _legacy_parser("parse_genai_tools", Provider.GENAI, Mode.TOOLS)
-    parse_cohere_json_schema = _legacy_parser(
-        "parse_cohere_json_schema", Provider.COHERE, Mode.JSON_SCHEMA
-    )
-    parse_anthropic_tools = _legacy_parser(
-        "parse_anthropic_tools", Provider.ANTHROPIC, Mode.ANTHROPIC_TOOLS
-    )
-    parse_anthropic_json = _legacy_parser(
-        "parse_anthropic_json", Provider.ANTHROPIC, Mode.ANTHROPIC_JSON
-    )
-    parse_bedrock_json = _legacy_parser(
-        "parse_bedrock_json", Provider.BEDROCK, Mode.MD_JSON
-    )
-    parse_bedrock_tools = _legacy_parser(
-        "parse_bedrock_tools", Provider.BEDROCK, Mode.TOOLS
-    )
-    parse_gemini_json = _legacy_parser(
-        "parse_gemini_json", Provider.GEMINI, Mode.MD_JSON
-    )
-    parse_gemini_tools = _legacy_parser(
-        "parse_gemini_tools", Provider.GEMINI, Mode.TOOLS
-    )
-    parse_vertexai_json = _legacy_parser(
-        "parse_vertexai_json", Provider.VERTEXAI, Mode.MD_JSON
-    )
-    parse_cohere_tools = _legacy_parser(
-        "parse_cohere_tools", Provider.COHERE, Mode.TOOLS
-    )
-    parse_writer_tools = _legacy_parser(
-        "parse_writer_tools", Provider.WRITER, Mode.TOOLS
-    )
-    parse_writer_json = _legacy_parser(
-        "parse_writer_json", Provider.WRITER, Mode.MD_JSON
-    )
+    parse_cohere_json_schema = _legacy_parser("parse_cohere_json_schema", Provider.COHERE, Mode.JSON_SCHEMA)
+    parse_anthropic_tools = _legacy_parser("parse_anthropic_tools", Provider.ANTHROPIC, Mode.ANTHROPIC_TOOLS)
+    parse_anthropic_json = _legacy_parser("parse_anthropic_json", Provider.ANTHROPIC, Mode.ANTHROPIC_JSON)
+    parse_bedrock_json = _legacy_parser("parse_bedrock_json", Provider.BEDROCK, Mode.MD_JSON)
+    parse_bedrock_tools = _legacy_parser("parse_bedrock_tools", Provider.BEDROCK, Mode.TOOLS)
+    parse_gemini_json = _legacy_parser("parse_gemini_json", Provider.GEMINI, Mode.MD_JSON)
+    parse_gemini_tools = _legacy_parser("parse_gemini_tools", Provider.GEMINI, Mode.TOOLS)
+    parse_vertexai_json = _legacy_parser("parse_vertexai_json", Provider.VERTEXAI, Mode.MD_JSON)
+    parse_cohere_tools = _legacy_parser("parse_cohere_tools", Provider.COHERE, Mode.TOOLS)
+    parse_writer_tools = _legacy_parser("parse_writer_tools", Provider.WRITER, Mode.TOOLS)
+    parse_writer_json = _legacy_parser("parse_writer_json", Provider.WRITER, Mode.MD_JSON)
     parse_functions = _legacy_parser("parse_functions", Provider.OPENAI, Mode.FUNCTIONS)
-    parse_responses_tools = _legacy_parser(
-        "parse_responses_tools", Provider.OPENAI, Mode.RESPONSES_TOOLS
-    )
+    parse_responses_tools = _legacy_parser("parse_responses_tools", Provider.OPENAI, Mode.RESPONSES_TOOLS)
     parse_tools = _legacy_parser("parse_tools", Provider.OPENAI, Mode.TOOLS)
     parse_mistral_structured_outputs = _legacy_parser(
         "parse_mistral_structured_outputs", Provider.MISTRAL, Mode.JSON_SCHEMA
     )
     parse_json = _legacy_parser("parse_json", Provider.OPENAI, Mode.JSON)
-
-    @classmethod
-    def parse_vertexai_tools(
-        cls: type[ResponseSchema],
-        completion: ChatCompletion,
-        validation_context: dict[str, Any] | None = None,
-    ) -> BaseModel:
-        """Legacy VertexAI tools parser (deprecated)."""
-        return cls._parse_with_registry(
-            completion,
-            mode=Mode.TOOLS,
-            provider=Provider.VERTEXAI,
-            validation_context=validation_context,
-            strict=False,
-            warning=(
-                "ResponseSchema.parse_vertexai_tools is deprecated. "
-                "Use process_response(..., provider=Provider.VERTEXAI, mode=Mode.TOOLS)."
-            ),
-        )
+    parse_vertexai_tools = _legacy_parser("parse_vertexai_tools", Provider.VERTEXAI, Mode.TOOLS, False)
 
 
-# A wrapper inherits from its input class, so both sides of the cache must be weak.
-_response_schema_cache: weakref.WeakKeyDictionary[
-    type[BaseModel], weakref.ReferenceType[type[BaseModel]]
-] = weakref.WeakKeyDictionary()
-_response_schema_lock = RLock()
+_ALIAS_CONTAINERS = (dict, list, set, frozenset, tuple, Required, NotRequired, ReadOnly, *UNION_ORIGINS)
+
+
+def _alias_key(hint: Any, revisions: list[object]) -> object:
+    """Keep argument order. Unions compare equal even when their wire schemas differ."""
+    if hint is ... or (type(hint) is type and hint in (str, int, bool, float, bytes, type(None))):
+        return hint
+    if isinstance(hint, type) and (BaseModel in hint.__mro__ or is_dataclass(hint)):
+        # Pin the validator on the live result so neither identity can be recycled.
+        revisions.append(getattr(hint, "__pydantic_validator__", None))
+        return id(hint), id(revisions[-1])
+    origin, args = get_origin(hint), get_args(hint)
+    if origin is Literal and all(type(v) in (str, bytes, int, bool, type(None)) for v in args):
+        return Literal, tuple((type(v), v) for v in args)
+    if origin not in _ALIAS_CONTAINERS:
+        if not is_dataclass(origin):
+            return None  # Forward references and Annotated metadata may change.
+        args = (origin, *args)  # Pin the generic record's validator as well as its arguments.
+    children = tuple(_alias_key(child, revisions) for child in args)
+    return (type(hint), id(origin), children) if None not in children else None
+
+
+class _ModelCache(weakref.WeakValueDictionary[object, type[BaseModel]]):
+    """Only live models retain their source and revision. Keys never own user classes."""
+
+    def __init__(self, build: Callable[[Any], type[BaseModel]]) -> None:
+        super().__init__()
+        self.build = build
+        self._lock = RLock()
+
+    def resolve(self, source: Any) -> type[BaseModel]:
+        if issubclass(type(source), type):
+            revision = getattr(source, "__pydantic_validator__", None)
+            return self.cached((id(source), id(revision)), source, revision)
+        revisions: list[object] = []
+        return self.cached(_alias_key(source, revisions), source, revisions)
+
+    def cached(self, key: object, source: Any, revision: object) -> type[BaseModel]:
+        if key is None:
+            return self.build(source)
+        with self._lock:
+            model = self.get(key)
+            if model is None:
+                model = self.build(source)
+                cast(Any, model).__instructor_source_validator__ = (source, revision)
+                self[key] = model
+            return model
+
+
+def _wrap_schema(cls: type[BaseModel]) -> type[BaseModel]:
+    schema = create_model(cls.__name__, __base__=(cls, ResponseSchema))
+    wraps(cls, updated=())(cast(Any, schema))
+    return schema
+
+
+_response_schema_cache = _ModelCache(_wrap_schema)
 
 
 def response_schema(cls: type[Model]) -> type[Model]:
     """Wrap a Pydantic model class to add ResponseSchema behavior."""
-    if not inspect.isclass(cls) or not issubclass(cls, BaseModel):
-        got = cls.__name__ if inspect.isclass(cls) else type(cls).__name__
-        raise TypeError(
-            f"response_model must be a subclass of pydantic.BaseModel, got {got}"
-        )
+    if not is_model(cls):
+        got = cls.__name__ if isinstance(cls, type) else type(cls).__name__
+        raise TypeError(f"response_model must be a subclass of pydantic.BaseModel, got {got}")
 
-    with _response_schema_lock:
-        ref = _response_schema_cache.get(cls)
-        cached = ref() if ref is not None else None
-        if (
-            cached is not None
-            and vars(cached).get("__instructor_source_validator__")
-            is cls.__pydantic_validator__
-        ):
-            return cast(type[Model], cached)
-
-        schema = cast(
-            type[BaseModel],
-            wraps(cls, updated=())(
-                cast(
-                    Any,
-                    create_model(
-                        cls.__name__ if hasattr(cls, "__name__") else str(cls),
-                        __base__=(cls, ResponseSchema),
-                    ),
-                )
-            ),
-        )
-
-        cast(Any, schema).__instructor_source_validator__ = cls.__pydantic_validator__
-        _response_schema_cache[cls] = weakref.ref(schema)
-        return cast(type[Model], schema)
+    return cast(type[Model], _response_schema_cache.resolve(cls))
 
 
 # Backward compatibility aliases

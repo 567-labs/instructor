@@ -12,7 +12,7 @@ description: Guide to using instructor with Anyscale
 First, install the required packages:
 
 ```bash
-pip install instructor
+pip install "instructor[openai]"
 ```
 
 You'll need an Anyscale API key which you can set as an environment variable:

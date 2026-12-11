@@ -1,148 +1,41 @@
-"""Test simple type extraction across all providers.
-
-Tests that basic Python types (int, bool, str, Literal, Union, Enum) work
-consistently across all providers using from_provider().
-"""
-
 import enum
-from typing import Annotated, Literal, Union
+from typing import Annotated, Literal
 
 import pytest
 from pydantic import Field
 
-import instructor
+from tests._models import turn
+
 from .capabilities import skip_if_unsupported
 
 
-@pytest.mark.asyncio
-async def test_int(provider_config):
-    """Test extracting int response."""
-    model, mode = provider_config
-    client = instructor.from_provider(model, mode=mode, async_client=True)
-
-    response = await client.create(
-        response_model=int,
-        messages=[
-            {
-                "role": "user",
-                "content": "Return the number 42",
-            },
-        ],
-    )
-    assert isinstance(response, int)
+class Color(enum.Enum):
+    RED = "red"
+    GREEN = "green"
+    BLUE = "blue"
 
 
-@pytest.mark.asyncio
-async def test_bool(provider_config):
-    """Test extracting bool response."""
-    model, mode = provider_config
-    client = instructor.from_provider(model, mode=mode, async_client=True)
-
-    response = await client.create(
-        response_model=bool,
-        messages=[
-            {
-                "role": "user",
-                "content": "Is the sky blue? Answer true or false",
-            },
-        ],
-    )
-    assert isinstance(response, bool)
+@pytest.mark.parametrize(
+    "schema,prompt,expected",
+    [
+        (int, "Return the number 42", 42),
+        (bool, "Is two greater than one?", True),
+        (str, "Return exactly the lowercase words hello world", "hello world"),
+        (Literal["red", "green", "blue"], "Select blue.", "blue"),
+        (Annotated[int, Field(description="Number of tickets")], "I booked four tickets.", 4),
+    ],
+)
+async def test_scalar(core_client, schema, prompt, expected):
+    result = await core_client.create(schema, turn(prompt))
+    assert type(result) is type(expected) and result == expected
 
 
-@pytest.mark.asyncio
-async def test_str(provider_config):
-    """Test extracting str response."""
-    model, mode = provider_config
-    client = instructor.from_provider(model, mode=mode, async_client=True)
-
-    response = await client.create(
-        response_model=str,
-        messages=[
-            {
-                "role": "user",
-                "content": "Say 'hello world'",
-            },
-        ],
-    )
-    assert isinstance(response, str)
+async def test_union(core_client):
+    skip_if_unsupported(core_client.provider, "union_types")
+    result = await core_client.create(int | str, turn("Return the integer 42."))
+    assert type(result) is int and result == 42
 
 
-@pytest.mark.asyncio
-async def test_literal(provider_config):
-    """Test extracting Literal type response."""
-    model, mode = provider_config
-    client = instructor.from_provider(model, mode=mode, async_client=True)
-
-    response = await client.create(
-        response_model=Literal["red", "green", "blue"],
-        messages=[
-            {
-                "role": "user",
-                "content": "Pick one of these colors: red, green, or blue",
-            },
-        ],
-    )
-    assert response in ["red", "green", "blue"]
-
-
-@pytest.mark.asyncio
-async def test_union(provider_config):
-    """Test extracting Union type response."""
-    skip_if_unsupported(provider_config, "union_types")
-    model, mode = provider_config
-    client = instructor.from_provider(model, mode=mode, async_client=True)
-
-    response = await client.create(
-        response_model=Union[int, str],
-        messages=[
-            {
-                "role": "user",
-                "content": "Return either a number or a string",
-            },
-        ],
-    )
-    assert isinstance(response, (int, str))
-
-
-@pytest.mark.asyncio
-async def test_enum(provider_config):
-    """Test extracting Enum type response."""
-    skip_if_unsupported(provider_config, "enum_types")
-
-    class Color(enum.Enum):
-        RED = "red"
-        GREEN = "green"
-        BLUE = "blue"
-
-    model, mode = provider_config
-    client = instructor.from_provider(model, mode=mode, async_client=True)
-
-    response = await client.create(
-        response_model=Color,
-        messages=[
-            {
-                "role": "user",
-                "content": "Pick one color: red, green, or blue",
-            },
-        ],
-    )
-    assert response in [Color.RED, Color.GREEN, Color.BLUE]
-
-
-@pytest.mark.asyncio
-async def test_annotated_int(provider_config):
-    """Test extracting Annotated[int] with Field description."""
-    model, mode = provider_config
-    client = instructor.from_provider(model, mode=mode, async_client=True)
-
-    response = await client.create(
-        response_model=Annotated[int, Field(description="A random number")],
-        messages=[
-            {
-                "role": "user",
-                "content": "Give me a random number",
-            },
-        ],
-    )
-    assert isinstance(response, int)
+async def test_enum(core_client):
+    skip_if_unsupported(core_client.provider, "enum_types")
+    assert await core_client.create(Color, turn("Pick the color green.")) is Color.GREEN

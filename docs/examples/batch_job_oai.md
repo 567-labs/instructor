@@ -22,8 +22,6 @@ This tutorial shows how to use `instructor` to generate large quantities of synt
 
     2. Batch Jobs have higher rate limits than normal api calls
 
-    3. Batch Jobs support both normal models **and fine-tuned models**
-
     This makes them perfect for non time-sensitive tasks that involve large quantities of data.
 
 ## Getting Started

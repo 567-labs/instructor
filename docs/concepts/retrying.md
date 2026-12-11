@@ -9,17 +9,19 @@ Tenacity is a Python library for adding retry logic to your applications. Combin
 
 ## Count SDK Requests Separately from Extraction Attempts
 
-There are two retry settings with the same name:
+The call site determines which retries `max_retries` controls.
 
 - `OpenAI(max_retries=2)` or `Anthropic(max_retries=2)` configures SDK transport
-  retries after the first HTTP request.
+  retries after the first HTTP request. Passing `max_retries` to
+  `instructor.from_provider()` also sets this transport limit for Anthropic,
+  Azure OpenAI and endpoints that use the OpenAI SDK.
 - `client.create(max_retries=2, ...)` configures Instructor validation retries
-  after the first extraction attempt: at most three SDK calls. Negative integer
+  after the first extraction attempt, for up to three SDK calls. Negative integer
   values are treated as zero retries.
 
 With integer `max_retries`, Instructor retries supported parsing and validation
 errors. An exhausted SDK rate-limit, connection, or server error is wrapped in
-`InstructorRetryException`; Instructor does not restart it automatically. A
+`InstructorRetryException` and Instructor does not restart it automatically. A
 custom `Retrying` / `AsyncRetrying` instance controls its own retry predicate,
 wait, and stop conditions, and can retry SDK errors as well.
 
@@ -140,7 +142,10 @@ the provider's output-token setting when you also need a per-request limit.
 Budgeted retries currently require a structured, non-streaming response and
 compatible provider usage metadata. Instructor raises
 `TokenUsageUnavailableError` instead of making another request when it cannot
-account for usage safely.
+account for usage safely. Missing or malformed counts, negative totals and totals that
+contradict the component counts can stop budgeted retries. See
+[reported token usage](usage.md#retry-totals-and-provider-differences). Custom Tenacity policies cannot retry a budget
+stop, truncated output, or cancellation.
 
 ## Basic Retry with Exponential Backoff
 

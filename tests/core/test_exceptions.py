@@ -1,437 +1,156 @@
-"""Test that all instructor exceptions can be imported and caught properly."""
+"""Exception identity, diagnostics, chaining and pickle compatibility."""
+
+import pickle
+from copy import deepcopy
+from json import JSONDecodeError
+from types import SimpleNamespace
+from typing import Any, cast
+from unittest.mock import AsyncMock, Mock
 
 import pytest
-from json import JSONDecodeError
-from instructor.core.exceptions import (
-    InstructorError,
-    IncompleteOutputException,
-    InstructorRetryException,
-    ValidationError,
-    ProviderError,
-    ConfigurationError,
-    ModeError,
-    ClientError,
-    FailedAttempt,
+from hypothesis import given, settings, strategies as st
+
+import instructor
+import instructor.core.exceptions as public
+from instructor.v2.core import errors
+from tests.coverage._streams import resolve
+from tests.v2._answers import Value
+
+ATTEMPTS = [public.FailedAttempt(1, ValueError("bad"), "partial")]
+DIAGNOSTICS: dict[str, Any] = {
+    "last_completion": "done",
+    "messages": [{"role": "user", "content": "hi"}],
+    "n_attempts": 2,
+    "total_usage": 30,
+    "create_kwargs": {"model": "m"},
+    "failed_attempts": ATTEMPTS,
+}
+
+BUDGETS = (public.TokenBudgetError, public.TokenBudgetExceeded, public.TokenUsageUnavailableError)
+VALUE_ERRORS = (public.ResponseParsingError, public.AsyncValidationError, public.MultimodalError)
+CASES = [
+    (public.InstructorError("bad"), "bad", {}),
+    (public.ClientError("client"), "client", {}),
+    (public.ConfigurationError("config"), "config", {}),
+    (public.ValidationError("invalid"), "invalid", {}),
+    (public.ProviderError("openai", "down", failed_attempts=ATTEMPTS), "openai: down", {"provider": "openai"}),
+    (public.IncompleteOutputException(last_completion="x"), "incomplete due to a max_tokens", {"last_completion": "x"}),
+    (public.InstructorRetryException("retry", **DIAGNOSTICS), "retry", DIAGNOSTICS),
+    *((cls("budget", budget=10, **DIAGNOSTICS), "budget", {**DIAGNOSTICS, "budget": 10}) for cls in BUDGETS),
+    (
+        public.ModeError("bad", "openai", ["tools", "json"]),
+        "Invalid mode 'bad' for provider 'openai'. Valid modes: tools, json",
+        {"mode": "bad", "provider": "openai", "valid_modes": ["tools", "json"]},
+    ),
+    (
+        public.ResponseParsingError("parse", mode="tools", raw_response="raw"),
+        "parse (mode: tools)",
+        {"mode": "tools", "raw_response": "raw"},
+    ),
+    (public.AsyncValidationError("async", errors=[ValueError("x")]), "async", {"errors": [ValueError("x")]}),
+    (
+        public.MultimodalError("bad", content_type="image", file_path="a.png"),
+        "bad (content_type: image, file: a.png)",
+        {"content_type": "image", "file_path": "a.png"},
+    ),
+]
+
+
+@pytest.mark.parametrize(("error", "text", "attrs"), CASES, ids=[type(e).__name__ for e, _, _ in CASES])
+def test_public_errors_keep_their_type_message_and_metadata_when_pickled(error, text, attrs):
+    assert type(error) is getattr(errors, type(error).__name__)
+    restored = pickle.loads(pickle.dumps(error))
+    assert type(restored) is type(error) and restored.args == error.args
+    assert str(error) == str(restored) and text in str(restored)
+    with pytest.raises(public.InstructorError) as caught:
+        raise restored
+    assert caught.value is restored
+    # Nested exceptions compare by identity.
+    assert repr(vars(restored)) == repr(vars(error))
+    for name, value in attrs.items():
+        assert repr(getattr(restored, name)) == repr(value)
+
+
+@pytest.mark.parametrize("cls", VALUE_ERRORS)
+def test_value_error_handlers_keep_retry_diagnostics(cls):
+    error = cls.from_exception(RuntimeError("bad"), failed_attempts=ATTEMPTS)
+    with pytest.raises(ValueError) as caught:
+        raise error
+    assert isinstance(caught.value, public.InstructorError)
+    assert caught.value.failed_attempts is ATTEMPTS
+
+
+@given(
+    st.lists(
+        st.sampled_from([ValueError, KeyError, RuntimeError, public.ValidationError, JSONDecodeError]), max_size=10
+    )
 )
+def test_failed_attempts_keep_their_order_and_are_rendered_once(kinds):
+    """21ccf32c, b7980360, c5c19fab, 870e2c80. Exhaustion retains original causes."""
+    history = []
+    for n, kind in enumerate(kinds, 1):
+        label = f"failure[{n}]"
+        cause = kind(label, "", 0) if kind is JSONDecodeError else kind(label)
+        history.append(public.FailedAttempt(n, cause, f"completion[{n}]"))
+    error = public.InstructorRetryException("done", n_attempts=len(history), total_usage=0, failed_attempts=history)
+    assert error.failed_attempts is history
+    text = str(error)
+    if not history:
+        assert text == "done"
+        return
+    assert text.startswith("<failed_attempts>")
+    assert text.endswith("</failed_attempts>\n\n<last_exception>\n    done\n</last_exception>")
+    for n, attempt in enumerate(history, 1):
+        assert type(attempt.exception) is kinds[n - 1]
+        assert text.count(f'number="{n}"') == text.count(f"failure[{n}]") == text.count(f"completion[{n}]") == 1
+    positions = [text.index(f'number="{a.attempt_number}"') for a in history]
+    assert positions == sorted(positions)
 
 
-def test_exception_hierarchy():
-    """Test that all exceptions inherit from InstructorError."""
-    assert issubclass(IncompleteOutputException, InstructorError)
-    assert issubclass(InstructorRetryException, InstructorError)
-    assert issubclass(ValidationError, InstructorError)
-    assert issubclass(ProviderError, InstructorError)
-    assert issubclass(ConfigurationError, InstructorError)
-    assert issubclass(ModeError, InstructorError)
-    assert issubclass(ClientError, InstructorError)
+@pytest.mark.parametrize("cls", [public.InstructorError, public.ValidationError, public.ConfigurationError])
+@given(message=st.text())
+def test_chaining_preserves_the_cause_and_attached_history(cls, message):
+    """ff9d88f0, 64a156d3. Public aliases, error conversion and catch types survive wrapping."""
+    ordinary = cls.from_exception(RuntimeError(message))
+    assert ordinary.failed_attempts is None and str(ordinary) == message
+    with pytest.raises(public.InstructorError) as caught:
+        raise cls.from_exception(ordinary, failed_attempts=ATTEMPTS) from ordinary
+    assert caught.value.__cause__ is ordinary and caught.value.failed_attempts is ATTEMPTS
 
 
-@pytest.mark.parametrize(
-    "exception_factory",
-    [
-        lambda: IncompleteOutputException(),
-        lambda: InstructorRetryException(n_attempts=3, total_usage=100),
-        lambda: ValidationError("Validation failed"),
-        lambda: ProviderError("openai", "API error"),
-        lambda: ConfigurationError("Invalid config"),
-        lambda: ModeError("tools", "openai", ["json"]),
-        lambda: ClientError("Client initialization failed"),
-    ],
-)
-def test_base_instructor_error_can_be_caught(exception_factory):
-    """Test that InstructorError can catch all instructor exceptions."""
-    with pytest.raises(InstructorError):
-        raise exception_factory()
+@given(st.integers(0, pickle.HIGHEST_PROTOCOL), st.integers(1, 8))
+def test_cyclic_attempts_keep_their_identity_after_copy_and_pickle(protocol, count):
+    nodes = [public.InstructorError("root") for _ in range(count)]
+    for i, node in enumerate(nodes):
+        node.failed_attempts = [public.FailedAttempt(1, nodes[(i + 1) % count])]
+    root = nodes[0]
+    for copy in (deepcopy(root), pickle.loads(pickle.dumps(root, protocol))):
+        assert copy is not root and str(copy) == str(root)
+        assert "..." in str(copy) and "root" in str(copy)
+        link = copy
+        for _ in nodes:
+            assert isinstance(link, public.InstructorError) and link.failed_attempts
+            link = link.failed_attempts[0].exception
+        assert link is copy
 
 
-def test_incomplete_output_exception():
-    """Test IncompleteOutputException attributes and catching."""
-    last_completion = {"content": "partial response"}
-
-    with pytest.raises(IncompleteOutputException) as exc_info:
-        raise IncompleteOutputException(last_completion=last_completion)
-
-    assert exc_info.value.last_completion == last_completion
-    assert "incomplete due to a max_tokens length limit" in str(exc_info.value)
+def test_legacy_pickle_constructor_still_accepts_inline_state():
+    error = errors._restore_instructor_error(public.InstructorRetryException, ("failure",), DIAGNOSTICS)
+    assert type(error) is public.InstructorRetryException
+    assert error.args == ("failure",) and error.failed_attempts == ATTEMPTS
 
 
-def test_instructor_retry_exception():
-    """Test InstructorRetryException attributes and catching."""
-    last_completion = {"content": "failed response"}
-    messages = [{"role": "user", "content": "test"}]
-    n_attempts = 3
-    total_usage = 150
-    create_kwargs = {"model": "gpt-4.1-mini"}
-
-    with pytest.raises(InstructorRetryException) as exc_info:
-        raise InstructorRetryException(
-            last_completion=last_completion,
-            messages=messages,
-            n_attempts=n_attempts,
-            total_usage=total_usage,
-            create_kwargs=create_kwargs,
+@settings(max_examples=8)
+@given(retries=st.integers(0, 20))
+async def test_patching_a_client_preserves_truncation_errors(asynchronous, retries):
+    """5e8e2d57, #2273. Never wrap or retry an exception raised by the client."""
+    error = public.IncompleteOutputException(last_completion=object())
+    send = (AsyncMock if asynchronous else Mock)(side_effect=error)
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=send)))
+    assert instructor.patch(cast(Any, client)) is client
+    with pytest.raises(public.IncompleteOutputException) as caught:
+        await resolve(
+            client.chat.completions.create(response_model=Value, messages=[], max_retries=retries), asynchronous
         )
-
-    exception = exc_info.value
-    assert exception.last_completion == last_completion
-    assert exception.messages == messages
-    assert exception.n_attempts == n_attempts
-    assert exception.total_usage == total_usage
-    assert exception.create_kwargs == create_kwargs
-
-
-def test_validation_error():
-    """Test ValidationError can be caught."""
-    error_message = "Field validation failed"
-
-    with pytest.raises(ValidationError) as exc_info:
-        raise ValidationError(error_message)
-
-    assert str(exc_info.value) == error_message
-
-
-def test_provider_error():
-    """Test ProviderError attributes and catching."""
-    provider = "anthropic"
-    message = "Rate limit exceeded"
-
-    with pytest.raises(ProviderError) as exc_info:
-        raise ProviderError(provider, message)
-
-    exception = exc_info.value
-    assert exception.provider == provider
-    assert f"{provider}: {message}" in str(exception)
-
-
-def test_configuration_error():
-    """Test ConfigurationError can be caught."""
-    error_message = "Missing required configuration"
-
-    with pytest.raises(ConfigurationError) as exc_info:
-        raise ConfigurationError(error_message)
-
-    assert str(exc_info.value) == error_message
-
-
-def test_mode_error():
-    """Test ModeError attributes and catching."""
-    mode = "invalid_mode"
-    provider = "openai"
-    valid_modes = ["json", "tools", "functions"]
-
-    with pytest.raises(ModeError) as exc_info:
-        raise ModeError(mode, provider, valid_modes)
-
-    exception = exc_info.value
-    assert exception.mode == mode
-    assert exception.provider == provider
-    assert exception.valid_modes == valid_modes
-    assert f"Invalid mode '{mode}' for provider '{provider}'" in str(exception)
-    assert "json, tools, functions" in str(exception)
-
-
-def test_client_error():
-    """Test ClientError can be caught."""
-    error_message = "Client not properly initialized"
-
-    with pytest.raises(ClientError) as exc_info:
-        raise ClientError(error_message)
-
-    assert str(exc_info.value) == error_message
-
-
-def test_multiple_exception_handling():
-    """Test handling multiple exception types in a single try-except block."""
-
-    def raise_exception(exc_type: str):
-        if exc_type == "incomplete":
-            raise IncompleteOutputException()
-        elif exc_type == "retry":
-            raise InstructorRetryException(n_attempts=3, total_usage=100)
-        elif exc_type == "validation":
-            raise ValidationError("validation failed")
-        else:
-            raise ValueError("unknown exception type")
-
-    # Test catching multiple specific exceptions
-    for exc_type in ["incomplete", "retry", "validation"]:
-        with pytest.raises(
-            (IncompleteOutputException, InstructorRetryException, ValidationError)
-        ):
-            raise_exception(exc_type)
-
-    # Test that base exception catches all instructor exceptions
-    for exc_type in ["incomplete", "retry", "validation"]:
-        with pytest.raises(InstructorError):
-            raise_exception(exc_type)
-
-    # Test that non-instructor exceptions are not caught
-    with pytest.raises(ValueError):
-        raise_exception("unknown")
-
-
-def test_instructor_error_from_exception():
-    """Test InstructorError.from_exception() class method."""
-    # Test with basic exception
-    original_exception = ValueError("Original error message")
-    instructor_error = InstructorError.from_exception(original_exception)
-
-    assert isinstance(instructor_error, InstructorError)
-    assert str(instructor_error) == "Original error message"
-    assert instructor_error.failed_attempts is None
-
-    # Test with failed attempts
-    failed_attempts = [
-        FailedAttempt(1, Exception("First failure"), "partial completion"),
-        FailedAttempt(2, Exception("Second failure"), None),
-    ]
-    instructor_error_with_attempts = InstructorError.from_exception(
-        original_exception, failed_attempts=failed_attempts
-    )
-
-    assert isinstance(instructor_error_with_attempts, InstructorError)
-    assert instructor_error_with_attempts.failed_attempts == failed_attempts
-
-    # Test with different exception types
-    runtime_error = RuntimeError("Runtime issue")
-    instructor_error_runtime = InstructorError.from_exception(runtime_error)
-    assert str(instructor_error_runtime) == "Runtime issue"
-
-
-def test_instructor_error_str_with_failed_attempts():
-    """Test InstructorError.__str__() XML template rendering with failed attempts."""
-    # Create failed attempts
-    failed_attempts = [
-        FailedAttempt(1, ValueError("Validation failed"), "incomplete response"),
-        FailedAttempt(2, KeyError("Missing key"), {"partial": "data"}),
-        FailedAttempt(3, RuntimeError("Process failed"), None),
-    ]
-
-    error = InstructorError("Final error message", failed_attempts=failed_attempts)
-    error_str = str(error)
-
-    # Check that XML structure is present
-    assert "<failed_attempts>" in error_str
-    assert "</failed_attempts>" in error_str
-    assert "<last_exception>" in error_str
-    assert "</last_exception>" in error_str
-
-    # Check that all attempts are included
-    assert 'number="1"' in error_str
-    assert 'number="2"' in error_str
-    assert 'number="3"' in error_str
-
-    # Check that exceptions are included
-    assert "Validation failed" in error_str
-    assert "Missing key" in error_str
-    assert "Process failed" in error_str
-
-    # Check that completions are included
-    assert "incomplete response" in error_str
-    assert "partial" in error_str
-
-    # Check that final exception is included
-    assert "Final error message" in error_str
-
-
-def test_instructor_retry_exception_with_failed_attempts():
-    """Test InstructorRetryException inherits failed_attempts functionality."""
-    failed_attempts = [
-        FailedAttempt(1, Exception("First error"), "first completion"),
-        FailedAttempt(2, Exception("Second error"), "second completion"),
-    ]
-
-    retry_exception = InstructorRetryException(
-        "Retry exhausted",
-        n_attempts=3,
-        total_usage=100,
-        failed_attempts=failed_attempts,
-    )
-
-    # Check that it inherits the XML formatting
-    error_str = str(retry_exception)
-    assert "<failed_attempts>" in error_str
-    assert "First error" in error_str
-    assert "Second error" in error_str
-    assert "first completion" in error_str
-    assert "second completion" in error_str
-
-
-def test_multiple_exception_types_with_failed_attempts():
-    """Test that various exception types work with failed attempts."""
-    failed_attempts = [FailedAttempt(1, Exception("Test"), None)]
-
-    # Test various exception types can be created with failed attempts
-    validation_error = ValidationError(
-        "Validation failed", failed_attempts=failed_attempts
-    )
-    assert validation_error.failed_attempts == failed_attempts
-
-    provider_error = ProviderError(
-        "openai", "API error", failed_attempts=failed_attempts
-    )
-    assert provider_error.failed_attempts == failed_attempts
-
-    config_error = ConfigurationError("Config error", failed_attempts=failed_attempts)
-    assert config_error.failed_attempts == failed_attempts
-
-
-def test_failed_attempts_propagation_through_retry_cycles():
-    """Test that failed attempts accumulate and propagate correctly through retry cycles."""
-    # Simulate multiple retry attempts with different exceptions
-    attempt1 = FailedAttempt(1, ValidationError("Invalid format"), "partial response 1")
-    attempt2 = FailedAttempt(2, KeyError("missing_field"), "partial response 2")
-    attempt3 = FailedAttempt(3, ValueError("invalid value"), "partial response 3")
-
-    failed_attempts = [attempt1, attempt2, attempt3]
-
-    # Create final retry exception with accumulated failed attempts
-    final_exception = InstructorRetryException(
-        "All retries exhausted",
-        n_attempts=3,
-        total_usage=250,
-        failed_attempts=failed_attempts,
-    )
-
-    # Verify failed attempts are properly stored
-    assert final_exception.failed_attempts == failed_attempts
-    assert final_exception.failed_attempts is not None
-    assert len(final_exception.failed_attempts) == 3
-
-    # Verify attempt numbers are sequential
-    attempt_numbers = [
-        attempt.attempt_number for attempt in final_exception.failed_attempts
-    ]
-    assert attempt_numbers == [1, 2, 3]
-
-    # Verify each attempt has different exceptions
-    exception_types = [
-        type(attempt.exception).__name__ for attempt in final_exception.failed_attempts
-    ]
-    assert exception_types == ["ValidationError", "KeyError", "ValueError"]
-
-    # Verify completions are preserved
-    completions = [attempt.completion for attempt in final_exception.failed_attempts]
-    assert completions == [
-        "partial response 1",
-        "partial response 2",
-        "partial response 3",
-    ]
-
-
-def test_failed_attempts_propagation_in_exception_hierarchy():
-    """Test that failed attempts propagate correctly through exception inheritance."""
-    # Test base class propagation
-    base_failed_attempts = [FailedAttempt(1, Exception("Base error"), None)]
-    base_error = InstructorError("Base error", failed_attempts=base_failed_attempts)
-
-    # Convert to more specific exception type using from_exception
-    specific_error = ValidationError.from_exception(
-        base_error, failed_attempts=base_failed_attempts
-    )
-    assert isinstance(specific_error, ValidationError)
-    assert isinstance(specific_error, InstructorError)  # Should still inherit from base
-    assert specific_error.failed_attempts == base_failed_attempts
-
-    # Test that derived exceptions maintain failed attempts
-    retry_failed_attempts = [
-        FailedAttempt(1, Exception("Retry 1"), "completion 1"),
-        FailedAttempt(2, Exception("Retry 2"), "completion 2"),
-    ]
-    retry_error = InstructorRetryException(
-        "Retries failed",
-        n_attempts=2,
-        total_usage=100,
-        failed_attempts=retry_failed_attempts,
-    )
-
-    # Convert to base type should preserve failed attempts
-    base_from_retry = InstructorError.from_exception(
-        retry_error, failed_attempts=retry_failed_attempts
-    )
-    assert base_from_retry.failed_attempts == retry_failed_attempts
-
-
-def test_failed_attempts_accumulation_simulation():
-    """Test simulation of how failed attempts would accumulate in a real retry scenario."""
-    # Simulate a retry scenario where attempts accumulate
-    attempts = []
-
-    # First attempt fails
-    attempts.append(
-        FailedAttempt(
-            1, ValidationError("Schema validation failed"), {"invalid": "data"}
-        )
-    )
-
-    # Second attempt fails differently
-    attempts.append(
-        FailedAttempt(2, JSONDecodeError("Invalid JSON", "", 0), "malformed json")
-    )
-
-    # Third attempt fails again
-    attempts.append(
-        FailedAttempt(
-            3, ValidationError("Required field missing"), {"partial": "response"}
-        )
-    )
-
-    # Final retry exception with all attempts
-    final_error = InstructorRetryException(
-        "Maximum retries exceeded",
-        n_attempts=3,
-        total_usage=500,
-        failed_attempts=attempts,
-        last_completion={"final": "attempt"},
-        messages=[{"role": "user", "content": "test"}],
-        create_kwargs={"model": "gpt-4.1-mini", "max_retries": 3},
-    )
-
-    # Verify all data is preserved
-    assert final_error.n_attempts == 3
-    assert final_error.total_usage == 500
-    assert final_error.failed_attempts is not None
-    assert len(final_error.failed_attempts) == 3
-    assert final_error.last_completion == {"final": "attempt"}
-
-    # Test string representation includes all attempts
-    error_str = str(final_error)
-    assert "<failed_attempts>" in error_str
-    assert "Schema validation failed" in error_str
-    assert "Invalid JSON" in error_str
-    assert "Required field missing" in error_str
-    assert "Maximum retries exceeded" in error_str
-
-    # Verify attempt sequence integrity
-    assert final_error.failed_attempts is not None
-    for i, attempt in enumerate(final_error.failed_attempts, 1):
-        assert attempt.attempt_number == i
-
-
-def test_failed_attempts_exception_chaining():
-    """Test that exception chaining works properly with failed attempts."""
-    # Create original exception with failed attempts
-    original_attempts = [
-        FailedAttempt(1, Exception("Original failure"), "original completion")
-    ]
-    original_error = InstructorError(
-        "Original error", failed_attempts=original_attempts
-    )
-
-    try:
-        raise original_error
-    except InstructorError as e:
-        assert e.failed_attempts is not None
-        # Create new exception from caught exception, preserving failed attempts
-        chained_error = InstructorRetryException(
-            "Chained error",
-            n_attempts=2,
-            total_usage=150,
-            failed_attempts=e.failed_attempts,
-        )
-
-        # Verify failed attempts are preserved through chaining
-        assert chained_error.failed_attempts == original_attempts
-        assert chained_error.failed_attempts is not None
-        assert len(chained_error.failed_attempts) == 1
-        assert chained_error.failed_attempts[0].exception.args[0] == "Original failure"
+    assert caught.value is error
+    send.assert_called_once()

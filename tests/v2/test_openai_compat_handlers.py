@@ -1,297 +1,98 @@
-"""Shared handler tests for OpenAI-compatible v2 providers."""
+"""Shared chat and strict-schema contracts across OpenAI-compatible providers."""
 
-from __future__ import annotations
+from copy import deepcopy
 
 import pytest
-from openai.types.chat import ChatCompletion
+from hypothesis import given, strategies as st
 from pydantic import BaseModel
 
 from instructor import Mode, Provider
 from instructor.core.exceptions import IncompleteOutputException
 from instructor.v2.core.registry import mode_registry, normalize_mode
+from instructor.v2.providers.openai.handlers import handle_openrouter_structured_outputs
 from tests.coverage._openai import chat_completion, tool_call
+from tests.v2._answers import Answer
 from tests.v2.provider_matrix import PROVIDER_SPECS
 
-OPENAI_COMPAT_PROVIDERS = (
-    Provider.GROQ,
-    Provider.FIREWORKS,
-    Provider.CEREBRAS,
-    Provider.WRITER,
-)
-OPENAI_HANDLER_ALIAS_PROVIDERS = (
-    Provider.GROQ,
-    Provider.FIREWORKS,
-    Provider.CEREBRAS,
-)
+ALIASES = (Provider.GROQ, Provider.FIREWORKS, Provider.CEREBRAS)
+PROVIDERS = (*ALIASES, Provider.WRITER)
 
 
-class Answer(BaseModel):
-    answer: float
+class Address(BaseModel):
+    street: str
+    city: str | None = None
 
 
-def _handlers(provider: Provider, mode: Mode):
-    return mode_registry.get_handlers(provider, mode)
+class User(BaseModel):
+    name: str
+    address: Address
+    tags: list[str] | None = None
 
 
-@pytest.mark.parametrize("provider", OPENAI_COMPAT_PROVIDERS)
-def test_tools_request_preserves_kwargs(provider: Provider) -> None:
-    kwargs = {
-        "messages": [{"role": "user", "content": "Test"}],
-        "max_tokens": 500,
-        "temperature": 0.7,
-    }
-    original = kwargs.copy()
-
-    _, result_kwargs = _handlers(provider, Mode.TOOLS).request_handler(Answer, kwargs)
-
-    assert kwargs == original
-    assert result_kwargs["max_tokens"] == 500
-    assert result_kwargs["temperature"] == 0.7
-    assert result_kwargs["tools"][0]["type"] == "function"
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_provider_registrations(provider):
+    for legacy in PROVIDER_SPECS[provider].legacy_modes:
+        assert normalize_mode(provider, legacy) != legacy
+        assert mode_registry.is_registered(provider, legacy)
+    if provider in ALIASES:
+        for mode in (Mode.TOOLS, Mode.MD_JSON):
+            alias = mode_registry.get_handlers(provider, mode)
+            origin = mode_registry.get_handlers(Provider.OPENAI, mode)
+            assert alias.request_handler == origin.request_handler
+            assert alias.response_parser == origin.response_parser
 
 
-@pytest.mark.parametrize("provider", OPENAI_COMPAT_PROVIDERS)
-def test_md_json_extends_existing_system_message(provider: Provider) -> None:
-    kwargs = {
-        "messages": [
-            {"role": "system", "content": "You are helpful."},
-            {"role": "user", "content": "What is 2+2?"},
-        ]
-    }
-
-    _, result_kwargs = _handlers(provider, Mode.MD_JSON).request_handler(Answer, kwargs)
-
-    system_message = result_kwargs["messages"][0]
-    assert system_message["role"] == "system"
-    assert "You are helpful." in system_message["content"]
-    assert "json_schema" in system_message["content"]
-
-
-@pytest.mark.parametrize("provider", OPENAI_COMPAT_PROVIDERS)
-@pytest.mark.parametrize(
-    ("mode", "response"),
-    [
-        (
-            Mode.TOOLS,
-            chat_completion(tool_calls=[tool_call("Answer", {"answer": 5.0})]),
-        ),
-        (Mode.MD_JSON, chat_completion(content='{"answer": 21.0}')),
-    ],
-)
-def test_response_parser_common_paths(
-    provider: Provider,
-    mode: Mode,
-    response: ChatCompletion,
-) -> None:
-    result = _handlers(provider, mode).response_parser(
-        response,
-        Answer,
-        validation_context={"test": "context"},
-        strict=True,
-    )
-
-    assert isinstance(result, Answer)
-
-
-@pytest.mark.parametrize("provider", OPENAI_COMPAT_PROVIDERS)
-def test_tools_support_nested_models(provider: Provider) -> None:
-    class Address(BaseModel):
-        street: str
-        city: str
-
-    class Person(BaseModel):
-        name: str
-        address: Address
-
-    _, result_kwargs = _handlers(provider, Mode.TOOLS).request_handler(
-        Person,
-        {"messages": [{"role": "user", "content": "Get person info"}]},
-    )
-
-    assert "tools" in result_kwargs
-
-
-@pytest.mark.parametrize("provider", OPENAI_COMPAT_PROVIDERS)
-def test_incomplete_tools_output_raises(provider: Provider) -> None:
-    response = chat_completion(
-        tool_calls=[tool_call("Answer", {"answer": 4.0})],
-        finish_reason="length",
-    )
-
-    with pytest.raises(IncompleteOutputException):
-        _handlers(provider, Mode.TOOLS).response_parser(response, Answer)
-
-
-@pytest.mark.parametrize("provider", OPENAI_HANDLER_ALIAS_PROVIDERS)
+@pytest.mark.parametrize("provider", PROVIDERS)
 @pytest.mark.parametrize("mode", [Mode.TOOLS, Mode.MD_JSON])
-def test_alias_providers_reuse_openai_handlers(provider: Provider, mode: Mode) -> None:
-    provider_handlers = _handlers(provider, mode)
-    openai_handlers = _handlers(Provider.OPENAI, mode)
-
-    assert provider_handlers.request_handler == openai_handlers.request_handler
-    assert provider_handlers.response_parser == openai_handlers.response_parser
-
-
-@pytest.mark.parametrize("provider", OPENAI_COMPAT_PROVIDERS)
-def test_legacy_modes_remain_accepted(provider: Provider) -> None:
-    spec = PROVIDER_SPECS[provider]
-
-    for legacy_mode in spec.legacy_modes:
-        assert normalize_mode(provider, legacy_mode) != legacy_mode
-        assert mode_registry.is_registered(provider, legacy_mode)
-
-
-def test_strict_mode_does_not_pollute_schema_cache() -> None:
-    """strict=True must not permanently corrupt the lru_cache for subsequent calls.
-
-    generate_openai_schema uses lru_cache, so it returns the same dict object on
-    every call. If the TOOLS handler writes "strict" directly into that dict, all
-    future calls for the same model (even without strict=True) receive a schema
-    that already carries "strict": True. The fix is a shallow copy before mutation.
-    """
-
-    class StrictCacheModel(BaseModel):
-        x: int
-
-    handler = _handlers(Provider.OPENAI, Mode.TOOLS)
-
-    # First call with strict=True.
-    _, result_strict = handler.request_handler(
-        StrictCacheModel,
-        {"messages": [{"role": "user", "content": "test"}], "strict": True},
-    )
-    assert result_strict["tools"][0]["function"].get("strict") is True
-
-    # Second call WITHOUT strict=True must not inherit the mutation.
-    _, result_plain = handler.request_handler(
-        StrictCacheModel,
-        {"messages": [{"role": "user", "content": "test"}]},
-    )
-    assert "strict" not in result_plain["tools"][0]["function"], (
-        "lru_cache was poisoned: 'strict' key survived a non-strict call"
-    )
+def test_nested_request_and_validated_reply(provider, mode):
+    handler = mode_registry.get_handlers(provider, mode)
+    turns = [{"role": "system", "content": "Be helpful."}, {"role": "user", "content": "Test"}]
+    options = {"messages": turns, "max_tokens": 500, "temperature": 0.7}
+    original = deepcopy(options)
+    _, request = handler.request_handler(User, options)
+    assert options == original
+    assert request["max_tokens"] == 500 and request["temperature"] == 0.7
+    if mode is Mode.TOOLS:
+        assert request["tools"][0]["type"] == "function"
+        reply = chat_completion(tool_calls=[tool_call("Answer", {"answer": 21})])
+    else:
+        system = request["messages"][0]
+        assert system["role"] == "system"
+        assert "Be helpful." in system["content"] and "json_schema" in system["content"]
+        reply = chat_completion(content='{"answer":21}')
+    result = handler.response_parser(reply, Answer, validation_context={"scale": 2}, strict=True)
+    assert result.answer == 42
+    reply.choices[0].finish_reason = "length"
+    with pytest.raises(IncompleteOutputException):
+        handler.response_parser(reply, Answer)
 
 
-def test_openai_json_schema_mode_emits_strict_compliant_schema() -> None:
-    """Mode.JSON_SCHEMA must emit strict: True, additionalProperties: False, and all properties required."""
-
-    class Address(BaseModel):
-        street: str
-        city: str | None = None
-
-    class User(BaseModel):
-        name: str
-        address: Address
-        tags: list[str] | None = None
-
-    handler = _handlers(Provider.OPENAI, Mode.JSON_SCHEMA)
-    _, result = handler.request_handler(
-        User,
-        {"messages": [{"role": "user", "content": "Extract user"}]},
-    )
-
-    rf = result["response_format"]
-    assert rf["type"] == "json_schema"
-    json_schema = rf["json_schema"]
-    assert json_schema["strict"] is True
-    assert json_schema["name"] == "User"
-
-    schema = json_schema["schema"]
-    assert schema["type"] == "object"
-    assert schema["additionalProperties"] is False
-    assert sorted(schema["required"]) == ["address", "name", "tags"]
-    assert "default" not in schema["properties"]["tags"]
-
-    nested_address = schema["$defs"]["Address"]
-    assert nested_address["type"] == "object"
-    assert nested_address["additionalProperties"] is False
-    assert sorted(nested_address["required"]) == ["city", "street"]
-    assert "default" not in nested_address["properties"]["city"]
-
-
-def test_openai_tools_strict_mode_emits_strict_compliant_schema() -> None:
-    """Mode.TOOLS with strict=True must normalize parameters with additionalProperties: False and all required."""
-
-    class Address(BaseModel):
-        street: str
-        city: str | None = None
-
-    class User(BaseModel):
-        name: str
-        address: Address
-        tags: list[str] | None = None
-
-    handler = _handlers(Provider.OPENAI, Mode.TOOLS)
-    _, result = handler.request_handler(
-        User,
-        {"messages": [{"role": "user", "content": "Extract user"}], "strict": True},
-    )
-
-    tool = result["tools"][0]["function"]
-    assert tool["strict"] is True
-
-    params = tool["parameters"]
-    assert params["type"] == "object"
-    assert params["additionalProperties"] is False
-    assert sorted(params["required"]) == ["address", "name", "tags"]
-
-    nested_address = params["$defs"]["Address"]
-    assert nested_address["type"] == "object"
-    assert nested_address["additionalProperties"] is False
-    assert sorted(nested_address["required"]) == ["city", "street"]
-    assert "default" not in nested_address["properties"]["city"]
-
-
-def test_openrouter_structured_outputs_emits_recursive_strict_schema() -> None:
-    """OpenRouter structured outputs must recursively constrain nested $defs and required properties."""
-    from instructor.v2.providers.openai.handlers import (
-        handle_openrouter_structured_outputs,
-    )
-
-    class Address(BaseModel):
-        street: str
-        city: str | None = None
-
-    class User(BaseModel):
-        name: str
-        address: Address
-        tags: list[str] | None = None
-
-    _, result = handle_openrouter_structured_outputs(
-        User,
-        {"messages": [{"role": "user", "content": "Extract user"}]},
-    )
-
-    rf = result["response_format"]
-    assert rf["type"] == "json_schema"
-    json_schema = rf["json_schema"]
-    assert json_schema["strict"] is True
-
-    schema = json_schema["schema"]
-    assert schema["additionalProperties"] is False
-    assert sorted(schema["required"]) == ["address", "name", "tags"]
-
-    nested_address = schema["$defs"]["Address"]
-    assert nested_address["type"] == "object"
-    assert nested_address["additionalProperties"] is False
-    assert sorted(nested_address["required"]) == ["city", "street"]
-    assert "default" not in nested_address["properties"]["city"]
-
-
-def test_openai_json_schema_mode_allows_explicit_strict_false() -> None:
-    """Mode.JSON_SCHEMA with strict=False skips strict normalization."""
-
-    class User(BaseModel):
-        name: str
-        tags: list[str] | None = None
-
-    handler = _handlers(Provider.OPENAI, Mode.JSON_SCHEMA)
-    _, result = handler.request_handler(
-        User,
-        {"messages": [{"role": "user", "content": "Extract user"}], "strict": False},
-    )
-
-    json_schema = result["response_format"]["json_schema"]
-    assert "strict" not in json_schema
-    assert "additionalProperties" not in json_schema["schema"]
-    assert json_schema["schema"]["required"] == ["name"]
+@given(paths=st.lists(st.sampled_from(["tools", "schema", "router", "plain", "relaxed"]), min_size=1, max_size=12))
+def test_strict_schemas_are_recursive_and_isolated_across_calls(paths):
+    for path in paths:
+        if path in ("tools", "plain"):
+            prepare = mode_registry.get_handlers(Provider.OPENAI, Mode.TOOLS).request_handler
+            _, request = prepare(User, {"strict": True} if path == "tools" else {})
+            assert "strict" not in request
+            spec = request["tools"][0]["function"]
+            schema = spec["parameters"]
+        else:
+            prepare = (
+                handle_openrouter_structured_outputs
+                if path == "router"
+                else mode_registry.get_handlers(Provider.OPENAI, Mode.JSON_SCHEMA).request_handler
+            )
+            _, request = prepare(User, {"strict": False} if path == "relaxed" else {})
+            assert request["response_format"]["type"] == "json_schema"
+            spec = request["response_format"]["json_schema"]
+            schema = spec["schema"]
+        assert spec["name"] == "User"
+        strict = path not in ("plain", "relaxed")
+        assert spec.get("strict") is (True if strict else None)
+        for node, optional in ((schema, "tags"), (schema["$defs"]["Address"], "city")):
+            assert node["type"] == "object"
+            assert node.get("additionalProperties") is (False if strict else None)
+            keys = set(node["properties"])
+            assert set(node["required"]) == (keys if strict else keys - {optional})
+            assert ("default" in node["properties"][optional]) != strict
+            node["properties"].clear()  # A caller must never poison the next request.

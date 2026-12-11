@@ -1,8 +1,7 @@
-"""v2 Writer provider."""
+from instructor.v2.providers import TYPE_CHECKING, _exports
 
-try:
-    from instructor.v2.providers.writer.client import from_writer
-except ImportError:
-    from_writer = None
+if TYPE_CHECKING:
+    from .client import from_writer
 
 __all__ = ["from_writer"]
+__getattr__ = _exports(globals())

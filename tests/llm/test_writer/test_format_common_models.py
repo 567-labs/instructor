@@ -1,7 +1,8 @@
-from instructor import from_writer
-from writerai import Writer, AsyncWriter
+from enum import Enum
+from typing import Literal
+
+import pytest
 from pydantic import BaseModel
-from .util import models, modes
 
 
 class User(BaseModel):
@@ -13,174 +14,38 @@ class UserList(BaseModel):
     items: list[User]
 
 
-import pytest
-from itertools import product
-
-import instructor
-import enum
-
-from typing import Literal
+class Options(Enum):
+    A = "A"
+    B = "B"
+    C = "C"
 
 
-@pytest.mark.parametrize("model, mode", product(models, modes))
-def test_writer_format_literal(model: str, mode: instructor.Mode):
-    client = instructor.from_writer(
-        client=Writer(),
-        mode=mode,
-    )
-
-    response = client.chat.completions.create(
-        model=model,
-        response_model=Literal["1231", "212", "331"],
-        messages=[
-            {
-                "role": "user",
-                "content": "Produce a Random but correct response given the desired output",
-            },
-        ],
-    )
-    assert response in ["1231", "212", "331"]
+@pytest.mark.parametrize(
+    "schema,choices",
+    [(Literal["1231", "212", "331"], ["1231", "212", "331"]), (Options, list(Options)), (bool, [True, False])],
+)
+async def test_scalar(writer, schema, choices):
+    result = await writer(schema, "Return a valid choice from the supplied schema.")
+    assert type(result) is type(choices[0])
+    assert result in choices
 
 
-@pytest.mark.parametrize("model, mode", product(models, modes))
-def test_writer_format_enum(model: str, mode: instructor.Mode):
-    class Options(enum.Enum):
-        A = "A"
-        B = "B"
-        C = "C"
-
-    client = instructor.from_writer(
-        client=Writer(),
-        mode=mode,
-    )
-
-    response = client.chat.completions.create(
-        model=model,
-        response_model=Options,
-        messages=[
-            {
-                "role": "user",
-                "content": "Produce a Random but correct response given the desired output",
-            },
-        ],
-    )
-    assert response in [Options.A, Options.B, Options.C]
+@pytest.mark.parametrize("name,age", [("Jason", 10), ("Alice", 25), ("Bob", 35)])
+async def test_extract_user(writer, name, age):
+    result = await writer(User, f"{name} is {age}")
+    assert isinstance(result, User) and (result.first_name, result.age) == (name, age)
 
 
-@pytest.mark.parametrize("model, mode", product(models, modes))
-def test_writer_format_bool(model: str, mode: instructor.Mode):
-    client = instructor.from_writer(
-        client=Writer(),
-        mode=mode,
-    )
-
-    response = client.chat.completions.create(
-        model=model,
-        response_model=bool,
-        messages=[
-            {
-                "role": "user",
-                "content": "Produce a Random but correct response given the desired output",
-            },
-        ],
-    )
-    assert type(response) == bool
+async def test_templated_user(writer, asynchronous):
+    name, age = ("Yan", 27) if asynchronous else ("Jason", 25)
+    text = "{{name}} is {{age}} and lives in Berlin." if asynchronous else "{{name}} is {{age}} years old."
+    result = await writer(User, text, context={"name": name, "age": age}, asynchronous=asynchronous)
+    assert isinstance(result, User) and (result.first_name, result.age) == (name, age)
 
 
-@pytest.mark.parametrize("model, mode", product(models, modes))
-def test_writer_format_sync(model: str, mode: instructor.Mode):
-    client = from_writer(
-        client=Writer(),
-        mode=mode,
-    )
-
-    response = client.chat.completions.create(
-        model=model,
-        messages=[
-            {
-                "role": "user",
-                "content": "Extract {{name}} is {{age}} years old.",
-            }
-        ],
-        response_model=User,
-        context={"name": "Jason", "age": 25},
-    )
-
-    assert isinstance(response, User)
-    assert response.first_name == "Jason"
-    assert response.age == 25
-
-
-@pytest.mark.parametrize("model, mode", product(models, modes))
-@pytest.mark.asyncio
-async def test_writer_format_async(mode: instructor.Mode, model: str):
-    client = instructor.from_writer(
-        client=AsyncWriter(),
-        mode=mode,
-    )
-
-    response = await client.chat.completions.create(
-        model=model,
-        messages=[
-            {
-                "role": "user",
-                "content": "Extract a user from this sentence : {{name}} is {{age}} and lives in Berlin",
-            },
-        ],
-        context={
-            "name": "Yan",
-            "age": 27,
-        },
-        response_model=User,
-    )
-
-    assert response.first_name == "Yan"
-    assert response.age == 27
-
-
-@pytest.mark.parametrize("model, mode", product(models, modes))
-def test_writer_format_list_of_strings(mode: instructor.Mode, model: str):
-    client = instructor.from_writer(
-        client=Writer(),
-        mode=mode,
-    )
-
-    users = [
-        {
-            "name": "Jason",
-            "age": 25,
-        },
-        {
-            "name": "Elizabeth",
-            "age": 12,
-        },
-        {
-            "name": "Chris",
-            "age": 27,
-        },
-    ]
-
-    prompt = """
-    Extract a list of users from the following text:
-
-    {% for user in users %}
-    - Name: {{ user.name }}, Age: {{ user.age }}
-    {% endfor %}
-    """
-    response = client.chat.completions.create(
-        model=model,
-        response_model=UserList,
-        messages=[
-            {"role": "user", "content": prompt},
-        ],
-        context={"users": users},
-    )
-
-    assert isinstance(response, UserList), "Result should be an instance of UserList"
-    assert isinstance(response.items, list), "items should be a list"
-    assert len(response.items) == 3, "List should contain 3 items"
-
-    names = [item.first_name for item in response.items]
-    assert "Jason" in names, "'Jason' should be in the list"
-    assert "Elizabeth" in names, "'Elizabeth' should be in the list"
-    assert "Chris" in names, "'Chris' should be in the list"
+async def test_templated_list(writer):
+    users = [{"name": "Jason", "age": 25}, {"name": "Elizabeth", "age": 12}, {"name": "Chris", "age": 27}]
+    prompt = "Extract all users.\n{% for user in users %}{{user.name}} is {{user.age}}.\n{% endfor %}"
+    result = await writer(UserList, prompt, context={"users": users})
+    assert isinstance(result, UserList) and isinstance(result.items, list)
+    assert sorted((user.first_name, user.age) for user in result.items) == sorted((u["name"], u["age"]) for u in users)

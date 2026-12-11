@@ -5,6 +5,10 @@ description: Select a provider and model ID or configure a custom gateway URL an
 
 # OpenAI-compatible gateways
 
+Install [`instructor[openai]`](../installation.md). Automatic switching to the
+Responses API is limited to known models on OpenAI hosts. Use the gateway's
+documented modes and model IDs.
+
 ## Built-in provider clients
 
 Use `instructor.from_provider("provider/model")` with a key issued for that provider. Model IDs can contain additional slashes. The SDK sends each request to the selected endpoint.

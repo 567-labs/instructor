@@ -1,12 +1,9 @@
-"""Provider detection and registry utilities.
-
-This module contains provider-related enums and detection logic.
-"""
+"""Provider detection and registry utilities."""
 
 from enum import Enum
-from urllib.parse import urlsplit
 
-from instructor.v2.core.mode import DEPRECATED_TO_CORE, Mode
+from instructor.v2.core.mode import DEPRECATED_TO_CORE
+from instructor.v2.core.mode import Mode as Mode
 
 
 class Provider(Enum):
@@ -55,9 +52,7 @@ _LEGACY_PROVIDERS = {
     for mode in DEPRECATED_TO_CORE
     if (_prefix := mode.name.partition("_")[0]) in Provider.__members__
 }
-_LEGACY_PROVIDERS.update(
-    {Mode.AZURE_TOOLS: Provider.AZURE_OPENAI, Mode.AZURE_JSON: Provider.AZURE_OPENAI}
-)
+_LEGACY_PROVIDERS.update({Mode.AZURE_TOOLS: Provider.AZURE_OPENAI, Mode.AZURE_JSON: Provider.AZURE_OPENAI})
 
 
 def provider_from_mode(mode: Mode, default: Provider = Provider.OPENAI) -> Provider:
@@ -67,60 +62,36 @@ def provider_from_mode(mode: Mode, default: Provider = Provider.OPENAI) -> Provi
 
 def normalize_mode_for_provider(mode: Mode, _provider: Provider) -> Mode:
     """Apply provider-specific mode overrides before registry lookup."""
-    if mode in DEPRECATED_TO_CORE:
-        Mode.warn_deprecated_mode(mode)
-        return DEPRECATED_TO_CORE[mode]
-    return mode
+    return _resolve(mode, _provider)[1]
+
+
+def _resolve(mode: Mode, provider: Provider) -> tuple[Provider, Mode]:
+    from .registry import normalize_mode
+
+    provider = provider_from_mode(mode, provider)
+    return provider, normalize_mode(provider, mode)
 
 
 def get_provider(base_url: str) -> Provider:
-    """
-    Detect the provider based on the base URL.
+    """Detect exact gateway hosts or legacy provider names in a host or proxy path."""
+    from urllib.parse import urlsplit
 
-    Args:
-        base_url: The base URL to analyze
+    from .openai_endpoints import ENDPOINT_HOSTS, LEGACY_HOST_NAMES
 
-    Returns:
-        Provider: The detected provider enum value
-    """
-    from instructor.v2.core.openai_endpoints import ENDPOINT_HOSTS
-
-    normalized = str(base_url).lower()
+    url = str(base_url).lower()
     try:
-        hostname = urlsplit(normalized).hostname
+        parts = urlsplit(url if "://" in url or url.startswith("/") else "//" + url)
+        host = parts.hostname or ""
+        if host == "localhost" and parts.port == 11434:
+            return Provider.OLLAMA
     except ValueError:
-        hostname = None
-    if hostname in ENDPOINT_HOSTS:
-        return ENDPOINT_HOSTS[hostname]
-    providers = (
-        ("azure", Provider.AZURE_OPENAI),
-        ("anyscale", Provider.ANYSCALE),
-        ("together", Provider.TOGETHER),
-        ("anthropic", Provider.ANTHROPIC),
-        ("cerebras", Provider.CEREBRAS),
-        ("fireworks", Provider.FIREWORKS),
-        ("groq", Provider.GROQ),
-        ("openai", Provider.OPENAI),
-        ("mistral", Provider.MISTRAL),
-        ("cohere", Provider.COHERE),
-        ("generative-ai", Provider.GENERATIVE_AI),
-        ("vertexai", Provider.VERTEXAI),
-        ("gemini", Provider.GEMINI),
-        ("genai", Provider.GENAI),
-        ("google", Provider.GOOGLE),
-        ("databricks", Provider.DATABRICKS),
-        ("deepseek", Provider.DEEPSEEK),
-        ("bedrock", Provider.BEDROCK),
-        ("writer", Provider.WRITER),
-        ("perplexity", Provider.PERPLEXITY),
-        ("ollama", Provider.OLLAMA),
-        ("localhost:11434", Provider.OLLAMA),
-        ("litellm", Provider.LITELLM),
-        ("openrouter", Provider.OPENROUTER),
-        ("x.ai", Provider.XAI),
-        ("xai", Provider.XAI),
-    )
-    for token, provider in providers:
-        if token in normalized:
-            return provider
+        return Provider.UNKNOWN
+    if host in ENDPOINT_HOSTS:
+        return ENDPOINT_HOSTS[host]
+    if host == "x.ai" or host.endswith(".x.ai"):
+        return Provider.XAI
+    for component in (host, parts.path):
+        for name, provider in LEGACY_HOST_NAMES.items():
+            if name in component:
+                return provider
     return Provider.UNKNOWN

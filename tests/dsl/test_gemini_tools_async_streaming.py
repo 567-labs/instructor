@@ -6,13 +6,8 @@ for both Mode.MD_JSON and Mode.GEMINI_TOOLS, but the async paths
 were only applying it for Mode.MD_JSON.
 """
 
-import pytest
-
 from instructor.mode import Mode
-from instructor.utils.core import (
-    extract_json_from_stream,
-    extract_json_from_stream_async,
-)
+from instructor.utils.core import extract_json_from_stream, extract_json_from_stream_async
 
 
 def test_sync_extract_json_from_stream_handles_codeblock():
@@ -21,7 +16,6 @@ def test_sync_extract_json_from_stream_handles_codeblock():
     assert result == '{"name": "Alice", "age": 30}'
 
 
-@pytest.mark.asyncio
 async def test_async_extract_json_from_stream_handles_codeblock():
     chunks = ["```json\n", '{"name": "Alice",', ' "age": 30}', "\n```"]
 

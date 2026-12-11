@@ -1,60 +1,24 @@
 import os
 
 import pytest
+
 import instructor
-from .public_client_models import User
+from tests._models import User, turn
+from tests.coverage._streams import resolve
 
-anthropic = pytest.importorskip("anthropic")
-
-pytestmark = pytest.mark.skipif(
-    not os.getenv("ANTHROPIC_API_KEY"), reason="ANTHROPIC_API_KEY is unavailable"
-)
+pytestmark = pytest.mark.skipif(not os.getenv("ANTHROPIC_API_KEY"), reason="ANTHROPIC_API_KEY is unavailable")
 
 
-def test_client_from_anthropic_with_response():
-    client = instructor.from_anthropic(
-        anthropic.Anthropic(),
-        max_tokens=1000,
-        model="claude-haiku-5-5",
-    )
-
-    user, response = client.messages.create_with_completion(
-        response_model=User,
-        messages=[{"role": "user", "content": "Jason is 10"}],
-    )
-    assert user.name == "Jason"
-    assert user.age == 10
-    assert isinstance(response, anthropic.types.Message)
-
-
-def test_client_anthropic_response():
-    client = anthropic.Anthropic()
-    instructor_client = instructor.from_anthropic(
-        client,
-        max_tokens=1000,
-        model="claude-haiku-5-5",
-    )
-
-    user = instructor_client.messages.create(
-        response_model=User,
-        messages=[{"role": "user", "content": "Jason is 10"}],
-    )
-    assert user.name == "Jason"
-    assert user.age == 10
-
-
-@pytest.mark.asyncio
-async def test_async_client_anthropic_response():
-    client = anthropic.AsyncAnthropic()
-    instructor_client = instructor.from_anthropic(
-        client,
-        max_tokens=1000,
-        model="claude-haiku-5-5",
-    )
-
-    user = await instructor_client.messages.create(
-        response_model=User,
-        messages=[{"role": "user", "content": "Jason is 10"}],
-    )
-    assert user.name == "Jason"
-    assert user.age == 10
+@pytest.mark.parametrize("asynchronous,raw", [(False, True), (False, False), (True, False)])
+async def test_anthropic_messages(asynchronous, raw, own_sdk):
+    anthropic = pytest.importorskip("anthropic")
+    sdk = anthropic.AsyncAnthropic() if asynchronous else anthropic.Anthropic()
+    await own_sdk(sdk)
+    client = instructor.from_anthropic(sdk, max_tokens=1000, model="claude-haiku-5-5")
+    messages = turn("Jason is 10")
+    if raw:
+        user, response = await resolve(client.messages.create_with_completion(messages, User), asynchronous)
+        assert isinstance(response, anthropic.types.Message)
+    else:
+        user = await resolve(client.messages.create(User, messages), asynchronous)
+    assert isinstance(user, User) and (user.name, user.age) == ("Jason", 10)

@@ -12,7 +12,7 @@ description: Guide to using instructor with Databricks models
 First, install the required packages:
 
 ```bash
-uv pip install instructor openai
+uv pip install "instructor[openai]"
 ```
 
 Set your Databricks workspace URL and token as environment variables:

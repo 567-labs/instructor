@@ -11,6 +11,8 @@ from pydantic import BaseModel, Field, ValidationInfo, field_validator
 
 import instructor
 from instructor.decisions import Choice, Choices, Level, Noul, Question, Score
+from tests.coverage._streams import resolve
+from tests.v2.decisions._routes import JEV
 
 if TYPE_CHECKING:
     from tests.v2.decisions.conftest import DecisionEndpoint
@@ -19,9 +21,7 @@ if TYPE_CHECKING:
 class Category(Choices):
     """Which policy category?"""
 
-    HARASSMENT = Choice(
-        description={"definition": "Personal attacks"}, examples=["Go away"]
-    )
+    HARASSMENT = Choice(description={"definition": "Personal attacks"}, examples=["Go away"])
     NONE = Choice(value="safe")
 
 
@@ -30,10 +30,7 @@ class Decision(BaseModel):
     violation: Annotated[
         float,
         Noul(
-            instructions={
-                "question": "Does {{ post.kind }} violate policy?",
-                "rules": ["Be civil"],
-            },
+            instructions={"question": "Does {{ post.kind }} violate policy?", "rules": ["Be civil"]},
             when_true="Abuse",
             when_false="Disagreement",
             examples=[("attack", True), ("debate", False)],
@@ -44,11 +41,7 @@ class Decision(BaseModel):
         Score(
             instructions="How severe?",
             scale=(0, 10),
-            levels=[
-                Level("None", examples=["Hello"]),
-                Level("Insult"),
-                Level("Threat"),
-            ],
+            levels=[Level("None", examples=["Hello"]), Level("Insult"), Level("Threat")],
             examples=[("Threatening", 2)],
         ),
     ]
@@ -89,11 +82,6 @@ RAW: dict[str, Any] = {
 }
 CONTEXT = {"post": {"kind": "comment", "text": "Go away"}, "policy": ["Be civil"]}
 
-PROVIDERS = [
-    ("openrouter", "typesafe/jev-1.13", "https://openrouter.ai/api/alpha/decisions"),
-    ("typesafe", "jev-latest", "https://api.typesafe.ai/v1/systemone"),
-]
-
 
 def assert_request(endpoint: DecisionEndpoint, model: str, url: str) -> None:
     assert len(endpoint.calls) == 1
@@ -110,19 +98,13 @@ def assert_request(endpoint: DecisionEndpoint, model: str, url: str) -> None:
         "type": "choice",
         "instructions": "Which policy category?",
         "criteria": {
-            "harassment": {
-                "meaning": {"definition": "Personal attacks"},
-                "examples": ["Go away"],
-            },
+            "harassment": {"meaning": {"definition": "Personal attacks"}, "examples": ["Go away"]},
             "safe": None,
         },
     }
     assert questions["violation"] == {
         "type": "noul",
-        "instructions": {
-            "question": "Does comment violate policy?",
-            "rules": ["Be civil"],
-        },
+        "instructions": {"question": "Does comment violate policy?", "rules": ["Be civil"]},
         "criteria": {
             "true": {"meaning": "Abuse", "examples": ["attack"]},
             "false": {"meaning": "Disagreement", "examples": ["debate"]},
@@ -133,10 +115,7 @@ def assert_request(endpoint: DecisionEndpoint, model: str, url: str) -> None:
         "Insult",
         {"meaning": "Threat", "examples": ["Threatening"]},
     ]
-    assert questions["target"]["criteria"] == {
-        "person": "A person",
-        "group": "A group",
-    }
+    assert questions["target"]["criteria"] == {"person": "A person", "group": "A group"}
 
 
 def assert_decision(result: Decision) -> None:
@@ -148,75 +127,29 @@ def assert_decision(result: Decision) -> None:
     assert result.target == "person"
 
 
-@pytest.mark.parametrize(
-    "provider,model,url",
-    PROVIDERS,
-)
+@pytest.mark.parametrize("provider,model,url", JEV)
 @pytest.mark.parametrize("with_completion", [False, True], ids=["typed", "raw"])
-def test_request_and_typed_response(
-    decision_endpoint, provider, model, url, with_completion
+async def test_request_and_typed_response(
+    decision_endpoint, http_client, asynchronous, provider, model, url, with_completion
 ):
     decision_endpoint.response = deepcopy(RAW)
-    with httpx.Client(trust_env=False) as http:
-        client = instructor.from_provider(
-            f"{provider}/{model}",
-            mode=instructor.Mode.DECISIONS,
-            api_key="test-key",
-            http_client=http,
-            endpoint=decision_endpoint.url + urlsplit(url).path,
-        )
-        if with_completion:
-            result, raw = client.create_with_completion(
-                response_model=Decision, context=CONTEXT
-            )
-            assert raw == RAW
-        else:
-            result = client.create(response_model=Decision, context=CONTEXT)
-        assert_decision(result)
-        assert_request(decision_endpoint, model, url)
-        client.close()
-        assert not http.is_closed
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("provider,model,url", PROVIDERS)
-@pytest.mark.parametrize("with_completion", [False, True], ids=["typed", "raw"])
-async def test_async_request_and_typed_response(
-    decision_endpoint, provider, model, url, with_completion
-):
-    decision_endpoint.response = deepcopy(RAW)
-    async with httpx.AsyncClient(trust_env=False) as http:
-        client = instructor.from_provider(
-            f"{provider}/{model}",
-            mode=instructor.Mode.DECISIONS,
-            async_client=True,
-            api_key="test-key",
-            http_client=http,
-            endpoint=decision_endpoint.url + urlsplit(url).path,
-        )
-        if with_completion:
-            result, raw = await client.create_with_completion(
-                response_model=Decision, context=CONTEXT
-            )
-            assert raw == RAW
-        else:
-            result = await client.create(response_model=Decision, context=CONTEXT)
-        assert_decision(result)
-        assert_request(decision_endpoint, model, url)
-        await client.close()
-        assert not http.is_closed
-
-
-@pytest.mark.parametrize("provider,model,url", PROVIDERS)
-def test_default_provider_endpoint(provider, model, url):
-    with httpx.Client(trust_env=False) as http:
-        client = instructor.from_provider(
-            f"{provider}/{model}",
-            mode=instructor.Mode.DECISIONS,
-            api_key="test-key",
-            http_client=http,
-        )
-        assert client.endpoint == url
+    client = instructor.from_provider(
+        f"{provider}/{model}",
+        mode=instructor.Mode.DECISIONS,
+        api_key="test-key",
+        http_client=http_client,
+        async_client=asynchronous,
+        endpoint=decision_endpoint.url + urlsplit(url).path,
+    )
+    call = client.create_with_completion if with_completion else client.create
+    result = await resolve(call(response_model=Decision, context=CONTEXT), asynchronous)
+    if with_completion:
+        result, raw = result
+        assert raw == RAW
+    assert_decision(result)
+    assert_request(decision_endpoint, model, url)
+    await resolve(client.close(), asynchronous)
+    assert not http_client.is_closed
 
 
 def test_plain_enum_structured_question_and_alias(decision_endpoint):
@@ -225,15 +158,9 @@ def test_plain_enum_structured_question_and_alias(decision_endpoint):
         REVIEW = "review"
 
     class Model(BaseModel):
-        action: Annotated[
-            Action, Question(instructions={"question": "Review {{ item }}?"})
-        ] = Field(alias="decision")
-        only: Annotated[Literal["ok"], Choice(description="Fine")] = Field(
-            description="Which?"
-        )
-        yes: Annotated[
-            float, Noul("OK?", criteria={"true": ["yes"], "false": {"no": "no"}})
-        ]
+        action: Annotated[Action, Question(instructions={"question": "Review {{ item }}?"})] = Field(alias="decision")
+        only: Annotated[Literal["ok"], Choice(description="Fine")] = Field(description="Which?")
+        yes: Annotated[float, Noul("OK?", criteria={"true": ["yes"], "false": {"no": "no"}})]
 
     decision_endpoint.response = {
         "answers": {
@@ -261,10 +188,7 @@ def test_plain_enum_structured_question_and_alias(decision_endpoint):
     assert questions["action"]["instructions"] == {"question": "Review test?"}
     assert questions["action"]["criteria"] == {"allow": None, "review": None}
     assert questions["only"]["criteria"] == {"ok": "Fine"}
-    assert questions["yes"]["criteria"] == {
-        "true": ["yes"],
-        "false": {"no": "no"},
-    }
+    assert questions["yes"]["criteria"] == {"true": ["yes"], "false": {"no": "no"}}
 
 
 def test_invalid_models_are_rejected_before_request(decision_endpoint):
@@ -284,26 +208,16 @@ def test_invalid_models_are_rejected_before_request(decision_endpoint):
             score: Annotated[float, Score("How?", levels=["a", "b"], scale=(10, 0))]
 
         class InvalidExample(BaseModel):
-            score: Annotated[
-                float, Score("How?", levels=["a", "b"], examples=[("x", 2)])
-            ]
+            score: Annotated[float, Score("How?", levels=["a", "b"], examples=[("x", 2)])]
 
         class ConflictingCriteria(BaseModel):
-            flag: Annotated[
-                float, Noul("OK?", when_true="yes", criteria={"true": "yes"})
-            ]
+            flag: Annotated[float, Noul("OK?", when_true="yes", criteria={"true": "yes"})]
 
         for model, error in (
-            (
-                MissingInstruction,
-                "Instructions and criteria must be strings, objects, or arrays",
-            ),
+            (MissingInstruction, "Instructions and criteria must be strings, objects, or arrays"),
             (InvalidScore, "score: scale bounds must be finite and increasing"),
             (InvalidExample, "score: invalid Score example level index"),
-            (
-                ConflictingCriteria,
-                "flag: criteria cannot be combined with when_true or when_false",
-            ),
+            (ConflictingCriteria, "flag: criteria cannot be combined with when_true or when_false"),
         ):
             with pytest.raises(ValueError, match=error):
                 client.create(response_model=model, context={})
@@ -324,87 +238,20 @@ def test_invalid_models_are_rejected_before_request(decision_endpoint):
         ("format", None),
     ],
 )
-@pytest.mark.parametrize("async_client", [False, True], ids=["sync", "async"])
-@pytest.mark.asyncio
-async def test_malformed_answers_fail(decision_endpoint, field, answer, async_client):
+async def test_malformed_answers_fail(decision_endpoint, http_client, asynchronous, field, answer):
     decision_endpoint.response = deepcopy(RAW)
     decision_endpoint.response["answers"][field] = answer
-    options: dict[str, Any] = {
-        "mode": instructor.Mode.DECISIONS,
-        "api_key": "key",
-        "endpoint": decision_endpoint.url,
-    }
-    if async_client:
-        async with httpx.AsyncClient(trust_env=False) as http:
-            client = instructor.from_provider(
-                "openrouter/typesafe/jev-1.13",
-                async_client=True,
-                http_client=http,
-                **options,
-            )
-            with pytest.raises(ValueError, match=f"{field}:.*answer"):
-                await client.create(response_model=Decision, context=CONTEXT)
-    else:
-        with httpx.Client(trust_env=False) as http:
-            client = instructor.from_provider(
-                "openrouter/typesafe/jev-1.13", http_client=http, **options
-            )
-            with pytest.raises(ValueError, match=f"{field}:.*answer"):
-                client.create(response_model=Decision, context=CONTEXT)
-    assert len(decision_endpoint.calls) == 1
-
-
-@pytest.mark.parametrize("provider,model,url", PROVIDERS)
-@pytest.mark.parametrize("async_client", [False, True], ids=["sync", "async"])
-@pytest.mark.asyncio
-async def test_http_errors_and_environment_key(
-    decision_endpoint, monkeypatch, provider, model, url, async_client
-):
-    monkeypatch.setenv(f"{provider.upper()}_API_KEY", "env-key")
-    decision_endpoint.status = 429
-    decision_endpoint.response = {"error": "rate limited"}
-    options: dict[str, Any] = {
-        "mode": instructor.Mode.DECISIONS,
-        "endpoint": decision_endpoint.url + urlsplit(url).path,
-    }
-    if async_client:
-        async with httpx.AsyncClient(trust_env=False) as http:
-            client = instructor.from_provider(
-                f"{provider}/{model}", async_client=True, http_client=http, **options
-            )
-            with pytest.raises(httpx.HTTPStatusError) as exc:
-                await client.create(response_model=Decision, context=CONTEXT)
-    else:
-        with httpx.Client(trust_env=False) as http:
-            client = instructor.from_provider(
-                f"{provider}/{model}", http_client=http, **options
-            )
-            with pytest.raises(httpx.HTTPStatusError) as exc:
-                client.create(response_model=Decision, context=CONTEXT)
-    assert exc.value.response.status_code == 429
-    assert exc.value.response.json() == {"error": "rate limited"}
-    assert len(decision_endpoint.calls) == 1
-    assert decision_endpoint.calls[0]["authorization"] == "Bearer env-key"
-
-
-def test_owned_http_client_is_closed_on_exit():
-    with instructor.from_provider(
-        "typesafe/jev-latest", mode=instructor.Mode.DECISIONS, api_key="key"
-    ) as client:
-        assert not client._client.is_closed
-    assert client._client.is_closed
-
-
-@pytest.mark.asyncio
-async def test_async_owned_http_client_is_closed_on_exit():
-    async with instructor.from_provider(
-        "typesafe/jev-latest",
+    client = instructor.from_provider(
+        "openrouter/typesafe/jev-1.13",
         mode=instructor.Mode.DECISIONS,
-        async_client=True,
         api_key="key",
-    ) as client:
-        assert not client._client.is_closed
-    assert client._client.is_closed
+        endpoint=decision_endpoint.url,
+        http_client=http_client,
+        async_client=asynchronous,
+    )
+    with pytest.raises(ValueError, match=f"{field}:.*answer"):
+        await resolve(client.create(response_model=Decision, context=CONTEXT), asynchronous)
+    assert len(decision_endpoint.calls) == 1
 
 
 def test_async_validators_fail_before_request(decision_endpoint):
@@ -433,9 +280,7 @@ def test_async_validators_fail_before_request(decision_endpoint):
 if TYPE_CHECKING:
     from typing_extensions import assert_type
 
-    typed_client = instructor.from_provider(
-        "typesafe/jev-latest", mode=instructor.Mode.DECISIONS, api_key="key"
-    )
+    typed_client = instructor.from_provider("typesafe/jev-latest", mode=instructor.Mode.DECISIONS, api_key="key")
     typed_decision = typed_client.create(response_model=Decision, context=CONTEXT)
     assert_type(typed_decision, Decision)
     assert_type(typed_decision.category, Category)

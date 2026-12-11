@@ -1,223 +1,30 @@
 from __future__ import annotations
 
-from contextlib import contextmanager
-from collections.abc import Generator
-from functools import partial
-from typing_extensions import TypedDict, Unpack
-
 import importlib
-from typing import (
-    Any,
-    Callable,
-    Literal,
-    Union,
-    cast,
-    overload,
-)
-from instructor.v2.core.errors import (
-    ConfigurationError,
-    log_provider_initialization_error,
-)
-from instructor.v2.core.client import AsyncInstructor, Instructor
-from instructor import __version__
-from instructor.v2.core.mode import Mode
-from instructor.v2.core.openai_endpoints import OPENAI_ENDPOINTS
-from instructor.models import KnownModelName
-from instructor.cache import BaseCache
-from instructor.v2.core.provider_specs import ALIAS_TO_PROVIDER
-import warnings
 import logging
+import re
+import warnings
+from collections.abc import Callable
+from functools import partial
+from os import environ
+from typing import Any, Protocol, Union
 
-from instructor.decisions.client import AsyncDecisionsClient, DecisionsClient
+from typing_extensions import NotRequired, TypedDict, Unpack
 
-# Type alias for the return type
-InstructorType = Union[Instructor, AsyncInstructor]
+import instructor as api
+from instructor import __version__
+from instructor._factory import from_provider as from_provider
+from instructor._types import Payload
+from instructor.models import KnownModelName as KnownModelName
+from instructor.v2.core.errors import ConfigurationError, log_provider_initialization_error
+from instructor.v2.core.openai_endpoints import OPENAI_ENDPOINTS
+from instructor.v2.core.provider_specs import ALIAS_TO_PROVIDER, PROVIDER_SPECS
+from instructor.v2.core.providers import Mode, Provider
+
+InstructorType = Union["api.Instructor", "api.AsyncInstructor"]
 
 logger = logging.getLogger("instructor.auto_client")
-
-
-# Canonical strings and compatibility aliases accepted by from_provider().
 supported_providers = list(ALIAS_TO_PROVIDER)
-
-
-@overload
-def from_provider(
-    model: str,
-    async_client: Literal[False] = False,
-    cache: None = None,
-    *,
-    mode: Literal[Mode.DECISIONS],
-    **kwargs: Any,
-) -> DecisionsClient: ...
-
-
-@overload
-def from_provider(
-    model: str,
-    async_client: Literal[True],
-    cache: None = None,
-    *,
-    mode: Literal[Mode.DECISIONS],
-    **kwargs: Any,
-) -> AsyncDecisionsClient: ...
-
-
-@overload
-def from_provider(
-    model: KnownModelName,
-    async_client: Literal[False] = False,
-    cache: BaseCache | None = None,  # noqa: ARG001
-    **kwargs: Any,
-) -> Instructor: ...
-
-
-@overload
-def from_provider(
-    model: KnownModelName,
-    async_client: Literal[True] = True,
-    cache: BaseCache | None = None,  # noqa: ARG001
-    **kwargs: Any,
-) -> AsyncInstructor: ...
-
-
-@overload
-def from_provider(
-    model: str,
-    async_client: Literal[False] = False,
-    cache: BaseCache | None = None,  # noqa: ARG001
-    **kwargs: Any,
-) -> Instructor: ...
-
-
-@overload
-def from_provider(
-    model: str,
-    async_client: Literal[True] = True,
-    cache: BaseCache | None = None,  # noqa: ARG001
-    **kwargs: Any,
-) -> AsyncInstructor: ...
-
-
-def from_provider(
-    model: Union[str, KnownModelName],  # noqa: UP007
-    async_client: bool = False,
-    cache: Union[BaseCache, None] = None,  # noqa: UP007
-    mode: Union[Mode, None] = None,  # noqa: ARG001, UP007
-    **kwargs: Any,
-) -> Union[Instructor, AsyncInstructor, DecisionsClient, AsyncDecisionsClient]:  # noqa: UP007
-    """Create an Instructor client from a model string.
-
-    Args:
-        model: String in format "provider/model-name"
-              (e.g., "openai/gpt-6-luna", "anthropic/claude-haiku-5-5", "google/gemini-pro")
-        async_client: Whether to return an async client
-        cache: Optional cache adapter (e.g., ``AutoCache`` or ``RedisCache``)
-               to enable transparent response caching. Automatically flows through
-               **kwargs to all provider implementations.
-        mode: Override the default mode for the provider. If not specified, uses the
-              recommended default mode for each provider.
-        **kwargs: Additional arguments passed to the provider client functions.
-                 This includes the cache parameter and any provider-specific options.
-
-    Returns:
-        Instructor or AsyncInstructor instance
-
-    Raises:
-        ValueError: If provider is not supported or model string is invalid
-        ImportError: If required package for provider is not installed
-
-    Examples:
-        >>> import instructor
-        >>> from instructor.cache import AutoCache
-        >>>
-        >>> # Basic usage
-        >>> client = instructor.from_provider("openai/gpt-6-luna")
-        >>> client = instructor.from_provider("anthropic/claude-haiku-5-5")
-        >>>
-        >>> # With caching
-        >>> cache = AutoCache(maxsize=1000)
-        >>> client = instructor.from_provider("openai/gpt-6-luna", cache=cache)
-        >>>
-        >>> # Async clients
-        >>> async_client = instructor.from_provider("openai/gpt-6-luna", async_client=True)
-    """
-    # Add cache to kwargs if provided so it flows through to provider functions
-    if cache is not None:
-        kwargs["cache"] = cache
-
-    try:
-        provider, model_name = model.split("/", 1)
-    except ValueError:
-        raise ConfigurationError(
-            'Model string must be in format "provider/model-name" '
-            '(e.g. "openai/gpt-6-luna" or "anthropic/claude-haiku-5-5")'
-        ) from None
-
-    if not provider or not model_name:
-        raise ConfigurationError(
-            'Model string must be in format "provider/model-name" '
-            'with both parts non-empty (e.g. "openai/gpt-6-luna")'
-        )
-
-    provider_info = {"provider": provider, "operation": "initialize"}
-    logger.info(
-        "Initializing %s provider with model %s",
-        provider,
-        model_name,
-        extra=provider_info,
-    )
-    logger.debug(
-        "Provider configuration: async_client=%s, mode=%s",
-        async_client,
-        mode,
-        extra=provider_info,
-    )
-    api_key = None
-    if "api_key" in kwargs:
-        api_key = kwargs.pop("api_key")
-        if api_key:
-            logger.debug(
-                "API key provided for %s provider (length: %d characters)",
-                provider,
-                len(api_key),
-                extra=provider_info,
-            )
-
-    if mode is Mode.DECISIONS:
-        from instructor.decisions.client import from_decisions_provider
-
-        return from_decisions_provider(
-            provider, model_name, async_client=async_client, api_key=api_key, **kwargs
-        )
-
-    builder = _PROVIDER_BUILDERS.get(provider)
-    if builder is None:
-        logger.error(
-            "Error initializing %s client: unsupported provider",
-            provider,
-            extra={**provider_info, "status": "error"},
-        )
-        raise ConfigurationError(
-            f"Unsupported provider: {provider}. "
-            f"Supported providers are: {supported_providers}"
-        )
-
-    return builder(
-        provider=provider,
-        model_name=model_name,
-        async_client=async_client,
-        mode=mode,
-        api_key=api_key,
-        kwargs=kwargs,
-        provider_info=provider_info,
-    )
-
-
-def _missing_sdk(package: str, label: str, install: str | None = None) -> str:
-    return (
-        f"The {package} package is required to use the {label} provider. "
-        f"Install it with `pip install {install or package}`."
-    )
 
 
 class _BuilderOptions(TypedDict):
@@ -226,687 +33,324 @@ class _BuilderOptions(TypedDict):
     async_client: bool
     mode: Mode | None
     api_key: str | None
-    kwargs: dict[str, Any]
+    kwargs: Payload
     provider_info: dict[str, str]
+    env_var: NotRequired[str | tuple[str, ...]]
+    default_base_url: NotRequired[str]
+    factory_name: NotRequired[str]
+    default_mode: NotRequired[Mode | None]
 
 
-@contextmanager
-def _initializing(
-    options: _BuilderOptions, import_error: str | None = None
-) -> Generator[None, None, None]:
-    """Report setup consistently, keeping provider-specific import boundaries."""
-    provider, provider_info = options["provider"], options["provider_info"]
-    try:
-        yield
-        # Skip this generator and contextlib.__exit__ to attribute logs to the builder.
-        logger.info(
-            "Client initialized",
-            extra={**provider_info, "status": "success"},
-            stacklevel=3,
-        )
-    except Exception as exc:
-        if import_error is not None and isinstance(exc, ImportError):
-            raise ConfigurationError(import_error) from None
-        log_provider_initialization_error(
-            logger, provider, exc, provider_info, stacklevel=4
-        )
-        raise
+class _Builder(Protocol):
+    __name__: str
+
+    def __call__(self, **config: Unpack[_BuilderOptions]) -> InstructorType: ...
 
 
-def _take_openai_sdk_options(kwargs: dict[str, Any]) -> dict[str, Any]:
-    """Separate client configuration from defaults sent to completion requests."""
-    options = {
-        key: kwargs.pop(key)
-        for key in (
-            "organization",
-            "project",
-            "timeout",
-            "default_headers",
-            "default_query",
-            "http_client",
-            "_strict_response_validation",
-        )
-        if key in kwargs
-    }
-    if "_strict_response_validation" in options:
-        options["_strict_response_validation"] = bool(
-            options["_strict_response_validation"]
-        )
-    return options
-
-
-def _bind_model(
-    factory: Callable[..., InstructorType],
-    client: Any,
-    options: _BuilderOptions,
-    default: Mode | None = Mode.TOOLS,
-) -> InstructorType:
-    model, kwargs = options["model_name"], options["kwargs"]
-    if default is None:
-        # Leave SDK-specific defaults in charge when no mode was requested.
-        return factory(
-            client, model=model, **_with_requested_mode(kwargs, options["mode"])
-        )
-    return factory(client, model=model, mode=options["mode"] or default, **kwargs)
-
-
-def _build_openai(**options: Unpack[_BuilderOptions]) -> InstructorType:
-    kwargs = options["kwargs"]
-    try:
-        import openai
-    except ImportError as err:
-        missing_root = (getattr(err, "name", "") or "").split(".")[0]
-        if missing_root != "openai":
-            raise
-
-        raise ConfigurationError(
-            "The openai package is required to use the OpenAI provider. "
-            "Install it with `pip install openai`."
-        ) from None
-
-    with _initializing(options):
-        base_url = kwargs.pop("base_url", None)
-        sdk_options = _take_openai_sdk_options(kwargs)
-        max_retries = kwargs.pop("max_retries", None)
-        if max_retries is not None:
-            sdk_options["max_retries"] = int(max_retries)
-        sdk_class = openai.AsyncOpenAI if options["async_client"] else openai.OpenAI
-        client = sdk_class(api_key=options["api_key"], base_url=base_url, **sdk_options)
-
-        import instructor
-
-        return _bind_model(instructor.from_openai, client, options)
-
-
-def _build_azure_openai(**options: Unpack[_BuilderOptions]) -> InstructorType:
-    api_key = options["api_key"]
-    kwargs = options["kwargs"]
-    with _initializing(options, _missing_sdk("openai", "Azure OpenAI")):
-        import os
-        from openai import AzureOpenAI, AsyncAzureOpenAI
-        from instructor.v2.providers.azure.client import from_azure
-
-        # Get required Azure OpenAI configuration from environment
-        api_key = api_key or os.environ.get("AZURE_OPENAI_API_KEY")
-        azure_endpoint = kwargs.pop(
-            "azure_endpoint", os.environ.get("AZURE_OPENAI_ENDPOINT")
-        )
-        api_version = kwargs.pop("api_version", "2024-02-01")
-
-        sdk_options = {
-            name: kwargs.pop(name)
-            for name in ("azure_ad_token", "azure_ad_token_provider", "http_client")
-            if name in kwargs
-        }
-        if not (
-            api_key
-            or sdk_options.get("azure_ad_token")
-            or sdk_options.get("azure_ad_token_provider")
-            or os.environ.get("AZURE_OPENAI_AD_TOKEN")
-        ):
-            raise ConfigurationError(
-                "AZURE_OPENAI_API_KEY is not set. "
-                "Set it with `export AZURE_OPENAI_API_KEY=<your-api-key>` or pass it as kwarg api_key=<your-api-key>"
-            )
-
-        if not azure_endpoint:
-            raise ConfigurationError(
-                "AZURE_OPENAI_ENDPOINT is not set. "
-                "Set it with `export AZURE_OPENAI_ENDPOINT=<your-endpoint>` or pass it as kwarg azure_endpoint=<your-endpoint>"
-            )
-
-        sdk_class = AsyncAzureOpenAI if options["async_client"] else AzureOpenAI
-        client = sdk_class(
-            api_key=api_key,
-            api_version=api_version,
-            azure_endpoint=azure_endpoint,
-            **sdk_options,
-        )
-        return _bind_model(from_azure, client, options)
-
-
-def _build_openai_compatible(
-    *,
-    env_var: str | tuple[str, ...],
-    default_base_url: str,
-    factory_name: str,
-    default_mode: Mode = Mode.TOOLS,
-    **options: Unpack[_BuilderOptions],
-) -> InstructorType:
-    api_key = options["api_key"]
-    kwargs = options["kwargs"]
-    with _initializing(options, _missing_sdk("openai", options["provider"])):
-        import os
-        import openai
-        from instructor.v2.providers.openai import client as openai_client
-
-        key_variables = (env_var,) if isinstance(env_var, str) else env_var
-        api_key = api_key or next(
-            (os.environ[key] for key in key_variables if os.environ.get(key)), None
-        )
-        if not api_key:
-            raise ConfigurationError(
-                f"{key_variables[0]} is not set. "
-                f"Set it with `export {key_variables[0]}=<your-api-key>` or pass it as kwarg api_key=<your-api-key>"
-            )
-
-        base_url = kwargs.pop("base_url", default_base_url)
-        sdk_options = _take_openai_sdk_options(kwargs)
-        sdk_class = openai.AsyncOpenAI if options["async_client"] else openai.OpenAI
-        client = sdk_class(api_key=api_key, base_url=base_url, **sdk_options)
-        factory = getattr(openai_client, factory_name)
-        return _bind_model(factory, client, options, default_mode)
-
-
-def _build_anyscale(**kwargs: Any) -> InstructorType:
-    return _build_openai_compatible(
-        **kwargs,
-        env_var="ANYSCALE_API_KEY",
-        default_base_url="https://api.endpoints.anyscale.com/v1",
-        factory_name="from_anyscale",
+def _missing_sdk(name: str, missing: str) -> str | None:
+    """Recognize the SDK's own modules without masking missing transport dependencies."""
+    sdk = PROVIDER_SPECS[ALIAS_TO_PROVIDER[name]].sdk_module or name
+    if name == "bedrock" and missing.partition(".")[0] == "boto3":
+        sdk = "boto3"
+    if not (missing == sdk or sdk.startswith(missing + ".") or missing.startswith(sdk + ".")):
+        return None
+    if name == "xai":
+        return 'The xAI provider needs the optional dependency `xai-sdk`. Install it with `uv pip install "instructor[xai]"`.'
+    label = _LABELS.get(name, name.capitalize())
+    package = {"writerai": "writer-sdk", "fireworks": "fireworks-ai", "vertexai": "google-cloud-aiplatform"}.get(
+        sdk, sdk.replace(".", "-")
     )
-
-
-def _build_together(**kwargs: Any) -> InstructorType:
-    return _build_openai_compatible(
-        **kwargs,
-        env_var="TOGETHER_API_KEY",
-        default_base_url="https://api.together.xyz/v1",
-        factory_name="from_together",
-    )
-
-
-def _build_databricks(**options: Unpack[_BuilderOptions]) -> InstructorType:
-    api_key = options["api_key"]
-    kwargs = options["kwargs"]
-    with _initializing(options, _missing_sdk("openai", "Databricks")):
-        import os
-        import openai
-        from instructor import from_openai
-
-        api_key = (
-            api_key
-            or os.environ.get("DATABRICKS_TOKEN")
-            or os.environ.get("DATABRICKS_API_KEY")
-        )
-        if not api_key:
-            raise ConfigurationError(
-                "DATABRICKS_TOKEN is not set. "
-                "Set it with `export DATABRICKS_TOKEN=<your-token>` or `export DATABRICKS_API_KEY=<your-token>` "
-                "or pass it as kwarg `api_key=<your-token>`."
-            )
-
-        base_url = kwargs.pop("base_url", None)
-        if base_url is None:
-            base_url = (
-                os.environ.get("DATABRICKS_BASE_URL")
-                or os.environ.get("DATABRICKS_HOST")
-                or os.environ.get("DATABRICKS_WORKSPACE_URL")
-            )
-
-        if not base_url:
-            raise ConfigurationError(
-                "DATABRICKS_HOST is not set. "
-                "Set it with `export DATABRICKS_HOST=<your-workspace-url>` or `export DATABRICKS_WORKSPACE_URL=<your-workspace-url>` "
-                "or pass `base_url=<your-workspace-url>`."
-            )
-
-        base_url = str(base_url).rstrip("/")
-        if not base_url.endswith("/serving-endpoints"):
-            base_url = f"{base_url}/serving-endpoints"
-
-        openai_client_kwargs = _take_openai_sdk_options(kwargs)
-        for key in ("max_retries", "app_info"):
-            if key in kwargs:
-                openai_client_kwargs[key] = kwargs.pop(key)
-
-        sdk_class = openai.AsyncOpenAI if options["async_client"] else openai.OpenAI
-        client = sdk_class(api_key=api_key, base_url=base_url, **openai_client_kwargs)
-        return _bind_model(from_openai, client, options)
-
-
-def _build_anthropic(**options: Unpack[_BuilderOptions]) -> InstructorType:
-    kwargs = options["kwargs"]
-    with _initializing(options, _missing_sdk("anthropic", "Anthropic")):
-        import anthropic
-        from instructor.v2.providers.anthropic.client import from_anthropic
-
-        if from_anthropic is None:
-            raise ConfigurationError(
-                "Failed to import Anthropic provider. "
-                "This may be due to a configuration error or missing dependencies."
-            )
-
-        sdk_class = (
-            anthropic.AsyncAnthropic if options["async_client"] else anthropic.Anthropic
-        )
-        client = sdk_class(
-            api_key=options["api_key"],
-            default_headers={"User-Agent": f"instructor/{__version__}"},
-        )
-        # Set default max_tokens if not provided (like v1)
-        if "max_tokens" not in kwargs:
-            kwargs["max_tokens"] = 4096
-        # Use Mode.TOOLS instead of Mode.ANTHROPIC_TOOLS
-        return _bind_model(from_anthropic, client, options)
-
-
-def _build_google(**options: Unpack[_BuilderOptions]) -> InstructorType:
-    api_key = options["api_key"]
-    kwargs = options["kwargs"]
-    # Import google-genai package - catch ImportError only for actual imports
-    try:
-        import google.genai as genai
-    except ImportError as e:
-        raise ConfigurationError(
-            "The google-genai package is required to use the Google provider. "
-            "Install it with `pip install google-genai`."
-        ) from e
-
-    with _initializing(options):
-        import os
-
-        # Remove vertexai from kwargs if present to avoid passing it twice
-        vertexai_flag = kwargs.pop("vertexai", False)
-
-        # Get API key from kwargs or environment
-        api_key = api_key or os.environ.get("GOOGLE_API_KEY")
-
-        # Extract client-specific parameters
-        client_kwargs = {}
-        for key in [
-            "debug_config",
-            "http_options",
-            "credentials",
-            "project",
-            "location",
-        ]:
-            if key in kwargs:
-                client_kwargs[key] = kwargs.pop(key)
-
-        client = genai.Client(
-            vertexai=vertexai_flag,
-            api_key=api_key,
-            **client_kwargs,
-        )
-        # Default to TOOLS for v2
-        # Extract model from kwargs if present, otherwise use model_name
-        model_param = kwargs.pop("model", options["model_name"])
-        import instructor
-
-        return instructor.from_genai(
-            client,
-            mode=options["mode"] or Mode.TOOLS,
-            use_async=options["async_client"],
-            model=model_param,
-            **kwargs,
-        )
-
-
-def _build_gemini(**options: Unpack[_BuilderOptions]) -> InstructorType:
-    api_key = options["api_key"]
-    with _initializing(options, _missing_sdk("google-generativeai", "Gemini")):
-        import os
-
-        genai = cast(Any, importlib.import_module("google.generativeai"))
-        from instructor.v2.providers.gemini.client import from_gemini
-
-        api_key = api_key or os.environ.get("GOOGLE_API_KEY")
-        if api_key:
-            genai.configure(api_key=api_key)
-
-        client = genai.GenerativeModel(options["model_name"])
-        return from_gemini(
-            client,
-            mode=options["mode"] or Mode.MD_JSON,
-            use_async=options["async_client"],
-            **options["kwargs"],
-        )
-
-
-def _with_requested_mode(kwargs: dict[str, Any], mode: Mode | None) -> dict[str, Any]:
-    return kwargs if mode is None else {**kwargs, "mode": mode}
-
-
-def _build_mistral(**options: Unpack[_BuilderOptions]) -> InstructorType:
-    api_key = options["api_key"]
-    with _initializing(options, _missing_sdk("mistralai", "Mistral")):
-        from instructor.v2.providers._mistral_sdk import load_mistral_client_type
-
-        Mistral = load_mistral_client_type()
-        if Mistral is None:
-            raise ImportError("Mistral client class is unavailable")
-        from instructor.v2.providers.mistral.client import from_mistral
-        import os
-
-        api_key = api_key or os.environ.get("MISTRAL_API_KEY")
-
-        if api_key:
-            client = Mistral(api_key=api_key)
-        else:
-            raise ValueError(
-                "MISTRAL_API_KEY is not set. "
-                "Set it with `export MISTRAL_API_KEY=<your-api-key>`."
-            )
-
-        return from_mistral(
-            client,
-            model=options["model_name"],
-            use_async=options["async_client"],
-            **_with_requested_mode(options["kwargs"], options["mode"]),
-        )
-
-
-def _build_cohere(**options: Unpack[_BuilderOptions]) -> InstructorType:
-    with _initializing(options, _missing_sdk("cohere", "Cohere")):
-        import cohere
-        from instructor.v2.providers.cohere.client import from_cohere
-
-        sdk_class = cohere.AsyncClientV2 if options["async_client"] else cohere.ClientV2
-        client = sdk_class(api_key=options["api_key"])
-        # Use Mode.TOOLS as default for Cohere
-        return _bind_model(from_cohere, client, options)
-
-
-def _build_perplexity(**options: Unpack[_BuilderOptions]) -> InstructorType:
-    api_key = options["api_key"]
-    with _initializing(options, _missing_sdk("openai", "Perplexity")):
-        import openai
-        from instructor.v2.providers.perplexity.client import from_perplexity
-        import os
-
-        api_key = api_key or os.environ.get("PERPLEXITY_API_KEY")
-        if not api_key:
-            raise ConfigurationError(
-                "PERPLEXITY_API_KEY is not set. "
-                "Set it with `export PERPLEXITY_API_KEY=<your-api-key>` or pass it as a kwarg api_key=<your-api-key>"
-            )
-
-        sdk_class = openai.AsyncOpenAI if options["async_client"] else openai.OpenAI
-        client = sdk_class(api_key=api_key, base_url="https://api.perplexity.ai")
-        return _bind_model(from_perplexity, client, options, None)
-
-
-def _build_groq(**options: Unpack[_BuilderOptions]) -> InstructorType:
-    with _initializing(options, _missing_sdk("groq", "Groq")):
-        import groq
-        from instructor.v2.providers.groq.client import from_groq
-
-        sdk_class = groq.AsyncGroq if options["async_client"] else groq.Groq
-        client = sdk_class(api_key=options["api_key"])
-        return _bind_model(from_groq, client, options, None)
-
-
-def _build_writer(**options: Unpack[_BuilderOptions]) -> InstructorType:
-    with _initializing(options, _missing_sdk("writerai", "Writer", "writer-sdk")):
-        from writerai import AsyncWriter, Writer
-        from instructor.v2.providers.writer.client import from_writer
-
-        sdk_class = AsyncWriter if options["async_client"] else Writer
-        client = sdk_class(api_key=options["api_key"])
-        return _bind_model(from_writer, client, options, None)
-
-
-def _build_bedrock(**options: Unpack[_BuilderOptions]) -> InstructorType:
-    """Compatibility entry point for the provider-owned Bedrock builder."""
-    from instructor.v2.providers.bedrock.client import _build_from_model
-
-    return _build_from_model(**options)
-
-
-def _build_cerebras(**options: Unpack[_BuilderOptions]) -> InstructorType:
-    with _initializing(options, _missing_sdk("cerebras", "Cerebras")):
-        from cerebras.cloud.sdk import AsyncCerebras, Cerebras
-        from instructor.v2.providers.cerebras.client import from_cerebras
-
-        sdk_class = AsyncCerebras if options["async_client"] else Cerebras
-        client = sdk_class(api_key=options["api_key"])
-        return _bind_model(from_cerebras, client, options, None)
-
-
-def _build_fireworks(**options: Unpack[_BuilderOptions]) -> InstructorType:
-    with _initializing(options, _missing_sdk("fireworks-ai", "Fireworks")):
-        try:
-            from fireworks import AsyncFireworks, Fireworks
-        except ImportError:
-            from fireworks.client import AsyncFireworks, Fireworks
-        from instructor.v2.providers.fireworks.client import from_fireworks
-
-        sdk_class = AsyncFireworks if options["async_client"] else Fireworks
-        client = sdk_class(api_key=options["api_key"])
-        return _bind_model(from_fireworks, client, options, None)
-
-
-def _build_vertexai(**options: Unpack[_BuilderOptions]) -> InstructorType:
-    kwargs = options["kwargs"]
-    warnings.warn(
-        "The 'vertexai' provider is deprecated. Use 'google' provider with vertexai=True instead. "
-        "Example: instructor.from_provider('google/gemini-pro', vertexai=True)",
-        DeprecationWarning,
-        stacklevel=2,
-    )
-    # Import Vertex AI SDK
-    try:
-        import vertexai
-        import vertexai.generative_models as gm
-    except ImportError as e:
-        raise ConfigurationError(
-            "The vertexai package is required to use the VertexAI provider. "
-            "Install it with `pip install google-cloud-aiplatform`."
-        ) from e
-
-    with _initializing(options):
-        import os
-
-        # Get project and location from kwargs or environment
-        project = kwargs.pop("project", os.environ.get("GOOGLE_CLOUD_PROJECT"))
-        location = kwargs.pop(
-            "location", os.environ.get("GOOGLE_CLOUD_LOCATION", "us-central1")
-        )
-
-        if not project:
-            raise ValueError(
-                "Project ID is required for Vertex AI. "
-                "Set it with `export GOOGLE_CLOUD_PROJECT=<your-project-id>` "
-                "or pass it as kwarg project=<your-project-id>"
-            )
-
-        credentials = kwargs.pop("credentials", None)
-        vertexai.init(project=project, location=location, credentials=credentials)
-
-        client = gm.GenerativeModel(options["model_name"])
-        import instructor
-
-        return instructor.from_vertexai(
-            client,
-            use_async=options["async_client"],
-            mode=options["mode"] or Mode.TOOLS,
-            **kwargs,
-        )
-
-
-def _build_generative_ai(**options: Unpack[_BuilderOptions]) -> InstructorType:
-    api_key = options["api_key"]
-    warnings.warn(
-        "The 'generative-ai' provider is deprecated. Use 'google' provider instead. "
-        "Example: instructor.from_provider('google/gemini-pro')",
-        DeprecationWarning,
-        stacklevel=2,
-    )
-    # Import google-genai package - catch ImportError only for actual imports
-    try:
-        from google import genai
-        from instructor.v2.providers.genai.client import from_genai
-    except ImportError as e:
-        raise ConfigurationError(
-            "The google-genai package is required to use the Google GenAI provider. "
-            "Install it with `pip install google-genai`."
-        ) from e
-
-    with _initializing(options):
-        import os
-
-        # Get API key from kwargs or environment
-        api_key = api_key or os.environ.get("GOOGLE_API_KEY")
-
-        client = genai.Client(vertexai=False, api_key=api_key)
-        extra: dict[str, Any] = {"use_async": True} if options["async_client"] else {}
-        return from_genai(
-            client,
-            model=options["model_name"],
-            mode=options["mode"] or Mode.TOOLS,
-            **extra,
-            **options["kwargs"],
-        )
-
-
-def _build_ollama(**options: Unpack[_BuilderOptions]) -> InstructorType:
-    api_key = options["api_key"]
-    with _initializing(options, _missing_sdk("openai", "Ollama")):
-        import openai
-        from instructor.v2.providers.openai.client import from_openai
-
-        # Get base_url from kwargs or use default
-        base_url = options["kwargs"].pop("base_url", "http://localhost:11434/v1")
-        api_key = api_key or "ollama"  # required by the SDK but unused
-
-        sdk_class = openai.AsyncOpenAI if options["async_client"] else openai.OpenAI
-        client = sdk_class(base_url=base_url, api_key=api_key)
-
-        # Models that support function calling (tools mode)
-        tool_capable_models = {
-            "llama3.1",
-            "llama3.2",
-            "llama4",
-            "mistral-nemo",
-            "firefunction-v2",
-            "command-a",
-            "command-r",
-            "command-r-plus",
-            "command-r7b",
-            "qwen2.5",
-            "qwen2.5-coder",
-            "qwen3",
-            "devstral",
-        }
-
-        # Check if model supports tools by looking at model name
-        supports_tools = any(
-            capable_model in options["model_name"].lower()
-            for capable_model in tool_capable_models
-        )
-
-        default_mode = Mode.TOOLS if supports_tools else Mode.JSON
-
-        return _bind_model(from_openai, client, options, default_mode)
-
-
-def _gateway_client(sdk: Any, options: _BuilderOptions, env: str, url: str) -> Any:
-    import os
-
-    key = options["api_key"] or os.environ.get(env)
-    if not key:
-        raise ConfigurationError(
-            f"{env} is not set. "
-            f"Set it with `export {env}=<your-api-key>` or pass it as kwarg api_key=<your-api-key>"
-        )
-    client = sdk.AsyncOpenAI if options["async_client"] else sdk.OpenAI
-    return client(api_key=key, base_url=options["kwargs"].pop("base_url", url))
-
-
-def _build_deepseek(**options: Unpack[_BuilderOptions]) -> InstructorType:
-    with _initializing(options, _missing_sdk("openai", "DeepSeek")):
-        import openai
-        from instructor.v2.providers.openai.client import from_deepseek
-
-        client = _gateway_client(
-            openai, options, "DEEPSEEK_API_KEY", "https://api.deepseek.com"
-        )
-        return _bind_model(from_deepseek, client, options)
-
-
-def _build_xai(**options: Unpack[_BuilderOptions]) -> InstructorType:
-    with _initializing(
-        options,
-        "The xAI provider needs the optional dependency `xai-sdk`. "
-        'Install it with `uv pip install "instructor[xai]"` (or `pip install "instructor[xai]"`). '
-        "Note: xai-sdk requires Python 3.10+.",
-    ):
-        from xai_sdk.sync.client import Client as SyncClient
-        from xai_sdk.aio.client import Client as AsyncClient
-        from instructor.v2.providers.xai.client import from_xai
-
-        if from_xai is None:
-            raise ConfigurationError(
-                "Failed to import xAI provider. "
-                "This may be due to a configuration error or missing dependencies."
-            )
-
-        sdk_class = AsyncClient if options["async_client"] else SyncClient
-        client = sdk_class(api_key=options["api_key"])
-        # Use Mode.TOOLS instead of Mode.XAI_TOOLS (v2 uses generic modes)
-        return _bind_model(from_xai, client, options)
-
-
-def _build_openrouter(**options: Unpack[_BuilderOptions]) -> InstructorType:
-    with _initializing(options, _missing_sdk("openai", "OpenRouter")):
-        import openai
-        from instructor.v2.providers.openrouter.client import from_openrouter
-
-        client = _gateway_client(
-            openai, options, "OPENROUTER_API_KEY", "https://openrouter.ai/api/v1"
-        )
-        return _bind_model(from_openrouter, client, options)
-
-
-def _build_litellm(**options: Unpack[_BuilderOptions]) -> InstructorType:
-    with _initializing(options, _missing_sdk("litellm", "LiteLLM")):
-        from litellm import completion, acompletion
-        from instructor.v2.providers.litellm.client import from_litellm
-
-        completion_func = acompletion if options["async_client"] else completion
-        return from_litellm(
-            completion_func,
-            mode=options["mode"] or Mode.TOOLS,
-            **options["kwargs"],
-        )
+    extra = name if name in ("writer", "vertexai", "bedrock", "mistral") else package
+    install = "google-generativeai" if name == "gemini" else f"'instructor[{extra}]'"
+    return f"The {package} package is required to use the {label} provider. Install it with `pip install {install}`."
+
+
+_Create = Callable[[_BuilderOptions], InstructorType]
+_PROVIDER_BUILDERS: dict[str, _Builder] = {}
+
+
+def _builder(*providers: str) -> Callable[[_Create], _Builder]:
+    """Register the shared constructor without importing the selected SDK."""
+
+    def register(create: _Create) -> _Builder:
+        def build(**config: Unpack[_BuilderOptions]) -> InstructorType:
+            name, info = config["provider"], config["provider_info"]
+            try:
+                client = create(config)
+            except Exception as exc:
+                if isinstance(exc, ImportError) and exc.name and (message := _missing_sdk(name, exc.name)):
+                    raise ConfigurationError(message) from exc
+                log_provider_initialization_error(logger, name, exc, info)
+                raise
+            logger.info("Client initialized", extra={**info, "status": "success"})
+            return client
+
+        for name in providers:
+            for alias in PROVIDER_SPECS[Provider(name)].aliases:
+                _PROVIDER_BUILDERS[alias] = build
+        return build
+
+    return register
 
 
 ProviderBuilder = Callable[..., InstructorType]
 
-_PROVIDER_BUILDERS: dict[str, ProviderBuilder] = {
-    **{
-        endpoint_provider.value: partial(
-            _build_openai_compatible,
-            env_var=endpoint.key_variables,
-            default_base_url=endpoint.base_url,
-            factory_name=f"from_{endpoint_provider.value}",
-            default_mode=endpoint.default_mode,
-        )
-        for endpoint_provider, endpoint in OPENAI_ENDPOINTS.items()
-    },
-    "openai": _build_openai,
-    "anyscale": _build_anyscale,
-    "together": _build_together,
-    "azure": _build_azure_openai,
-    "azure_openai": _build_azure_openai,
-    "databricks": _build_databricks,
-    "anthropic": _build_anthropic,
-    "google": _build_google,
-    "gemini": _build_gemini,
-    "mistral": _build_mistral,
-    "cohere": _build_cohere,
-    "perplexity": _build_perplexity,
-    "groq": _build_groq,
-    "writer": _build_writer,
-    "bedrock": _build_bedrock,
-    "cerebras": _build_cerebras,
-    "fireworks": _build_fireworks,
-    "vertexai": _build_vertexai,
-    "generative-ai": _build_generative_ai,
-    "ollama": _build_ollama,
-    "deepseek": _build_deepseek,
-    "xai": _build_xai,
-    "openrouter": _build_openrouter,
-    "litellm": _build_litellm,
+
+def _factory(name: str, attribute: str | None = None) -> ProviderBuilder:
+    spec = PROVIDER_SPECS[ALIAS_TO_PROVIDER[name]]
+    assert spec.client_module and spec.from_function
+    module = __import__(spec.client_module, fromlist=[spec.from_function])
+    factory = getattr(module, attribute or spec.from_function)
+    if factory is None:
+        raise ConfigurationError(f"Failed to import {_LABELS.get(name, name.capitalize())} provider.")
+    return factory
+
+
+def _take(kwargs: Payload, *keys: str) -> Payload:
+    """Separate SDK constructor options from completion defaults."""
+    return {key: kwargs.pop(key) for key in keys if key in kwargs}
+
+
+def _env(*keys: str) -> str | None:
+    return next((value for key in keys if (value := environ.get(key))), None)
+
+
+def _key(given: str | None, *variables: str, error: type[Exception] = ConfigurationError) -> str:
+    key = given or _env(*variables)
+    if not key:
+        raise error(f"{variables[0]} is not set. Set {variables[0]} or pass api_key.")
+    return key
+
+
+def _bind(
+    factory: ProviderBuilder, client: Any, config: _BuilderOptions, default: Mode | None = Mode.TOOLS
+) -> InstructorType:
+    options = config["kwargs"]
+    if mode := config["mode"] or default:
+        options = dict(options, mode=mode)
+    return factory(client, model=config["model_name"], **options)
+
+
+_OPENAI_KEYS = ("organization", "project", "admin_api_key", "workload_identity", "webhook_secret", "websocket_base_url")
+
+
+def _http(kwargs: Payload, *keys: str) -> Payload:
+    """Factory retries belong to the HTTP client. Request retries belong to validation."""
+    options = _take(
+        kwargs, "timeout", "default_headers", "default_query", "http_client", "_strict_response_validation", *keys
+    )
+    if (retries := kwargs.pop("max_retries", None)) is not None:
+        options["max_retries"] = int(retries)
+    return options
+
+
+@_builder("azure_openai")
+def _build_azure_openai(config: _BuilderOptions) -> InstructorType:
+    from openai import AsyncAzureOpenAI, AzureOpenAI
+
+    kwargs = config["kwargs"]
+    key = config["api_key"] or environ.get("AZURE_OPENAI_API_KEY")
+    sdk = _http(kwargs, *_OPENAI_KEYS, "azure_deployment", "azure_ad_token", "azure_ad_token_provider")
+    token = sdk.get("azure_ad_token") or sdk.get("azure_ad_token_provider") or environ.get("AZURE_OPENAI_AD_TOKEN")
+    if not key and not token:
+        raise ConfigurationError("AZURE_OPENAI_API_KEY is not set. Supply a key or an Azure AD token.")
+    endpoint = kwargs.pop("azure_endpoint", environ.get("AZURE_OPENAI_ENDPOINT"))
+    if not endpoint:
+        raise ConfigurationError("AZURE_OPENAI_ENDPOINT is not set. Pass azure_endpoint.")
+    cls = AsyncAzureOpenAI if config["async_client"] else AzureOpenAI
+    client = cls(api_key=key, azure_endpoint=endpoint, api_version=kwargs.pop("api_version", "2024-02-01"), **sdk)
+    return _bind(_factory(config["provider"]), client, config)
+
+
+_CHAT_URLS = {
+    **{p.value: e.base_url for p, e in OPENAI_ENDPOINTS.items()},
+    "openai": None,
+    "databricks": None,
+    "anyscale": "https://api.endpoints.anyscale.com/v1",
+    "together": "https://api.together.xyz/v1",
+    "deepseek": "https://api.deepseek.com",
+    "openrouter": "https://openrouter.ai/api/v1",
+    "perplexity": "https://api.perplexity.ai",
+    "ollama": "http://localhost:11434/v1",
 }
+_LABELS = {
+    "openrouter": "OpenRouter",
+    "deepseek": "DeepSeek",
+    "bedrock": "AWS Bedrock",
+    "openai": "OpenAI",
+    "xai": "xAI",
+    "azure": "Azure OpenAI",
+    "azure_openai": "Azure OpenAI",
+    "anyscale": "anyscale",
+    "together": "together",
+    "generative-ai": "Google GenAI",
+    "litellm": "LiteLLM",
+    "vertexai": "VertexAI",
+}
+_OLLAMA_TOOLS = re.compile(r"llama(?:3\.[12]|4)|mistral-nemo|firefunction-v2|command-[ar]|qwen(?:2\.5|3)|devstral")
+
+
+def _workspace_url(url: Any) -> str:
+    if url is None:
+        url = _env("DATABRICKS_BASE_URL", "DATABRICKS_HOST", "DATABRICKS_WORKSPACE_URL")
+    if not url:
+        raise ConfigurationError("DATABRICKS_HOST is not set. Pass base_url or set DATABRICKS_WORKSPACE_URL.")
+    return str(url).rstrip("/").removesuffix("/serving-endpoints") + "/serving-endpoints"
+
+
+@_builder(*_CHAT_URLS)
+def _build_openai_compatible(config: _BuilderOptions) -> InstructorType:
+    import openai
+
+    provider = ALIAS_TO_PROVIDER[config["provider"]]
+    name, kwargs = provider.value, config["kwargs"]
+    key = config["api_key"]
+    endpoint = OPENAI_ENDPOINTS.get(provider)
+    # An empty URL must never route a gateway key to the OpenAI SDK's default.
+    url = kwargs.pop("base_url", None) or config.get("default_base_url") or _CHAT_URLS[name]
+    default_mode = config.get("default_mode", endpoint.default_mode if endpoint else Mode.TOOLS)
+    sdk = _http(kwargs, *_OPENAI_KEYS)
+    if name in ("openai", "databricks"):
+        factory: ProviderBuilder = api.from_openai
+        if name == "databricks":
+            key = _key(key, "DATABRICKS_TOKEN", "DATABRICKS_API_KEY")
+            url = _workspace_url(url)
+            sdk.update(_take(kwargs, "app_info"))
+    elif name == "ollama":
+        key = key or "ollama"
+        model = config["model_name"].lower()
+        default_mode = Mode.TOOLS if _OLLAMA_TOOLS.search(model) else Mode.JSON
+        factory = _factory("openai")
+    else:
+        env_var = config.get("env_var", endpoint.key_variables if endpoint else ())
+        names = (env_var,) if isinstance(env_var, str) else env_var
+        key = _key(key, *(names or (f"{name.upper()}_API_KEY",)))
+        factory = _factory(name, config.get("factory_name"))
+        if name == "perplexity":
+            default_mode = None
+    cls = openai.AsyncOpenAI if config["async_client"] else openai.OpenAI
+    return _bind(factory, cls(api_key=key, base_url=url, **sdk), config, default_mode)
+
+
+@_builder("anthropic", "cohere", "groq", "writer", "cerebras", "fireworks", "xai")
+def _build_native(config: _BuilderOptions) -> InstructorType:
+    provider = ALIAS_TO_PROVIDER[config["provider"]]
+    name = provider.value
+    module = PROVIDER_SPECS[provider].sdk_module
+    assert module
+    if name == "xai":
+        module += ".aio.client" if config["async_client"] else ".sync.client"
+        symbol = "Client"
+    else:
+        symbol = ("Async" if config["async_client"] else "") + ("ClientV2" if name == "cohere" else name.capitalize())
+    sdk = __import__(module, fromlist=[symbol])
+    if name == "fireworks" and not hasattr(sdk, symbol):
+        # Fireworks 0.x exposes the SDK in a submodule.
+        from fireworks import client as sdk
+    factory = _factory(name)
+    options: Payload = {"api_key": config["api_key"]}
+    if name == "anthropic":
+        kwargs = config["kwargs"]
+        options.update(_http(kwargs, "base_url", "auth_token", "credentials", "webhook_key", "profile"))
+        headers = options.get("default_headers") or {}
+        options["default_headers"] = {"User-Agent": f"instructor/{__version__}", **headers}
+        kwargs.setdefault("max_tokens", 4096)
+    default = Mode.TOOLS if name in ("cohere", "anthropic", "xai") else None
+    return _bind(factory, getattr(sdk, symbol)(**options), config, default)
+
+
+@_builder("genai", "generative-ai")
+def _build_google(config: _BuilderOptions) -> InstructorType:
+    legacy = config["provider"] == "generative-ai"
+    if legacy:
+        warnings.warn(
+            "The 'generative-ai' provider is deprecated. Use 'google' instead.", DeprecationWarning, stacklevel=3
+        )
+    import google.genai as genai
+
+    kwargs = config["kwargs"]
+    sdk = _take(kwargs, "debug_config", "http_options", "credentials", "project", "location")
+    key = config["api_key"] or environ.get("GOOGLE_API_KEY")
+    client = genai.Client(vertexai=kwargs.pop("vertexai", False), api_key=key, **sdk)
+    config["model_name"] = kwargs.pop("model", config["model_name"])
+    if not legacy or config["async_client"]:
+        kwargs["use_async"] = config["async_client"]
+    factory = _factory("google") if legacy else api.from_genai
+    return _bind(factory, client, config)
+
+
+@_builder("mistral")
+def _build_mistral(config: _BuilderOptions) -> InstructorType:
+    from instructor.v2.providers._mistral_sdk import load_mistral_client_type
+
+    cls = load_mistral_client_type()
+    if cls is None:
+        raise ImportError("Mistral client class is unavailable", name="mistralai")
+    key = _key(config["api_key"], "MISTRAL_API_KEY", error=ValueError)
+    config["kwargs"]["use_async"] = config["async_client"]
+    return _bind(_factory("mistral"), cls(api_key=key), config, None)
+
+
+@_builder("bedrock")
+def _build_bedrock(config: _BuilderOptions) -> InstructorType:
+    from instructor.v2.providers.bedrock.client import _runtime_client, from_bedrock
+
+    kwargs = config["kwargs"]
+    keys = ("aws_access_key_id", "aws_secret_access_key", "aws_session_token")
+    sdk = {key: value for key in keys if (value := environ.get(key.upper())) is not None}
+    sdk.update(_take(kwargs, *keys))
+    sdk["region_name"] = kwargs.pop("region", environ.get("AWS_DEFAULT_REGION", "us-east-1"))
+    client = _runtime_client(config["api_key"], sdk)
+    kwargs["async_client"] = config["async_client"]
+    name = config["model_name"].lower()
+    default = Mode.TOOLS if "anthropic" in name or "claude" in name else Mode.MD_JSON
+    return _bind(from_bedrock, client, config, default)
+
+
+@_builder("gemini", "vertexai")
+def _build_legacy_google(config: _BuilderOptions) -> InstructorType:
+    """Both legacy SDKs bind the model name to a GenerativeModel instance."""
+    kwargs = config["kwargs"]
+    if config["provider"] == "gemini":
+        sdk = importlib.import_module("google.generativeai")
+        if key := config["api_key"] or environ.get("GOOGLE_API_KEY"):
+            sdk.configure(api_key=key)
+        factory, default = _factory("gemini"), Mode.MD_JSON
+    else:
+        warnings.warn(
+            "The 'vertexai' provider is deprecated. Use 'google' with vertexai=True instead.",
+            DeprecationWarning,
+            stacklevel=3,
+        )
+        import vertexai
+        import vertexai.generative_models as sdk
+
+        project = kwargs.pop("project", environ.get("GOOGLE_CLOUD_PROJECT"))
+        if not project:
+            raise ValueError("Project ID is required for Vertex AI. Set GOOGLE_CLOUD_PROJECT or pass project.")
+        location = kwargs.pop("location", environ.get("GOOGLE_CLOUD_LOCATION", "us-central1"))
+        vertexai.init(project=project, location=location, credentials=kwargs.pop("credentials", None))
+        factory, default = api.from_vertexai, Mode.TOOLS
+    client = sdk.GenerativeModel(config["model_name"])
+    return factory(client, mode=config["mode"] or default, use_async=config["async_client"], **kwargs)
+
+
+@_builder("litellm")
+def _build_litellm(config: _BuilderOptions) -> InstructorType:
+    from litellm import acompletion, completion
+
+    create = acompletion if config["async_client"] else completion
+    if key := config["api_key"]:
+        create = partial(create, api_key=key)
+    return _factory("litellm")(create, mode=config["mode"] or Mode.TOOLS, **config["kwargs"])
+
+
+# Older integrations also import the individual builders. Keep the names and
+# keyword contract without duplicating provider selection and SDK setup.
+_build_anthropic = _build_cohere = _build_groq = _build_writer = _build_native
+_build_cerebras = _build_fireworks = _build_xai = _build_native
+_build_anyscale = _build_together = _build_perplexity = _build_openai_compatible
+_build_openai = _build_databricks = _build_ollama = _build_openai_compatible
+_build_openrouter = _build_deepseek = _build_openai_compatible
+_build_generative_ai = _build_google
+_build_gemini = _build_vertexai = _build_legacy_google

@@ -1,10 +1,9 @@
-import asyncio
 from collections.abc import Iterable
-from typing import Any, Union, cast
+from functools import reduce
+from operator import or_
+from typing import Any, cast
 
 import pytest
-from anthropic.types import Message
-from openai.types.chat import ChatCompletion
 from pydantic import BaseModel, ConfigDict, create_model
 
 from instructor import Mode
@@ -17,15 +16,9 @@ from instructor.dsl.parallel import (
 )
 from instructor.v2.core.providers import Provider
 from instructor.v2.core.registry import mode_registry
-from instructor.v2.core.response import (
-    process_response,
-    process_response_async,
-)
-
-
-@pytest.fixture(params=["legacy", "sync", "async", "tools"])
-def parse_path(request: pytest.FixtureRequest) -> str:
-    return request.param
+from instructor.v2.core.response import process_response, process_response_async
+from tests.coverage._anthropic import message, tool
+from tests.coverage._openai import chat_completion, tool_call
 
 
 class DefaultName(BaseModel):
@@ -42,46 +35,51 @@ class SchemaExtraName(BaseModel):
     value: int
 
 
-@pytest.mark.parametrize("model", [DefaultName, ConfiguredName, SchemaExtraName])
-@pytest.mark.parametrize("provider", ["openai", "anthropic"])
-def test_parallel_dispatches_declared_schema_name(
-    model: type[BaseModel], provider: str, parse_path: str
-) -> None:
-    assert parse_tools((model,), provider, parse_path) == [
-        model.model_validate({"value": 1})
-    ]
+def entry(name, title):
+    return create_model(name, __config__=ConfigDict(title=title), value=(int, ...))
 
 
-@pytest.mark.parametrize("provider", ["openai", "anthropic"])
-def test_parallel_distinguishes_models_with_the_same_class_name(
-    provider: str, parse_path: str
-) -> None:
-    first = create_model(
-        "Entry", __config__=ConfigDict(title="first_entry"), value=(int, ...)
+@pytest.mark.parametrize(
+    "models",
+    [
+        (DefaultName,),
+        (ConfiguredName,),
+        (SchemaExtraName,),
+        (entry("Entry", "first_entry"), entry("Entry", "second_entry")),
+        (entry("First", "Second"), entry("Second", "First")),
+    ],
+)
+@pytest.mark.parametrize("provider", [Provider.OPENAI, Provider.ANTHROPIC])
+@pytest.mark.parametrize("path", ["legacy", "sync", "async", "tools"])
+async def test_dispatch_by_declared_name_even_when_class_names_collide(models, provider, path):
+    schema = cast(Any, Iterable)[reduce(or_, models)]
+    handlers = mode_registry.get_handlers(provider, Mode.PARALLEL_TOOLS)
+    _, request = handlers.request_handler(
+        response_model=schema, kwargs={"messages": [{"role": "user", "content": "Read"}]}
     )
-    second = create_model(
-        "Entry", __config__=ConfigDict(title="second_entry"), value=(int, ...)
-    )
-    assert parse_tools((first, second), provider, parse_path) == [
-        first.model_validate({"value": 1}),
-        second.model_validate({"value": 2}),
-    ]
-
-
-@pytest.mark.parametrize("provider", ["openai", "anthropic"])
-def test_parallel_schema_name_can_match_another_class_name(
-    provider: str, parse_path: str
-) -> None:
-    first = create_model(
-        "First", __config__=ConfigDict(title="Second"), value=(int, ...)
-    )
-    second = create_model(
-        "Second", __config__=ConfigDict(title="First"), value=(int, ...)
-    )
-    assert parse_tools((first, second), provider, parse_path) == [
-        first.model_validate({"value": 1}),
-        second.model_validate({"value": 2}),
-    ]
+    if provider is Provider.OPENAI:
+        tools = handle_parallel_model(schema) if path == "legacy" else request["tools"]
+        names = [t["function"]["name"] for t in tools]
+        response = chat_completion(tool_calls=[tool_call(n, {"value": i}, f"call_{i}") for i, n in enumerate(names, 1)])
+        parallel, mode = ParallelModel, Mode.PARALLEL_TOOLS
+    else:
+        tools = handle_anthropic_parallel_model(schema) if path == "legacy" else request["tools"]
+        names = [t["name"] for t in tools]
+        response = message(
+            *(tool(n, {"value": i}, f"toolu_{i}") for i, n in enumerate(names, 1)), stop_reason="tool_use"
+        )
+        parallel, mode = AnthropicParallelModel, Mode.ANTHROPIC_PARALLEL_TOOLS
+    assert names == [m.model_json_schema()["title"] for m in models]
+    if path == "legacy":
+        items = parallel(schema).from_response(response, mode)
+    elif path == "async":
+        items = await process_response_async(
+            response, response_model=schema, mode=Mode.PARALLEL_TOOLS, provider=provider
+        )
+    else:
+        mode = Mode.TOOLS if path == "tools" else Mode.PARALLEL_TOOLS
+        items = process_response(response, response_model=schema, mode=mode, provider=provider, stream=False)
+    assert list(items) == [m(value=i) for i, m in enumerate(models, 1)]
 
 
 def test_vertexai_parallel_preserves_class_name_dispatch() -> None:
@@ -94,119 +92,9 @@ def test_vertexai_parallel_preserves_class_name_dispatch() -> None:
     response = gm.GenerationResponse.from_dict(
         {
             "candidates": [
-                {
-                    "content": {
-                        "role": "model",
-                        "parts": [
-                            {"function_call": {"name": name, "args": {"value": 1}}}
-                        ],
-                    }
-                }
+                {"content": {"role": "model", "parts": [{"function_call": {"name": name, "args": {"value": 1}}}]}}
             ]
         }
     )
     model = VertexAIParallelModel(Iterable[ConfiguredName])
-    assert list(model.from_response(response, Mode.VERTEXAI_PARALLEL_TOOLS)) == [
-        ConfiguredName(value=1)
-    ]
-
-
-def parse_tools(
-    models: tuple[type[BaseModel], ...], provider: str, parse_path: str
-) -> list[BaseModel]:
-    response_model = cast(Any, Iterable)[cast(Any, Union)[models]]
-    handlers = mode_registry.get_handlers(Provider(provider), Mode.PARALLEL_TOOLS)
-    _, kwargs = handlers.request_handler(
-        response_model=response_model,
-        kwargs={"messages": [{"role": "user", "content": "Extract the values."}]},
-    )
-    if provider == "openai":
-        schemas = (
-            handle_parallel_model(response_model)
-            if parse_path == "legacy"
-            else kwargs["tools"]
-        )
-        response = ChatCompletion.model_validate(
-            {
-                "id": "chatcmpl-parallel",
-                "created": 0,
-                "model": "gpt-4o-mini",
-                "object": "chat.completion",
-                "choices": [
-                    {
-                        "index": 0,
-                        "finish_reason": "tool_calls",
-                        "message": {
-                            "role": "assistant",
-                            "tool_calls": [
-                                {
-                                    "id": f"call_{index}",
-                                    "type": "function",
-                                    "function": {
-                                        "name": schema["function"]["name"],
-                                        "arguments": f'{{"value": {index}}}',
-                                    },
-                                }
-                                for index, schema in enumerate(schemas, start=1)
-                            ],
-                        },
-                    }
-                ],
-            }
-        )
-        if parse_path == "legacy":
-            return list(
-                ParallelModel(response_model).from_response(
-                    response, Mode.PARALLEL_TOOLS
-                )
-            )
-        return parse_prepared(response, response_model, provider, parse_path)
-
-    schemas = (
-        handle_anthropic_parallel_model(response_model)
-        if parse_path == "legacy"
-        else kwargs["tools"]
-    )
-    message = Message.model_validate(
-        {
-            "id": "msg_parallel",
-            "type": "message",
-            "role": "assistant",
-            "model": "claude-sonnet-4-5",
-            "content": [
-                {
-                    "id": f"toolu_{index}",
-                    "type": "tool_use",
-                    "name": schema["name"],
-                    "input": {"value": index},
-                }
-                for index, schema in enumerate(schemas, start=1)
-            ],
-            "stop_reason": "tool_use",
-            "usage": {"input_tokens": 1, "output_tokens": 1},
-        }
-    )
-    if parse_path == "legacy":
-        return list(
-            AnthropicParallelModel(response_model).from_response(
-                message, Mode.ANTHROPIC_PARALLEL_TOOLS
-            )
-        )
-    return parse_prepared(message, response_model, provider, parse_path)
-
-
-def parse_prepared(
-    response: ChatCompletion | Message,
-    response_model: Any,
-    provider: str,
-    parse_path: str,
-) -> list[BaseModel]:
-    kwargs: dict[str, Any] = {
-        "response_model": response_model,
-        "mode": Mode.TOOLS if parse_path == "tools" else Mode.PARALLEL_TOOLS,
-        "provider": Provider(provider),
-        "stream": False,
-    }
-    if parse_path == "async":
-        return list(asyncio.run(process_response_async(cast(Any, response), **kwargs)))
-    return list(process_response(response, **kwargs))
+    assert list(model.from_response(response, Mode.VERTEXAI_PARALLEL_TOOLS)) == [ConfiguredName(value=1)]

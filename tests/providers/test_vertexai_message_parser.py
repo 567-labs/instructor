@@ -1,5 +1,6 @@
 import pytest
 import vertexai.generative_models as gm
+
 from instructor.v2.providers.vertexai.handlers import vertexai_message_parser
 
 
@@ -15,14 +16,7 @@ def test_vertexai_message_parser_string_content():
 
 
 def test_vertexai_message_parser_list_content():
-    message = {
-        "role": "user",
-        "content": [
-            "Hello, ",
-            gm.Part.from_text("world!"),
-            gm.Part.from_text(" How are you?"),
-        ],
-    }
+    message = {"role": "user", "content": ["Hello, ", gm.Part.from_text("world!"), gm.Part.from_text(" How are you?")]}
     result = vertexai_message_parser(message)
 
     assert isinstance(result, gm.Content)

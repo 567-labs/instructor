@@ -1,26 +1,30 @@
-"""Google GenAI-specific message templating helpers."""
+"""Render unsigned content parts while retaining the native Google SDK types."""
 
-from __future__ import annotations
+from typing import Any
 
-from typing import Any, Callable
+from instructor.v2.core.templating import Payload, Render
 
 
-def process_message(
-    message: Any,
-    context: dict[str, Any],
-    apply_template: Callable[[str, dict[str, Any]], str],
-) -> Any:
-    """Apply templates to GenAI Content parts."""
-    from google.genai import types
+def _unsigned_text(part: Any) -> str | None:
+    return None if getattr(part, "thought_signature", None) is not None else getattr(part, "text", None)
 
-    return types.Content(
-        role=message.role,
-        parts=[
-            (
-                part.model_copy(update={"text": apply_template(part.text, context)})
-                if isinstance(getattr(part, "text", None), str)
-                else part
+
+def process_message(message: Any, context: Payload, apply_template: Render) -> Any:
+    if not getattr(message, "parts", None):
+        return message
+    parts = []
+    for part in message.parts:
+        if isinstance(text := _unsigned_text(part), str):
+            value = apply_template(text, context)
+            part = (
+                part.model_copy(update={"text": value}) if hasattr(part, "model_copy") else type(part).from_text(value)
             )
-            for part in message.parts
-        ],
-    )
+        parts.append(part)
+    return _with_parts(message, parts)
+
+
+def _with_parts(message: Any, parts: list[Any]) -> Any:
+    """Preserve GenAI model types and support older constructor-based SDKs."""
+    if hasattr(message, "model_copy"):
+        return message.model_copy(update={"parts": parts})
+    return type(message)(role=message.role, parts=parts)

@@ -1,8 +1,7 @@
-"""v2 Cerebras provider."""
+from instructor.v2.providers import TYPE_CHECKING, _exports
 
-try:
-    from instructor.v2.providers.cerebras.client import from_cerebras
-except ImportError:
-    from_cerebras = None
+if TYPE_CHECKING:
+    from .client import from_cerebras
 
 __all__ = ["from_cerebras"]
+__getattr__ = _exports(globals())

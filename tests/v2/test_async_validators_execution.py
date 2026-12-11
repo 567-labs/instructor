@@ -12,10 +12,8 @@ from instructor.v2.core.mode import Mode
 from instructor.v2.core.providers import Provider
 from instructor.v2.core.retry import retry_async_v2, retry_sync_v2
 from instructor.v2.validation import async_field_validator, async_model_validator
-from instructor.v2.validation.async_validators import (
-    model_declares_async_validators,
-    reject_async_validators,
-)
+from instructor.v2.validation.async_validators import model_declares_async_validators, reject_async_validators
+from tests.coverage._streams import resolve
 
 
 class Email(BaseModel):
@@ -67,9 +65,7 @@ EmailGroups = TypeAliasType("EmailGroups", list[Email], type_params=(T,))
         (Envelope[int], {"items": [1]}, Envelope[int](items=[1])),
     ],
 )
-def test_supported_generic_models_validate_without_async_markers(
-    annotation: Any, payload: Any, expected: Any
-) -> None:
+def test_supported_generic_models_validate_without_async_markers(annotation: Any, payload: Any, expected: Any) -> None:
     assert not model_declares_async_validators(annotation)
     assert reject_async_validators(annotation) is None
     assert TypeAdapter(annotation).validate_python(payload) == expected
@@ -88,57 +84,32 @@ def test_supported_generic_models_validate_without_async_markers(
         EmailGroups[int],
     ],
 )
-def test_sync_retry_rejects_async_validators_before_provider(
-    response_model: Any,
-) -> None:
-    def unexpected_request(**_kwargs: Any) -> None:
-        raise AssertionError("Provider must not be called for unsupported validators")
+async def test_retry_rejects_async_validators_before_provider(asynchronous, response_model):
+    def fail(**_kwargs):
+        raise AssertionError("Unsupported validators must fail before calling the provider")
 
+    retry = retry_async_v2 if asynchronous else retry_sync_v2
     with pytest.raises(ValueError, match="async validators are not supported"):
-        retry_sync_v2(
-            func=unexpected_request,
-            response_model=response_model,
-            provider=Provider.OPENAI,
-            mode=Mode.TOOLS,
-            context=None,
-            max_retries=2,
-            args=(),
-            kwargs={},
-            strict=True,
-            hooks=None,
-        )
+        result = retry(fail, response_model, Provider.OPENAI, Mode.TOOLS, None, 2, (), {}, True, None)
+        await resolve(result, asynchronous)
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "response_model",
-    [
-        Email,
-        Account,
-        list[Email],
-        dict[str, list[Email]],
-        NestedEmails,
-        list[NestedEmails],
-        Envelope[Email],
-        EmailGroups[int],
-    ],
-)
-async def test_async_retry_rejects_async_validators_before_provider(
-    response_model: Any,
-) -> None:
-    async def unexpected_request(**_kwargs: Any) -> None:
-        raise AssertionError("Provider must not be called for unsupported validators")
+def test_prepared_schema_sees_a_validator_added_to_a_nested_base(monkeypatch):
+    import sys
 
-    with pytest.raises(ValueError, match="async validators are not supported"):
-        await retry_async_v2(
-            func=unexpected_request,
-            response_model=response_model,
-            provider=Provider.OPENAI,
-            mode=Mode.TOOLS,
-            context=None,
-            max_retries=2,
-            args=(),
-            kwargs={},
-            strict=True,
-            hooks=None,
-        )
+    from instructor.v2.core.response_model import prepare_response_model
+
+    class Child(Plain):
+        pass
+
+    with monkeypatch.context() as unloaded:
+        unloaded.delitem(sys.modules, "instructor.v2.validation.async_validators")
+        prepared = prepare_response_model(list[Child])
+
+    @async_field_validator("value")
+    async def validate_later(_cls, value):
+        return value
+
+    monkeypatch.setattr(Plain, "validate_later", validate_later, raising=False)
+    with pytest.raises(ValueError, match=r"Child\.validate_later"):
+        prepare_response_model(prepared)

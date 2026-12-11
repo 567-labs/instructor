@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable
-from typing import Any, Union, cast
+from typing import Annotated, Any, Union, cast
 
 import pytest
-from pydantic import BaseModel
+from hypothesis import example, given, strategies as st
+from pydantic import AfterValidator, BaseModel, JsonValue, ValidationInfo, field_validator
 
+from instructor.v2.core.errors import IncompleteOutputException
 from instructor.v2.core.response_model import prepare_response_model
-from instructor.v2.dsl.iterable import IterableBase, IterableModel
+from instructor.v2.dsl.iterable import IterableBase, IterableModel, _TaskObjects
+from tests.coverage._streams import async_items, collect_items, partition
 
 
 class User(BaseModel):
@@ -23,38 +27,15 @@ class GoogleSearch(BaseModel):
     query: str
 
 
-def test_iterable_get_object_ignores_braces_inside_strings() -> None:
-    obj, rest = IterableBase.get_object('{"bio": "a } b"},{"bio": "next"}', 0)
-
-    assert obj == '{"bio": "a } b"}'
-    assert rest == '{"bio": "next"}'
-
-
-def test_iterable_get_object_handles_escaped_quotes_before_brace() -> None:
-    obj, rest = IterableBase.get_object(
-        '{"bio": "quote \\" } still string"},{"bio": "next"}',
-        0,
-    )
-
-    assert obj == '{"bio": "quote \\" } still string"}'
-    assert rest == '{"bio": "next"}'
-
-
-def test_iterable_get_object_handles_even_backslashes_before_quote() -> None:
-    obj, rest = IterableBase.get_object(
-        r'{"bio": "ends \\"},{"bio": "next"}',
-        0,
-    )
-
-    assert obj == r'{"bio": "ends \\"}'
-    assert rest == '{"bio": "next"}'
+@given(st.text(max_size=64), st.text(max_size=64))
+@example('\\"}{}', "a } b")
+def test_get_object_preserves_the_suffix(first, second):
+    a, b = (json.dumps({"bio": text}) for text in (first, second))
+    assert IterableBase.get_object(f"{a},{b}", 0) == (a, b)
 
 
 def test_iterable_scan_object_resumes_like_a_full_rescan() -> None:
-    payload = (
-        '{"bio": "quote \\" } {"}, {"bio": "ends \\\\"}, '
-        '{"x": {"y": "}"}, "z": [1, {"w": 2}]}, {"tail": "cut'
-    )
+    payload = '{"bio": "quote \\" } {"}, {"bio": "ends \\\\"}, {"x": {"y": "}"}, "z": [1, {"w": 2}]}, {"tail": "cut'
     from instructor.v2.dsl.iterable import _TaskObjects
 
     scanner = _TaskObjects(unwrap_tasks=False)
@@ -67,183 +48,68 @@ def test_iterable_scan_object_resumes_like_a_full_rescan() -> None:
         assert actual == ([expected] if expected is not None else [])
         objects.extend(actual)
 
-    assert objects == [
-        '{"bio": "quote \\" } {"}',
-        '{"bio": "ends \\\\"}',
-        '{"x": {"y": "}"}, "z": [1, {"w": 2}]}',
-    ]
+    assert objects == ['{"bio": "quote \\" } {"}', '{"bio": "ends \\\\"}', '{"x": {"y": "}"}, "z": [1, {"w": 2}]}']
     assert "".join(scanner.buffer) == buffer[buffer.index("{") :]
 
 
 def test_iterable_pending_escape_survives_empty_chunk() -> None:
-    from instructor.v2.dsl.iterable import _TaskObjects
-
     scanner = _TaskObjects()
     prefix = '{"text":"\\'
     suffix = '"雪}[]"}'
     assert list(scanner.feed(prefix)) == []
     assert list(scanner.feed("")) == []
-    assert list(scanner.feed(suffix + "{}")) == [
-        (prefix + suffix, len(suffix)),
-        ("{}", len(suffix) + 2),
-    ]
+    assert list(scanner.feed(suffix + "{}")) == [(prefix + suffix, len(suffix)), ("{}", len(suffix) + 2)]
     scanner.finish()
 
 
-def test_iterable_tasks_from_chunks_handles_braces_inside_strings() -> None:
-    chunks = [
-        '{"tasks": [',
-        '{"name": "Alice", "bio": "happy :}"}',
-        ', {"name": "Bob", "bio": "plain"}',
-        "]}",
-    ]
-
-    iterable_model = cast(Any, IterableModel(User))
-    users = list(iterable_model.tasks_from_chunks(chunks))
-
-    assert users == [
-        User(name="Alice", bio="happy :}"),
-        User(name="Bob", bio="plain"),
-    ]
+USERS = IterableModel(User)
+QUERY_TYPES = [Union[Weather, GoogleSearch], Weather | GoogleSearch]
 
 
-UNION_CHUNKS = [
-    '{"tasks": [',
-    '{"location": "Toronto"}',
-    ', {"query": "super bowl winner"}',
-    "]}",
-]
+@pytest.mark.parametrize("hint", QUERY_TYPES)
+@given(st.text(), st.text())
+def test_both_union_spellings_stream_in_order(hint, city, term):
+    """2be59f17, 1454af92, cd698be4. Union spellings must agree on selection and unmatched payloads."""
+    expected = [Weather(location=city), GoogleSearch(query=term)]
+    chunks = ['{"tasks":[', expected[0].model_dump_json(), ",", expected[1].model_dump_json(), "]}"]
+    for schema in (IterableModel(hint), prepare_response_model(Iterable[hint])):
+        assert schema.__name__ == "IterableWeatherOrGoogleSearch"
+        assert list(cast(Any, schema).tasks_from_chunks(chunks)) == expected
+        with pytest.raises(ValueError, match="Failed to extract task type") as error:
+            cast(Any, schema).extract_cls_task_type('{"private":"payload"}')
+        assert "payload" not in str(error.value)
 
-EXPECTED_UNION_TASKS = [
-    Weather(location="Toronto"),
-    GoogleSearch(query="super bowl winner"),
-]
 
-TASK_TYPE_CASES = [pytest.param(Union[Weather, GoogleSearch], id="typing-union")]
-RESPONSE_MODEL_CASES = [
-    pytest.param(Iterable[Union[Weather, GoogleSearch]], id="typing-union")
-]
-TASK_TYPE_CASES.append(pytest.param(Weather | GoogleSearch, id="pep604-union"))
-RESPONSE_MODEL_CASES.append(
-    pytest.param(Iterable[Weather | GoogleSearch], id="pep604-union")
+@given(
+    st.text(alphabet='abc ]}[{"\\雪', max_size=25),
+    st.lists(st.integers(0, 100), max_size=12),
+    st.sampled_from(("", "]", ',{"name":"cut', '],"more":[')),
 )
-
-
-@pytest.mark.parametrize(
-    "task_type",
-    TASK_TYPE_CASES,
-)
-def test_iterable_streaming_parses_both_union_spellings(task_type: Any) -> None:
-    """`A | B` must stream like `Union[A, B]`."""
-    iterable_model = cast(Any, IterableModel(cast(type[BaseModel], task_type)))
-
-    assert list(iterable_model.tasks_from_chunks(UNION_CHUNKS)) == EXPECTED_UNION_TASKS
-
-
-@pytest.mark.parametrize(
-    "response_model",
-    RESPONSE_MODEL_CASES,
-)
-def test_create_iterable_response_model_streams_union_members(
-    response_model: Any,
-) -> None:
-    prepared = cast(Any, prepare_response_model(response_model))
-
-    assert prepared.__name__ == "IterableWeatherOrGoogleSearch"
-    assert list(prepared.tasks_from_chunks(UNION_CHUNKS)) == EXPECTED_UNION_TASKS
-
-
-def test_iterable_pep604_union_reports_unmatched_payload_as_value_error() -> None:
-    iterable_model = cast(
-        Any, IterableModel(cast(type[BaseModel], Weather | GoogleSearch))
-    )
-
-    with pytest.raises(ValueError, match="Failed to extract task type"):
-        iterable_model.extract_cls_task_type('{"unrelated": true}')
-
-
-@pytest.mark.asyncio
-async def test_streaming_is_independent_of_chunk_boundaries() -> None:
-    """Exercise every split, including escapes, strings and object delimiters."""
-    import json
-
-    expected = [
-        User(name="Alice", bio='braces } {, brackets ][, quote " and slash \\'),
-        User(name="Bob", bio="雪"),
-    ]
-    payload = json.dumps({"tasks": [user.model_dump() for user in expected]})
-    model = cast(Any, IterableModel(User))
-    partitions = [[payload[:i], payload[i:]] for i in range(len(payload) + 1)]
-    partitions.append(list(payload))
-    for chunks in partitions:
-        assert list(model.tasks_from_chunks(chunks)) == expected, chunks
-
-        async def source(parts=chunks):
-            for chunk in parts:
-                yield chunk
-
-        actual = [item async for item in model.tasks_from_chunks_async(source())]
-        assert actual == expected, chunks
-
-
-# A stream cut off by the provider (e.g. at max_tokens) ends inside an item. The
-# non-streaming path raises IncompleteOutputException for this; streaming must too,
-# and must still yield every item that did arrive complete.
-TRUNCATED_CHUNKS = [
-    '{"tasks": [',
-    '{"name": "Alice", "bio": "first"}',
-    ', {"name": "Bob", "bio": "quote \\" and } inside, then cut',
-]
-
-
-def test_tasks_from_chunks_raises_when_stream_ends_inside_an_item() -> None:
-    from instructor.v2.core.errors import IncompleteOutputException
-
-    model = cast(Any, IterableModel(User))
+async def test_truncation_after_a_complete_item(asynchronous, bio, cuts, tail):
+    expected = User(name="Alice", bio=bio)
+    chunks = partition('{"tasks":[' + expected.model_dump_json() + tail, cuts)
     received = []
     with pytest.raises(IncompleteOutputException):
-        for user in model.tasks_from_chunks(TRUNCATED_CHUNKS):
-            received.append(user)
-
-    assert received == [User(name="Alice", bio="first")]
-
-
-@pytest.mark.asyncio
-async def test_tasks_from_chunks_async_raises_when_stream_ends_inside_an_item() -> None:
-    from instructor.v2.core.errors import IncompleteOutputException
-
-    async def source():
-        for chunk in TRUNCATED_CHUNKS:
-            yield chunk
-
-    model = cast(Any, IterableModel(User))
-    received = []
-    with pytest.raises(IncompleteOutputException):
-        async for user in model.tasks_from_chunks_async(source()):
-            received.append(user)
-
-    assert received == [User(name="Alice", bio="first")]
+        if asynchronous:
+            async for user in USERS.tasks_from_chunks_async(async_items(chunks), require_closed_list=True):
+                received.append(user)
+        else:
+            received.extend(USERS.tasks_from_chunks(chunks, require_closed_list=True))
+    assert received == [expected]
 
 
-@pytest.mark.parametrize(
-    ("chunks", "expected"),
-    [
-        (['{"tasks": []}'], []),
-        (
-            ['{"tasks": [{"name": "Alice", "bio": "a { b"}]}'],
-            [User(name="Alice", bio="a { b")],
-        ),
-        (
-            ['{"tasks": [{"name": "Alice", "bio": "x"}], "note": "has { inside"}'],
-            [User(name="Alice", bio="x")],
-        ),
-    ],
-)
-def test_tasks_from_chunks_complete_stream_does_not_raise(
-    chunks: list[str], expected: list[User]
-) -> None:
-    model = cast(Any, IterableModel(User))
-    assert list(model.tasks_from_chunks(chunks)) == expected
+def test_inner_validator_errors_are_not_hidden_by_union_fallback():
+    class Broken(BaseModel):
+        name: str
+
+        @field_validator("name")
+        @classmethod
+        def fail(cls, _):
+            raise RuntimeError("validator failed")
+
+    schema = IterableModel(Broken | User)
+    with pytest.raises(RuntimeError, match="validator failed"):
+        schema.extract_cls_task_type('{"name":"Sam","bio":"example"}')
 
 
 # One task object; wrapper siblings must never add tasks.
@@ -256,18 +122,67 @@ A = '{"name":"a","bio":"x"}'
     [
         (f'{{"tasks":[{A}],"meta":{{"name":"zz","bio":"y"}}}}', ["a"]),
         (f'{{"tasks":[{A}],"meta":[{{"name":"]}}","bio":"["}},{A}]}}', ["a"]),
-        (
-            f'{{"tasks":[{A}],"meta":{{"name":"zz"}}}}{{"name":"b","bio":"z"}}',
-            ["a", "b"],
-        ),
+        (f'{{"tasks":[{A}],"meta":{{"name":"zz"}}}}{{"name":"b","bio":"z"}}', ["a", "b"]),
         (f"[{A},{A}]", ["a", "a"]),
     ],
     ids=["sibling-object", "brackets-in-strings", "object-after-wrapper", "bare"],
 )
-def test_tasks_wrapper_sibling_keys_are_ignored(
-    payload: str, names: list[str], split: bool
-) -> None:
-    model = cast(Any, IterableModel(User))
+def test_tasks_wrapper_sibling_keys_are_ignored(payload: str, names: list[str], split: bool) -> None:
     chunks = list(payload) if split else [payload]
 
-    assert [user.name for user in model.tasks_from_chunks(chunks)] == names
+    assert [user.name for user in USERS.tasks_from_chunks(chunks)] == names
+
+
+@given(st.integers() | st.text())
+def test_scalar_union_accepts_native_json(value):
+    assert IterableModel(int | str).extract_cls_task_type(json.dumps(value)) == value
+
+
+JSON = st.recursive(
+    st.none() | st.booleans() | st.integers() | st.text() | st.floats(allow_nan=False, allow_infinity=False),
+    lambda children: st.lists(children, max_size=4) | st.dictionaries(st.text(), children, max_size=4),
+    max_leaves=10,
+)
+
+
+@given(items=st.lists(JSON, max_size=8), cuts=st.lists(st.integers(0, 2000), max_size=20))
+async def test_stream_agrees_with_validation_for_every_json_item_shape(asynchronous, items, cuts):
+    model = IterableModel(JsonValue, name="JSON")
+    document = json.dumps({"tasks": items, "metadata": [items]})
+    chunks = partition(document, cuts)
+    if asynchronous:
+        result = [item async for item in model.tasks_from_chunks_async(async_items(chunks))]
+    else:
+        result = list(model.tasks_from_chunks(chunks))
+    assert result == model.model_validate_json(document).tasks
+
+
+@given(st.lists(st.dates(), max_size=8))
+def test_native_scalar_tasks_are_never_dropped(dates):
+    from datetime import date
+
+    model = cast(Any, prepare_response_model(Iterable[date]))
+    document = json.dumps({"tasks": [d.isoformat() for d in dates]})
+    assert list(model.tasks_from_chunks(document, strict=True)) == dates
+    with pytest.raises(IncompleteOutputException):
+        list(model.tasks_from_chunks(['{"tasks":["2001-01-']))
+
+
+@given(city=st.text(max_size=48), cutoff=st.integers(0, 8))
+async def test_annotated_model_streams_apply_outer_validators_and_context(asynchronous, city, cutoff):
+    """Annotated forwards attributes to its model. Calling that model skips the annotation."""
+
+    def clip(record: Weather, info: ValidationInfo) -> Weather:
+        assert info.context is not None
+        return Weather(location=record.location[: info.context["cutoff"]])
+
+    spec = Annotated[Weather, AfterValidator(clip)]
+    data = [Weather(location=city).model_dump_json()]
+    context = {"cutoff": cutoff}
+    for schema in (IterableModel(spec), cast(Any, prepare_response_model(Iterable[spec]))):
+        items = (
+            schema.tasks_from_chunks_async(async_items(data), context=context)
+            if asynchronous
+            else schema.tasks_from_chunks(data, context=context)
+        )
+        assert await collect_items(items, asynchronous) == [Weather(location=city[:cutoff])]

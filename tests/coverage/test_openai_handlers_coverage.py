@@ -3,12 +3,11 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable
 from types import SimpleNamespace
-from typing import Any, Union, cast
+from typing import Any, Union
 
 import pytest
-from openai.types.chat import ChatCompletionChunk
+from hypothesis import given, strategies as st
 from openai.types.responses import (
-    ResponseFunctionCallArgumentsDeltaEvent,
     ResponseFunctionToolCall,
     ResponseOutputItemAddedEvent,
     ResponseOutputMessage,
@@ -17,16 +16,11 @@ from openai.types.responses import (
 )
 from pydantic import BaseModel
 
-from instructor.v2.core.errors import (
-    ConfigurationError,
-    IncompleteOutputException,
-    ResponseParsingError,
-)
+from instructor.v2.core.errors import ConfigurationError, IncompleteOutputException, ResponseParsingError
 from instructor.v2.core.mode import Mode
 from instructor.v2.dsl.iterable import IterableModel
 from instructor.v2.dsl.parallel import ParallelBase
 from instructor.v2.dsl.partial import Partial
-from instructor.v2.dsl.simple_type import ModelAdapter
 from instructor.v2.providers.openai import handlers
 from instructor.v2.providers.openai.handlers import (
     OpenAIHandlerBase,
@@ -40,12 +34,9 @@ from instructor.v2.providers.openai.handlers import (
     reask_responses_tools,
     reask_tools,
 )
-from tests.coverage._openai import chat_chunk, chat_completion, tool_call
-from tests.coverage._streams import async_items
-
-
-class User(BaseModel):
-    name: str
+from tests.coverage._openai import chat_chunk, chat_completion, response_deltas, tool_call
+from tests.coverage._streams import collect_chunks, parse_stream, partition
+from tests.v2._answers import User
 
 
 class Search(BaseModel):
@@ -58,126 +49,68 @@ def base_handler(mode: Mode) -> OpenAIHandlerBase:
     return handler
 
 
-def response_deltas(
-    item_id: str, *deltas: str
-) -> list[ResponseFunctionCallArgumentsDeltaEvent]:
-    return [
-        ResponseFunctionCallArgumentsDeltaEvent(
-            delta=delta,
-            item_id=item_id,
-            output_index=0,
-            sequence_number=index,
-            type="response.function_call_arguments.delta",
-        )
-        for index, delta in enumerate(deltas, start=1)
-    ]
-
-
-def test_responses_tool_filter_accepts_legacy_items_and_formats_missing_details() -> (
-    None
-):
+def test_responses_tool_filter_accepts_legacy_items_and_formats_missing_details() -> None:
     legacy_call = SimpleNamespace(arguments='{"name":"Ada"}')
     ignored_message = SimpleNamespace(type="message", content="hello")
 
-    assert handlers._filter_responses_tool_calls([ignored_message, legacy_call]) == [
-        legacy_call
-    ]
+    assert handlers._filter_responses_tool_calls([ignored_message, legacy_call]) == [legacy_call]
     assert handlers._format_responses_tool_call_details(legacy_call) == ""
 
 
-def test_reask_default_keeps_assistant_message_before_correction() -> None:
-    response = chat_completion(content='{"name": 2}')
-
-    result = reask_default(
-        {"messages": [{"role": "user", "content": "extract a user"}]},
-        response,
-        ValueError("name must be a string"),
-    )
-
-    assert result["messages"][1]["role"] == "assistant"
-    assert result["messages"][1]["content"] == '{"name": 2}'
-    assert result["messages"][2] == {
-        "role": "user",
-        "content": (
-            "Recall the function correctly, fix the errors, exceptions found\n"
-            "name must be a string"
-        ),
-    }
+@given(st.text(max_size=80))
+def test_missing_or_malformed_chat_messages_still_receive_feedback(detail):
+    """bf9421b1, 1b6d8253, 8ee9c5d1. Preserve the correction on replies without choices."""
+    broken = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=detail))])
+    valid = chat_completion(content=detail)
+    original = {"messages": [{"role": "user", "content": "extract"}]}
+    for retry in (reask_tools, reask_default, handlers.reask_md_json):
+        for reply in (broken, valid, iter(()), None):
+            messages = retry(original, reply, ValueError("bad answer"))["messages"]
+            assert messages[0] == original["messages"][0] and len(original["messages"]) == 1
+            assert messages[-1]["role"] == "user" and "bad answer" in messages[-1]["content"]
+            assert "errorsexceptions" not in messages[-1]["content"]
+            if reply is valid or reply is broken:
+                assert messages[1:-1] == [{"role": "assistant", "content": detail}]
+            else:
+                assert len(messages) == 2
 
 
-def test_tools_reask_preserves_assistant_calls_and_adds_one_tool_error_per_call() -> (
-    None
-):
-    response = chat_completion(
-        tool_calls=[
-            tool_call("User", '{"name":3}', "call_user"),
-            tool_call("Search", '{"query":4}', "call_search"),
-        ]
-    )
-
-    result = OpenAIToolsHandler().handle_reask(
-        {"messages": [{"role": "user", "content": "extract both values"}]},
-        response,
-        ValueError("invalid fields"),
-    )
-
-    assert result["messages"] == [
-        {"role": "user", "content": "extract both values"},
-        {
-            "role": "assistant",
-            "content": "",
-            "tool_calls": [
-                tool_call("User", '{"name":3}', "call_user").model_dump(),
-                tool_call("Search", '{"query":4}', "call_search").model_dump(),
-            ],
-        },
-        {
-            "role": "tool",
-            "tool_call_id": "call_user",
-            "name": "User",
-            "content": (
-                "Validation Error found:\ninvalid fields\n"
-                "Recall the function correctly, fix the errors"
-            ),
-        },
-        {
-            "role": "tool",
-            "tool_call_id": "call_search",
-            "name": "Search",
-            "content": (
-                "Validation Error found:\ninvalid fields\n"
-                "Recall the function correctly, fix the errors"
-            ),
-        },
-    ]
+@given(st.lists(st.sampled_from(("User", "Search")), min_size=1, max_size=12))
+def test_every_assistant_tool_call_receives_its_own_ordered_result(names):
+    """ad046fbc, a5ea6e5c. Retry history and media conversion preserve every tool call."""
+    calls = [tool_call(name, {"name": i}, f"call_{i}") for i, name in enumerate(names)]
+    response = chat_completion(tool_calls=calls)
+    assistant, *replies = OpenAIToolsHandler().handle_reask({}, response, ValueError("invalid fields"))["messages"]
+    assert assistant == {"role": "assistant", "content": "", "tool_calls": [call.model_dump() for call in calls]}
+    converted = OpenAIToolsHandler().convert_messages([assistant, *replies], autodetect_images=True)
+    assert converted[0]["tool_calls"] == assistant["tool_calls"] and converted[1:] == replies
+    hint = "Validation Error found:\ninvalid fields\nRecall the function correctly, fix the errors"
+    assert replies == [{"role": "tool", "tool_call_id": c.id, "name": c.function.name, "content": hint} for c in calls]
 
 
-def test_tools_reask_without_tool_call_adds_a_user_correction() -> None:
-    # OpenAI-compatible providers that don't honor forced tool_choice (or a
-    # model that answers in prose) can return a plain assistant message whose
-    # tool_calls is None. reask_tools must fall back to a user correction rather
-    # than iterating None and raising TypeError.
-    response = chat_completion(content="The answer is many.")
-
-    result = reask_tools(
-        {"messages": [{"role": "user", "content": "How many?"}]},
-        response,
-        ValueError("answer must be an int"),
-    )
-
-    assert result["messages"][1]["role"] == "assistant"
-    correction = result["messages"][-1]
-    assert correction["role"] == "user"
-    assert "answer must be an int" in correction["content"]
-    assert "Recall the function correctly" in correction["content"]
+@pytest.mark.parametrize("model", ["gpt-6-luna", "gpt-5.4-pro"])
+@given(st.lists(st.sampled_from(("reasoning", "message", "function_call"))), st.booleans())
+def test_responses_reasks_never_blame_unrelated_tools(model, kinds, target):
+    """cd698be4, ccd3629a, e3d7d5c2. Empty or foreign-only output still requires structured feedback."""
+    tools = [{"type": "function", "name": "search"}]
+    _, request = OpenAIResponsesToolsHandler().prepare_request(User, {"model": model, "tools": tools})
+    assert request["tools"][:-1] == tools and len(tools) == 1
+    assert "tool_choice" not in request
+    output = [SimpleNamespace(type=k, name="search", arguments="private query") for k in kinds]
+    if target:
+        output.append(SimpleNamespace(type="function_call", name="User", arguments="{}", call_id="c1"))
+    retry = reask_responses_tools(request, SimpleNamespace(output=output), ValueError("missing name"))
+    (feedback,) = retry["messages"]
+    assert feedback["role"] == "user" and "missing name" in feedback["content"]
+    assert "User" in feedback["content"] and "private query" not in feedback["content"]
+    assert ("empty arguments" in feedback["content"]) == target
+    assert request["messages"] == []
 
 
 def test_responses_reask_uses_legacy_arguments_without_inventing_call_details() -> None:
     response = SimpleNamespace(output=[SimpleNamespace(arguments='{"name": 3}')])
 
-    result = reask_responses_tools(
-        {"messages": []}, response, ValueError("name must be a string")
-    )
+    result = reask_responses_tools({"messages": []}, response, ValueError("name must be a string"))
 
     assert result["messages"] == [
         {
@@ -203,566 +136,150 @@ def test_streaming_flags_ignore_none_non_classes_and_non_streaming_models() -> N
     assert handler._consume_streaming_flag(iterable_user) is False
 
 
-def test_responses_tools_replaces_non_dict_text_format_and_preserves_options() -> None:
-    original_text = {"format": "json_object", "verbosity": "low"}
-
-    _, kwargs = OpenAIResponsesToolsHandler().prepare_request(
-        User, {"text": original_text}
-    )
-
-    assert kwargs["text"] is not original_text
-    assert kwargs["text"]["verbosity"] == "low"
-    assert kwargs["text"]["format"] == {
-        "type": "json_schema",
-        "name": "User",
-        "strict": True,
-        "schema": kwargs["tools"][0]["parameters"],
-    }
+def _tool_delta(arguments):
+    return {"tool_calls": [{"index": 0, "function": {"name": "User", "arguments": arguments}}]}
 
 
-@pytest.mark.parametrize(
-    ("mode", "valid_chunk", "expected"),
-    [
-        (
-            Mode.FUNCTIONS,
-            chat_chunk(
-                {"function_call": {"name": "User", "arguments": '{"name":"Ada"}'}}
-            ),
-            ['{"name":"Ada"}'],
-        ),
-        (Mode.JSON, chat_chunk({"content": '{"name":"Ada"}'}), ['{"name":"Ada"}']),
-        (
-            Mode.JSON_SCHEMA,
-            chat_chunk({"content": '{"name":"Ada"}'}),
-            ['{"name":"Ada"}'],
-        ),
-        (
-            Mode.TOOLS,
-            chat_chunk(
-                {
-                    "tool_calls": [
-                        {
-                            "index": 0,
-                            "id": "call_1",
-                            "type": "function",
-                            "function": {"name": "User", "arguments": '{"name":"Ada"}'},
-                        }
-                    ]
-                }
-            ),
-            ['{"name":"Ada"}'],
-        ),
-        (
-            Mode.MD_JSON,
-            chat_chunk(
-                {"content": 'Here is the result:\n```json\n{"name":"Ada"}\n```'}
-            ),
-            ['{"name":"Ada"}\n'],
-        ),
-    ],
-)
-def test_sync_stream_extractor_handles_chat_delta_modes_and_bad_chunks(
-    mode: Mode,
-    valid_chunk: ChatCompletionChunk,
-    expected: list[str],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        Mode, "warn_mode_functions_deprecation", staticmethod(lambda: None)
-    )
-    chunks = [
-        SimpleNamespace(choices=[]),
-        SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace())]),
-        valid_chunk,
-    ]
-
-    result = list(base_handler(mode).extract_streaming_json(chunks))
-    if mode is Mode.MD_JSON:
-        assert json.loads("".join(result)) == {"name": "Ada"}
+@pytest.mark.parametrize("mode", [Mode.FUNCTIONS, Mode.JSON, Mode.JSON_SCHEMA, Mode.TOOLS, Mode.MD_JSON])
+async def test_chat_stream_skips_incomplete_deltas(mode, asynchronous):
+    document = '{"name":"Ada"}'
+    if mode is Mode.FUNCTIONS:
+        delta = {"function_call": {"name": "User", "arguments": document}}
+    elif mode is Mode.TOOLS:
+        delta = _tool_delta(document)
     else:
-        assert result == expected
+        delta = {"content": f"Result:\n```json\n{document}\n```" if mode is Mode.MD_JSON else document}
+    events = [SimpleNamespace(choices=[]), chat_chunk({}), chat_chunk(delta)]
+    result = await collect_chunks(base_handler(mode), events, asynchronous)
+    assert "".join(result) == document
+    if mode is not Mode.MD_JSON:
+        assert result == [document]
 
 
-def test_sync_responses_stream_extractor_only_yields_argument_delta_events() -> None:
-    event = ResponseFunctionCallArgumentsDeltaEvent(
-        delta='{"name":"Ada"}',
-        item_id="fc_1",
-        output_index=0,
-        sequence_number=1,
-        type="response.function_call_arguments.delta",
-    )
-
-    assert list(
-        base_handler(Mode.RESPONSES_TOOLS).extract_streaming_json(
-            [SimpleNamespace(type="response.output_text.delta"), event]
-        )
-    ) == ['{"name":"Ada"}']
+async def test_responses_skips_unknown_events(asynchronous):
+    events = [SimpleNamespace(type="response.output_text.delta"), *response_deltas("fc_1", "{}")]
+    assert await collect_chunks(base_handler(Mode.RESPONSES_TOOLS), events, asynchronous) == ["{}"]
 
 
 @pytest.mark.parametrize(
-    ("mode", "delta"),
+    "mode,delta",
     [
         (Mode.FUNCTIONS, {"function_call": {"name": "User", "arguments": ""}}),
         (Mode.JSON, {"content": ""}),
         (Mode.TOOLS, {"tool_calls": []}),
-        (
-            Mode.TOOLS,
-            {
-                "tool_calls": [
-                    {
-                        "index": 0,
-                        "id": "call_1",
-                        "type": "function",
-                        "function": {"name": "User", "arguments": None},
-                    }
-                ]
-            },
-        ),
-        (Mode.COHERE_JSON_SCHEMA, {"content": '{"name":"ignored"}'}),
+        (Mode.TOOLS, _tool_delta(None)),
+        (Mode.COHERE_JSON_SCHEMA, {"content": "{}"}),
     ],
 )
-def test_sync_stream_extractor_ignores_empty_and_unsupported_deltas(
-    mode: Mode, delta: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(
-        Mode, "warn_mode_functions_deprecation", staticmethod(lambda: None)
-    )
-
-    assert list(base_handler(mode).extract_streaming_json([chat_chunk(delta)])) == []
+async def test_empty_or_unsupported_deltas_are_ignored(mode, delta, asynchronous):
+    assert await collect_chunks(base_handler(mode), [chat_chunk(delta)], asynchronous) == []
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("mode", "valid_chunk", "expected"),
-    [
-        (
-            Mode.FUNCTIONS,
-            chat_chunk(
-                {"function_call": {"name": "User", "arguments": '{"name":"Ada"}'}}
-            ),
-            ['{"name":"Ada"}'],
-        ),
-        (Mode.JSON, chat_chunk({"content": '{"name":"Ada"}'}), ['{"name":"Ada"}']),
-        (
-            Mode.TOOLS,
-            chat_chunk(
-                {
-                    "tool_calls": [
-                        {
-                            "index": 0,
-                            "id": "call_1",
-                            "type": "function",
-                            "function": {"name": "User", "arguments": '{"name":"Ada"}'},
-                        }
-                    ]
-                }
-            ),
-            ['{"name":"Ada"}'],
-        ),
-        (
-            Mode.MD_JSON,
-            chat_chunk({"content": '```json\n{"name":"Ada"}\n```'}),
-            ['{"name":"Ada"}\n'],
-        ),
-    ],
-)
-async def test_async_stream_extractor_handles_chat_delta_modes_and_bad_chunks(
-    mode: Mode,
-    valid_chunk: ChatCompletionChunk,
-    expected: list[str],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        Mode, "warn_mode_functions_deprecation", staticmethod(lambda: None)
-    )
-    chunks = [
-        SimpleNamespace(choices=[]),
-        SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace())]),
-        valid_chunk,
-    ]
-
-    result = [
-        part
-        async for part in base_handler(mode).extract_streaming_json_async(
-            async_items(chunks)
-        )
-    ]
-    if mode is Mode.MD_JSON:
-        assert json.loads("".join(result)) == {"name": "Ada"}
-    else:
-        assert result == expected
-
-
-@pytest.mark.asyncio
-async def test_async_responses_stream_extractor_only_yields_argument_delta_events() -> (
-    None
-):
-    event = ResponseFunctionCallArgumentsDeltaEvent(
-        delta='{"name":"Ada"}',
-        item_id="fc_1",
-        output_index=0,
-        sequence_number=1,
-        type="response.function_call_arguments.delta",
-    )
-
-    assert [
-        part
-        async for part in base_handler(
-            Mode.RESPONSES_TOOLS
-        ).extract_streaming_json_async(
-            async_items([SimpleNamespace(type="response.output_text.delta"), event])
-        )
-    ] == ['{"name":"Ada"}']
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("mode", "delta"),
-    [
-        (Mode.FUNCTIONS, {"function_call": {"name": "User", "arguments": ""}}),
-        (Mode.JSON, {"content": ""}),
-        (Mode.TOOLS, {"tool_calls": []}),
-        (
-            Mode.TOOLS,
-            {
-                "tool_calls": [
-                    {
-                        "index": 0,
-                        "id": "call_1",
-                        "type": "function",
-                        "function": {"name": "User", "arguments": None},
-                    }
-                ]
-            },
-        ),
-        (Mode.COHERE_JSON_SCHEMA, {"content": '{"name":"ignored"}'}),
-    ],
-)
-async def test_async_stream_extractor_ignores_empty_and_unsupported_deltas(
-    mode: Mode, delta: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(
-        Mode, "warn_mode_functions_deprecation", staticmethod(lambda: None)
-    )
-
-    assert [
-        part
-        async for part in base_handler(mode).extract_streaming_json_async(
-            async_items([chat_chunk(delta)])
-        )
-    ] == []
-
-
-def test_parse_streaming_response_forwards_context_strict_and_mode() -> None:
-    received: dict[str, Any] = {}
-
-    class StreamingUser(BaseModel):
-        @classmethod
-        def from_streaming_response(
-            cls,
-            response: list[Any],
-            *,
-            stream_extractor: Any,
-            mode: Mode,
-            **kwargs: Any,
-        ) -> Iterable[User]:
-            received.update(
-                response=response, extractor=stream_extractor, mode=mode, **kwargs
-            )
-            return iter([User(name="Ada")])
-
+@pytest.mark.parametrize("has_signature", [True, False])
+def test_mode_is_passed_only_to_an_inspectable_override(monkeypatch, has_signature):
     response = [chat_chunk({"content": '{"name":"Ada"}'})]
-    result = base_handler(Mode.JSON)._parse_streaming_response(
-        StreamingUser,
-        response,
-        validation_context={"source": "chat"},
-        strict=True,
-    )
 
-    assert result == [User(name="Ada")]
-    assert received["response"] is response
-    assert received["mode"] is Mode.JSON
-    assert received["context"] == {"source": "chat"}
-    assert received["strict"] is True
-    assert callable(received["extractor"])
-
-
-def test_parse_streaming_response_falls_back_when_signature_is_unavailable(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
     class StreamingUser(BaseModel):
         @classmethod
-        def from_streaming_response(
-            cls, _response: list[Any], *, stream_extractor: Any, **kwargs: Any
-        ) -> Iterable[User]:
-            assert "mode" not in kwargs
-            assert callable(stream_extractor)
-            return iter([User(name="Ada")])
+        def from_streaming_response(cls, events, *, stream_extractor, mode=None, **kwargs):
+            assert events is response
+            assert mode is (Mode.JSON if has_signature else None)
+            assert kwargs == {"context": {"source": "chat"}, "strict": True}
+            yield User.model_validate_json(next(stream_extractor(events)))
 
-    original_signature = handlers.inspect.signature
+    def opaque(*_args):
+        raise ValueError("extension method has no signature")
 
-    def unavailable_signature(value: Any) -> Any:
-        if getattr(value, "__name__", "") == "from_streaming_response":
-            raise ValueError("extension method has no signature")
-        return original_signature(value)
-
-    monkeypatch.setattr(handlers.inspect, "signature", unavailable_signature)
-
-    assert base_handler(Mode.JSON)._parse_streaming_response(
-        StreamingUser, [], validation_context=None, strict=None
-    ) == [User(name="Ada")]
-
-
-@pytest.mark.asyncio
-async def test_parse_streaming_response_returns_async_iterable_results() -> None:
-    iterable_user = IterableModel(User)
-    chunks = async_items([chat_chunk({"content": '{"tasks":[{"name":"Ada"}]}'})])
-
+    if not has_signature:
+        monkeypatch.setattr(handlers.inspect, "signature", opaque)
     result = base_handler(Mode.JSON)._parse_streaming_response(
-        iterable_user, chunks, validation_context=None, strict=None
+        StreamingUser, response, validation_context={"source": "chat"}, strict=True
     )
-
-    assert [item async for item in result] == [User(name="Ada")]
-
-
-def test_finalize_parsed_result_handles_parallel_iterable_adapter_and_base_model() -> (
-    None
-):
-    handler = OpenAIToolsHandler()
-    response = chat_completion(content="unused")
-    iterable_user = IterableModel(User)
-    adapter = cast(type[BaseModel], ModelAdapter[str])
-    parallel = ParallelBase(User, Search)
-
-    assert handler._finalize_parsed_result(
-        iterable_user,
-        response,
-        iterable_user.model_validate({"tasks": [User(name="Ada")]}),
-    ) == [User(name="Ada")]
-    assert handler._finalize_parsed_result(parallel, response, ("kept",)) == ("kept",)
-    assert (
-        handler._finalize_parsed_result(
-            adapter, response, adapter.model_validate({"content": "ok"})
-        )
-        == "ok"
-    )
-    parsed_user = User(name="Ada")
-    assert handler._finalize_parsed_result(User, response, parsed_user) is parsed_user
-    assert parsed_user._raw_response is response
-    assert handler._finalize_parsed_result(User, response, "already parsed") == (
-        "already parsed"
-    )
+    assert result == [User(name="Ada")]
 
 
-def test_extract_tool_call_json_supports_legacy_and_serializable_arguments() -> None:
-    handler = OpenAIToolsHandler()
-    legacy = chat_completion(function_call=("User", '{"name":"Ada"}'))
-    dict_response = SimpleNamespace(
-        choices=[
-            SimpleNamespace(
-                message=SimpleNamespace(
-                    refusal=None,
-                    tool_calls=[
-                        SimpleNamespace(
-                            function=SimpleNamespace(arguments={"name": "Ada"})
-                        )
-                    ],
-                )
-            )
-        ]
-    )
-    list_response = SimpleNamespace(
-        choices=[
-            SimpleNamespace(
-                message=SimpleNamespace(
-                    refusal=None,
-                    tool_calls=[
-                        SimpleNamespace(function=SimpleNamespace(arguments=["Ada"]))
-                    ],
-                )
-            )
-        ]
-    )
+def untyped_tool(arguments):
+    call = SimpleNamespace(function=SimpleNamespace(arguments=arguments))
+    message = SimpleNamespace(refusal=None, tool_calls=[call])
+    return SimpleNamespace(choices=[SimpleNamespace(message=message)])
 
-    assert handler._extract_tool_call_json(legacy) == '{"name":"Ada"}'
-    assert json.loads(handler._extract_tool_call_json(dict_response)) == {"name": "Ada"}
-    assert json.loads(handler._extract_tool_call_json(list_response)) == ["Ada"]
+
+@given(arguments=st.one_of(st.lists(st.text()), st.dictionaries(st.text(), st.integers())))
+def test_tool_arguments_may_already_be_decoded(arguments):
+    text = OpenAIToolsHandler()._extract_tool_call_json(untyped_tool(arguments))
+    assert json.loads(text) == arguments
+
+
+def test_legacy_function_arguments_are_preserved():
+    reply = chat_completion(function_call=("User", '{"name":"Ada"}'))
+    assert OpenAIToolsHandler()._extract_tool_call_json(reply) == '{"name":"Ada"}'
 
 
 @pytest.mark.parametrize(
-    ("response", "error", "message"),
+    "reply,error,reason",
     [
-        (
-            chat_completion(refusal="policy"),
-            AssertionError,
-            "Unable to generate a response due to policy",
-        ),
-        (
-            SimpleNamespace(
-                choices=[
-                    SimpleNamespace(
-                        message=SimpleNamespace(
-                            refusal=None,
-                            tool_calls=[
-                                SimpleNamespace(
-                                    function=SimpleNamespace(arguments=None)
-                                )
-                            ],
-                        )
-                    )
-                ]
-            ),
-            ResponseParsingError,
-            "Tool call arguments missing in response",
-        ),
-        (
-            SimpleNamespace(
-                choices=[
-                    SimpleNamespace(
-                        message=SimpleNamespace(
-                            refusal=None,
-                            tool_calls=[
-                                SimpleNamespace(
-                                    function=SimpleNamespace(arguments=object())
-                                )
-                            ],
-                        )
-                    )
-                ]
-            ),
-            ResponseParsingError,
-            "Tool call arguments must be JSON-serializable",
-        ),
-        (
-            chat_completion(content="no tool call", tool_calls=[]),
-            ResponseParsingError,
-            "No tool calls or function call found in response",
-        ),
+        (chat_completion(refusal="policy"), AssertionError, "due to policy"),
+        (untyped_tool(None), ResponseParsingError, "Tool call arguments missing"),
+        (untyped_tool(object()), ResponseParsingError, "must be JSON-serializable"),
+        (chat_completion(tool_calls=[]), ResponseParsingError, "No tool calls or function call found"),
     ],
 )
-def test_extract_tool_call_json_reports_refusals_and_malformed_responses(
-    response: Any, error: type[Exception], message: str
-) -> None:
-    with pytest.raises(error, match=message):
-        OpenAIToolsHandler()._extract_tool_call_json(response)
+def test_malformed_tool_calls(reply, error, reason):
+    with pytest.raises(error, match=reason):
+        OpenAIToolsHandler()._extract_tool_call_json(reply)
 
 
-def test_tools_prepare_and_parse_parallel_calls_and_reject_unknown_tool() -> None:
-    handler = OpenAIToolsHandler()
-    response_model = Iterable[Union[User, Search]]
-
-    prepared_model, kwargs = handler.prepare_request(response_model, {"messages": []})
-    response = chat_completion(
-        tool_calls=[
-            tool_call("User", '{"name":"Ada"}', "call_user"),
-            tool_call("Search", '{"query":"python"}', "call_search"),
-        ]
+@pytest.mark.parametrize("handler", [OpenAIToolsHandler(), OpenAIParallelToolsHandler()])
+def test_union_tools_accept_multiple_calls_and_reject_unknown_names(handler):
+    model = Iterable[Union[User, Search]]
+    assert handler.prepare_request(None, {"messages": []}) == (None, {"messages": []})
+    prepared, request = handler.prepare_request(model, {"messages": []})
+    if isinstance(handler, OpenAIParallelToolsHandler):
+        with pytest.raises(ConfigurationError, match="stream=True is not supported"):
+            handler.prepare_request(model, {"stream": True})
+        assert isinstance(prepared, ParallelBase) and prepared.registry == {"User": User, "Search": Search}
+        with pytest.raises(ResponseParsingError, match="No tool calls in response"):
+            handler.parse_response(chat_completion(tool_calls=[]), model)
+    else:
+        assert prepared is model
+    assert request["tool_choice"] == "auto"
+    assert {tool["function"]["name"] for tool in request["tools"]} == {"User", "Search"}
+    valid = [User(name="Ada"), Search(query="python")]
+    calls = [tool_call(type(value).__name__, value.model_dump(), str(i)) for i, value in enumerate(valid)]
+    result = handler.parse_response(
+        chat_completion(tool_calls=calls), model, validation_context={"source": "parallel"}, strict=True
     )
-
-    assert prepared_model is response_model
-    assert kwargs["tool_choice"] == "auto"
-    assert {tool["function"]["name"] for tool in kwargs["tools"]} == {"User", "Search"}
-    assert list(
-        handler.parse_response(
-            response,
-            prepared_model,
-            validation_context={"source": "parallel"},
-            strict=True,
-        )
-    ) == [User(name="Ada"), Search(query="python")]
-    unknown = chat_completion(tool_calls=[tool_call("Unrelated", "{}", "call_unknown")])
+    assert list(result) == valid
     with pytest.raises(ResponseParsingError, match="Unrelated"):
-        list(handler.parse_response(unknown, prepared_model))
-
-
-def test_tools_prepare_strict_schema_and_parse_incomplete_output() -> None:
-    handler = OpenAIToolsHandler()
-
-    prepared_model, kwargs = handler.prepare_request(User, {"strict": True})
-
-    assert prepared_model.__name__ == "User"
-    assert prepared_model.model_fields["name"].annotation is str
-    assert kwargs["tools"][0]["function"]["strict"] is True
-    assert "strict" not in kwargs
-    with pytest.raises(IncompleteOutputException):
-        handler.parse_response(
-            chat_completion(
-                tool_calls=[tool_call("User", '{"name":"Ada"}')], finish_reason="length"
-            ),
-            User,
-        )
-
-
-def test_tools_handler_reports_an_empty_choices_response() -> None:
-    response = chat_completion(
-        tool_calls=[tool_call("User", '{"name":"Ada"}')]
-    ).model_copy(update={"choices": []})
-
-    with pytest.raises(ResponseParsingError, match="No choices in OpenAI response") as (
-        error
-    ):
-        OpenAIToolsHandler().parse_response(response, User)
-
-    assert error.value.mode == Mode.TOOLS.value
-    assert error.value.raw_response is response
+        list(handler.parse_response(chat_completion(tool_calls=[tool_call("Unrelated", "{}")]), model))
 
 
 @pytest.mark.parametrize(
     "handler",
-    [OpenAIJSONSchemaHandler(), OpenAIJSONHandler(), OpenAIMDJSONHandler()],
+    [
+        OpenAIToolsHandler(),
+        OpenAIParallelToolsHandler(),
+        OpenAIJSONSchemaHandler(),
+        OpenAIJSONHandler(),
+        OpenAIMDJSONHandler(),
+    ],
 )
-def test_json_handlers_reject_incomplete_output(handler: OpenAIHandlerBase) -> None:
-    with pytest.raises(IncompleteOutputException):
-        handler.parse_response(
-            chat_completion(content="{", finish_reason="length"), User
-        )
-
-
-@pytest.mark.parametrize(
-    "handler",
-    [OpenAIJSONSchemaHandler(), OpenAIJSONHandler(), OpenAIMDJSONHandler()],
-)
-def test_json_handlers_report_an_empty_choices_response(
-    handler: OpenAIHandlerBase,
-) -> None:
-    response = chat_completion(content='{"name":"Ada"}').model_copy(
-        update={"choices": []}
-    )
-
-    with pytest.raises(ResponseParsingError, match="No choices in OpenAI response") as (
-        error
-    ):
-        handler.parse_response(response, User)
-
-    assert error.value.mode == handler.mode.value
-    assert error.value.raw_response is response
-
-
-def test_json_schema_stream_parses_iterable_and_partial_models() -> None:
-    handler = OpenAIJSONSchemaHandler()
-    iterable_user = IterableModel(User)
-    partial_user = Partial[User]
-
-    iterable_result = handler.parse_response(
-        [chat_chunk({"content": '{"tasks":[{"name":"Ada"}]}'})],
-        iterable_user,
-        stream=True,
-    )
-    partial_result = handler.parse_response(
-        [chat_chunk({"content": '{"name":"Ada"}'})], partial_user, stream=True
-    )
-
-    assert list(iterable_result) == [User(name="Ada")]
-    assert [item for item in partial_result][-1] == User(name="Ada")
+def test_empty_or_truncated_completion_preserves_error_details(handler):
+    model = Iterable[Union[User, Search]] if handler.mode == Mode.PARALLEL_TOOLS else User
+    reply = chat_completion(tool_calls=[tool_call("User", {"name": "Ada"})], finish_reason="length")
+    with pytest.raises(IncompleteOutputException) as limit:
+        handler.parse_response(reply, model)
+    assert limit.value.last_completion is reply
+    for choices, missing in [([], "choices"), ([SimpleNamespace(message=None)], "message")]:
+        raw = SimpleNamespace(choices=choices)
+        with pytest.raises(ResponseParsingError, match=f"No {missing} in OpenAI response") as error:
+            handler.parse_response(raw, model)
+        assert error.value.raw_response is raw and error.value.mode == handler.mode.value
 
 
 @pytest.mark.parametrize("handler", [OpenAIJSONHandler(), OpenAIMDJSONHandler()])
-def test_json_prompt_handlers_extend_list_system_content_and_create_system_message(
-    handler: OpenAIHandlerBase,
-) -> None:
-    list_messages = [
-        {"role": "system", "content": [{"type": "text", "text": "Extract users."}]}
-    ]
+def test_json_prompt_handlers_extend_list_system_content_and_create_system_message(handler: OpenAIHandlerBase) -> None:
+    list_messages = [{"role": "system", "content": [{"type": "text", "text": "Extract users."}]}]
     string_messages = [{"role": "system", "content": "Extract users."}]
 
     _, with_list = handler.prepare_request(User, {"messages": list_messages})
@@ -779,140 +296,46 @@ def test_json_prompt_handlers_extend_list_system_content_and_create_system_messa
         assert "```json codeblock" in with_list["messages"][-1]["content"][0]["text"]
 
 
-@pytest.mark.parametrize(
-    ("handler", "content"),
-    [
-        (OpenAIJSONHandler(), '{"tasks":[{"name":"Ada"}]}'),
-        (OpenAIMDJSONHandler(), '```json\n{"tasks":[{"name":"Ada"}]}\n```'),
-    ],
-)
-def test_json_prompt_handlers_consume_registered_streaming_model(
-    handler: OpenAIHandlerBase, content: str
-) -> None:
-    iterable_user = IterableModel(User)
-    _, kwargs = handler.prepare_request(iterable_user, {"stream": True})
-
-    parsed = handler.parse_response([chat_chunk({"content": content})], iterable_user)
-
-    assert kwargs["stream"] is True
-    assert list(parsed) == [User(name="Ada")]
-    assert handler._consume_streaming_flag(iterable_user) is False
+@pytest.mark.parametrize("handler", [OpenAIJSONHandler(), OpenAIMDJSONHandler(), OpenAIJSONSchemaHandler()])
+@given(many=st.booleans(), cuts=st.lists(st.integers(0, 55), max_size=7))
+async def test_stream_parser_consumes_request_marker(handler, asynchronous, many, cuts):
+    """aa0db2ae. The prepared schema owns the legacy stream marker for any split."""
+    model = IterableModel(User) if many else Partial[User]
+    content = '{"tasks":[{"name":"Ada"}]}' if many else '{"name":"Ada"}'
+    if handler.mode is Mode.MD_JSON:
+        content = f"```json\n{content}\n```"
+    model, options = handler.prepare_request(model, {"stream": True})
+    assert options["stream"] is True
+    chunks = [chat_chunk({"content": part}) for part in partition(content, cuts)]
+    result = await parse_stream(handler, model, chunks, asynchronous)
+    assert result[-1] == User(name="Ada")
+    assert not many or len(result) == 1
+    assert not handler._consume_streaming_flag(model)
 
 
-def test_parallel_tools_prepare_handles_none_streaming_and_model_union() -> None:
-    handler = OpenAIParallelToolsHandler()
-    response_model = cast(type[BaseModel], Iterable[Union[User, Search]])
-
-    assert handler.prepare_request(None, {"messages": []}) == (None, {"messages": []})
-    with pytest.raises(ConfigurationError, match="stream=True is not supported"):
-        handler.prepare_request(response_model, {"stream": True})
-    prepared, kwargs = handler.prepare_request(response_model, {"messages": []})
-
-    assert isinstance(prepared, ParallelBase)
-    assert prepared.registry == {"User": User, "Search": Search}
-    assert kwargs["tool_choice"] == "auto"
-    assert {tool["function"]["name"] for tool in kwargs["tools"]} == {"User", "Search"}
-
-
-def test_parallel_tools_parse_valid_calls_and_report_empty_or_incomplete_output() -> (
-    None
-):
-    handler = OpenAIParallelToolsHandler()
-    response_model = cast(type[BaseModel], Iterable[Union[User, Search]])
-    valid = chat_completion(
-        tool_calls=[
-            tool_call("User", '{"name":"Ada"}', "call_user"),
-            tool_call("Search", '{"query":"python"}', "call_search"),
-        ]
-    )
-
-    assert list(
-        handler.parse_response(
-            valid,
-            response_model,
-            validation_context={"source": "parallel"},
-            strict=True,
-        )
-    ) == [User(name="Ada"), Search(query="python")]
-    unknown = chat_completion(tool_calls=[tool_call("Unrelated", "{}", "call_unknown")])
-    with pytest.raises(ResponseParsingError, match="Unrelated"):
-        list(handler.parse_response(unknown, response_model))
-    with pytest.raises(ResponseParsingError, match="No tool calls in response"):
-        handler.parse_response(chat_completion(tool_calls=[]), response_model)
-    empty_response = chat_completion(tool_calls=[]).model_copy(update={"choices": []})
-    with pytest.raises(ResponseParsingError, match="No choices in OpenAI response") as (
-        error
-    ):
-        handler.parse_response(empty_response, response_model)
-    assert error.value.mode == Mode.PARALLEL_TOOLS.value
-    assert error.value.raw_response is empty_response
-    with pytest.raises(IncompleteOutputException):
-        handler.parse_response(
-            chat_completion(tool_calls=[], finish_reason="length"), response_model
-        )
-
-
-def test_responses_tools_converts_max_tokens_and_falls_back_to_chat_tool_call() -> None:
+def test_responses_tools_fall_back_to_chat_when_no_output_call_matches():
     handler = OpenAIResponsesToolsHandler()
-
-    prepared, kwargs = handler.prepare_request(User, {"max_tokens": 64})
-    assert prepared is not None
-    parsed = handler.parse_response(
-        chat_completion(tool_calls=[tool_call("User", '{"name":"Ada"}')]),
-        prepared,
-        validation_context={"source": "fallback"},
-        strict=True,
-    )
-
-    assert prepared.__name__ == "User"
-    assert prepared.model_fields["name"].annotation is str
-    assert kwargs["max_output_tokens"] == 64
-    assert "max_tokens" not in kwargs
-    assert parsed.model_dump() == {"name": "Ada"}
-    assert parsed._raw_response.choices[0].message.tool_calls[0].function.name == "User"
-
-
-def test_responses_tools_falls_back_when_output_is_empty_or_has_no_tool_call() -> None:
-    handler = OpenAIResponsesToolsHandler()
+    prepared, request = handler.prepare_request(User, {"max_tokens": 64})
+    assert prepared is not None and prepared.model_fields["name"].annotation is str
+    assert request["max_output_tokens"] == 64 and "max_tokens" not in request
+    chat = chat_completion(tool_calls=[tool_call("User", {"name": "Ada"})])
     message = ResponseOutputMessage(
-        id="msg_1",
-        content=[
-            ResponseOutputText(
-                annotations=[],
-                text="No structured output was emitted.",
-                type="output_text",
-            )
-        ],
+        id="msg",
         role="assistant",
         status="completed",
         type="message",
+        content=[ResponseOutputText(annotations=[], text="No output", type="output_text")],
     )
-
-    for output in ([], [message]):
-        response = chat_completion(
-            tool_calls=[tool_call("User", '{"name":"Ada"}')]
-        ).model_copy(update={"output": output})
-
-        parsed = handler.parse_response(response, User)
-
-        assert parsed == User(name="Ada")
-        assert parsed._raw_response is response
+    for fields in ({}, {"output": []}, {"output": [message]}):
+        reply = chat.model_copy(update=fields)
+        parsed = handler.parse_response(reply, prepared, validation_context={"source": "fallback"}, strict=True)
+        assert parsed.model_dump() == {"name": "Ada"} and parsed._raw_response is reply
 
 
-def test_responses_tools_skips_an_empty_call_and_parses_the_next_call(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    empty = ResponseFunctionToolCall(
-        arguments="",
-        call_id="call_empty",
-        name="User",
-        type="function_call",
-    )
+def test_responses_tools_skips_an_empty_call_and_parses_the_next_call(caplog: pytest.LogCaptureFixture) -> None:
+    empty = ResponseFunctionToolCall(arguments="", call_id="call_empty", name="User", type="function_call")
     valid = ResponseFunctionToolCall(
-        arguments='{"name":"Ada"}',
-        call_id="call_valid",
-        name="User",
-        type="function_call",
+        arguments='{"name":"Ada"}', call_id="call_valid", name="User", type="function_call"
     )
     response = SimpleNamespace(output=[empty, valid])
 
@@ -925,38 +348,33 @@ def test_responses_tools_skips_an_empty_call_and_parses_the_next_call(
     assert "tool 'User' returned empty arguments" in caplog.records[0].message
 
 
-def test_responses_tools_selects_only_the_response_model_function() -> None:
+@given(st.lists(st.sampled_from(("reasoning", "message", "function_call"))), st.text(max_size=50))
+def test_responses_tools_selects_only_the_response_model_function(kinds, name):
+    """9eca15c0, e3d7d5c2. Ignore reasoning and caller tools preceding the answer."""
     handler = OpenAIResponsesToolsHandler()
-    foreign = ResponseFunctionToolCall(
-        type="function_call",
-        call_id="foreign",
-        name="search",
-        arguments='{"name":"wrong"}',
+    foreign = [SimpleNamespace(type=k, name="search", arguments='{"name":"wrong"}') for k in kinds]
+    result = User(name=name)
+    target = ResponseFunctionToolCall(
+        type="function_call", call_id="target", name="User", arguments=result.model_dump_json()
     )
-    target = foreign.model_copy(update={"name": "User", "arguments": '{"name":"Ada"}'})
-    response = SimpleNamespace(output=[foreign, target])
+    response = SimpleNamespace(output=[*foreign, target])
     parsed = handler.parse_response(response, User)
-    assert parsed == User(name="Ada")
-    assert parsed._raw_response is response
-
-    text_response = SimpleNamespace(output=[foreign], output_text='{"name":"Lin"}')
-    assert handler.parse_response(text_response, User) == User(name="Lin")
+    assert parsed == result and parsed._raw_response is response
+    text_response = SimpleNamespace(output=foreign, output_text=result.model_dump_json())
+    assert handler.parse_response(text_response, User) == result
     with pytest.raises(ResponseParsingError):
-        handler.parse_response(SimpleNamespace(output=[foreign]), User)
+        handler.parse_response(SimpleNamespace(output=foreign), User)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("text_result", [False, True])
-async def test_responses_streams_only_the_structured_result(text_result: bool) -> None:
+async def test_responses_streams_only_the_structured_result(text_result: bool, asynchronous: bool) -> None:
     model = Partial[User]
     events: list[Any] = [
         ResponseOutputItemAddedEvent(
             type="response.output_item.added",
             output_index=0,
             sequence_number=0,
-            item=ResponseFunctionToolCall(
-                type="function_call", name="search", call_id="foreign", arguments=""
-            ),
+            item=ResponseFunctionToolCall(type="function_call", name="search", call_id="foreign", arguments=""),
         ),
         *response_deltas("foreign", '{"name":"wrong"}'),
     ]
@@ -979,68 +397,21 @@ async def test_responses_streams_only_the_structured_result(text_result: bool) -
                 output_index=1,
                 sequence_number=2,
                 item=ResponseFunctionToolCall(
-                    type="function_call",
-                    name=model.__name__,
-                    call_id="target",
-                    arguments="",
+                    type="function_call", name=model.__name__, call_id="target", arguments=""
                 ),
             )
         )
-        events.append(
-            response_deltas("target", '{"name":"Ada"}')[0].model_copy(
-                update={"output_index": 1}
-            )
-        )
+        events.append(response_deltas("target", '{"name":"Ada"}')[0].model_copy(update={"output_index": 1}))
     # A later output item must not be concatenated to the selected JSON.
-    events.append(
-        response_deltas("other", '{"name":"ignored"}')[0].model_copy(
-            update={"output_index": 2}
-        )
-    )
+    events.append(response_deltas("other", '{"name":"ignored"}')[0].model_copy(update={"output_index": 2}))
     handler = OpenAIResponsesToolsHandler()
-    sync_results = handler.parse_response(iter(events), model, stream=True)
-    async_results = [
-        item
-        async for item in handler.parse_response(
-            async_items(events), model, stream=True
-        )
-    ]
-    assert [obj.name for obj in sync_results] == ["Ada"]
-    assert [obj.name for obj in async_results] == ["Ada"]
+    assert await parse_stream(handler, model, events, asynchronous, stream=True) == [User(name="Ada")]
 
 
-def test_responses_tools_streams_iterable_and_partial_models() -> None:
-    iterable_user = IterableModel(User)
-    partial_user = Partial[User]
-
-    iterable_events = response_deltas("fc_iterable", '{"tasks":[', '{"name":"Ada"}]}')
-    partial_events = response_deltas("fc_partial", '{"name":', '"Ada"}')
-
+async def test_responses_tools_streams_iterable_and_partial_models(asynchronous):
     handler = OpenAIResponsesToolsHandler()
-    iterable_result = handler.parse_response(
-        iterable_events, iterable_user, stream=True
-    )
-    partial_result = handler.parse_response(partial_events, partial_user, stream=True)
-
-    assert list(iterable_result) == [User(name="Ada")]
-    assert [item for item in partial_result][-1] == User(name="Ada")
-
-
-@pytest.mark.asyncio
-async def test_responses_tools_streams_async_iterable_and_partial_models() -> None:
-    iterable_user = IterableModel(User)
-    partial_user = Partial[User]
-
-    iterable_events = response_deltas("fc_iterable", '{"tasks":[', '{"name":"Ada"}]}')
-    partial_events = response_deltas("fc_partial", '{"name":', '"Ada"}')
-
-    handler = OpenAIResponsesToolsHandler()
-    iterable_result = handler.parse_response(
-        async_items(iterable_events), iterable_user, stream=True
-    )
-    partial_result = handler.parse_response(
-        async_items(partial_events), partial_user, stream=True
-    )
-
-    assert [item async for item in iterable_result] == [User(name="Ada")]
-    assert [item async for item in partial_result][-1] == User(name="Ada")
+    tasks = response_deltas("fc_iterable", '{"tasks":[', '{"name":"Ada"}]}')
+    parts = response_deltas("fc_partial", '{"name":', '"Ada"}')
+    rows = await parse_stream(handler, IterableModel(User), tasks, asynchronous, stream=True)
+    snapshots = await parse_stream(handler, Partial[User], parts, asynchronous, stream=True)
+    assert rows == [snapshots[-1]] == [User(name="Ada")]

@@ -1,353 +1,151 @@
+"""Strict schemas, caller options and failed tool calls on the Responses API."""
+
 from __future__ import annotations
 
-from typing import Literal
-from unittest.mock import MagicMock
+from types import SimpleNamespace
+from typing import Any
 
-from pydantic import BaseModel, model_validator
 import pytest
-
+from hypothesis import given, strategies as st
 from openai import pydantic_function_tool
 from openai.types.responses import Response, ResponseFunctionToolCall
 from openai.types.responses.response import IncompleteDetails
+from pydantic import BaseModel, model_validator
 
 from instructor.core.exceptions import IncompleteOutputException
-from instructor.v2.providers.openai.handlers import (
-    OpenAIResponsesToolsHandler,
-    reask_responses_tools,
-)
+from instructor.mode import Mode
+from instructor.processing.response import handle_reask_kwargs
+from instructor.v2.providers.openai.handlers import OpenAIResponsesToolsHandler
+
+handler = OpenAIResponsesToolsHandler()
 
 
-def _tool_parameters_schema(model: type[BaseModel]) -> dict:
-    return pydantic_function_tool(model)["function"]["parameters"]
-
-
-class ResponseToolModel(BaseModel):
+class Person(BaseModel):
     """Extract a structured response for the user."""
 
     name: str
 
 
-class AlternateModel(BaseModel):
-    title: str
-    count: int
+@given(count=st.integers(0, 4), choice=st.sampled_from([None, "auto", "none", "required"]))
+def test_response_tool_is_appended_without_overriding_caller_choice(count, choice):
+    """20c01558. Extra tools and choices cannot strip a response model description."""
+    tools = [{"type": "function", "name": f"extra{i}"} for i in range(count)]
+    options: dict[str, Any] = {"tools": tools} if tools else {}
+    if choice:
+        options["tool_choice"] = choice
+    _, request = handler.prepare_request(Person, options)
+    function = pydantic_function_tool(Person)["function"]
+    assert len(tools) == count
+    assert request["tools"][:-1] == tools
+    tool = request["tools"][-1]
+    assert tool["description"] == function["description"]
+    assert tool["type"] == "function" and tool["name"] == "Person"
+    assert request.get("tool_choice") == (choice or (None if tools else {"type": "function", "name": "Person"}))
 
 
-def test_responses_tools_preserves_function_description() -> None:
-    expected_description = pydantic_function_tool(ResponseToolModel)["function"][
-        "description"
-    ]
-
-    _, kwargs = OpenAIResponsesToolsHandler().prepare_request(ResponseToolModel, {})
-
-    assert kwargs["tools"][0]["description"] == expected_description
-
-
-def test_responses_tools_sets_text_format() -> None:
-    _, kwargs = OpenAIResponsesToolsHandler().prepare_request(ResponseToolModel, {})
-
-    fmt = kwargs["text"]["format"]
-    assert fmt["type"] == "json_schema"
-    assert fmt["name"] == "ResponseToolModel"
-    assert fmt["strict"] is True
-    assert fmt["schema"] == _tool_parameters_schema(ResponseToolModel)
-    assert fmt["schema"].get("additionalProperties") is False
-
-
-def test_responses_tools_overrides_conflicting_text_format() -> None:
-    conflicting_text = {
-        "format": {
-            "type": "json_schema",
-            "name": "AlternateModel",
-            "strict": True,
-            "schema": AlternateModel.model_json_schema(),
-        },
+@pytest.mark.parametrize(
+    "format", [None, "json_object", {"type": "text"}, {"type": "json_schema", "name": "Other", "schema": {}}]
+)
+def test_reconcile_text_with_the_tool_schema_without_mutating_the_input(format):
+    text = {"verbosity": "low", "format": format}
+    _, request = handler.prepare_request(Person, {"text": text})
+    schema = pydantic_function_tool(Person)["function"]["parameters"]
+    assert schema["additionalProperties"] is False
+    assert request["text"] == {
         "verbosity": "low",
+        "format": {"type": "json_schema", "name": "Person", "strict": True, "schema": schema},
     }
+    assert text["format"] is format and request["text"] is not text
+    assert request["text"]["format"]["schema"] == request["tools"][0]["parameters"]
+    _, matching = handler.prepare_request(Person, {"text": request["text"]})
+    assert matching["text"] is request["text"]
+    assert "text" not in handler.prepare_request(None, {})[1]
 
-    _, kwargs = OpenAIResponsesToolsHandler().prepare_request(
-        ResponseToolModel,
-        {"text": conflicting_text},
+
+@given(arguments=st.lists(st.sampled_from([None, "", "  {} ", "{}", '{"name": 123}']), max_size=5))
+def test_corrections_skip_reasoning_and_identify_each_failed_call(arguments):
+    """3b868120. Reasoning items have no arguments and never produce tool corrections."""
+    output = [SimpleNamespace(type="reasoning")]
+    output.extend(
+        SimpleNamespace(type="function_call", name="Person", call_id=f"id{i}", arguments=a)
+        for i, a in enumerate(arguments)
+    )
+    prompt = {"role": "user", "content": "extract"}
+    messages = handle_reask_kwargs(
+        kwargs={"messages": [prompt]},
+        mode=Mode.RESPONSES_TOOLS,
+        response=SimpleNamespace(output=output),
+        exception=ValueError("Field required"),
+    )["messages"]
+    assert messages[0] == prompt
+    assert len(messages) == 1 + max(1, len(arguments))
+    for i, message in enumerate(messages[1:]):
+        assert message["role"] == "user"
+        text = message["content"]
+        assert "Field required" in text and "Validation Error found" in text
+        if not arguments:
+            assert "Recall the function correctly" in text
+            continue
+        assert f"tool call name=Person, id=id{i}" in text
+        if arguments[i] and "name" in arguments[i]:
+            assert "fix the errors with" in text and arguments[i] in text
+        else:
+            assert "empty arguments" in text and "MUST populate ALL required fields" in text
+            assert "fix the errors with" not in text
+
+
+def completion(arguments, *, incomplete=False, reason=None):
+    return Response(
+        id="resp_local",
+        created_at=1,
+        model="local",
+        object="response",
+        status="incomplete" if incomplete else "completed",
+        incomplete_details=IncompleteDetails(reason=reason) if incomplete else None,
+        metadata={"trace": "original"},
+        output=[
+            ResponseFunctionToolCall(
+                type="function_call", call_id="call_1", name="Answer", arguments=arguments, status="completed"
+            )
+        ],
+        parallel_tool_calls=False,
+        tool_choice="auto",
+        tools=[],
     )
 
-    fmt = kwargs["text"]["format"]
-    assert fmt["name"] == "ResponseToolModel"
-    assert fmt["schema"] == _tool_parameters_schema(ResponseToolModel)
-    assert kwargs["text"]["verbosity"] == "low"
-    assert kwargs["text"] is not conflicting_text
 
+@pytest.fixture
+def answer():
+    calls = []
 
-def test_responses_tools_preserves_matching_text_format() -> None:
-    matching_text = {
-        "format": {
-            "type": "json_schema",
-            "name": "ResponseToolModel",
-            "strict": True,
-            "schema": _tool_parameters_schema(ResponseToolModel),
-        }
-    }
+    class Answer(BaseModel):
+        name: str = "Ada"
 
-    _, kwargs = OpenAIResponsesToolsHandler().prepare_request(
-        ResponseToolModel,
-        {"text": matching_text},
-    )
+        @model_validator(mode="after")
+        def track(self) -> Answer:
+            calls.append(self.name)
+            return self
 
-    assert kwargs["text"] is matching_text
-
-
-def test_responses_tools_none_model_no_text() -> None:
-    _, kwargs = OpenAIResponsesToolsHandler().prepare_request(None, {})
-
-    assert "text" not in kwargs
-
-
-def test_responses_tools_preserves_caller_tools_and_omits_forced_tool_choice() -> None:
-    caller_tools = [
-        {"type": "code_interpreter", "container": {"type": "auto"}},
-        {"type": "web_search_preview"},
-    ]
-    _, kwargs = OpenAIResponsesToolsHandler().prepare_request(
-        ResponseToolModel,
-        {"tools": caller_tools},
-    )
-
-    assert len(kwargs["tools"]) == 3
-    assert kwargs["tools"][0] == caller_tools[0]
-    assert kwargs["tools"][1] == caller_tools[1]
-    assert kwargs["tools"][2]["type"] == "function"
-    assert kwargs["tools"][2]["name"] == "ResponseToolModel"
-    assert "tool_choice" not in kwargs
-
-
-def test_responses_tools_preserves_explicit_tool_choice_with_caller_tools() -> None:
-    caller_tools = [{"type": "code_interpreter"}]
-    _, kwargs = OpenAIResponsesToolsHandler().prepare_request(
-        ResponseToolModel,
-        {"tools": caller_tools, "tool_choice": "auto"},
-    )
-
-    assert len(kwargs["tools"]) == 2
-    assert kwargs["tools"][0] == caller_tools[0]
-    assert kwargs["tools"][1]["name"] == "ResponseToolModel"
-    assert kwargs["tool_choice"] == "auto"
-
-
-def test_responses_tools_preserves_explicit_tool_choice_without_caller_tools() -> None:
-    _, kwargs = OpenAIResponsesToolsHandler().prepare_request(
-        ResponseToolModel,
-        {"tool_choice": "none"},
-    )
-
-    assert len(kwargs["tools"]) == 1
-    assert kwargs["tools"][0]["name"] == "ResponseToolModel"
-    assert kwargs["tool_choice"] == "none"
-
-
-def test_responses_tools_defaults_to_forced_tool_choice_when_no_caller_tools() -> None:
-    _, kwargs = OpenAIResponsesToolsHandler().prepare_request(
-        ResponseToolModel,
-        {},
-    )
-
-    assert len(kwargs["tools"]) == 1
-    assert kwargs["tools"][0]["name"] == "ResponseToolModel"
-    assert kwargs["tool_choice"] == {
-        "type": "function",
-        "name": "ResponseToolModel",
-    }
-
-
-def _make_mock_response(arguments: str | None) -> MagicMock:
-    tool_call = MagicMock()
-    tool_call.type = "function_call"
-    tool_call.arguments = arguments
-    tool_call.name = "ResponseToolModel"
-    tool_call.id = "call_123"
-
-    response = MagicMock()
-    response.output = [tool_call]
-    return response
-
-
-def test_reask_responses_tools_empty_args_message() -> None:
-    response = _make_mock_response("{}")
-    error = ValueError(
-        "1 validation error for ResponseToolModel\nname\n  Field required"
-    )
-
-    result = reask_responses_tools({"messages": []}, response, error)
-
-    msg = result["messages"][0]["content"]
-    assert "empty arguments" in msg
-    assert "MUST populate ALL required fields" in msg
-    assert "fix the errors with" not in msg
-
-
-def test_reask_responses_tools_nonempty_args_message() -> None:
-    response = _make_mock_response('{"name": 123}')
-    error = ValueError(
-        "1 validation error for ResponseToolModel\nname\n  Input should be a valid string"
-    )
-
-    result = reask_responses_tools({"messages": []}, response, error)
-
-    msg = result["messages"][0]["content"]
-    assert "fix the errors with" in msg
-    assert '{"name": 123}' in msg
-
-
-def test_reask_responses_tools_none_arguments() -> None:
-    response = _make_mock_response(None)
-
-    result = reask_responses_tools({"messages": []}, response, ValueError("required"))
-
-    msg = result["messages"][0]["content"]
-    assert "MUST populate ALL required fields" in msg
-
-
-def test_reask_responses_tools_no_tool_calls_adds_fallback_message() -> None:
-    """Reask must add corrective feedback even when the output has no tool calls.
-
-    Reasoning models can return only reasoning/message items instead of the
-    forced function call. Without a fallback the retry resends the identical
-    request with no feedback at all.
-    """
-    reasoning_item = MagicMock()
-    reasoning_item.type = "reasoning"
-
-    message_item = MagicMock()
-    message_item.type = "message"
-
-    response = MagicMock()
-    response.output = [reasoning_item, message_item]
-
-    error = ValueError(
-        "1 validation error for ResponseToolModel\nname\n  Field required"
-    )
-
-    result = reask_responses_tools(
-        {"messages": [{"role": "user", "content": "extract"}]}, response, error
-    )
-
-    assert len(result["messages"]) == 2
-    fallback = result["messages"][-1]
-    assert fallback["role"] == "user"
-    assert "Validation Error found" in fallback["content"]
-    assert "Field required" in fallback["content"]
-    assert "Recall the function correctly" in fallback["content"]
-
-
-def test_responses_tools_overrides_text_type_format() -> None:
-    _, kwargs = OpenAIResponsesToolsHandler().prepare_request(
-        ResponseToolModel,
-        {"text": {"format": {"type": "text"}}},
-    )
-
-    assert kwargs["text"]["format"]["type"] == "json_schema"
-    assert kwargs["text"]["format"]["name"] == "ResponseToolModel"
-
-
-def test_parse_response_warns_on_empty_args(caplog) -> None:
-    import logging
-
-    response = _make_mock_response("{}")
-    response.choices = []
-
-    with caplog.at_level(logging.WARNING, logger="instructor"):
-        try:
-            OpenAIResponsesToolsHandler().parse_response(response, ResponseToolModel)
-        except Exception:
-            pass
-
-    assert any("empty arguments" in record.message for record in caplog.records)
+    return Answer, calls
 
 
 @pytest.mark.parametrize("reason", ["max_output_tokens", "content_filter", None])
 @pytest.mark.parametrize("arguments", ['{"name":"Ada"}', "{}", '{"name":1}'])
-def test_incomplete_responses_fail_before_validation(
-    reason: Literal["max_output_tokens", "content_filter"] | None, arguments: str
-) -> None:
-    validation_calls: list[str] = []
-
-    class DefaultedAnswer(BaseModel):
-        name: str = "Ada"
-
-        @model_validator(mode="after")
-        def record_validation(self) -> DefaultedAnswer:
-            validation_calls.append(self.name)
-            return self
-
-    response = Response(
-        id="resp_incomplete",
-        created_at=1,
-        model="local-contract",
-        object="response",
-        status="incomplete",
-        incomplete_details=IncompleteDetails(reason=reason),
-        metadata={"trace": "incomplete-contract"},
-        output=[
-            ResponseFunctionToolCall(
-                type="function_call",
-                call_id="call_incomplete",
-                name="DefaultedAnswer",
-                arguments=arguments,
-                status="completed",
-            )
-        ],
-        parallel_tool_calls=False,
-        tool_choice="auto",
-        tools=[],
-    )
-    original_response = response.model_dump()
-
-    with pytest.raises(IncompleteOutputException) as caught:
-        OpenAIResponsesToolsHandler().parse_response(response, DefaultedAnswer)
-
-    assert caught.value.last_completion is response
-    assert caught.value.last_completion.incomplete_details.reason == reason
-    assert caught.value.last_completion.metadata == {"trace": "incomplete-contract"}
-    assert "incomplete" in str(caught.value)
-    if reason is not None:
-        assert reason in str(caught.value)
-    else:
-        assert "max_tokens" not in str(caught.value)
-    assert validation_calls == []
-    assert response.model_dump() == original_response
+def test_incomplete_fails_before_validation(answer, reason, arguments):
+    model, calls = answer
+    response = completion(arguments, incomplete=True, reason=reason)
+    original = response.model_dump()
+    with pytest.raises(IncompleteOutputException, match="incomplete") as caught:
+        handler.parse_response(response, model)
+    assert caught.value.last_completion is response and response.model_dump() == original
+    assert reason in str(caught.value) if reason else "max_tokens" not in str(caught.value)
+    assert calls == []
 
 
-def test_completed_response_validates_empty_arguments_with_model_defaults() -> None:
-    validation_calls: list[str] = []
-
-    class DefaultedAnswer(BaseModel):
-        name: str = "Ada"
-
-        @model_validator(mode="after")
-        def record_validation(self) -> DefaultedAnswer:
-            validation_calls.append(self.name)
-            return self
-
-    response = Response(
-        id="resp_completed",
-        created_at=1,
-        model="local-contract",
-        object="response",
-        status="completed",
-        output=[
-            ResponseFunctionToolCall(
-                type="function_call",
-                call_id="call_completed",
-                name="DefaultedAnswer",
-                arguments="{}",
-                status="completed",
-            )
-        ],
-        parallel_tool_calls=False,
-        tool_choice="auto",
-        tools=[],
-    )
-
-    result = OpenAIResponsesToolsHandler().parse_response(response, DefaultedAnswer)
-
-    assert type(result) is DefaultedAnswer
-    assert result.name == "Ada"
-    assert validation_calls == ["Ada"]
-    assert result._raw_response is response
+def test_empty_completed_call_warns_and_validates_default(answer, caplog):
+    model, calls = answer
+    response = completion("{}")
+    result = handler.parse_response(response, model)
+    assert type(result) is model and result.name == "Ada"
+    assert calls == ["Ada"] and result._raw_response is response
+    assert "empty arguments" in caplog.text

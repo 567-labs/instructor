@@ -6,10 +6,11 @@ description: Internal guide for maintaining and improving Instructor documentati
 # AGENT.md - Documentation
 
 ## Commands
-- Serve docs locally: `uv run mkdocs serve`
-- Build docs: `./build_mkdocs.sh` or `uv run mkdocs build`
-- Install doc deps: `uv pip install -e ".[docs]"`
-- Test examples: `uv run pytest docs/ --examples`
+
+From the repository root, run `uv sync --locked --extra dev --extra docs`.
+Run `uv run --no-sync pytest tests/docs` to check examples.
+Preview with `uv run --no-sync mkdocs serve`. See the
+[contributor guide](contributing.md) for the full checks.
 
 ## Structure
 - **Core docs**: `concepts/`, `integrations/`, `examples/`

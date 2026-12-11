@@ -21,10 +21,7 @@ from instructor.v2.dsl import json_tracker
     ],
 )
 def test_tracker_only_skips_provably_incomplete_containers(
-    monkeypatch: pytest.MonkeyPatch,
-    value: str,
-    strict_attempted: bool,
-    complete_paths: set[str],
+    monkeypatch: pytest.MonkeyPatch, value: str, strict_attempted: bool, complete_paths: set[str]
 ) -> None:
     original_parse = json_tracker.from_json
     calls: list[dict[str, Any]] = []
@@ -43,9 +40,8 @@ def test_tracker_only_skips_provably_incomplete_containers(
     assert ({} in calls) is strict_attempted
 
 
-def test_partial_tracker_defers_private_parse_until_descendant_lookup(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+@pytest.mark.parametrize("path", ["records[0].n", ("records", 0, "n")])
+def test_partial_tracker_defers_private_parse_until_descendant_lookup(monkeypatch, path):
     document = '{"records":[{"n":1},{"n":2},{"n":'
     parse = json_tracker.from_json
     shared = parse(document.encode(), partial_mode="trailing-strings")
@@ -68,7 +64,7 @@ def test_partial_tracker_defers_private_parse_until_descendant_lookup(
     # requests a descendant. Completeness must still reflect the wire data.
     shared["records"][0].clear()
     shared["records"][1]["added"] = 3
-    assert tracker.is_path_complete("records[0].n")
+    assert tracker.is_path_complete(path)
     assert not tracker.is_path_complete("records[1].added")
     assert tracker.is_path_complete("records[1].n")
     assert calls == 1

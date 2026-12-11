@@ -1,286 +1,88 @@
-from __future__ import annotations
+"""Signed Google turns and model routing through the public sync and async APIs."""
 
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from pydantic import BaseModel
 
 from instructor.mode import Mode
 from instructor.utils.providers import Provider
+from instructor.v2 import from_genai
+from instructor.v2.core import mode_registry
 from instructor.v2.core.errors import InstructorRetryException
+from tests.coverage._streams import async_items, resolve
 
-try:
-    from instructor.v2 import from_genai
-    from instructor.v2.core import mode_registry
-    from google.genai import types
-except ModuleNotFoundError:
-    # fmt: off
-    pytest.skip("google-genai package is not installed", allow_module_level=True)
-    # fmt: on
-
-
-class DummyModels:
-    def __init__(self):
-        self.called = False
-        self.stream_called = False
-
-    def generate_content(self, *_args, **_kwargs):
-        self.called = True
-        return types.GenerateContentResponse(
-            candidates=[types.Candidate(content=types.Content(role="model", parts=[]))]
-        )
-
-    def generate_content_stream(self, *_args, **_kwargs):
-        self.stream_called = True
-        yield types.GenerateContentResponse(
-            candidates=[types.Candidate(content=types.Content(role="model", parts=[]))]
-        )
-
-
-class DummyAsyncModels:
-    def __init__(self):
-        self.called = False
-
-    async def generate_content(self, *_args, **_kwargs):
-        self.called = True
-        return types.GenerateContentResponse(
-            candidates=[types.Candidate(content=types.Content(role="model", parts=[]))]
-        )
-
-    async def generate_content_stream(self, *_args, **_kwargs):
-        self.called = True
-
-        async def _gen():
-            yield types.GenerateContentResponse(
-                candidates=[
-                    types.Candidate(content=types.Content(role="model", parts=[]))
-                ]
-            )
-
-        return _gen()
-
-
-class DummyClient:
-    def __init__(self):
-        self.models = DummyModels()
-        self.aio = SimpleNamespace(models=DummyAsyncModels())
+types = pytest.importorskip("google.genai.types")
 
 
 class WireResult(BaseModel):
     item_id: str
 
 
-def _wire_response(item_id: str | None, signature: bytes):
-    thought = types.Part.from_text(text="checking")
-    thought.thought = True
-    function_call = types.Part.from_function_call(
-        name="WireResult", args={"item_id": item_id}
+def wire_response(item_id, signature):
+    thought = types.Part(text="checking", thought=True)
+    call = types.Part.from_function_call(name="WireResult", args={"item_id": item_id})
+    call.thought_signature = signature
+    turn = types.Content(role="model", parts=[thought, call])
+    return types.GenerateContentResponse(candidates=[types.Candidate(content=turn)])
+
+
+def client_for(monkeypatch, asynchronous, mode=Mode.TOOLS, **methods):
+    monkeypatch.setattr("instructor.v2.providers.genai.client.Client", SimpleNamespace)
+    endpoint = SimpleNamespace(models=SimpleNamespace(**methods))
+    sdk: Any = SimpleNamespace(aio=endpoint) if asynchronous else endpoint
+    return from_genai(sdk, mode=mode, use_async=asynchronous, model="gemini-default")
+
+
+@pytest.mark.parametrize("success", [False, True])
+@pytest.mark.parametrize("failures", [1, 3])
+async def test_retry_budget_and_signed_wire_history(monkeypatch, asynchronous, success, failures):
+    bad = [wire_response(None, bytes([i])) for i in range(failures)]
+    responses = bad + [wire_response("ok", b"valid")] if success else bad
+    generate = (AsyncMock if asynchronous else Mock)(side_effect=responses)
+    client = client_for(monkeypatch, asynchronous, generate_content=generate)
+    options: dict[str, Any] = dict(
+        messages=[{"role": "user", "content": "pick"}], response_model=WireResult, max_retries=len(responses) - 1
     )
-    function_call.thought_signature = signature
-    return types.GenerateContentResponse(
-        candidates=[
-            types.Candidate(
-                content=types.Content(
-                    role="model",
-                    parts=[thought, function_call],
-                )
-            )
-        ]
-    )
+    if success:
+        result = await resolve(client.create(**options), asynchronous)
+        assert result.item_id == "ok"
+    else:
+        with pytest.raises(InstructorRetryException) as exc:
+            await resolve(client.create(**options), asynchronous)
+        assert exc.value.n_attempts == failures
+    assert generate.call_count == len(responses)
+    for n, call in enumerate(generate.call_args_list):
+        turns = call.kwargs["contents"]
+        assert len(turns) == 1 + 2 * n
+        for i, (previous, correction) in enumerate(zip(turns[1::2], turns[2::2], strict=True)):
+            assert previous == bad[i].candidates[0].content
+            assert previous.parts[1].thought_signature == bytes([i])
+            assert correction.role == "user"
+            error = correction.parts[0].function_response
+            assert error.name == "WireResult" and "Validation Error found" in error.response["error"]
 
 
-class RetryModels:
-    def __init__(self, responses: list[Any]) -> None:
-        self.responses = responses
-        self.requests: list[dict[str, Any]] = []
-
-    def generate_content(self, **kwargs: Any):
-        self.requests.append(kwargs)
-        return self.responses[len(self.requests) - 1]
-
-
-class RetryClient:
-    responses: list[Any] = []
-
-    def __init__(self) -> None:
-        self.models = RetryModels(self.responses)
-
-
-def _assert_retry_history(
-    request: dict[str, Any], expected_contents: list[Any]
-) -> None:
-    contents = request["contents"]
-    assert len(contents) == 1 + 2 * len(expected_contents)
-    for index, expected_content in enumerate(expected_contents):
-        model_content = contents[1 + index * 2]
-        function_response_content = contents[2 + index * 2]
-        assert model_content == expected_content
-        assert model_content.parts == expected_content.parts
-        assert (
-            model_content.parts[1].thought_signature
-            == expected_content.parts[1].thought_signature
-        )
-        assert function_response_content.role == "user"
-        assert function_response_content.role != "tool"
-        function_response = function_response_content.parts[0].function_response
-        assert function_response.name == "WireResult"
-        assert "Validation Error found" in function_response.response["error"]
-
-
-def test_genai_invalid_then_valid_preserves_signed_wire_history(monkeypatch):
-    invalid = _wire_response(None, b"invalid-signature")
-    valid = _wire_response("ok", b"valid-signature")
-    RetryClient.responses = [invalid, valid]
-    monkeypatch.setattr("instructor.v2.providers.genai.client.Client", RetryClient)
-    client = RetryClient()
-    instructor = from_genai(client, mode=Mode.TOOLS, use_async=False)
-
-    result = instructor.chat.completions.create(
-        model="gemini-test",
-        messages=[{"role": "user", "content": "pick"}],
-        response_model=WireResult,
-        max_retries=2,
-    )
-
-    assert result.item_id == "ok"
-    assert len(client.models.requests) == 2
-    _assert_retry_history(client.models.requests[-1], [invalid.candidates[0].content])
-
-
-def test_genai_three_invalid_attempts_preserve_bound(monkeypatch):
-    invalid = [
-        _wire_response(None, f"invalid-signature-{attempt}".encode())
-        for attempt in range(1, 4)
-    ]
-    RetryClient.responses = invalid
-    monkeypatch.setattr("instructor.v2.providers.genai.client.Client", RetryClient)
-    client = RetryClient()
-    instructor = from_genai(client, mode=Mode.TOOLS, use_async=False)
-
-    with pytest.raises(InstructorRetryException) as exc_info:
-        instructor.chat.completions.create(
-            model="gemini-test",
-            messages=[{"role": "user", "content": "pick"}],
-            response_model=WireResult,
-            max_retries=2,
-        )
-
-    assert exc_info.value.n_attempts == 3
-    assert len(client.models.requests) == 3
-    _assert_retry_history(
-        client.models.requests[-1],
-        [response.candidates[0].content for response in invalid[:2]],
-    )
-
-
-def test_mode_registry_has_genai_handlers():
-    # Test generic modes
-    assert mode_registry.is_registered(Provider.GENAI, Mode.TOOLS)
-    assert mode_registry.is_registered(Provider.GENAI, Mode.JSON)
-    # Legacy modes remain accepted through the v2 normalization shim.
-    assert mode_registry.is_registered(Provider.GENAI, Mode.GENAI_TOOLS)
-    assert mode_registry.is_registered(Provider.GENAI, Mode.GENAI_JSON)
-    assert mode_registry.is_registered(Provider.GENAI, Mode.GENAI_STRUCTURED_OUTPUTS)
-
-
-def test_from_genai_sync_generic_mode(monkeypatch):
-    """Test using generic Mode.TOOLS."""
-    monkeypatch.setattr(
-        "instructor.v2.providers.genai.client.Client",
-        DummyClient,
-    )
-
-    client = DummyClient()
-    instructor = from_genai(client, mode=Mode.TOOLS, use_async=False)
-    instructor.chat.completions.create(
-        messages=[{"role": "user", "content": "Ping"}],
-        response_model=None,
-    )
-
-    assert client.models.called
-
-
-def test_from_genai_sync_legacy_mode_normalized(monkeypatch):
-    """Legacy Mode.GENAI_TOOLS remains accepted in v2."""
-    monkeypatch.setattr(
-        "instructor.v2.providers.genai.client.Client",
-        DummyClient,
-    )
-
-    client = DummyClient()
-    instructor = from_genai(client, mode=Mode.GENAI_TOOLS, use_async=False)
-    instructor.chat.completions.create(
-        messages=[{"role": "user", "content": "Ping"}],
-        response_model=None,
-    )
-    assert client.models.called
-
-
-@pytest.mark.asyncio
-async def test_from_genai_async_generic_mode(monkeypatch):
-    """Test using generic Mode.TOOLS with async."""
-    monkeypatch.setattr(
-        "instructor.v2.providers.genai.client.Client",
-        DummyClient,
-    )
-    client = DummyClient()
-    instructor = from_genai(client, mode=Mode.TOOLS, use_async=True)
-    await instructor.chat.completions.create(
-        messages=[{"role": "user", "content": "Ping"}],
-        response_model=None,
-    )
-    assert client.aio.models.called
-
-
-@pytest.mark.asyncio
-async def test_from_genai_async_legacy_mode_normalized(monkeypatch):
-    """Legacy Mode.GENAI_TOOLS remains accepted in async v2."""
-    monkeypatch.setattr(
-        "instructor.v2.providers.genai.client.Client",
-        DummyClient,
-    )
-    client = DummyClient()
-    instructor = from_genai(client, mode=Mode.GENAI_TOOLS, use_async=True)
-    await instructor.chat.completions.create(
-        messages=[{"role": "user", "content": "Ping"}],
-        response_model=None,
-    )
-    assert client.aio.models.called
-
-
-def test_from_genai_json_mode(monkeypatch):
-    """Test using generic Mode.JSON."""
-    monkeypatch.setattr(
-        "instructor.v2.providers.genai.client.Client",
-        DummyClient,
-    )
-
-    client = DummyClient()
-    instructor = from_genai(client, mode=Mode.JSON, use_async=False)
-    instructor.chat.completions.create(
-        messages=[{"role": "user", "content": "Ping"}],
-        response_model=None,
-    )
-
-    assert client.models.called
-
-
-def test_from_genai_json_legacy_mode_normalized(monkeypatch):
-    """Legacy structured outputs mode remains accepted in v2."""
-    monkeypatch.setattr(
-        "instructor.v2.providers.genai.client.Client",
-        DummyClient,
-    )
-
-    client = DummyClient()
-    instructor = from_genai(
-        client,
-        mode=Mode.GENAI_STRUCTURED_OUTPUTS,
-        use_async=False,
-    )
-    instructor.chat.completions.create(
-        messages=[{"role": "user", "content": "Ping"}],
-        response_model=None,
-    )
-    assert client.models.called
+@pytest.mark.parametrize(
+    "mode", [Mode.TOOLS, Mode.JSON, Mode.GENAI_TOOLS, Mode.GENAI_JSON, Mode.GENAI_STRUCTURED_OUTPUTS]
+)
+async def test_raw_calls_route_streams_and_model_overrides(monkeypatch, asynchronous, mode):
+    assert mode_registry.is_registered(Provider.GENAI, mode)
+    response = wire_response("ok", b"valid")
+    mock = AsyncMock if asynchronous else Mock
+    generate = mock(return_value=response)
+    stream = mock(return_value=async_items([response]) if asynchronous else iter([response]))
+    client = client_for(monkeypatch, asynchronous, mode, generate_content=generate, generate_content_stream=stream)
+    create = client.chat.completions.create
+    options: dict[str, Any] = dict(messages=[{"role": "user", "content": "Ping"}], response_model=None)
+    assert await resolve(create(**options), asynchronous) is response
+    chunks = await resolve(create(model="override", stream=True, **options), asynchronous)
+    assert ([x async for x in chunks] if asynchronous else list(chunks)) == [response]
+    for method, name in ((generate, "gemini-default"), (stream, "override")):
+        method.assert_called_once()
+        assert method.call_args.kwargs == {
+            "model": name,
+            "contents": [types.Content(role="user", parts=[types.Part(text="Ping")])],
+        }

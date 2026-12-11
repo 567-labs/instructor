@@ -3,42 +3,30 @@
 from __future__ import annotations
 
 from inspect import signature
-import json
 from typing import Any
 
-import httpx
 import pytest
+from hypothesis import example, given, strategies as st
 from openai import OpenAI
-from pydantic import BaseModel
 
 import instructor
 from instructor.batch.request import BatchRequest
-from instructor.distil import Instructions
-from instructor.v2.validation.llm_validators import llm_validator
-
+from instructor.validation.llm_validators import llm_validator
+from tests import openai_http as httpx
+from tests._models import Answer as Result, turn
 
 CURRENT_DEFAULT_MODEL = "gpt-6-luna"
 
 
-def test_llm_validator_uses_current_default_model() -> None:
+def test_validator_default_model():
     assert signature(llm_validator).parameters["model"].default == CURRENT_DEFAULT_MODEL
-
-
-def test_distil_uses_current_default_model() -> None:
-    assert (
-        signature(Instructions.distil).parameters["model"].default
-        == CURRENT_DEFAULT_MODEL
-    )
-
-
-class Result(BaseModel):
-    value: int
 
 
 @pytest.mark.parametrize(
     ("mode", "request_options", "expected"),
     [
-        (instructor.Mode.TOOLS, {}, "none"),
+        (instructor.Mode.TOOLS, {"max_tokens": 40}, "none"),
+        (instructor.Mode.TOOLS, {"max_completion_tokens": 80, "max_tokens": 40}, "none"),
         (instructor.Mode.JSON_SCHEMA, {"temperature": 0}, "none"),
         (instructor.Mode.JSON_SCHEMA, {"top_p": 0.9}, "none"),
         (instructor.Mode.JSON_SCHEMA, {}, None),
@@ -50,59 +38,44 @@ def test_luna_chat_reasoning_defaults(
 ) -> None:
     bodies = []
 
-    def respond(request: httpx.Request) -> httpx.Response:
-        body = json.loads(request.content)
-        bodies.append(body)
-        message: dict[str, Any] = {"role": "assistant", "content": '{"value":7}'}
-        if "tools" in body:
-            message["tool_calls"] = [
-                {
-                    "id": "call_1",
-                    "type": "function",
-                    "function": {"name": "Result", "arguments": '{"value":7}'},
-                }
-            ]
-        return httpx.Response(
-            200,
-            json={
-                "id": "local",
-                "created": 0,
-                "model": CURRENT_DEFAULT_MODEL,
-                "object": "chat.completion",
-                "choices": [{"index": 0, "finish_reason": "stop", "message": message}],
-            },
-        )
-
-    transport = httpx.MockTransport(respond)
+    transport = httpx.MockTransport(httpx.chat_reply(bodies, Result(value=7)))
     with OpenAI(api_key="local", http_client=httpx.Client(transport=transport)) as sdk:
         client = instructor.from_openai(sdk, mode=mode, model=CURRENT_DEFAULT_MODEL)
-        result = client.create(
-            response_model=Result,
-            messages=[{"role": "user", "content": "Return 7."}],
-            max_retries=0,
-            **request_options,
-        )
+        result = client.create(response_model=Result, messages=turn("Return 7."), max_retries=0, **request_options)
     assert result.model_dump() == {"value": 7}
-    assert len(bodies) == 1
-    assert bodies[0].get("reasoning_effort") == expected
-    assert bodies[0]["model"] == CURRENT_DEFAULT_MODEL
+    [body] = bodies
+    assert body.get("reasoning_effort") == expected
+    assert body["model"] == CURRENT_DEFAULT_MODEL and "max_tokens" not in body
+    limit = request_options.get("max_completion_tokens", request_options.get("max_tokens"))
+    assert body.get("max_completion_tokens") == limit
 
 
-def test_new_batch_defaults_use_supported_parameters() -> None:
+@example(limit=128)
+@given(limit=st.integers(1, 2**20))
+def test_new_batch_defaults_use_supported_parameters(limit: int) -> None:
+    """0acb3a19. Both model families preserve the limit under their supported field names."""
     request = BatchRequest[Result](
         custom_id="record",
-        messages=[{"role": "user", "content": "Return 7."}],
+        messages=turn("Return 7."),
         response_model=Result,
         model=CURRENT_DEFAULT_MODEL,
-        max_tokens=128,
+        max_tokens=limit,
     )
     openai_body = request.to_openai_format()["body"]
-    assert openai_body["max_completion_tokens"] == 128
+    assert openai_body["max_completion_tokens"] == limit
     assert openai_body["reasoning_effort"] == "none"
     assert "max_tokens" not in openai_body
-    anthropic_body = request.model_copy(
-        update={"model": "claude-haiku-5-5"}
-    ).to_anthropic_format()["params"]
-    assert anthropic_body["max_tokens"] == 128
+    anthropic_body = request.model_copy(update={"model": "claude-haiku-5-5"}).to_anthropic_format()["params"]
+    assert anthropic_body["max_tokens"] == limit
     assert "temperature" not in anthropic_body
     assert anthropic_body["tool_choice"] == {"type": "tool", "name": "extract_data"}
+
+
+@pytest.mark.parametrize("model,cls", [(CURRENT_DEFAULT_MODEL, None), ("private-deployment", Result)])
+def test_raw_and_unlisted_models_keep_the_original_limit(model, cls):
+    calls = []
+    send = httpx.MockTransport(httpx.chat_reply(calls, Result(value=7)))
+    with OpenAI(api_key="local", http_client=httpx.Client(transport=send)) as sdk:
+        instructor.from_openai(sdk).create(model=model, response_model=cls, messages=turn("7"), max_tokens=41)
+    [body] = calls
+    assert body["max_tokens"] == 41 and "max_completion_tokens" not in body

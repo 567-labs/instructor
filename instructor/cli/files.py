@@ -1,134 +1,104 @@
+from __future__ import annotations
+
 import builtins
 import time
 from datetime import datetime
-from typing import Literal, Optional, cast
+from typing import Annotated, Literal, cast, get_args
 
-import openai
 import typer
-from openai import OpenAI
 from rich.console import Console
-from rich.table import Table
+from rich.table import Column, Table
+from rich.text import Text
 
-client: Optional[OpenAI] = None
+from instructor import _optional as sdk
+
+client: sdk.openai.OpenAI | None = None
 app = typer.Typer()
 console = Console()
 
 
-def _get_client() -> OpenAI:
+def _get_client() -> sdk.openai.OpenAI:
     global client
     if client is None:
-        client = OpenAI()
+        client = sdk.require("openai", "openai").OpenAI()
     return client
 
 
-# Sample response data
-def generate_file_table(files: builtins.list[openai.types.FileObject]) -> Table:
-    table = Table(
-        title="OpenAI Files",
-    )
-    table.add_column("File ID", style="dim")
-    table.add_column("Size (bytes)", justify="right")
-    table.add_column("Creation Time")
-    table.add_column("Filename")
-    table.add_column("Purpose")
-
+def generate_file_table(files: builtins.list[sdk.openai.types.FileObject]) -> Table:
+    ref = Column("File ID", style="dim")
+    size = Column("Size (bytes)", justify="right")
+    table = Table(ref, size, "Creation Time", "Filename", "Purpose", title="OpenAI Files")
     for file in files:
-        table.add_row(
-            file.id,
-            str(file.bytes),
-            str(datetime.fromtimestamp(file.created_at)),
-            file.filename,
-            file.purpose,
-        )
+        created = str(datetime.fromtimestamp(file.created_at))
+        table.add_row(file.id, str(file.bytes), created, Text(file.filename), file.purpose)
 
     return table
 
 
-def get_files() -> builtins.list[openai.types.FileObject]:
+def get_files() -> builtins.list[sdk.openai.types.FileObject]:
     # Iterating the page follows the cursor across every page.
-    files = [file for file in _get_client().files.list()]
-    return sorted(files, key=lambda x: x.created_at, reverse=True)
+    return sorted(_get_client().files.list(), key=lambda f: f.created_at, reverse=True)
 
 
 def get_file_status(file_id: str) -> str:
-    response = _get_client().files.retrieve(file_id)
-    return response.status
+    # Recent SDKs deprecate status. A retrievable file can omit it.
+    return getattr(_get_client().files.retrieve(file_id), "status", None) or "available"
 
 
-@app.command(
-    help="Upload a file to OpenAI's servers, will monitor the upload status until it is processed",
-)
-def upload(
-    filepath: str = typer.Argument(help="Path to the file to upload"),
-    purpose: str = typer.Option("fine-tune", help="Purpose of the file"),
-    poll: int = typer.Option(5, help="Polling interval in seconds"),
-) -> None:
-    # Literals aren't supported by Typer yet.
-    file_purpose = cast(Literal["fine-tune", "assistants"], purpose)
-    with open(filepath, "rb") as file:
-        response = _get_client().files.create(file=file, purpose=file_purpose)
-    file_id = response.id
-    with console.status(f"Monitoring upload: {file_id}...") as status:
-        status.spinner_style = "dots"
+def _wait(ref: str, poll: int, *, accept_pending: bool = False) -> None:
+    with console.status("Monitoring file processing...") as progress:
         while True:
-            file_status = get_file_status(file_id)
-            if file_status == "processed":
-                console.log(f"[bold green]File {file_id} uploaded successfully!")
-                break
-            if file_status == "error":
-                console.log(f"[bold red]File {file_id} failed processing.")
+            state = get_file_status(ref)
+            progress.update(f"File {ref}: {state}")
+            if state == "error":
+                console.log(f"File {ref} failed processing.", style="red")
                 raise typer.Exit(1)
+            if state in ("processed", "available") or (accept_pending and state == "pending"):
+                return
             time.sleep(poll)
 
 
-@app.command(
-    help="Download a file from OpenAI's servers",
-)
-def download(
-    file_id: str = typer.Argument(help="ID of the file to download"),
-    output: str = typer.Argument(help="Output path for the downloaded file"),
-) -> None:
-    with console.status(f"[bold green]Downloading file {file_id}...", spinner="dots"):
-        response = _get_client().files.content(file_id)
-        response.write_to_file(output)
-        console.log(f"[bold green]File {file_id} downloaded successfully!")
+_ID = Annotated[str, typer.Argument(help="File ID")]
+_Purpose = Literal["user_data", "batch", "vision", "evals", "assistants"]
 
 
-@app.command(
-    help="Delete a file from OpenAI's servers",
-)
-def delete(file_id: str = typer.Argument(help="ID of the file to delete")) -> None:
-    active_client = _get_client()
-    with console.status(f"[bold red]Deleting file {file_id}...", spinner="dots"):
+@app.command(help="Upload a file and wait for processing.")
+def upload(filepath: str, purpose: str = "user_data", poll: int = 5) -> None:
+    if purpose not in get_args(_Purpose):
+        raise typer.BadParameter(f"Choose one of {', '.join(get_args(_Purpose))}.", param_hint="--purpose")
+    with open(filepath, "rb") as body:
+        ref = _get_client().files.create(file=body, purpose=cast(_Purpose, purpose)).id
+    _wait(ref, poll)
+    console.log(f"File {ref} uploaded successfully!", style="green")
+
+
+@app.command(help="Download a file from OpenAI's servers.")
+def download(file_id: _ID, output: str) -> None:
+    from instructor.batch.providers.base import _atomic_result_file
+    from instructor.batch.providers.openai import _download
+
+    with console.status(f"Downloading file {file_id}..."), _atomic_result_file(output, preserve_mode=True) as file:
+        _download(_get_client(), file_id, file)
+    console.log(f"File {file_id} downloaded successfully!", style="green")
+
+
+@app.command(help="Delete a file from OpenAI's servers.")
+def delete(file_id: _ID) -> None:
+    sdk_client = _get_client()
+    with console.status(f"Deleting file {file_id}..."):
         try:
-            active_client.files.delete(file_id)
-            console.log(f"[bold red]File {file_id} deleted successfully!")
-        except Exception as e:
-            console.log(f"[bold red]Error deleting file {file_id}: {e}")
-            raise typer.Exit(1) from e
+            sdk_client.files.delete(file_id)
+        except Exception as exc:
+            console.log(f"Error deleting file {file_id}: {exc}", style="red")
+            raise typer.Exit(1) from exc
+        console.log(f"Deleting file {file_id} succeeded.", style="green")
 
 
-@app.command(
-    help="Monitor the status of a file on OpenAI's servers",
-)
-def status(
-    file_id: str = typer.Argument(help="ID of the file to check the status of"),
-) -> None:
-    with console.status(f"Monitoring status of file {file_id}...") as status:
-        while True:
-            file_status = get_file_status(file_id)
-            status.update(f"File status: {file_status}")
-            if file_status in ["pending", "processed"]:
-                break
-            if file_status == "error":
-                console.log(f"[bold red]File {file_id} failed processing.")
-                raise typer.Exit(1)
-            time.sleep(5)
+@app.command(help="Monitor the status of a file.")
+def status(file_id: _ID) -> None:
+    _wait(file_id, 5, accept_pending=True)
 
 
-@app.command(
-    help="List the files on OpenAI's servers",
-)
+@app.command(help="List the files on OpenAI's servers.")
 def list() -> None:
-    files = get_files()
-    console.log(generate_file_table(files))
+    console.log(generate_file_table(get_files()))

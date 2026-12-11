@@ -1,13 +1,4 @@
-from itertools import product
-from writerai import Writer
-
 from pydantic import BaseModel, Field
-import pytest
-
-import instructor
-from instructor import Instructor
-
-from ..util import models, modes
 
 
 class Property(BaseModel):
@@ -17,48 +8,15 @@ class Property(BaseModel):
 
 
 class Entity(BaseModel):
-    id: int = Field(
-        ...,
-        description="Unique identifier for the entity, used for deduplication, design a scheme allows multiple entities",
-    )
-    subquote_string: list[str] = Field(
-        ...,
-        description="Correctly resolved value of the entity, if the entity is a reference to another entity, this should be the id of the referenced entity, include a few more words before and after the value to allow for some context to be used in the resolution",
-    )
+    id: int = Field(description="Unique identifier within this contract.")
+    subquote_string: list[str] = Field(description="Verbatim excerpts supporting this entity.")
     entity_title: str
-    properties: list[Property] = Field(
-        ..., description="List of properties of the entity"
-    )
-    dependencies: list[int] = Field(
-        ...,
-        description="List of entity ids that this entity depends  or relies on to resolve it",
-    )
+    properties: list[Property]
+    dependencies: list[int] = Field(description="IDs of other entities this entity depends on.")
 
 
 class DocumentExtraction(BaseModel):
-    entities: list[Entity] = Field(
-        ...,
-        description="Body of the answer, each fact should be its separate object with a body and a list of sources",
-    )
-
-
-def ask_ai(content: str, model: str, client: Instructor) -> DocumentExtraction:
-    resp: DocumentExtraction = client.chat.completions.create(
-        model=model,
-        response_model=DocumentExtraction,
-        messages=[
-            {
-                "role": "system",
-                "content": "You are a perfect entity resolution system that extracts facts from the document. Extract and resolve a list of entities from the following document:",
-            },
-            {
-                "role": "user",
-                "content": content,
-            },
-        ],
-        max_retries=4,
-    )  # type: ignore
-    return resp
+    entities: list[Entity]
 
 
 content = """
@@ -87,9 +45,19 @@ The contract can be terminated with a 30-day notice, unless there are outstandin
 """
 
 
-@pytest.mark.parametrize("model, mode", product(models, modes))
-def test_writer_extract(model: str, mode: instructor.Mode):
-    client = instructor.from_writer(client=Writer(), mode=mode)
-
-    extract = ask_ai(content=content, model=model, client=client)
-    assert len(extract.entities) > 0
+async def test_entities_have_sources_and_resolvable_references(writer):
+    extract = await writer(
+        DocumentExtraction,
+        content,
+        max_retries=4,
+        system=(
+            "Extract the entities from this contract. Give each entity a unique ID. "
+            "Support each entity with at least one exact quote and list dependencies by ID."
+        ),
+    )
+    ids = {e.id for e in extract.entities}
+    assert ids and len(ids) == len(extract.entities)
+    for entity in extract.entities:
+        assert set(entity.dependencies) <= ids - {entity.id}
+        assert entity.subquote_string
+        assert all(q.strip() and q in content for q in entity.subquote_string)

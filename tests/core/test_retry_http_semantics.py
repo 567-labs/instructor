@@ -3,32 +3,29 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import threading
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib import import_module
 from typing import Any
 
 import openai
 import pytest
-from pydantic import BaseModel
 from tenacity import AsyncRetrying, Retrying, stop_after_attempt
 
 import instructor
 from instructor.core.exceptions import InstructorRetryException
-
-
-class Answer(BaseModel):
-    value: int
+from tests._http_server import QuietHandler, serve
+from tests._models import Answer, turn
+from tests.coverage._openai import chat_completion
 
 
 @dataclass
 class Reply:
     status: int = 200
     content: str = '{"value": 7}'
-    delay: float = 0
+    stall: bool = False
     retry_after: float = 0.001
 
 
@@ -46,69 +43,40 @@ def endpoint(request: pytest.FixtureRequest) -> Iterator[Endpoint]:
     if request.param == "anthropic":
         pytest.importorskip("anthropic")
     endpoint = Endpoint(request.param)
+    release = threading.Event()
 
-    class Handler(BaseHTTPRequestHandler):
+    class Handler(QuietHandler):
         def do_POST(self) -> None:
-            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            body = self.read_json()
             index = len(endpoint.requests)
             endpoint.requests.append(body)
             endpoint.entered.set()
             reply = endpoint.replies[min(index, len(endpoint.replies) - 1)]
-            time.sleep(reply.delay)
+            if reply.stall:
+                release.wait(timeout=10)
+                return
             if reply.status != 200:
                 payload = {"error": {"message": "local failure", "type": "api_error"}}
             elif endpoint.provider == "anthropic":
-                payload = {
-                    "id": "msg-local",
-                    "type": "message",
-                    "role": "assistant",
-                    "model": "local",
-                    "content": [{"type": "text", "text": reply.content}],
-                    "stop_reason": "end_turn",
-                    "stop_sequence": None,
-                    "usage": {"input_tokens": 0, "output_tokens": 0},
-                }
+                from anthropic.types import TextBlock, Usage
+
+                from tests.coverage._anthropic import message
+
+                block = TextBlock(type="text", text=reply.content)
+                payload = message(block, usage=Usage(input_tokens=0, output_tokens=0)).model_dump(mode="json")
             else:
-                payload = {
-                    "id": "chatcmpl-local",
-                    "object": "chat.completion",
-                    "created": 0,
-                    "model": "local",
-                    "choices": [
-                        {
-                            "index": 0,
-                            "message": {"role": "assistant", "content": reply.content},
-                            "finish_reason": "stop",
-                        }
-                    ],
-                }
-            encoded = json.dumps(payload).encode()
+                payload = chat_completion(content=reply.content).model_dump(mode="json")
             try:
-                self.send_response(reply.status)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(encoded)))
-                self.send_header("Retry-After", str(reply.retry_after))
-                self.end_headers()
-                self.wfile.write(encoded)
+                self.send_json(payload, reply.status, **{"Retry-After": str(reply.retry_after)})
             except (BrokenPipeError, ConnectionResetError):
                 pass  # Expected when the client times out or is cancelled.
 
-        def log_message(self, format: str, *args: Any) -> None:
-            pass
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    server.daemon_threads = False
-    endpoint.url = f"http://127.0.0.1:{server.server_port}/v1"
-    thread = threading.Thread(
-        target=server.serve_forever, kwargs={"poll_interval": 0.01}
-    )
-    thread.start()
-    try:
-        yield endpoint
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join()
+    with serve(Handler) as url:
+        endpoint.url = url + "/v1"
+        try:
+            yield endpoint
+        finally:
+            release.set()
 
 
 def observe(client: Any) -> dict[str, list[Any]]:
@@ -129,16 +97,12 @@ def observe(client: Any) -> dict[str, list[Any]]:
     return events
 
 
-def make_client(
-    endpoint: Endpoint, asynchronous: bool, sdk_retries: int
-) -> tuple[Any, Any]:
+def make_client(endpoint: Endpoint, asynchronous: bool, sdk_retries: int) -> tuple[Any, Any]:
     if endpoint.provider == "anthropic":
         import anthropic
 
         sdk_type = anthropic.AsyncAnthropic if asynchronous else anthropic.Anthropic
-        sdk = sdk_type(
-            api_key="local-only", base_url=endpoint.url, max_retries=sdk_retries
-        )
+        sdk = sdk_type(api_key="local-only", base_url=endpoint.url, max_retries=sdk_retries)
         return sdk, instructor.from_anthropic(sdk, mode=instructor.Mode.JSON)
     sdk_type = openai.AsyncOpenAI if asynchronous else openai.OpenAI
     sdk = sdk_type(api_key="local-only", base_url=endpoint.url, max_retries=sdk_retries)
@@ -146,11 +110,7 @@ def make_client(
 
 
 async def extract(
-    endpoint: Endpoint,
-    asynchronous: bool,
-    sdk_retries: int,
-    retries: Any,
-    timeout: Any = 2.0,
+    endpoint: Endpoint, asynchronous: bool, sdk_retries: int, retries: Any, timeout: Any = 2.0
 ) -> tuple[Any, dict[str, list[Any]], float]:
     sdk, client = make_client(endpoint, asynchronous, sdk_retries)
     events = observe(client)
@@ -160,16 +120,12 @@ async def extract(
             model="local",
             max_tokens=32,
             response_model=Answer,
-            messages=[{"role": "user", "content": "Extract seven"}],
+            messages=turn("Extract seven"),
             max_retries=retries,
             timeout=timeout,
         )
         try:
-            result = (
-                await client.create(**kwargs)
-                if asynchronous
-                else client.create(**kwargs)
-            )
+            result = await client.create(**kwargs) if asynchronous else client.create(**kwargs)
         except InstructorRetryException as exc:
             result = exc
         return result, events, time.monotonic() - started
@@ -180,7 +136,6 @@ async def extract(
             sdk.close()
 
 
-@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
 @pytest.mark.parametrize(
     "statuses,contents,sdk_retries,attempts,http_calls,error_type",
     [
@@ -216,12 +171,8 @@ def test_http_attempts(
     http_calls: int,
     error_type: Any,
 ) -> None:
-    endpoint.replies = [
-        Reply(status, content) for status, content in zip(statuses, contents)
-    ]
-    result, events, elapsed = asyncio.run(
-        extract(endpoint, asynchronous, sdk_retries, retries=2)
-    )
+    endpoint.replies = [Reply(status, content) for status, content in zip(statuses, contents, strict=True)]
+    result, events, elapsed = asyncio.run(extract(endpoint, asynchronous, sdk_retries, retries=2))
     assert len(endpoint.requests) == http_calls
     assert len(events["completion:kwargs"]) == attempts
     if error_type is None:
@@ -234,28 +185,21 @@ def test_http_attempts(
             assert type(result.__cause__).__name__ == error_type.__name__
             assert len(events["completion:error"]) == 1
         assert events["completion:last_attempt"][0][1]["attempt_number"] == attempts
-    successful_http = sum(
-        statuses[min(i, len(statuses) - 1)] == 200 for i in range(http_calls)
-    )
+    successful_http = sum(statuses[min(i, len(statuses) - 1)] == 200 for i in range(http_calls))
     assert len(events["completion:response"]) == successful_http
     assert len(events["parse:error"]) == successful_http - (error_type is None)
     if statuses[0] == 429 and http_calls > 1:
         assert endpoint.requests[0] == endpoint.requests[1]
     if attempts > 1:
-        assert len(endpoint.requests[-1]["messages"]) > len(
-            endpoint.requests[0]["messages"]
-        )
+        assert len(endpoint.requests[-1]["messages"]) > len(endpoint.requests[0]["messages"])
     print(
         f"provider={endpoint.provider} async={asynchronous} statuses={statuses} "
         f"instructor={attempts} http={http_calls} success={error_type is None} seconds={elapsed:.4f}"
     )
 
 
-@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
 @pytest.mark.parametrize("exhausted", [False, True], ids=["recovers", "exhausted"])
-def test_custom_policy_can_retry_sdk_exhaustion(
-    endpoint: Endpoint, asynchronous: bool, exhausted: bool
-) -> None:
+def test_custom_policy_can_retry_sdk_exhaustion(endpoint: Endpoint, asynchronous: bool, exhausted: bool) -> None:
     endpoint.replies = [Reply(500), Reply(500), Reply(500) if exhausted else Reply()]
     policy = (AsyncRetrying if asynchronous else Retrying)(stop=stop_after_attempt(2))
     result, events, _ = asyncio.run(extract(endpoint, asynchronous, 1, policy))
@@ -269,25 +213,16 @@ def test_custom_policy_can_retry_sdk_exhaustion(
         assert result.model_dump() == {"value": 7}
         assert len(endpoint.requests) == 3
         assert not events["completion:last_attempt"]
-    assert all(
-        event[1]["is_last_attempt"] is False for event in events["completion:error"]
-    )
+    assert all(event[1]["is_last_attempt"] is False for event in events["completion:error"])
     assert all(event[1]["max_attempts"] is None for event in events["completion:error"])
 
 
-@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
 @pytest.mark.parametrize("valid", [False, True], ids=["invalid", "valid"])
-def test_numeric_timeout_is_not_a_deadline(
-    endpoint: Endpoint, asynchronous: bool, valid: bool
-) -> None:
-    endpoint.replies = [
-        Reply(429, retry_after=0.15),
-        Reply(content='{"value":7}' if valid else "{"),
-    ]
-    result, events, elapsed = asyncio.run(
-        extract(endpoint, asynchronous, 1, 3, timeout=0.05)
-    )
-    assert elapsed >= 0.15
+def test_numeric_timeout_is_not_a_deadline(endpoint: Endpoint, asynchronous: bool, valid: bool, monkeypatch) -> None:
+    # Advance only Instructor's clock when the SDK retries. Keep a real socket timeout.
+    monkeypatch.setattr("instructor.v2.core.retry.monotonic", lambda: 2.0 * len(endpoint.requests))
+    endpoint.replies = [Reply(429), Reply(content='{"value":7}' if valid else "{")]
+    result, events, _ = asyncio.run(extract(endpoint, asynchronous, 1, 3, timeout=2.0))
     assert len(endpoint.requests) == 2
     assert len(events["completion:kwargs"]) == 1
     if valid:
@@ -298,15 +233,12 @@ def test_numeric_timeout_is_not_a_deadline(
         assert events["completion:last_attempt"][0][1]["is_last_attempt"] is True
 
 
-@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
 @pytest.mark.parametrize("sdk_retries", [0, 1])
-def test_transport_read_timeout(
-    endpoint: Endpoint, asynchronous: bool, sdk_retries: int
-) -> None:
-    endpoint.replies = [Reply(delay=0.3)]
-    result, events, _ = asyncio.run(
-        extract(endpoint, asynchronous, sdk_retries, 3, timeout=0.05)
-    )
+def test_transport_read_timeout(endpoint: Endpoint, asynchronous: bool, sdk_retries: int) -> None:
+    endpoint.replies = [Reply(stall=True)]
+    # Only the response is delayed. A busy runner may need longer to connect.
+    timeout = import_module(endpoint.provider).Timeout(2.0, read=0.15)
+    result, events, _ = asyncio.run(extract(endpoint, asynchronous, sdk_retries, 3, timeout=timeout))
     assert type(result.__cause__).__name__ == "APITimeoutError"
     assert result.n_attempts == 1
     assert len(endpoint.requests) == sdk_retries + 1
@@ -315,7 +247,7 @@ def test_transport_read_timeout(
 
 @pytest.mark.parametrize("deadline", [False, True], ids=["cancel", "wait-for"])
 def test_async_cancellation_does_not_retry(endpoint: Endpoint, deadline: bool) -> None:
-    endpoint.replies = [Reply(delay=0.5)]
+    endpoint.replies = [Reply(stall=True)]
 
     async def run() -> None:
         sdk, client = make_client(endpoint, True, 2)
@@ -323,11 +255,7 @@ def test_async_cancellation_does_not_retry(endpoint: Endpoint, deadline: bool) -
             events = observe(client)
             task = asyncio.create_task(
                 client.create(
-                    model="local",
-                    max_tokens=32,
-                    response_model=Answer,
-                    messages=[{"role": "user", "content": "Extract seven"}],
-                    max_retries=3,
+                    model="local", max_tokens=32, response_model=Answer, messages=turn("Extract seven"), max_retries=3
                 )
             )
             assert await asyncio.to_thread(endpoint.entered.wait, 2)

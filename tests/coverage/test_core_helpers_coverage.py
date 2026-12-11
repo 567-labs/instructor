@@ -11,13 +11,13 @@ from typing import Any, cast
 
 import pytest
 import vertexai.generative_models as gm
+from hypothesis import example, given, strategies as st
 from openai.types import CompletionUsage
 from openai.types.chat import ChatCompletionMessage
 from openai.types.chat.chat_completion_message import FunctionCall
-from pydantic import BaseModel, ValidationError
 
-from instructor.v2.core import mode as mode_module
-from instructor.v2.core import usage, utils
+from instructor import Instructor
+from instructor.v2.core import mode as mode_module, usage
 from instructor.v2.core.json import (
     extract_json_from_codeblock,
     extract_json_from_stream,
@@ -27,6 +27,7 @@ from instructor.v2.core.messages import dump_message, merge_consecutive_messages
 from instructor.v2.core.mode import Mode
 from instructor.v2.core.providers import Provider
 from instructor.v2.core.templating import handle_templating, process_message
+from tests.coverage._streams import async_items
 
 pytestmark = pytest.mark.unit
 
@@ -47,171 +48,83 @@ def test_extract_json_from_codeblock_recovers_after_unclosed_object() -> None:
         (["prefix ", '{"value":'], '{"value":'),
     ],
 )
-def test_extract_json_from_stream_handles_partial_fences_and_incomplete_json(
-    chunks: list[str], expected: str
-) -> None:
+async def test_both_json_streams_handle_partial_fences_and_incomplete_json(chunks, expected):
     assert "".join(extract_json_from_stream(chunks)) == expected
+    assert "".join([part async for part in extract_json_from_stream_async(async_items(chunks))]) == expected
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("parts", "expected"),
-    [
-        (["prose with `one tick ", '{"value":1}'], '{"value":1}'),
-        (["```json\n`not a fence\n", '{"value":1}'], '{"value":1}'),
-        (["```json\n", '{"value":1', "\n```"], '{"value":1\n'),
-        (["```json\n", '{"value":1', "`continued", "}"], '{"value":1continued}'),
-        (["prefix ", '{"value":'], '{"value":'),
-    ],
-)
-async def test_extract_json_from_stream_async_handles_partial_fences_and_incomplete_json(
-    parts: list[str], expected: str
-) -> None:
-    async def chunks():
-        for part in parts:
-            yield part
-
-    assert "".join(
-        [part async for part in extract_json_from_stream_async(chunks())]
-    ) == (expected)
-
-
-def test_dump_message_joins_text_and_refusal_content_before_function_call() -> None:
-    message = ChatCompletionMessage.model_construct(
-        role="assistant",
-        content=[
-            {"type": "text", "text": "Looking up the account. "},
-            {"type": "refusal", "refusal": "Private fields are hidden. "},
-            {"type": "image_url", "image_url": {"url": "https://example.test/a.png"}},
+@given(st.none() | st.text(max_size=50), st.text(max_size=50), st.booleans())
+def test_dump_preserves_text_and_refusals_before_legacy_calls(content, name, blocks):
+    """03f2f795, a5ea6e5c. Always emit content and distinguish text, refusal and unrelated blocks."""
+    call = FunctionCall(name="lookup", arguments=json.dumps({"name": name}))
+    prefix = content or ""
+    if blocks:
+        parts = [
+            {"type": "text", "text": prefix},
+            {"type": "refusal", "refusal": name},
+            {"type": "image_url"},
             "ignored",
-        ],
-        function_call=FunctionCall(name="lookup", arguments='{"id":7}'),
-        tool_calls=None,
-    )
-
-    with pytest.warns(UserWarning, match="Pydantic serializer warnings:"):
-        result = dump_message(message)
-
-    assert result["role"] == "assistant"
-    assert result["content"] == (
-        "Looking up the account. Private fields are hidden. "
-        + json.dumps({"arguments": '{"id":7}', "name": "lookup"})
-    )
-    assert "tool_calls" not in result
-
-
-def test_dump_message_appends_function_call_to_text_content() -> None:
-    message = ChatCompletionMessage(
-        role="assistant",
-        content="Looking up the account. ",
-        function_call=FunctionCall(name="lookup", arguments='{"id":7}'),
-    )
-
-    result = dump_message(message)
-
-    assert result["content"] == (
-        "Looking up the account. "
-        + json.dumps({"arguments": '{"id":7}', "name": "lookup"})
-    )
-
-
-def test_dump_message_retains_function_call_when_content_is_empty() -> None:
-    message = ChatCompletionMessage(
-        role="assistant",
-        content=None,
-        function_call=FunctionCall(name="lookup", arguments='{"id":7}'),
-    )
-
-    result = dump_message(message)
-
-    assert result["content"] == json.dumps({"arguments": '{"id":7}', "name": "lookup"})
-
-
-def test_merge_consecutive_messages_checks_tail_for_non_string_content() -> None:
-    messages: list[dict[str, Any]] = [
-        {"role": "user", "content": f"line {index}"} for index in range(10)
-    ]
-    messages.append({"role": "user", "content": [{"type": "text", "text": "tail"}]})
-
-    assert merge_consecutive_messages(messages) == [
-        {
-            "role": "user",
-            "content": [
-                *[{"type": "text", "text": f"line {index}"} for index in range(10)],
-                {"type": "text", "text": "tail"},
-            ],
-        }
-    ]
-
-
-def test_merge_consecutive_messages_keeps_single_non_list_content_piece() -> None:
-    messages: list[dict[str, Any]] = [
-        {"role": "user", "content": [{"type": "text", "text": "describe this"}]},
-        {"role": "user", "content": {"type": "image", "source": "image-1"}},
-    ]
-
-    assert merge_consecutive_messages(messages) == [
-        {
-            "role": "user",
-            "content": [
-                {"type": "text", "text": "describe this"},
-                {"type": "image", "source": "image-1"},
-            ],
-        }
-    ]
-
-
-def test_mode_groups_keep_tool_and_json_modes_distinct() -> None:
-    tool_modes = Mode.tool_modes()
-    json_modes = Mode.json_modes()
-
-    assert {Mode.TOOLS, Mode.RESPONSES_TOOLS, Mode.ANTHROPIC_PARALLEL_TOOLS} <= (
-        tool_modes
-    )
-    assert {Mode.JSON, Mode.JSON_SCHEMA, Mode.ANTHROPIC_JSON} <= json_modes
-    assert Mode.JSON not in tool_modes
-    assert Mode.TOOLS not in json_modes
-    assert Mode.OPENROUTER_STRUCTURED_OUTPUTS in tool_modes & json_modes
-
-
-def test_legacy_mode_warnings_are_emitted_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(mode_module, "_functions_deprecation_shown", False)
-    monkeypatch.setattr(mode_module, "_reasoning_tools_deprecation_shown", False)
-
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        Mode.warn_mode_functions_deprecation()
-        Mode.warn_mode_functions_deprecation()
-        Mode.warn_anthropic_reasoning_tools_deprecation()
-        Mode.warn_anthropic_reasoning_tools_deprecation()
-
-    assert [item.category for item in caught] == [
-        DeprecationWarning,
-        DeprecationWarning,
-    ]
-    assert "FUNCTIONS mode is deprecated" in str(caught[0].message)
-    assert "Use Mode.ANTHROPIC_TOOLS with thinking" in str(caught[1].message)
-
-
-def test_provider_mode_warning_ignores_core_mode_and_resets() -> None:
-    mode_module.reset_deprecated_mode_warnings()
-    try:
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            Mode.warn_deprecated_mode(Mode.TOOLS)
-            Mode.warn_deprecated_mode(Mode.CEREBRAS_JSON)
-            Mode.warn_deprecated_mode(Mode.CEREBRAS_JSON)
-            mode_module.reset_deprecated_mode_warnings()
-            Mode.warn_deprecated_mode(Mode.CEREBRAS_JSON)
-
-        assert len(caught) == 2
-        assert all(item.category is DeprecationWarning for item in caught)
-        assert all(
-            "Mode.CEREBRAS_JSON is deprecated" in str(item.message) for item in caught
+        ]
+        msg = ChatCompletionMessage.model_construct(
+            role="assistant", content=parts, function_call=call, tool_calls=None
         )
-        assert all("Use Mode.MD_JSON instead" in str(item.message) for item in caught)
-    finally:
-        mode_module.reset_deprecated_mode_warnings()
+        with pytest.warns(UserWarning, match="Pydantic serializer warnings"):
+            reply = dump_message(msg)
+        prefix += name
+    else:
+        reply = dump_message(ChatCompletionMessage(role="assistant", content=content, function_call=call))
+    assert reply == {"role": "assistant", "content": prefix + json.dumps(call.model_dump())}
+
+
+@given(st.lists(st.text(max_size=20), max_size=16))
+@example([])
+@example(["line"] * 10)
+def test_mixed_message_runs_keep_the_tail_without_mutating_its_source(lines):
+    """40fc8c8e. A caller-owned list can be the first or last content in a run."""
+    tail = [{"type": "text", "text": "describe this"}]
+    image = {"type": "image", "source": "image-1"}
+    messages = [dict(role="user", content=item) for item in (*lines, tail, image)]
+    expected = [*({"type": "text", "text": line} for line in lines), *tail, image]
+    (merged,) = merge_consecutive_messages(messages)
+    assert merged == {"role": "user", "content": expected}
+    merged["content"].clear()
+    assert tail == [{"type": "text", "text": "describe this"}]
+
+
+@given(st.sets(st.sampled_from(list(Mode))))
+def test_mode_classification_is_complete_and_each_caller_owns_its_set(removed):
+    """7bbf5954. GenAI and both Responses protocols belong to the tool modes."""
+    tools, json_modes, parallel = Mode.tool_modes(), Mode.json_modes(), Mode.parallel_modes()
+    assert parallel <= tools
+    assert tools | json_modes == set(Mode) - {Mode.DECISIONS}
+    assert tools & json_modes == {Mode.MISTRAL_STRUCTURED_OUTPUTS, Mode.OPENROUTER_STRUCTURED_OUTPUTS}
+    assert {Mode.GENAI_TOOLS, Mode.RESPONSES_TOOLS, Mode.RESPONSES_TOOLS_WITH_INBUILT_TOOLS} <= tools
+    assert {Mode.JSON, Mode.JSON_SCHEMA, Mode.ANTHROPIC_JSON} <= json_modes
+    for group, getter in ((tools, Mode.tool_modes), (json_modes, Mode.json_modes), (parallel, Mode.parallel_modes)):
+        reference = set(group)
+        group.difference_update(removed)
+        assert getter() == reference
+
+
+@given(st.lists(st.sampled_from([Mode.TOOLS, Mode.JSON, Mode.FUNCTIONS, Mode.ANTHROPIC_REASONING_TOOLS]), max_size=32))
+def test_only_use_of_a_deprecated_mode_warns_and_only_once(modes):
+    """932e81fb. Comparing a mode to FUNCTIONS must never emit a warning."""
+    with pytest.MonkeyPatch.context() as patch, warnings.catch_warnings(record=True) as caught:
+        patch.setattr(mode_module, "_functions_deprecation_shown", False)
+        patch.setattr(mode_module, "_reasoning_tools_deprecation_shown", False)
+        warnings.simplefilter("always")
+        for mode in modes:
+            if mode is Mode.ANTHROPIC_REASONING_TOOLS:
+                Mode.warn_anthropic_reasoning_tools_deprecation()
+            else:
+                Instructor(None, lambda: None, mode)
+    messages = {
+        Mode.FUNCTIONS: "FUNCTIONS mode is deprecated",
+        Mode.ANTHROPIC_REASONING_TOOLS: "Use Mode.ANTHROPIC_TOOLS with thinking",
+    }
+    expected = [messages[m] for m in dict.fromkeys(modes) if m in messages]
+    for warning, expected_text in zip(caught, expected, strict=True):
+        assert warning.category is DeprecationWarning and expected_text in str(warning.message)
 
 
 def test_process_message_templates_vertex_text_and_preserves_binary_part() -> None:
@@ -223,13 +136,8 @@ def test_process_message_templates_vertex_text_and_preserves_binary_part() -> No
         ],
     )
 
-    with pytest.warns(
-        DeprecationWarning,
-        match="The argument `including_default_value_fields` has been removed",
-    ):
-        result = process_message(
-            cast(dict[str, Any], message), {"name": "Ada"}, Provider.VERTEXAI
-        )
+    with pytest.warns(DeprecationWarning, match="The argument `including_default_value_fields` has been removed"):
+        result = process_message(cast(dict[str, Any], message), {"name": "Ada"}, Provider.VERTEXAI)
 
     assert isinstance(result, gm.Content)
     assert result.role == "user"
@@ -246,102 +154,32 @@ def test_process_message_leaves_unknown_message_shape_unchanged() -> None:
 
 @pytest.mark.parametrize("kwargs", [[], {}, {"messages": []}, {"contents": []}])
 def test_handle_templating_accepts_empty_message_shapes(kwargs: Any) -> None:
-    result = handle_templating(
-        kwargs,
-        Mode.TOOLS,
-        provider=Provider.OPENAI,
-        context={"name": "Ada"},
-    )
+    result = handle_templating(kwargs, Mode.TOOLS, provider=Provider.OPENAI, context={"name": "Ada"})
 
     assert result == kwargs
     assert result is not kwargs
 
 
-def test_handle_templating_uses_contents_when_messages_are_empty() -> None:
-    kwargs = {
-        "messages": [],
-        "contents": [{"role": "user", "content": "Hello {{ name }}"}],
-    }
-
-    result = handle_templating(
-        kwargs,
-        Mode.TOOLS,
-        provider=Provider.OPENAI,
-        context={"name": "Ada"},
-    )
-
-    assert result == {
-        "messages": [],
-        "contents": [{"role": "user", "content": "Hello Ada"}],
-    }
-    assert kwargs["contents"][0]["content"] == "Hello {{ name }}"
-
-
-def test_handle_templating_preserves_uncopyable_metadata_and_nested_input() -> None:
+@given(st.text(alphabet="AéΩ🪁012", min_size=1, max_size=20))
+@example("Ada")
+def test_templates_preserve_opaque_metadata_and_the_entire_input(name):
     guard = threading.Lock()
-    kwargs = {
-        "messages": [
-            {
-                "role": "user",
-                "content": "Hello {{ name }}",
-                "metadata": {"guard": guard},
-            },
-            {
-                "role": "user",
-                "content": [
-                    {
-                        "type": "text",
-                        "text": "Nested {{ name }}",
-                        "metadata": {"guard": guard},
-                    },
-                    guard,
-                ],
-            },
-            {"role": "user", "parts": ["Part {{ name }}", guard]},
+
+    def envelopes(text):
+        turn = {"role": "user", "content": f"Hello {text}", "metadata": {"guard": guard}}
+        block = {"type": "text", "text": f"Nested {text}", "metadata": {"guard": guard}}
+        turns = [turn, {"role": "user", "content": [block, guard]}, {"parts": [f"Part {text}", guard]}]
+        history = [{"message": f"Previous {text}", "metadata": {"guard": guard}}]
+        return [
+            (Provider.OPENAI, {"messages": turns}),
+            (Provider.OPENAI, {"messages": [], "contents": [turn]}),
+            (Provider.COHERE, {"message": f"Hello {text}", "chat_history": history}),
         ]
-    }
 
-    result = handle_templating(
-        kwargs,
-        Mode.TOOLS,
-        provider=Provider.OPENAI,
-        context={"name": "Ada"},
-    )
-
-    assert result["messages"][0]["content"] == "Hello Ada"
-    assert result["messages"][0]["metadata"]["guard"] is guard
-    assert result["messages"][1]["content"][0]["text"] == "Nested Ada"
-    assert result["messages"][1]["content"][0]["metadata"]["guard"] is guard
-    assert result["messages"][1]["content"][1] is guard
-    assert result["messages"][2]["parts"] == ["Part Ada", guard]
-    assert kwargs["messages"][0]["content"] == "Hello {{ name }}"
-    original_content = kwargs["messages"][1]["content"]
-    assert isinstance(original_content[0], dict)
-    assert original_content[0]["text"] == "Nested {{ name }}"
-    assert kwargs["messages"][2]["parts"][0] == "Part {{ name }}"
-
-
-def test_handle_templating_does_not_mutate_cohere_chat_history() -> None:
-    guard = threading.Lock()
-    kwargs = {
-        "message": "Hello {{ name }}",
-        "chat_history": [
-            {"message": "Previous {{ name }}", "metadata": {"guard": guard}}
-        ],
-    }
-
-    result = handle_templating(
-        kwargs,
-        Mode.TOOLS,
-        provider=Provider.COHERE,
-        context={"name": "Ada"},
-    )
-
-    assert result["message"] == "Hello Ada"
-    assert result["chat_history"][0]["message"] == "Previous Ada"
-    assert result["chat_history"][0]["metadata"]["guard"] is guard
-    assert kwargs["message"] == "Hello {{ name }}"
-    assert kwargs["chat_history"][0]["message"] == "Previous {{ name }}"
+    requests = envelopes("{{ name }}")
+    rendered = [(p, handle_templating(req, Mode.TOOLS, p, {"name": name})) for p, req in requests]
+    assert rendered == envelopes(name)
+    assert requests == envelopes("{{ name }}")
 
 
 def test_update_total_usage_accepts_missing_response() -> None:
@@ -371,29 +209,3 @@ def test_update_total_usage_tolerates_missing_optional_anthropic_support(
 
     assert usage.update_total_usage(response, total_usage) is response
     assert "No compatible response.usage found" in caplog.text
-
-
-def test_disable_pydantic_error_url_removes_only_help_url(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    class RequiresCount(BaseModel):
-        count: int
-
-    original_str = utils._validation_error_original_str or ValidationError.__str__
-    monkeypatch.setattr(ValidationError, "__str__", original_str)
-    monkeypatch.setattr(utils, "_validation_error_original_str", None)
-
-    with pytest.raises(ValidationError) as caught:
-        RequiresCount.model_validate({"count": "not-a-number"})
-
-    before = str(caught.value)
-    assert "https://errors.pydantic.dev" in before
-    assert "count" in before
-
-    utils.disable_pydantic_error_url()
-    utils.disable_pydantic_error_url()
-
-    after = str(caught.value)
-    assert "https://errors.pydantic.dev" not in after
-    assert "count" in after
-    assert "valid integer" in after

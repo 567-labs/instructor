@@ -1,102 +1,56 @@
-"""v2 Vertex AI client factory."""
+"""Vertexai SDK client bindings."""
 
 from __future__ import annotations
 
 import warnings
+from typing import Any, TypeAlias, overload
 
-from typing import Any, Literal, TYPE_CHECKING, overload
+import instructor as api
+from instructor import _optional as optional
+from instructor.v2.core.providers import Mode, Provider
+from instructor.v2.providers._clients import Async, Sync, bind, check_type, client_exports, require_sdk
 
-from instructor.v2.core.client import AsyncInstructor, Instructor
-from instructor.v2.core.mode import Mode
-from instructor.v2.core.providers import Provider
-from instructor.v2.core.patch import patch_v2
+_Client: TypeAlias = "optional.vertexai.GenerativeModel"
 
-if TYPE_CHECKING:
-    import vertexai.generative_models as gm
-else:
-    try:
-        import vertexai.generative_models as gm
-    except ImportError:
-        gm = None
+__getattr__ = client_exports(globals(), gm="vertexai.generative_models")
 
 
 @overload
 def from_vertexai(
-    client: gm.GenerativeModel,
-    mode: Mode = Mode.TOOLS,
-    use_async: None = None,
-    *,
-    _async: Literal[True],
-    **kwargs: Any,
-) -> AsyncInstructor: ...
+    client: _Client, mode: Mode = ..., use_async: None = None, *, _async: Async, **kw: Any
+) -> api.AsyncInstructor: ...
 
 
 @overload
 def from_vertexai(
-    client: gm.GenerativeModel,
-    mode: Mode = Mode.TOOLS,
-    use_async: Literal[False] = False,
-    *,
-    _async: Literal[False] = False,
-    **kwargs: Any,
-) -> Instructor: ...
+    client: _Client, mode: Mode = ..., use_async: Sync | None = ..., *, _async: Sync = ..., **kw: Any
+) -> api.Instructor: ...
 
 
 @overload
 def from_vertexai(
-    client: gm.GenerativeModel,
-    mode: Mode = Mode.TOOLS,
-    use_async: Literal[True] = True,
-    *,
-    _async: Literal[False] = False,
-    **kwargs: Any,
-) -> AsyncInstructor: ...
+    client: _Client, mode: Mode = ..., use_async: Async = ..., *, _async: Sync = ..., **kw: Any
+) -> api.AsyncInstructor: ...
 
 
 def from_vertexai(
-    client: gm.GenerativeModel,
-    mode: Mode = Mode.TOOLS,
-    use_async: bool | None = None,
-    **kwargs: Any,
-) -> Instructor | AsyncInstructor:
+    client: _Client, mode: Mode = Mode.TOOLS, use_async: bool | None = None, **kwargs: Any
+) -> api.Instructor | api.AsyncInstructor:
     from instructor.v2.core.registry import require_mode
 
     if kwargs.pop("_async", False):
         if use_async is not None:
             from instructor.v2.core.errors import ConfigurationError
 
-            raise ConfigurationError(
-                "Cannot provide both '_async' and 'use_async'. Use 'use_async' instead."
-            )
-        warnings.warn(
-            "'_async' is deprecated. Use 'use_async' instead.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
+            raise ConfigurationError("Cannot provide both '_async' and 'use_async'. Use 'use_async' instead.")
+        warnings.warn("'_async' is deprecated. Use 'use_async' instead.", DeprecationWarning, stacklevel=2)
         use_async = True
 
-    normalized_mode = require_mode(Provider.VERTEXAI, mode)
-
-    if gm is None:
-        from instructor.v2.core.errors import ClientError
-
-        raise ClientError(
-            "vertexai is not installed. Install it with: pip install google-cloud-aiplatform"
-        )
-
-    if not isinstance(client, gm.GenerativeModel):
-        from instructor.v2.core.errors import ClientError
-
-        raise ClientError(
-            "Client must be an instance of vertexai.generative_models.GenerativeModel. "
-            f"Got: {type(client).__name__}"
-        )
-
+    mode = require_mode(Provider.VERTEXAI, mode)
+    sdk = require_sdk(__getattr__("gm"), "vertexai", "google-cloud-aiplatform")
+    check_type(client, getattr(sdk, "GenerativeModel", None), "vertexai.generative_models.GenerativeModel")
     create = client.generate_content_async if use_async else client.generate_content
-    wrapper = AsyncInstructor if use_async else Instructor
-    return wrapper._from_sdk(
-        patch_v2, client, create, Provider.VERTEXAI, normalized_mode, kwargs
-    )
+    return bind(__getattr__, Provider.VERTEXAI, mode, client, create, bool(use_async), kwargs)
 
 
 __all__ = ["from_vertexai"]

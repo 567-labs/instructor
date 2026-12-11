@@ -12,7 +12,7 @@ This guide starts with two fields, a name and an age. You'll add a validation ru
 Use Python 3.10 or later. Installing Instructor also installs Pydantic and the OpenAI SDK.
 
 ```bash
-pip install instructor
+pip install "instructor[openai]"
 ```
 
 For the Claude example, run `pip install "instructor[anthropic]"`. See [provider setup](./learning/getting_started/installation.md) for other SDKs and API keys.
@@ -50,7 +50,6 @@ client = instructor.from_provider("openai/gpt-6-luna")
 # Extract structured data
 user_info = client.create(
     response_model=UserInfo,
-    reasoning_effort="none",
     messages=[
         {"role": "user", "content": "John Doe is 30 years old."}
     ],

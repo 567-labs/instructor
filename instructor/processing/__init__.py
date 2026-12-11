@@ -1,32 +1,13 @@
-"""Processing components for request/response handling."""
+"""Historical processing entry points. Import each feature independently."""
 
-from .function_calls import ResponseSchema, response_schema, OpenAISchema, openai_schema
-from .multimodal import convert_messages
-from .response import (
-    handle_response_model,
-    process_response,
-    process_response_async,
-    handle_reask_kwargs,
-)
-from .schema import (
-    generate_openai_schema,
-    generate_anthropic_schema,
-    generate_gemini_schema,
-)
-from .validators import Validator
+from instructor import _public
 
-__all__ = [
-    "ResponseSchema",
-    "response_schema",
-    "OpenAISchema",
-    "openai_schema",
-    "convert_messages",
-    "handle_response_model",
-    "process_response",
-    "process_response_async",
-    "handle_reask_kwargs",
-    "generate_openai_schema",
-    "generate_anthropic_schema",
-    "generate_gemini_schema",
-    "Validator",
-]
+__all__, __getattr__ = _public(
+    globals(),
+    ("instructor", "ResponseSchema", "response_schema", "OpenAISchema", "openai_schema"),
+    ("instructor.v2.core.messages", "convert_messages"),
+    (".response", "handle_response_model", "process_response", "process_response_async", "handle_reask_kwargs"),
+    ("instructor", "generate_openai_schema", "generate_anthropic_schema", "generate_gemini_schema"),
+    (".validators", "Validator"),
+    modules=("function_calls", "multimodal", "response", "schema", "validators"),
+)

@@ -417,7 +417,6 @@ validator = llm_validator(
     client=client,  # Required Instructor client
     allow_override=True,  # Allow LLM to fix invalid values
     model="gpt-6-luna",  # Specify model to use for validation
-    reasoning_effort="none",
     temperature=0.2,  # Add variability
 )
 

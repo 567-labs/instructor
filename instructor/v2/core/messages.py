@@ -3,11 +3,35 @@
 from __future__ import annotations
 
 import json
-from textwrap import dedent
-from typing import TYPE_CHECKING, Any
+from collections.abc import Iterable, Mapping
+from typing import TYPE_CHECKING, Any, Literal
+
+from instructor.v2.core.errors import IncompleteOutputException, malformed
+from instructor.v2.core.mode import RESPONSES_MODES, Mode
+from instructor.v2.core.protocols import Payload
 
 if TYPE_CHECKING:
     from openai.types.chat import ChatCompletionMessage, ChatCompletionMessageParam
+
+
+ChatFamily = Literal["OpenAI", "Mistral", "xAI", "Writer", "Anthropic"]
+
+
+def optional_message(response: Any) -> Any:
+    choices = getattr(response, "choices", None)
+    return getattr(choices[0], "message", None) if choices else None
+
+
+def first_message(response: Any, family: ChatFamily, mode: Mode) -> Any:
+    """Never accept even a parseable object after a provider length limit."""
+    if choices := getattr(response, "choices", None):
+        choice = choices[0]
+        if getattr(choice, "finish_reason", None) == "length":
+            raise IncompleteOutputException(last_completion=choice if family == "Anthropic" else response)
+        if (message := getattr(choice, "message", None)) is not None:
+            return message
+    label = mode.name if family in ("Mistral", "Anthropic") else mode.value
+    raise malformed(response, label, f"No {'message' if choices else 'choices'} in {family} response")
 
 
 def text_from_content_blocks(blocks: list[Any]) -> str | None:
@@ -23,173 +47,179 @@ def text_from_content_blocks(blocks: list[Any]) -> str | None:
     return "".join(parts) if parts else None
 
 
-def append_system_instruction(message: dict[str, Any], instruction: str) -> None:
-    """Append `instruction` to an existing system message in place.
-
-    String content gets the text appended. List content gets it appended to
-    the first dict part with string `text` (images and other parts untouched);
-    if there is no such part, a new text part is added. Callers must pass a
-    message that is already safe to mutate (see `copy_messages_for_mutation`).
-    """
+def append_system_instruction(message: Payload, instruction: str) -> None:
+    """Append to the first text part of a private copy, preserving other blocks."""
     content = message.get("content")
-    if isinstance(content, str):
-        message["content"] = f"{content}\n\n{instruction}"
+    if not isinstance(content, list):
+        message["content"] = f"{content}\n\n{instruction}" if isinstance(content, str) and content else instruction
         return
-    if isinstance(content, list):
-        for part in content:
-            if isinstance(part, dict) and isinstance(part.get("text"), str):
-                part["text"] += f"\n\n{instruction}"
-                return
-        content.append({"type": "text", "text": instruction})
-        return
-    message["content"] = instruction
+    for part in content:
+        if isinstance(part, dict) and isinstance(part.get("text"), str):
+            part["text"] += f"\n\n{instruction}"
+            return
+    content.append({"type": "text", "text": instruction})
 
 
-def extract_messages(kwargs: dict[str, Any]) -> Any:
-    if "messages" in kwargs:
-        return kwargs["messages"]
-    if "contents" in kwargs:
-        return kwargs["contents"]
-    if "chat_history" in kwargs:
-        return kwargs["chat_history"]
+_HISTORY = ("messages", "contents", "chat_history")
+
+
+def extract_messages(kwargs: Payload) -> Any:
+    for field in _HISTORY:
+        if field in kwargs:
+            return kwargs[field]
     return []
 
 
-def copy_messages_for_mutation(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Return a copy of `messages` that is safe to mutate in place.
+def copy_blocks(parts: list[Any]) -> list[Any]:
+    return [part.copy() if isinstance(part, dict) else part for part in parts]
 
-    Handlers that inject a system/instruction message do so by mutating a
-    `messages` list and its dict elements directly (`.insert()`, `.append()`,
-    `message["content"] += ...`). Since `kwargs.copy()` is shallow, `messages`
-    is otherwise the exact list (and dict) objects the caller passed in, so
-    those in-place edits would corrupt the caller's own conversation state.
-    """
-    copied = [dict(message) for message in messages]
-    for message in copied:
-        content = message.get("content")
-        if isinstance(content, list):
-            message["content"] = [
-                dict(item) if isinstance(item, dict) else item for item in content
-            ]
+
+def copy_message(message: Payload) -> Payload:
+    """Detach writable text blocks and preserve opaque SDK objects."""
+    copied = message.copy()
+    for field in ("content", "parts"):
+        if isinstance(parts := copied.get(field), list):
+            copied[field] = copy_blocks(parts)
     return copied
 
 
-def isolate_retry_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
-    """Copy request lists that reask handlers mutate during retries."""
+def copy_messages_for_mutation(messages: list[Payload]) -> list[Payload]:
+    return [copy_message(m) if isinstance(m, dict) else m for m in messages]
+
+
+def json_correction(exception: Exception, attempt: Any) -> Payload:
+    recall = "Recall the function correctly, fix the errors found in the following attempt:"
+    return {"role": "user", "content": f"Validation Errors found:\n{exception}\n{recall}\n{attempt}"}
+
+
+def tool_correction(exception: Exception, *, missing: bool = False) -> str:
+    reason = "due to no tool invocation" if missing else "found"
+    return f"Validation Error {reason}:\n{exception}\nRecall the function correctly, fix the errors"
+
+
+def with_messages(kwargs: Payload, *messages: Any) -> Payload:
+    """Append retry messages without writing to the caller's list."""
+    return {**kwargs, "messages": [*kwargs.get("messages", ()), *messages]}
+
+
+def replay_chat(kwargs: Payload, response: Any, text: str, *, tools: bool = False) -> Payload:
+    """Replay complete calls with their results. A partial reply gets plain feedback."""
+    feedback = {"role": "user", "content": text}
+    if (message := optional_message(response)) is None:
+        return with_messages(kwargs, feedback)
+    try:
+        assistant = dump_message(message)
+        if tools and (calls := getattr(message, "tool_calls", None)):
+            replies = [{"role": "tool", "tool_call_id": c.id, "name": c.function.name, "content": text} for c in calls]
+            return with_messages(kwargs, assistant, *replies)
+    except (AttributeError, KeyError, TypeError):
+        assistant = {"role": getattr(message, "role", "assistant"), "content": getattr(message, "content", "") or ""}
+    return with_messages(kwargs, assistant, feedback)
+
+
+def reask_tools(kwargs: Payload, response: Any, exception: Exception) -> Payload:
+    return replay_chat(kwargs, response, tool_correction(exception), tools=True)
+
+
+def isolate_retry_kwargs(kwargs: Payload) -> Payload:
+    """Detach writable history and text blocks, keeping opaque SDK values intact."""
     isolated = dict(kwargs)
-    for key_name in ("messages", "contents", "chat_history"):
-        value = isolated.get(key_name)
-        if isinstance(value, list):
-            isolated[key_name] = list(value)
+    for key in _HISTORY:
+        if isinstance(turns := isolated.get(key), list):
+            isolated[key] = copy_messages_for_mutation(turns)
     return isolated
 
 
 def dump_message(message: ChatCompletionMessage) -> ChatCompletionMessageParam:
-    ret: ChatCompletionMessageParam = {
-        "role": message.role,
-        "content": message.content or "",
-    }
-    if hasattr(message, "tool_calls") and message.tool_calls is not None:
-        ret["tool_calls"] = message.model_dump()["tool_calls"]
-    if hasattr(message, "function_call") and message.function_call is not None:
-        if not isinstance(ret["content"], str):
-            response_message = ""
-            for content_message in ret["content"]:
-                if isinstance(content_message, dict):
-                    if content_message.get("type") == "text":
-                        response_message += content_message.get("text", "")
-                    elif content_message.get("type") == "refusal":
-                        response_message += content_message.get("refusal", "")
-            ret["content"] = response_message
-        ret["content"] += json.dumps(message.model_dump()["function_call"])
-    return ret
+    content = message.content or ""
+    reply: ChatCompletionMessageParam = {"role": message.role, "content": content}
+    if getattr(message, "tool_calls", None) is not None:
+        reply["tool_calls"] = message.model_dump()["tool_calls"]
+    if getattr(message, "function_call", None) is not None:
+        if not isinstance(content, str):
+            content = "".join(
+                part.get(kind, "")
+                for part in content
+                if isinstance(part, dict) and (kind := part.get("type")) in ("text", "refusal")
+            )
+        reply["content"] = content + json.dumps(message.model_dump()["function_call"])
+    return reply
 
 
-def merge_consecutive_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Merge adjacent plain messages without crossing protocol boundaries."""
-    if not messages:
-        return []
-
-    new_messages: list[dict[str, Any]] = []
-    flat_string = all(
-        isinstance(message.get("content", ""), str) for message in messages
-    )
+def merge_consecutive_messages(messages: list[Payload]) -> list[Payload]:
+    """Join adjacent plain turns without crossing tool or metadata boundaries."""
+    flat = all(isinstance(m.get("content", ""), str) for m in messages)
+    turns: list[Payload] = []
+    can_merge = False
     for message in messages:
         role = message.get("role", "user")
-        new_content = message.get("content", "")
-        if new_content is None:
-            new_content = ""
-        if flat_string:
-            new_content = [new_content]
-        elif isinstance(new_content, str):
-            new_content = [{"type": "text", "text": new_content}]
-        elif isinstance(new_content, list):
-            new_content = list(new_content)
-
-        if (
-            new_messages
-            and role == new_messages[-1]["role"]
-            and set(message).issubset({"role", "content"})
-            and set(new_messages[-1]).issubset({"role", "content"})
-        ):
-            if isinstance(new_content, list):
-                new_messages[-1]["content"].extend(new_content)
-            else:
-                new_messages[-1]["content"].append(new_content)
+        content = message.get("content")
+        if content is None:
+            content = ""
+        if not flat and isinstance(content, str):
+            content = {"type": "text", "text": content}
+        parts = content if isinstance(content, list) else [content]
+        plain = message.keys() <= {"role", "content"}
+        if can_merge and plain and turns[-1]["role"] == role:
+            turns[-1]["content"].extend(parts)
         else:
-            new_message = dict(message)
-            new_message.update(role=role, content=new_content)
-            new_messages.append(new_message)
-
-    if flat_string:
-        for message in new_messages:
-            message["content"] = "\n\n".join(message["content"])
-    return new_messages
+            turns.append(dict(message, role=role, content=list(parts)))
+        can_merge = plain
+    if flat:
+        for turn in turns:
+            turn["content"] = "\n\n".join(turn["content"])
+    return turns
 
 
-def get_message_content(message: ChatCompletionMessageParam | None) -> list[Any]:
-    """Return message content in list form for Gemini-style APIs.
-
-    The returned list is always a new object: callers treat it as their own
-    `parts` list (e.g. `transform_to_gemini_prompt` hoists the system prompt
-    into it with `.insert(0, ...)`), and returning the caller's own content
-    list would splice the hoisted prompt into the caller's message.
-    """
-    if not message:
-        return [""]
-    content = message.get("content", "")
+def get_message_content(message: Mapping[str, object] | None) -> list[Any]:
+    """Return new parts that a Gemini handler may mutate independently."""
+    content = message.get("content") if message else None
     if isinstance(content, list):
-        return list(content) if content else [""]
-    return [content if content is not None else ""]
+        return content.copy() or [""]
+    return ["" if content is None else content]
 
 
-def json_prompt_messages(
-    messages: list[dict[str, Any]], schema: dict[str, Any], *, markdown: bool
-) -> list[dict[str, Any]]:
-    """Inject the shared JSON prompt into a private copy of the messages."""
-    message = dedent(
-        f"""
-            As a genius expert, your task is to understand the content and provide
-            the parsed objects in json that match the following json_schema:\n
-
-            {json.dumps(schema, indent=2, ensure_ascii=False)}
-
-            Make sure to return an instance of the JSON, not the schema itself
-            """
-    )
-
-    # Add system message with schema
+def with_instruction(
+    messages: list[Payload], instruction: str, *, markdown: bool = False, merge: bool = False
+) -> list[Payload]:
     messages = copy_messages_for_mutation(messages)
-    if messages and messages[0]["role"] == "system":
-        append_system_instruction(messages[0], message)
+    if messages and messages[0].get("role") == "system":
+        append_system_instruction(messages[0], instruction)
     else:
-        messages.insert(0, {"role": "system", "content": message})
-
+        messages.insert(0, {"role": "system", "content": instruction})
     if markdown:
-        messages.append(
-            {
-                "role": "user",
-                "content": "Return the correct JSON response within a ```json codeblock. not the JSON_SCHEMA",
-            },
-        )
-    return merge_consecutive_messages(messages)
+        messages.append({"role": "user", "content": "Return the result in a single ```json codeblock."})
+    return merge_consecutive_messages(messages) if merge else messages
+
+
+def convert_messages(messages: Iterable[Payload], mode: Mode, autodetect_images: bool = False) -> list[Payload]:
+    """Convert media on demand and preserve all provider metadata, including empty tool turns."""
+    if mode in RESPONSES_MODES:
+        from instructor.v2.providers.openai._responses import response_inputs
+
+        messages = response_inputs(messages)
+    converted = []
+    for message in messages:
+        if "type" in message:
+            if mode not in RESPONSES_MODES and message["type"] not in {"audio", "image"}:
+                raise ValueError(f"Unsupported message type: {message['type']}")
+            converted.append(message)
+            continue
+        turn = message.copy()
+        converted.append(turn)
+        if message["role"] == "assistant" and message.get("content") is None:
+            if message.get("tool_calls") or message.get("function_call"):
+                continue
+        if not (content := message["content"]):
+            turn["content"] = []
+            continue
+        if isinstance(content, str) and not autodetect_images:
+            continue
+        from instructor.v2.core.multimodal import _detect_content, convert_contents
+
+        if autodetect_images:
+            content = (
+                [_detect_content(item) for item in content] if isinstance(content, list) else _detect_content(content)
+            )
+        turn["content"] = convert_contents(content, mode)
+    return converted

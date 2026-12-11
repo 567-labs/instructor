@@ -16,7 +16,7 @@ Create API key to create a new key.
 ## Use example
 Some pip packages need to be installed to use the example:
 ```
-pip install instructor mistralai pydantic
+pip install "instructor[mistral]"
 ```
 You need to export the mistral API key:
 ```

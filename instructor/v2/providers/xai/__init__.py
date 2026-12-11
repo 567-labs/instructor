@@ -1,11 +1,7 @@
-"""v2 xAI provider.
+from instructor.v2.providers import TYPE_CHECKING, _exports
 
-Provides Instructor integration for xAI's Grok models using the v2 registry system.
-"""
-
-try:
-    from instructor.v2.providers.xai.client import from_xai
-except ImportError:
-    from_xai = None
+if TYPE_CHECKING:
+    from .client import from_xai
 
 __all__ = ["from_xai"]
+__getattr__ = _exports(globals())

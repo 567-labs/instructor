@@ -107,16 +107,23 @@ user = client.chat.completions.create(
 </tr>
 </table>
 
-## 秒级安装
+## 按需安装
+
+Instructor 2.0 需要 Python 3.10 或更高版本。基础包不安装模型提供商的 SDK。
+按需选择 `instructor[openai]`、`instructor[anthropic]` 或 `instructor[openai,anthropic]`。
+用 `instructor[legacy]` 恢复 1.x 的默认依赖。参见[安装说明](docs/installation.md)。
+
+同一个客户端也支持 `client.responses.create(input="John is 25 years old", response_model=User, store=False)`。
+参见 [OpenAI 模型默认设置](docs/integrations/model-selection.md#openai-request-defaults)。
 
 ```bash
-pip install instructor
+pip install "instructor[openai]"
 ```
 
 或者使用您的包管理器安装：
 ```bash
-uv add instructor
-poetry add instructor
+uv add "instructor[openai]"
+poetry add "instructor[openai]"
 ```
 
 ## 支持所有主流模型提供商

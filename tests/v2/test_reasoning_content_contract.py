@@ -29,9 +29,7 @@ async def _aiter(chunks: list[Any]) -> AsyncGenerator[Any, None]:
         yield chunk
 
 
-async def _stream(
-    provider: Provider, mode: Mode, model: Any, chunks: list[Any], is_async: bool
-) -> list[Any]:
+async def _stream(provider: Provider, mode: Mode, model: Any, chunks: list[Any], is_async: bool) -> list[Any]:
     parser: Any = mode_registry.get_handlers(provider, mode).response_parser
     if is_async:
         stream = parser(_aiter(chunks), model, stream=True, is_async=True)
@@ -39,65 +37,38 @@ async def _stream(
     return list(parser(iter(chunks), model, stream=True))
 
 
-sync_and_async = pytest.mark.parametrize(
-    "is_async", [False, True], ids=["sync", "async"]
-)
+sync_and_async = pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
 
 # --- Mistral: content as [ThinkChunk, TextChunk] ---------------------------
 
 
 @pytest.mark.parametrize(
-    ("mode", "text"),
-    [
-        (Mode.JSON_SCHEMA, '{"name": "Ada"}'),
-        (Mode.MD_JSON, '```json\n{"name": "Ada"}\n```'),
-    ],
+    ("mode", "text"), [(Mode.JSON_SCHEMA, '{"name": "Ada"}'), (Mode.MD_JSON, '```json\n{"name": "Ada"}\n```')]
 )
 def test_mistral_list_content_skips_thinking(mode: Mode, text: str) -> None:
     m = pytest.importorskip("mistralai.client.models")
     think = m.ThinkChunk(thinking=[m.TextChunk(text='draft: {"name": "x"}')])
-    response = m.ChatCompletionResponse(
-        id="r",
-        object="chat.completion",
-        model="magistral",
-        created=1,
-        usage=m.UsageInfo(prompt_tokens=1, completion_tokens=1, total_tokens=2),
-        choices=[
-            m.ChatCompletionChoice(
-                index=0,
-                finish_reason="stop",
-                message=m.AssistantMessage(content=[think, m.TextChunk(text=text)]),
-            )
-        ],
-    )
+    from tests.coverage._mistral import response as completion
 
+    response = completion(content=[think, m.TextChunk(text=text)])
     parser = mode_registry.get_handlers(Provider.MISTRAL, mode).response_parser
     assert parser(response, Item) == Item(name="Ada")
 
 
 @sync_and_async
-@pytest.mark.asyncio
 async def test_mistral_stream_list_deltas_skip_thinking(is_async: bool) -> None:
     m = pytest.importorskip("mistralai.client.models")
 
-    def event(content: Any) -> Any:
-        choice = m.CompletionResponseStreamChoice(
-            index=0, delta=m.DeltaMessage(content=content), finish_reason=None
-        )
-        return m.CompletionEvent(
-            data=m.CompletionChunk(id="c", model="magistral", choices=[choice])
-        )
+    from tests.coverage._mistral import event
 
     chunks = [
-        event([m.ThinkChunk(thinking=[m.TextChunk(text="thinking")])]),
-        event([m.TextChunk(text='{"tasks": [{"name": ')]),
-        event(None),
-        event('"Ada"}]}'),
+        event(content=[m.ThinkChunk(thinking=[m.TextChunk(text="thinking")])]),
+        event(content=[m.TextChunk(text='{"tasks": [{"name": ')]),
+        event(content=None),
+        event(content='"Ada"}]}'),
     ]
 
-    received = await _stream(
-        Provider.MISTRAL, Mode.JSON_SCHEMA, IterableModel(Item), chunks, is_async
-    )
+    received = await _stream(Provider.MISTRAL, Mode.JSON_SCHEMA, IterableModel(Item), chunks, is_async)
     assert received == [Item(name="Ada")]
 
 
@@ -128,10 +99,7 @@ def _genai_text(text: str) -> Any:
 
 @sync_and_async
 @pytest.mark.parametrize("mode", [Mode.TOOLS, Mode.JSON])
-@pytest.mark.asyncio
-async def test_genai_stream_skips_thought_parts_and_empty_chunks(
-    mode: Mode, is_async: bool
-) -> None:
+async def test_genai_stream_skips_thought_parts_and_empty_chunks(mode: Mode, is_async: bool) -> None:
     empty = [_genai_chunk(None), _genai_chunk([]), _genai_chunk([_genai_thought()])]
     if mode is Mode.TOOLS:
         chunks = [*empty, _genai_chunk([_genai_call(["Ada", "Bob"])])]
@@ -144,24 +112,17 @@ async def test_genai_stream_skips_thought_parts_and_empty_chunks(
             _genai_chunk([_genai_text('{"name": "Bob"}]}')]),
         ]
 
-    received = await _stream(
-        Provider.GENAI, mode, IterableModel(Item), chunks, is_async
-    )
+    received = await _stream(Provider.GENAI, mode, IterableModel(Item), chunks, is_async)
     assert received == [Item(name="Ada"), Item(name="Bob")]
 
 
 @sync_and_async
 @pytest.mark.parametrize("thought_first", [True, False], ids=["before", "after"])
-@pytest.mark.asyncio
-async def test_genai_tools_stream_uses_call_next_to_thought_part(
-    thought_first: bool, is_async: bool
-) -> None:
+async def test_genai_tools_stream_uses_call_next_to_thought_part(thought_first: bool, is_async: bool) -> None:
     parts = [_genai_thought(), _genai_call(["Ada"])]
     chunk = _genai_chunk(parts if thought_first else parts[::-1])
 
-    received = await _stream(
-        Provider.GENAI, Mode.TOOLS, IterableModel(Item), [chunk], is_async
-    )
+    received = await _stream(Provider.GENAI, Mode.TOOLS, IterableModel(Item), [chunk], is_async)
     assert received == [Item(name="Ada")]
 
 
@@ -169,27 +130,15 @@ async def test_genai_tools_stream_uses_call_next_to_thought_part(
 
 
 def test_openai_responses_stream_skips_commentary_message() -> None:
-    from openai.types.responses import (
-        ResponseOutputItemAddedEvent,
-        ResponseOutputMessage,
-        ResponseTextDeltaEvent,
-    )
+    from openai.types.responses import ResponseOutputItemAddedEvent, ResponseOutputMessage, ResponseTextDeltaEvent
 
     def message(index: int, phase: Any, text: str) -> list[Any]:
         item = ResponseOutputMessage(
-            id=f"msg-{index}",
-            type="message",
-            role="assistant",
-            status="in_progress",
-            content=[],
-            phase=phase,
+            id=f"msg-{index}", type="message", role="assistant", status="in_progress", content=[], phase=phase
         )
         return [
             ResponseOutputItemAddedEvent(
-                type="response.output_item.added",
-                output_index=index,
-                sequence_number=index * 2,
-                item=item,
+                type="response.output_item.added", output_index=index, sequence_number=index * 2, item=item
             ),
             ResponseTextDeltaEvent(
                 type="response.output_text.delta",

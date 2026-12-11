@@ -1,7 +1,12 @@
 ---
-title: Handling Non-Streaming Requests in OpenAI with Usage Tracking
-description: Learn how to manage non-streaming requests in OpenAI, track token usage, and handle exceptions with Python.
+title: Track token usage across retries
+description: Read token usage for Chat Completions, Responses and Messages, including the cost of failed validation attempts.
 ---
+
+# Track token usage across retries
+
+For a structured call, set a [token budget](retrying.md#limit-validation-retry-cost)
+to stop validation retries once reported usage reaches a limit.
 
 ## See Also
 
@@ -77,6 +82,11 @@ except IncompleteOutputException as e:
 ```
 
 ## Retry totals and provider differences
+
+Set a [retry token budget](retrying.md#limit-validation-retry-cost) to stop another
+validation attempt when cumulative usage reaches a limit. Missing or
+contradictory counts cannot authorize another budgeted attempt. A valid
+answer can still cross the budget on the last request.
 
 For structured responses with OpenAI Chat Completions or stable Anthropic
 Messages usage, Instructor accumulates usage across validation retries and

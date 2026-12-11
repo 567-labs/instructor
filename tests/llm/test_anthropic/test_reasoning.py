@@ -1,6 +1,7 @@
 import pytest
-import instructor
 from pydantic import BaseModel
+
+import instructor
 
 
 class Answer(BaseModel):
@@ -8,18 +9,12 @@ class Answer(BaseModel):
 
 
 def test_reasoning():
-    client = instructor.from_provider(
-        "anthropic/claude-haiku-5-5",
-        mode=instructor.Mode.ANTHROPIC_REASONING_TOOLS,
-    )
+    client = instructor.from_provider("anthropic/claude-haiku-5-5", mode=instructor.Mode.ANTHROPIC_REASONING_TOOLS)
     try:
         response = client.chat.completions.create(
             response_model=Answer,
             messages=[
-                {
-                    "role": "user",
-                    "content": "Which is larger, 9.11 or 9.8? Think carefully about decimal places.",
-                },
+                {"role": "user", "content": "Which is larger, 9.11 or 9.8? Think carefully about decimal places."}
             ],
             max_tokens=2000,
             thinking={"type": "adaptive"},

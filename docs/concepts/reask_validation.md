@@ -7,6 +7,21 @@ description: Learn how to improve AI outputs using Pydantic for validation and r
 
 Instead of framing "self-critique" or "self-reflection" in AI as new concepts, we can view them as validation errors with clear error messages that the system can use to self-correct.
 
+## Shorter corrections
+
+Pass `validation_feedback="compact"` to `create` or `create_with_completion` when
+you want a short correction after a validation failure. Instructor names up
+to six distinct problems using top-level model fields and built-in Pydantic
+error codes. For example, a missing age produces `age (missing)`. The model
+is asked to return the complete result. Use the default `"full"` if a custom
+validator's explanation is needed to fix the answer.
+
+Compact mode omits input values, nested dictionary keys, custom error messages
+and URLs from the correction. Provider protocols may still require replaying
+the original assistant turn and tool arguments. Local hooks and failed-attempt
+records keep the original exception. Compact mode does **not** redact the
+whole conversation.
+
 ## Pydantic
 
 Pydantic offers a customizable and expressive validation framework for Python. Instructor leverages Pydantic's validation framework to provide a uniform developer experience for both code-based and LLM-based validation, as well as a reasking mechanism for correcting LLM outputs based on validation errors. To learn more check out the [Pydantic docs](https://docs.pydantic.dev/latest/concepts/validators/) on validators.

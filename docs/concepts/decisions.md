@@ -11,10 +11,9 @@ probability that the customer wants a refund, and an urgency score. Each field
 in your Pydantic model asks one question about the same input. Instructor sends
 the questions together and validates the answers as a single model.
 
-!!! note "Available in Instructor 1.18"
-    These examples require Python 3.10 or later and Instructor 1.18.0 or later.
-    To try them before the PyPI release, install the development version in
-    a virtual environment with `python -m pip install "instructor @ git+https://github.com/567-labs/instructor.git@main"`.
+In Instructor 2.0, install `instructor[decisions]` for direct HTTP calls or
+`instructor[openai]` to wrap an OpenAI SDK client. Add the `templates` extra
+if your questions use Jinja. See [installation](../installation.md).
 
 ## Classify a message with the OpenAI Decisions API
 
@@ -49,6 +48,12 @@ for numeric answers. Call `create_with_completion()` when you need the
 provider's full answer distribution alongside the validated model. To extract
 an open-ended field such as the invoice number, see
 [structured outputs with OpenAI](../integrations/openai.md).
+
+OpenAI also accepts `prompt_cache_key`, `prompt_cache_options` and
+`safety_identifier` on each call. These options pass through unchanged.
+Omit them to use the provider's defaults. See
+[OpenAI Decisions](https://developers.openai.com/api/docs/guides/decisions)
+for supported models and caching controls.
 
 ## Content moderation
 

@@ -19,6 +19,17 @@ Batch processing lets you send multiple requests in a single operation, saving u
 by `instructor.from_provider`, including Google GenAI, are not available through
 `BatchProcessor`.
 
+Install the [extra](../installation.md) for each provider you call. Add
+`cli` to use the command line. Parsing saved results works offline.
+
+For OpenAI, the processor uses the [model defaults](../integrations/model-selection.md#openai-request-defaults)
+to keep the endpoint in each JSONL row and the submitted job consistent.
+Responses-only models use `/v1/responses`, omit temperature and map
+`max_tokens` to `max_output_tokens`. Other models use Chat Completions with
+a JSON schema. Use the same model when creating and submitting the file.
+Check [model availability for Batch](https://developers.openai.com/api/docs/guides/batch)
+before submitting it.
+
 ## Basic Usage
 
 ```python
@@ -65,6 +76,17 @@ if status["status"] == "completed":
     for user in extract_results(all_results):
         print(f"Name: {user.name}, Age: {user.age}")
 ```
+
+## Process a large result file
+
+Use `processor.iter_results(batch_id, "results.jsonl")` to download once and
+validate one record at a time. The first iteration downloads the file. Built-in
+providers replace an existing file only after the transfer succeeds. A local
+file is required, and OpenAI and Mistral may buffer the download in their SDKs.
+
+Each row is a `BatchSuccess[User]` or a `BatchError` when the response model is
+`User`. Check `isinstance(row, BatchError)` to handle failures. In the other
+branch, `row.result` is a `User`. Both branches expose `row.custom_id`.
 
 ## In-Memory Processing
 
@@ -249,7 +271,7 @@ IDs must be unique and match the length of `messages_list`. Anthropic also requi
 
 ```bash
 # List batch jobs
-instructor batch list --model "openai/gpt-6-luna"
+instructor batch list --provider openai
 
 # Create batch from file
 instructor batch create-from-file --file-path batch.jsonl --model "openai/gpt-6-luna"
@@ -260,7 +282,7 @@ instructor batch results --batch-id "batch_abc123" --output-file results.jsonl
 
 ## Best Practices
 
-1. **Batch size**: Include at least 25,000 requests per job for optimal efficiency
+1. **Batch size**: Check the model and provider limits before splitting large inputs
 2. **Cost optimization**: Use batch processing for non-urgent workloads
 3. **Error handling**: Always check both successful and error results
 4. **Timeouts**: Check the provider's batch completion window. OpenAI submissions

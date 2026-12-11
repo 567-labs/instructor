@@ -2,11 +2,11 @@
 
 from typing import Any
 
-import pytest
+from hypothesis import given, strategies as st
 from openai.types import Batch
 from openai.types.batch import BatchRequestCounts
 
-from instructor.batch.models import BatchJobInfo, BatchStatus
+from instructor.batch.models import BatchErrorInfo, BatchJobInfo, BatchStatus
 
 
 def batch_payload(errors: Any) -> dict[str, Any]:
@@ -24,58 +24,24 @@ def batch_payload(errors: Any) -> dict[str, Any]:
     ).model_dump()
 
 
-@pytest.mark.parametrize("count", [1, 2])
-def test_openai_batch_uses_first_validation_error(count: int) -> None:
-    errors = [
-        {
-            "code": f"invalid_request_{index}",
-            "message": f"Invalid request at line {index}",
-            "line": index,
-            "param": "messages",
-        }
-        for index in range(1, count + 1)
-    ]
-    payload = batch_payload({"object": "list", "data": errors})
-
+@given(st.lists(st.tuples(st.text(), st.text()), max_size=10))
+def test_job_error_exposes_first_sdk_error_and_keeps_every_original(details):
+    """2482a16a. A list of file validation errors is distinct from an absent error."""
+    rows = [dict(code=code, message=text, line=i, param="messages") for i, (code, text) in enumerate(details, 1)]
+    payload = batch_payload({"object": "list", "data": rows})
     job = BatchJobInfo.from_openai(payload)
-
-    assert job.status == BatchStatus.FAILED
-    assert job.error is not None
-    assert job.error.error_code == "invalid_request_1"
-    assert job.error.error_message == "Invalid request at line 1"
-    assert job.error.error_type is None
-    assert job.raw_data == payload
-    assert job.raw_data is not None
-    assert job.raw_data["errors"]["data"] == errors
+    assert job.status is BatchStatus.FAILED and job.raw_data == payload
+    assert payload["errors"]["data"] == rows
+    code, text = details[0] if details else (None, None)
+    assert job.error == BatchErrorInfo(error_code=code, error_message=text)
 
 
-@pytest.mark.parametrize("include_errors", [False, True])
-def test_openai_batch_without_errors(include_errors: bool) -> None:
+def test_absent_null_and_flat_errors():
     payload = batch_payload(None)
-    if not include_errors:
-        payload.pop("errors")
-
     assert BatchJobInfo.from_openai(payload).error is None
-
-
-def test_openai_batch_preserves_flat_error_mapping() -> None:
-    payload = batch_payload(None)
+    del payload["errors"]
+    assert BatchJobInfo.from_openai(payload).error is None
     payload["errors"] = {"type": "validation", "code": "invalid", "message": "Bad file"}
-
-    job = BatchJobInfo.from_openai(payload)
-
-    assert job.error is not None
-    assert job.error.error_type == "validation"
-    assert job.error.error_code == "invalid"
-    assert job.error.error_message == "Bad file"
-
-
-def test_openai_batch_empty_error_list_retains_existing_behavior() -> None:
-    job = BatchJobInfo.from_openai(batch_payload({"object": "list", "data": []}))
-
-    assert job.error is not None
-    assert job.error.model_dump() == {
-        "error_type": None,
-        "error_message": None,
-        "error_code": None,
-    }
+    assert BatchJobInfo.from_openai(payload).error == BatchErrorInfo(
+        error_type="validation", error_code="invalid", error_message="Bad file"
+    )

@@ -1,86 +1,71 @@
-"""Provider isolation for the batch provider registry.
-
-A missing optional SDK must disable only its own provider.
-"""
-
-from __future__ import annotations
+"""An unavailable SDK must disable exactly its own batch factory."""
 
 import importlib
 import importlib.util
-from typing import Any
+import runpy
+from itertools import combinations
 
 import pytest
 
-import instructor.batch.providers as batch_providers
+import instructor.batch.providers as registry
 
 pytestmark = pytest.mark.unit
+names = {"openai": "OpenAI", "mistralai": "Mistral", "anthropic": "Anthropic"}
 
 
-@pytest.fixture(autouse=True)
-def restore_registry():
-    yield
-    importlib.reload(batch_providers)
+@pytest.mark.parametrize("standalone", [False, True])
+@pytest.mark.parametrize("missing", [set(group) for n in range(len(names) + 1) for group in combinations(names, n)])
+def test_disable_only_missing_sdks(standalone: bool, missing: set[str]) -> None:
+    """ee7e1260. Check every subset in standalone and imported namespaces."""
+    real = importlib.util.find_spec
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(importlib.util, "find_spec", lambda name: None if name in missing else real(name))
+            if standalone:
+                lookup = runpy.run_path(registry.__file__, run_name=registry.__name__ + ".isolated").__getitem__
+            else:
+                importlib.reload(registry)
+                lookup = lambda name: getattr(registry, name)
+            for sdk, name in names.items():
+                attribute = name + "Provider"
+                assert attribute in lookup("__all__")
+                cls = lookup(attribute)
+                if sdk in missing:
+                    assert cls is None
+                    with pytest.raises(ValueError, match=f"{name} is not installed"):
+                        lookup("get_provider")(name.lower())
+                else:
+                    assert issubclass(cls, registry.BatchProvider)
+                    assert isinstance(lookup("get_provider")(name.lower()), cls)
+    finally:
+        importlib.reload(registry)
 
 
-def reload_without(monkeypatch: pytest.MonkeyPatch, missing: str) -> Any:
-    """Reload the registry as if ``missing`` were not installed"""
-    real_find_spec = importlib.util.find_spec
-
-    def fake_find_spec(name: str, *args: Any, **kwargs: Any) -> Any:
-        if name == missing:
-            return None
-        return real_find_spec(name, *args, **kwargs)
-
-    monkeypatch.setattr(importlib.util, "find_spec", fake_find_spec)
-    return importlib.reload(batch_providers)
+@pytest.mark.parametrize("name", names.values())
+def test_explicit_module_override_disables_provider(monkeypatch, name):
+    monkeypatch.setitem(vars(registry), name + "Provider", None)
+    with pytest.raises(ValueError, match=f"{name} is not installed"):
+        registry.get_provider(name.lower())
 
 
-@pytest.mark.parametrize(
-    "missing, disabled, still_available",
-    [
-        ("mistralai", "MistralProvider", ("OpenAIProvider", "AnthropicProvider")),
-        ("anthropic", "AnthropicProvider", ("OpenAIProvider", "MistralProvider")),
-        ("openai", "OpenAIProvider", ("AnthropicProvider", "MistralProvider")),
-    ],
-)
-def test_missing_sdk_disables_only_its_own_provider(
-    monkeypatch: pytest.MonkeyPatch,
-    missing: str,
-    disabled: str,
-    still_available: tuple[str, ...],
-) -> None:
-    module = reload_without(monkeypatch, missing)
-
-    assert getattr(module, disabled) is None
-    for name in still_available:
-        assert getattr(module, name) is not None
+@pytest.mark.parametrize("name", ["unknown", "gemini"])
+def test_unsupported_provider_name_raises(name):
+    with pytest.raises(ValueError, match=f"Unsupported provider: {name}"):
+        registry.get_provider(name)
+    with pytest.raises(AttributeError):
+        getattr(registry, name + "Provider")
 
 
-@pytest.mark.parametrize(
-    "missing, unavailable, message",
-    [
-        ("mistralai", "mistral", "Mistral is not installed"),
-        ("anthropic", "anthropic", "Anthropic is not installed"),
-        ("openai", "openai", "OpenAI is not installed"),
-    ],
-)
-def test_get_provider_reports_only_the_missing_sdk(
-    monkeypatch: pytest.MonkeyPatch, missing: str, unavailable: str, message: str
-) -> None:
-    module = reload_without(monkeypatch, missing)
-
-    with pytest.raises(ValueError, match=message):
-        module.get_provider(unavailable)
-
-    for provider_name in {"openai", "anthropic", "mistral"} - {unavailable}:
-        assert isinstance(module.get_provider(provider_name), module.BatchProvider)
-
-
-def test_unsupported_provider_name_raises() -> None:
-    with pytest.raises(ValueError, match="Unsupported provider: gemini"):
-        batch_providers.get_provider("gemini")
-
-
-def test_mistral_provider_is_exported() -> None:
-    assert "MistralProvider" in batch_providers.__all__
-    assert batch_providers.MistralProvider is not None
+def test_abstract_provider_contract():
+    expected = {
+        "submit_batch",
+        "get_status",
+        "retrieve_results",
+        "download_results",
+        "cancel_batch",
+        "delete_batch",
+        "list_batches",
+    }
+    assert registry.BatchProvider.__abstractmethods__ == expected
+    with pytest.raises(TypeError, match="abstract methods"):
+        registry.BatchProvider()  # ty: ignore[call-non-callable]

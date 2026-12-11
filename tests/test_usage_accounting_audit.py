@@ -11,7 +11,6 @@ No transports or mocks are used. SDK payloads remain explicit in each case.
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncGenerator
 
 import pytest
 from openai.types import CompletionUsage
@@ -19,37 +18,26 @@ from openai.types.chat import ChatCompletion, ChatCompletionChunk
 from pydantic import BaseModel
 
 from instructor.batch import BatchProcessor, BatchSuccess
+from instructor.cache import AutoCache, load_cached_response, store_cached_response
 from instructor.v2.core.providers import Provider
-from instructor.v2.core.retry import _initialize_usage
+from instructor.v2.core.retry import _finalize_parsed_response, _initialize_usage, _usage_snapshot
 from instructor.v2.core.usage import has_compatible_usage, update_total_usage
 from instructor.v2.providers.openai.handlers import OpenAIJSONHandler
+from tests.coverage._streams import collect_chunks
 
 
 def completion(usage: CompletionUsage) -> ChatCompletion:
-    return ChatCompletion(
-        id="usage-audit",
-        created=0,
-        model="audit",
-        object="chat.completion",
-        choices=[],
-        usage=usage,
-    )
+    return ChatCompletion(id="usage-audit", created=0, model="audit", object="chat.completion", choices=[], usage=usage)
 
 
-def test_known_limitation_retry_usage_mutates_response_and_manufactures_details() -> (
-    None
-):
-    response = completion(
-        CompletionUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15)
-    )
+def test_known_limitation_retry_usage_mutates_response_and_manufactures_details() -> None:
+    response = completion(CompletionUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15))
     assert response.usage is not None
     assert response.usage.prompt_tokens_details is None
     total = _initialize_usage(Provider.OPENAI)
     update_total_usage(response, total)
     assert response.usage.model_dump()["prompt_tokens_details"]["cached_tokens"] == 0
-    second = completion(
-        CompletionUsage(prompt_tokens=20, completion_tokens=7, total_tokens=27)
-    )
+    second = completion(CompletionUsage(prompt_tokens=20, completion_tokens=7, total_tokens=27))
     update_total_usage(second, total)
     assert second.usage is not None
     assert second.usage.total_tokens == 42  # Provider supplied 27 for this attempt.
@@ -82,12 +70,7 @@ def test_known_limitation_groq_sdk_usage_is_not_recognized() -> None:
             "object": "chat.completion",
             "model": "audit",
             "choices": [],
-            "usage": {
-                "prompt_tokens": 10,
-                "completion_tokens": 5,
-                "total_tokens": 15,
-                "queue_time": 0.1,
-            },
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15, "queue_time": 0.1},
         }
     )
     assert not has_compatible_usage(response, _initialize_usage(Provider.GROQ))
@@ -104,22 +87,8 @@ def usage_chunk() -> ChatCompletionChunk:
     )
 
 
-def test_known_limitation_stream_extractor_discards_usage_only_chunk() -> None:
-    handler = OpenAIJSONHandler()
-    assert list(handler.extract_streaming_json([usage_chunk()])) == []
-
-
-@pytest.mark.asyncio
-async def test_known_limitation_async_stream_extractor_discards_usage_only_chunk() -> (
-    None
-):
-    async def chunks() -> AsyncGenerator[ChatCompletionChunk, None]:
-        yield usage_chunk()
-
-    handler = OpenAIJSONHandler()
-    assert [
-        chunk async for chunk in handler.extract_streaming_json_async(chunks())
-    ] == []
+async def test_usage_only_events_do_not_become_json_text(asynchronous):
+    assert await collect_chunks(OpenAIJSONHandler(), [usage_chunk()], asynchronous) == []
 
 
 def test_known_limitation_batch_success_drops_per_item_usage() -> None:
@@ -132,11 +101,7 @@ def test_known_limitation_batch_success_drops_per_item_usage() -> None:
         "response": {
             "body": {
                 "choices": [{"message": {"content": '{"value": 1}'}}],
-                "usage": {
-                    "prompt_tokens": 10,
-                    "completion_tokens": 5,
-                    "total_tokens": 15,
-                },
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
             }
         },
     }
@@ -164,38 +129,23 @@ def test_known_limitation_anthropic_beta_usage_is_not_recognized() -> None:
     assert not has_compatible_usage(response, _initialize_usage(Provider.ANTHROPIC))
 
 
-def test_known_limitation_local_cache_replays_historical_raw_usage_without_total() -> (
-    None
-):
-    from instructor.cache import AutoCache, load_cached_response, store_cached_response
-    from instructor.v2.core.retry import _finalize_parsed_response
-
+def test_known_limitation_local_cache_replays_historical_raw_usage_without_total() -> None:
     class Item(BaseModel):
         value: int
 
-    raw = completion(
-        CompletionUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15)
-    )
+    raw = completion(CompletionUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15))
     original = _finalize_parsed_response(Item(value=1), raw, raw.usage)
     cache = AutoCache()
     store_cached_response(cache, "audit", original)
     restored = load_cached_response(cache, "audit", Item)
-    assert restored._raw_response.usage.total_tokens == 15
-    assert not isinstance(restored._raw_response, ChatCompletion)
+    assert restored is not None
+    assert vars(restored)["_raw_response"].usage.total_tokens == 15
+    assert not isinstance(vars(restored)["_raw_response"], ChatCompletion)
     assert not hasattr(restored, "_total_usage")
-
-
-def test_known_limitation_cli_mini_model_uses_full_model_price_table() -> None:
-    from instructor.cli.usage import get_model_cost
-
-    # Deliberately exercise a runtime model name omitted from the legacy literal.
-    mini_cost = get_model_cost("gpt-4o-mini")  # ty: ignore[invalid-argument-type]
-    assert mini_cost is get_model_cost("gpt-4o")
 
 
 def test_known_limitation_usage_event_copy_is_shared_between_handlers() -> None:
     from instructor.v2.core.hooks import Hooks
-    from instructor.v2.core.retry import _usage_snapshot
 
     hooks = Hooks()
     observed: list[int] = []

@@ -42,7 +42,6 @@ blog/index.md:
   - blog/posts/caching.md
   - blog/posts/chain-of-density.md
   - blog/posts/citations.md
-  - blog/posts/distilation-part1.md
   - blog/posts/generator.md
   - blog/posts/langsmith.md
   - blog/posts/learn-async.md
@@ -69,7 +68,6 @@ blog/index.md:
   - blog/posts/chain-of-density.md
   - blog/posts/validation-part1.md
   - blog/posts/citations.md
-  - blog/posts/distilation-part1.md
   - blog/posts/langsmith.md
   - blog/posts/logfire.md
   - blog/posts/caching.md
@@ -357,20 +355,10 @@ blog/posts/caching.md:
 blog/posts/chain-of-density.md:
   cross_links:
   - blog/posts/validation-part1.md
-  - cli/finetune.md
-  hash: 1ff99278946f900cba0eb4b22d8c663a
+  hash: 7a6e3058ed45a716d7512c97647a51e8
   references:
   - blog/posts/validation-part1.md
-  - cli/finetune.md
-  summary: "This article explores advanced AI summarization techniques, focusing on\
-    \ the Chain of Density method with GPT-3.5 and GPT-4. It details how to implement\
-    \ iterative, entity-dense summaries, fine-tune GPT-3.5 models for improved performance,\
-    \ and achieve significant efficiency gains\u2014up to 20x faster and 50x cost\
-    \ savings. The guide covers data modeling, validation with Pydantic, and custom\
-    \ prompting for high-quality summaries. Keywords include GPT-3.5, GPT-4, Chain\
-    \ of Density, summarization, fine-tuning, LLM techniques, entity density, AI text\
-    \ summarization, Instructor library, model distillation, OpenAI, cost efficiency,\
-    \ latency reduction."
+  summary: Write and validate increasingly dense summaries with Instructor and Pydantic.
 blog/posts/chat-with-your-pdf-with-gemini.md:
   ai_references:
   - '[multimodal-gemini.md'
@@ -418,7 +406,6 @@ blog/posts/citations.md:
   - '[RAG Techniques](rag-and-beyond)'
   - '[PDF Citations](generating-pdf-citations)'
   - '[Validation Basics](validation-part1)'
-  - '[finetuning a better summarizer](https://jxnl.github.io/instructor/blog/2023/11/05/chain-of-density/)'
   cross_links: []
   hash: bdc9538dce76ab09cb897edab533e546
   keywords:
@@ -498,18 +485,6 @@ blog/posts/cursor-rules.md:
   - contributor guidelines
   - version control
   - pull request management]
-blog/posts/distilation-part1.md:
-  cross_links: []
-  hash: 2b0cffc5cf2701d20f0f294b843aaf1e
-  references: []
-  summary: This guide explores using the `Instructor` library to enhance Python functions
-    through fine-tuning and distillation. The library streamlines the process of developing
-    task-specific language models by simplifying function calls and managing data
-    preparation. Key features include automatic dataset generation for fine-tuning,
-    efficient function integration, and backward compatibility. The guide covers logging
-    outputs, the importance of structured outputs, and future plans for function implementation.
-    Essential keywords include Instructor, fine-tuning, distillation, language models,
-    Python, and dataset generation.
 blog/posts/extracting-model-metadata.md:
   ai_references:
   - '[../../concepts/multimodal.md]'
@@ -810,7 +785,7 @@ blog/posts/llm-as-reranker.md:
   summary: This blog post guides you through creating an LLM-based reranker using
     Instructor and Pydantic for enhancing search results relevance in Retrieval-Augmented
     Generation (RAG) pipelines. By utilizing structured outputs and large language
-    models, you will learn to label synthetic data for fine-tuning and build an accurate
+    models, you will learn to label synthetic data for evaluation and build an accurate
     evaluation pipeline.
   topics:
   - '[Setting Up the Environment'
@@ -967,20 +942,6 @@ blog/posts/open_source.md:
     keywords include Instructor, structured outputs, LLMs, OpenAI, Pydantic, JSON
     schema, Ollama, llama-cpp-python, Groq, Together AI, Mistral, API integration,
     local models, AI development.
-blog/posts/openai-distilation-store.md:
-  cross_links: []
-  hash: f192d6f81e391bb953541405d9656871
-  references: []
-  summary: OpenAI's API Model Distillation with Instructor enables developers to create
-    smaller, efficient, and specialized AI models tailored to specific tasks. By combining
-    Instructor's structured output capabilities with API Model Distillation, users
-    can produce validated, consistent results while reducing latency and costs. The
-    integration supports metadata, proxy kwargs, and seamlessly leverages OpenAI's
-    API parameters, enhancing workflow flexibility. This approach improves model efficiency,
-    precision, and scalability for AI applications, making it ideal for personalized
-    and high-performance implementations. Key words include API Model Distillation,
-    Instructor, openAI, structured output, model optimization, AI efficiency, and
-    customized AI models.
 blog/posts/openai-multimodal.md:
   ai_references:
   - '[Multimodal Guide](/concepts/multimodal)'
@@ -1039,9 +1000,9 @@ blog/posts/parea.md:
     trace, tracking validation error counts, and providing a UI for labeling JSON
     responses. It demonstrates using Parea with the OpenAI instructor to write emails
     containing links from instructor documentation, emphasizes validation error tracking
-    for minimizing costs and latency, and highlights a labeling feature for fine-tuning
+    for minimizing costs and latency, and highlights a labeling feature for review
     using subject-matter experts. Keywords: Parea, OpenAI, LLM, instructor, validation,
-    fine-tuning, error tracking, collaboration.'
+    error tracking, collaboration.'
 blog/posts/pydantic-is-still-all-you-need.md:
   ai_references:
   - '[Data Validation with Pydantic](../../concepts/models.md)'
@@ -1490,50 +1451,24 @@ cli/batch.md:
   - OpenAI
   - Anthropic
   - Job Creation and Handling]
-cli/finetune.md:
-  ai_references: []
-  cross_links: []
-  hash: a54a9cf44d3d0e7830eb2d66a854c720
-  keywords:
-  - Instructor CLI
-  - fine-tuning jobs
-  - OpenAI
-  - command line interface
-  - job management
-  - upload files
-  - training models
-  - monitoring jobs
-  references: []
-  summary: This documentation provides an overview of managing fine-tuning jobs using
-    the Instructor CLI for OpenAI, detailing essential commands and options to create,
-    view, and manage these jobs effectively. Users can easily upload files for training,
-    monitor job statuses, and contribute to the development of the CLI tool.
-  topics:
-  - Managing Fine-Tuning Jobs
-  - Creating Fine-Tuning Jobs
-  - Viewing Files and Jobs
-  - CLI Commands
+cli/files.md:
+  cross_links:
+  - cli/batch.md
+  hash: 746ba0b712f8f5377b2132e61ed6230d
+  references:
+  - cli/batch.md
+  summary: Upload, list, download and delete OpenAI files.
 cli/index.md:
   cross_links:
-  - cli/finetune.md
+  - cli/files.md
+  - cli/batch.md
   - cli/usage.md
-  hash: 8331441083b208ef53688aa8ca292269
+  hash: ed879c8c50146415e89e53ae3f177400
   references:
+  - cli/files.md
+  - cli/batch.md
   - cli/usage.md
-  - cli/finetune.md
-  - cli/usage.md
-  - cli/finetune.md
-  - cli/usage.md
-  - cli/finetune.md
-  summary: 'The Instructor CLI Tools offer a suite of command-line utilities designed
-    to enhance workflows when using OpenAI''s API by monitoring usage, fine-tuning
-    models, and accessing documentation. Key features include commands for tracking
-    API usage and costs, creating and managing fine-tuned models, and quick access
-    to documentation directly from the terminal. Users can install the tools via `pip
-    install instructor` and must set the OpenAI API key as an environment variable.
-    Additional resources and support are available through GitHub and the community
-    Discord. Keywords: Instructor CLI Tools, command-line utilities, OpenAI API, usage
-    monitoring, model fine-tuning, documentation access.'
+  summary: Manage files and batches, inspect usage and search the documentation.
 cli/usage.md:
   cross_links: []
   hash: 95aa3f140fe59a144287c98679c27c15
@@ -1596,22 +1531,6 @@ concepts/dictionary_operations.md:
   - retry function enhancements
   - performance benchmarks
   - testing methodologies
-concepts/distillation.md:
-  cross_links: []
-  hash: 88f400b35fb27b4235f08e4c61053267
-  references: []
-  summary: 'The article introduces Instructor''s `Instructions` library for seamless
-    fine-tuning of Python functions with language models like GPT-3.5-turbo. It explains
-    how to automate dataset creation for model training by annotating functions that
-    return Pydantic objects, simplifying the fine-tuning process, and logging outputs
-    for efficient data management. The approach enables distilling function behavior
-    into model weights, facilitating backward compatibility and model-switching via
-    the `dispatch` mode. Key features include streamlined data preparation, automatic
-    dataset generation, and easy integration for function-level fine-tuning, making
-    Instructor a powerful tool for optimizing language models in Python applications.
-    Keywords: Instructor, Instructions, fine-tuning, Python functions, language models,
-    GPT-3.5, distillation, Pydantic, model training, dataset automation, function
-    calling, backward compatibility.'
 concepts/enums.md:
   cross_links: []
   hash: 727e8787171ecd5104e0689e1d83184c
@@ -1739,7 +1658,6 @@ concepts/index.md:
   - fastapi.md
   - typeadapter.md
   - templating.md
-  - distillation.md
   - philosophy.md
   - examples/index.md
   - getting-started.md
@@ -1752,7 +1670,6 @@ concepts/index.md:
   - cli/usage.md
   - concepts/alias.md
   - concepts/caching.md
-  - concepts/distillation.md
   - concepts/enums.md
   - concepts/fastapi.md
   - concepts/fields.md
@@ -1829,7 +1746,6 @@ concepts/index.md:
   - concepts/fastapi.md
   - concepts/typeadapter.md
   - concepts/templating.md
-  - concepts/distillation.md
   - concepts/philosophy.md
   - concepts/models.md
   - concepts/patching.md

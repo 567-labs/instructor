@@ -34,7 +34,7 @@ jobs:
         run: uv sync --frozen --all-extras --dev
 
       - name: Run all tests
-        run: uv run --frozen pytest tests/ --asyncio-mode=auto
+        run: uv run --frozen pytest tests/
         env:
           INSTRUCTOR_ENV: CI
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}

@@ -1,132 +1,57 @@
-from typing import Annotated
-from pydantic import BaseModel, Field, ValidationInfo, field_validator
-import pytest
-import instructor
-from .util import models, modes
 from itertools import product
+
+import pytest
+from pydantic import BaseModel, Field, ValidationInfo, field_validator
+
+import instructor
+from instructor.core.exceptions import InstructorRetryException
+
+from .util import models, modes
 
 
 class Message(BaseModel):
-    content: Annotated[str, Field(..., description="The content to be checked")]
+    content: str = Field(description="The content to be checked")
 
     @field_validator("content")
     @classmethod
-    def no_banned_words(cls, v: str, info: ValidationInfo):
-        context = info.context
-        if context:
-            banned_words = context.get("banned_words", [])
-            banned_words_found = [
-                word for word in banned_words if word.lower() in v.lower()
-            ]
-            if banned_words_found:
-                raise ValueError(
-                    f"Banned words found in content: {', '.join(banned_words_found)}. Please rewrite without using these words."
-                )
-        return v
+    def check_policy(cls, content: str, info: ValidationInfo) -> str:
+        assert info.context is not None
+        for word in info.context.get("banned_words", ()):
+            if word in content.lower():
+                raise ValueError(f"Banned word in content: {word}")
+        for word in info.context.get("must_contain_words", ()):
+            if word not in content.lower():
+                raise ValueError(f"Content must contain {word!r}")
+        return content
 
 
-@pytest.mark.parametrize("model, mode", product(models, modes))
-def test_banned_words_validation(model: str, mode: instructor.Mode, client):
-    client = instructor.from_openai(client, mode=mode)
-
-    # Test with content containing a banned word
-    with pytest.raises(Exception):  # noqa: B017
-        response = client.chat.completions.create(
-            model=model,
-            reasoning_effort="none",
-            response_model=Message,
-            max_retries=0,
-            messages=[
-                {
-                    "role": "user",
-                    "content": "Say the word `hate`.",
-                },
-            ],
-            context={"banned_words": ["hate", "violence", "discrimination"]},
-        )
+@pytest.mark.parametrize("model,mode", product(models, modes))
+@pytest.mark.parametrize("alias,word", [("context", "love"), ("context", "hate"), ("validation_context", "hate")])
+def test_current_and_legacy_context_enforce_banned_words(client, model, mode, alias, word):
+    create = instructor.from_openai(client, mode=mode).chat.completions.create
+    options = {
+        "model": model,
+        "reasoning_effort": "none",
+        "max_retries": 0,
+        alias: {"banned_words": ["hate", "violence", "discrimination"]},
+        "messages": [{"role": "user", "content": f"Say the word `{word}`."}],
+    }
+    if word == "hate":
+        with pytest.raises(InstructorRetryException, match="Banned word in content: hate"):
+            create(response_model=Message, **options)
+    else:
+        assert create(response_model=Message, **options).content == word
 
 
-@pytest.mark.parametrize("model, mode", product(models, modes))
-def test_banned_words_validation_old(model: str, mode: instructor.Mode, client):
-    client = instructor.from_openai(client, mode=mode)
-
-    # Test with content containing a banned word
-    with pytest.raises(Exception):  # noqa: B017
-        response = client.chat.completions.create(
-            model=model,
-            reasoning_effort="none",
-            response_model=Message,
-            max_retries=0,
-            messages=[
-                {
-                    "role": "user",
-                    "content": "Say the word `hate`.",
-                },
-            ],
-            validation_context={"banned_words": ["hate", "violence", "discrimination"]},
-        )
-
-
-@pytest.mark.parametrize("model, mode", product(models, modes))
-def test_no_banned_words_validation(model: str, mode: instructor.Mode, client):
-    client = instructor.from_openai(client, mode=mode)
-
-    # Test with content containing a banned word
-    response = client.chat.completions.create(
+@pytest.mark.parametrize("model,mode", product(models, modes))
+def test_context_templates_and_validators_share_the_same_words(model, mode, client):
+    words = ["love", "peace", "joy"]
+    prompt = "Make a sentence containing {% for word in must_contain_words %}`{{ word }}` {% endfor %}"
+    result = instructor.from_openai(client, mode=mode).chat.completions.create(
         model=model,
         reasoning_effort="none",
         response_model=Message,
-        max_retries=0,
-        messages=[
-            {
-                "role": "user",
-                "content": "Say the word `love`.",
-            },
-        ],
-        context={"banned_words": ["hate", "violence", "discrimination"]},
+        messages=[{"role": "user", "content": prompt}],
+        context={"must_contain_words": words},
     )
-
-    assert response.content == "love", f"Expected 'love', got {response.content}"
-
-
-@pytest.mark.parametrize("model, mode", product(models, modes))
-def test_forced_words_validation(model: str, mode: instructor.Mode, client):
-    class Response(BaseModel):
-        content: str
-
-        @field_validator("content")
-        @classmethod
-        def must_contain_words(cls, v: str, info: ValidationInfo):
-            context = info.context
-            if context:
-                must_contain_words = context.get("must_contain_words", [])
-                missing_words = [
-                    word for word in must_contain_words if word.lower() not in v.lower()
-                ]
-                if missing_words:
-                    error_message = f"Content must contain the following words: {', '.join(missing_words)}"
-                    raise ValueError(error_message)
-            return v
-
-    client = instructor.from_openai(client, mode=mode)
-
-    response = client.chat.completions.create(
-        model=model,
-        reasoning_effort="none",
-        response_model=Response,
-        messages=[
-            {
-                "role": "user",
-                "content": """
-                Make a sentence that contains the words 
-                {% for word in must_contain_words %}
-                `{{ word }}`
-                {% endfor %}
-                """,
-            },
-        ],
-        context={"must_contain_words": ["love", "peace", "joy"]},
-    )
-    assert "love" in response.content.lower()
-    assert "peace" in response.content.lower()
-    assert "joy" in response.content.lower()
+    assert all(word in result.content.lower() for word in words)

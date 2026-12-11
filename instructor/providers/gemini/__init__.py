@@ -2,6 +2,4 @@
 
 from instructor.providers._compat import make_getattr
 
-__getattr__ = make_getattr(
-    "gemini", ("client", "handlers", "schema", "templating", "utils")
-)
+__getattr__ = make_getattr("gemini", ("client", "handlers", "schema", "templating", "utils"))

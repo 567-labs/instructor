@@ -1,8 +1,5 @@
 from __future__ import annotations
 
-import json
-import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 import openai
@@ -14,7 +11,9 @@ from instructor import Mode, Provider
 from instructor.v2.core.errors import ConfigurationError, ModeError
 from instructor.v2.core.providers import get_provider
 from instructor.v2.core.registry import mode_registry
-
+from tests._http_server import QuietHandler, serve
+from tests._models import turn
+from tests.coverage._openai import chat_completion, tool_call
 
 CASES = [
     ("zhipuai", "open.bigmodel.cn", "ZHIPUAI_API_KEY", Mode.TOOLS),
@@ -29,6 +28,12 @@ CASES = [
 ]
 
 
+def test_each_gateway_has_an_independent_host_and_credential_case():
+    from instructor.v2.core.openai_endpoints import OPENAI_ENDPOINTS
+
+    assert sorted(row[0] for row in CASES) == sorted(p.value for p in OPENAI_ENDPOINTS)
+
+
 class Contact(BaseModel):
     name: str
 
@@ -37,52 +42,18 @@ class Contact(BaseModel):
 def wire_server():
     received: list[tuple[str, dict[str, str], dict[str, Any]]] = []
 
-    class Handler(BaseHTTPRequestHandler):
+    class Handler(QuietHandler):
         def do_POST(self) -> None:
-            size = int(self.headers["Content-Length"])
-            payload = json.loads(self.rfile.read(size))
-            received.append(
-                (self.path, {k.lower(): v for k, v in self.headers.items()}, payload)
-            )
+            payload = self.read_json()
+            received.append((self.path, {k.lower(): v for k, v in self.headers.items()}, payload))
             arguments = '{"name":"Ada"}'
-            message: dict[str, Any] = {
-                "role": "assistant",
-                "content": "```json\n" + arguments + "\n```",
-            }
-            if "tools" in payload:
-                message["tool_calls"] = [
-                    {
-                        "id": "call-1",
-                        "type": "function",
-                        "function": {"name": "Contact", "arguments": arguments},
-                    }
-                ]
-            body = json.dumps(
-                {
-                    "id": "chatcmpl-1",
-                    "object": "chat.completion",
-                    "model": payload["model"],
-                    "created": 1,
-                    "choices": [
-                        {"index": 0, "message": message, "finish_reason": "stop"}
-                    ],
-                }
-            ).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            calls = [tool_call("Contact", arguments, "call-1")] if "tools" in payload else None
+            response = chat_completion(content=f"```json\n{arguments}\n```", tool_calls=calls, finish_reason="stop")
+            response.model = payload["model"]
+            self.send_json(response.model_dump(mode="json"))
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    worker = threading.Thread(target=server.serve_forever, daemon=True)
-    worker.start()
-    try:
-        yield f"http://127.0.0.1:{server.server_port}/v1", received
-    finally:
-        server.shutdown()
-        worker.join()
-        server.server_close()
+    with serve(Handler) as url:
+        yield url + "/v1", received
 
 
 @pytest.mark.parametrize(("name", "host", "key", "default"), CASES)
@@ -97,13 +68,8 @@ def test_provider_default_and_exact_host(
         assert client.mode == default
         assert client.client.base_url.host == host
         assert get_provider(str(client.client.base_url)) == Provider(name)
-        assert (
-            get_provider("https://" + host + ".example.invalid/v1") == Provider.UNKNOWN
-        )
-        assert (
-            get_provider("https://example.invalid/v1?endpoint=" + host)
-            == Provider.UNKNOWN
-        )
+        assert get_provider("https://" + host + ".example.invalid/v1") == Provider.UNKNOWN
+        assert get_provider("https://example.invalid/v1?endpoint=" + host) == Provider.UNKNOWN
     finally:
         client.client.close()
 
@@ -124,39 +90,25 @@ def test_unrelated_key_cannot_authenticate(
 
 
 @pytest.mark.parametrize(("name", "_host", "key", "default"), CASES)
-@pytest.mark.asyncio
 async def test_gateway_sync_and_async_wire(
-    wire_server,
-    monkeypatch: pytest.MonkeyPatch,
-    name: str,
-    _host: str,
-    key: str,
-    default: Mode,
+    wire_server, monkeypatch: pytest.MonkeyPatch, name: str, _host: str, key: str, default: Mode
 ) -> None:
     base_url, received = wire_server
     monkeypatch.setenv(key, "key-for-" + name)
     factory = getattr(instructor, "from_" + name)
     request = {"messages": [{"role": "user", "content": "Ada"}]}
     with openai.OpenAI(
-        base_url=base_url,
-        api_key="explicit-key",
-        http_client=openai.DefaultHttpxClient(trust_env=False),
+        base_url=base_url, api_key="explicit-key", http_client=openai.DefaultHttpxClient(trust_env=False)
     ) as sdk:
         sync = factory(sdk, model="org/model")
         assert sync.provider == Provider(name)
         assert sync.create(response_model=Contact, **request).name == "Ada"
         path, headers, data = received[-1]
-        assert (
-            path == "/v1/chat/completions"
-            and headers["authorization"] == "Bearer explicit-key"
-        )
+        assert path == "/v1/chat/completions" and headers["authorization"] == "Bearer explicit-key"
         assert data["model"] == "org/model"
         assert ("tools" in data) == (default == Mode.TOOLS)
     async_client = factory(
-        "org/model",
-        async_client=True,
-        base_url=base_url,
-        http_client=openai.DefaultAsyncHttpxClient(trust_env=False),
+        "org/model", async_client=True, base_url=base_url, http_client=openai.DefaultAsyncHttpxClient(trust_env=False)
     )
     try:
         result = await async_client.create(response_model=Contact, **request)
@@ -167,9 +119,7 @@ async def test_gateway_sync_and_async_wire(
         await async_client.client.close()
 
 
-def test_regional_key_alias_and_supported_modes(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_regional_key_alias_and_supported_modes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("ZHIPUAI_API_KEY", raising=False)
     monkeypatch.setenv("BIGMODEL_API_KEY", "regional-test")
     client = instructor.from_zhipuai("model")
@@ -193,26 +143,14 @@ def test_legacy_provider_modes_and_invalid_url() -> None:
     assert get_provider("https://[broken") == Provider.UNKNOWN
 
 
-@pytest.mark.asyncio
-async def test_gateway_model_factories_keep_project_and_organization_on_the_sdk(
-    wire_server,
-):
+async def test_gateway_model_factories_keep_project_and_organization_on_the_sdk(wire_server):
     base_url, received = wire_server
     sync = instructor.from_zai(
-        "model",
-        base_url=base_url,
-        api_key="fixture",
-        organization="org-fixture",
-        project="proj-fixture",
+        "model", base_url=base_url, api_key="fixture", organization="org-fixture", project="proj-fixture"
     )
     assert isinstance(sync.client, openai.OpenAI)
     try:
-        assert (
-            sync.create(
-                response_model=Contact, messages=[{"role": "user", "content": "Ada"}]
-            ).name
-            == "Ada"
-        )
+        assert sync.create(response_model=Contact, messages=turn("Ada")).name == "Ada"
     finally:
         sync.client.close()
     asynchronous = instructor.from_zai(
@@ -225,11 +163,7 @@ async def test_gateway_model_factories_keep_project_and_organization_on_the_sdk(
     )
     assert isinstance(asynchronous.client, openai.AsyncOpenAI)
     try:
-        assert (
-            await asynchronous.create(
-                response_model=Contact, messages=[{"role": "user", "content": "Ada"}]
-            )
-        ).name == "Ada"
+        assert (await asynchronous.create(response_model=Contact, messages=turn("Ada"))).name == "Ada"
     finally:
         await asynchronous.client.close()
     for _path, headers, body in received[-2:]:

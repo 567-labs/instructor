@@ -1,5 +1,5 @@
 """Compatibility facade for ``instructor.providers.bedrock.utils``."""
 
-from instructor.providers._compat import make_getattr
+from . import _helpers
 
-__getattr__ = make_getattr("bedrock", ("handlers",))
+__getattr__ = _helpers

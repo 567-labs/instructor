@@ -73,7 +73,7 @@ Use the [mode comparison](../modes-comparison.md) to check whether your provider
 
 ### 1. Using Provider Initialization (Recommended)
 
-Install `instructor` and set `OPENAI_API_KEY` to run this example.
+Install `instructor[openai]` and set `OPENAI_API_KEY` to run this example.
 
 ```python
 import instructor
@@ -87,7 +87,6 @@ client = instructor.from_provider("openai/gpt-6-luna")
 response = client.create(
     response_model=UserInfo,
     messages=[{"role": "user", "content": "Extract the name and age. Mina is 32."}],
-    reasoning_effort="none",
 )
 ```
 

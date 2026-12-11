@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -18,12 +18,7 @@ SCRIPT = Path(__file__).resolve().parents[2] / "scripts/provider_test_evidence.p
     ("source", "expected", "exit_code", "extra"),
     [
         ("def test_ok(): pass", "| 1 | 0 | 0 | 0 |", 0, []),
-        (
-            "import pytest\ndef test_skip(): pytest.skip('OPENAI_API_KEY not set')",
-            "credentials unavailable: 1",
-            0,
-            [],
-        ),
+        ("import pytest\ndef test_skip(): pytest.skip('OPENAI_API_KEY not set')", "credentials unavailable: 1", 0, []),
         (
             "import pytest\npytest.skip('SDK package not installed', allow_module_level=True)",
             "SDK/package unavailable: 1",
@@ -33,12 +28,7 @@ SCRIPT = Path(__file__).resolve().parents[2] / "scripts/provider_test_evidence.p
         ("def test_bad(): assert False", "| 0 | 1 | 0 | 0 |", 1, []),
         ("raise RuntimeError('collection broke')", "| 0 | 0 | 1 | 0 |", 2, []),
         ("# empty module", "No test outcomes recorded", 5, []),
-        (
-            "import pytest\n@pytest.mark.xfail\ndef test_known(): assert False",
-            "expected failure: 1",
-            0,
-            [],
-        ),
+        ("import pytest\n@pytest.mark.xfail\ndef test_known(): assert False", "expected failure: 1", 0, []),
         (
             "import pytest\ndef test_ok(): pass\ndef test_skip(): pytest.skip('unsupported streaming')",
             "| 1 | 0 | 0 | 1 |",
@@ -82,16 +72,9 @@ def test_cli_keeps_retry_evidence_and_hides_secret_values(tmp_path: Path, creden
     (tmp_path / "provider-evidence-initial.xml").write_text(
         '<testsuites><testsuite><testcase><failure message="private payload"/></testcase></testsuite></testsuites>'
     )
-    (tmp_path / "provider-evidence-retry.xml").write_text(
-        "<testsuites><testsuite><testcase/></testsuite></testsuites>"
-    )
+    (tmp_path / "provider-evidence-retry.xml").write_text("<testsuites><testsuite><testcase/></testsuite></testsuites>")
     run = subprocess.run(
-        [
-            sys.executable,
-            str(SCRIPT),
-            "--reports",
-            str(tmp_path),
-        ],
+        [sys.executable, str(SCRIPT), "--reports", str(tmp_path)],
         env={
             **os.environ,
             "GITHUB_STEP_SUMMARY": str(summary),
@@ -117,14 +100,7 @@ def test_cli_missing_primary_report_is_unknown(tmp_path: Path, documented_only: 
             "<testsuites><testsuite><testcase/></testsuite></testsuites>"
         )
     run = subprocess.run(
-        [
-            sys.executable,
-            str(SCRIPT),
-            "--reports",
-            str(tmp_path),
-            "--requirements",
-            "CONTRACT_TEST_KEY",
-        ],
+        [sys.executable, str(SCRIPT), "--reports", str(tmp_path), "--requirements", "CONTRACT_TEST_KEY"],
         env={**os.environ, "GITHUB_STEP_SUMMARY": "", "CONTRACT_TEST_KEY": ""},
         capture_output=True,
         text=True,

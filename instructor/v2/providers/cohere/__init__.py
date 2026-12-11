@@ -1,8 +1,7 @@
-"""v2 Cohere provider."""
+from instructor.v2.providers import TYPE_CHECKING, _exports
 
-try:
-    from instructor.v2.providers.cohere.client import from_cohere
-except ImportError:
-    from_cohere = None
+if TYPE_CHECKING:
+    from .client import from_cohere
 
 __all__ = ["from_cohere"]
+__getattr__ = _exports(globals())

@@ -67,7 +67,6 @@ These features help you integrate with other technologies:
 - [FastAPI](./fastapi.md) - Integrate with FastAPI
 - [Type Adapter](./typeadapter.md) - Use TypeAdapter with Instructor
 - [Templating](./templating.md) - Use templates for dynamic prompts
-- [Distillation](./distillation.md) - Optimize models for production
 
 ## Philosophy
 

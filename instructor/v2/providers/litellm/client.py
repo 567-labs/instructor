@@ -1,66 +1,43 @@
-"""v2 LiteLLM client factory."""
+"""Litellm SDK client bindings."""
 
 from __future__ import annotations
 
-import inspect
-from collections.abc import Awaitable, Callable, Coroutine
-from typing import Any, Literal, TypeVar, overload
+from collections.abc import Awaitable, Callable
+from typing import Any, TypeVar, overload
 
-from instructor.v2.core.client import AsyncInstructor, Instructor
-from instructor.v2.core.mode import Mode
-from instructor.v2.core.providers import Provider
-from instructor.v2.core.patch import patch_v2
-
+import instructor as api
+from instructor.v2.core.providers import Mode, Provider
+from instructor.v2.providers._clients import Async, Sync, bind, client_exports
 
 T_Retval = TypeVar("T_Retval")
+_Call = Callable[..., object]
+_AsyncCall = Callable[..., Awaitable[T_Retval]]
+
+__getattr__ = client_exports(globals())
+
+
+@overload
+def from_litellm(completion: _Call, mode: Mode = ..., *, async_client: Async, **kw: Any) -> api.AsyncInstructor: ...
 
 
 @overload
 def from_litellm(
-    completion: Callable[..., Coroutine[Any, Any, T_Retval]],
-    mode: Mode = Mode.TOOLS,
-    *,
-    async_client: Literal[True],
-    **kwargs: Any,
-) -> AsyncInstructor: ...
+    completion: _AsyncCall, mode: Mode = ..., *, async_client: None = None, **kw: Any
+) -> api.AsyncInstructor: ...
 
 
 @overload
 def from_litellm(
-    completion: Callable[..., Awaitable[T_Retval]],
-    mode: Mode = Mode.TOOLS,
-    *,
-    async_client: Literal[True],
-    **kwargs: Any,
-) -> AsyncInstructor: ...
-
-
-@overload
-def from_litellm(
-    completion: Callable[..., object],
-    mode: Mode = Mode.TOOLS,
-    *,
-    async_client: Literal[False] = False,
-    **kwargs: Any,
-) -> Instructor: ...
+    completion: _Call, mode: Mode = ..., *, async_client: Sync | None = None, **kw: Any
+) -> api.Instructor: ...
 
 
 def from_litellm(
-    completion: Callable[..., object] | Callable[..., Awaitable[Any]],
-    mode: Mode = Mode.TOOLS,
-    *,
-    async_client: bool | None = None,
-    **kwargs: Any,
-) -> Instructor | AsyncInstructor:
+    completion: _Call, mode: Mode = Mode.TOOLS, *, async_client: bool | None = None, **kwargs: Any
+) -> api.Instructor | api.AsyncInstructor:
     """Create an Instructor client from a LiteLLM completion function."""
-    create = patch_v2(func=completion, provider=Provider.OPENAI, mode=mode)
     if async_client is None:
-        async_client = inspect.iscoroutinefunction(completion)
-    client_type = AsyncInstructor if async_client else Instructor
-    return client_type(
-        client=None,
-        create=create,
-        mode=mode,
-        provider=Provider.OPENAI,
-        **kwargs,
-    )
+        from instructor.v2.core.utils import is_async
+
+        async_client = is_async(completion)
+    return bind(__getattr__, Provider.OPENAI, mode, None, completion, async_client, kwargs)

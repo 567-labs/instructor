@@ -2,481 +2,165 @@
 
 from __future__ import annotations
 
-import inspect
-import json
-from collections.abc import (
-    AsyncGenerator,
-    Generator,
-    Iterable as TypingIterable,
-)
-from typing import Any, cast, get_origin
+from typing import Any, get_origin
 
 from pydantic import BaseModel
 
-from instructor.v2.core.mode import Mode
-from instructor.v2.core.providers import Provider
-from instructor.v2.core.errors import ConfigurationError, IncompleteOutputException
-from instructor.v2.dsl.iterable import IterableBase
-from instructor.v2.dsl.parallel import ParallelBase, get_types_array
-from instructor.v2.dsl.partial import PartialBase
-from instructor.v2.dsl.simple_type import AdapterBase
+from instructor._optional import sdk_attribute
+from instructor.v2.core.decorators import _publish
+from instructor.v2.core.handler import Context, Model, Payload
+from instructor.v2.core.messages import json_correction, tool_correction
+from instructor.v2.core.providers import Mode
+from instructor.v2.core.wire_schema import wire_schema
+from instructor.v2.dsl.parallel import get_types_array
+from instructor.v2.providers.gemini.base import (
+    GoogleHandler,
+    _arguments,
+    _call,
+    _candidate,
+    _response_text,
+    append_turns,
+)
+from instructor.v2.providers.gemini.base import parse_json_text as parse_vertexai_json
 from instructor.v2.providers.gemini.utils import (
+    _candidate_text,
+    _resolve_refs,
     handle_vertexai_json,
     handle_vertexai_parallel_tools,
     handle_vertexai_tools,
-    is_truncated_at_max_tokens,
 )
-from instructor.v2.core.decorators import register_mode_handler
-from instructor.v2.core.handler import ModeHandler
-from instructor.v2.core.streaming import parse_model_stream
+
+_SDK_HINT = "vertexai is required for VertexAI handler operations. Install it with: pip install google-cloud-aiplatform"
 
 
 def _gm() -> Any:
-    try:
-        import vertexai.generative_models as gm  # type: ignore[import-not-found]
-    except ImportError as err:
-        raise ImportError(
-            "vertexai is required for VertexAI handler operations. "
-            "Install it with: pip install google-cloud-aiplatform"
-        ) from err
-    return gm
+    return sdk_attribute("vertexai.generative_models", required=_SDK_HINT)
 
 
 def _tool_config_cls() -> Any:
-    try:
-        from vertexai.preview.generative_models import (  # type: ignore[import-not-found]
-            ToolConfig,
-        )
-    except ImportError as err:
-        raise ImportError(
-            "vertexai is required for VertexAI handler operations. "
-            "Install it with: pip install google-cloud-aiplatform"
-        ) from err
-    return ToolConfig
+    return sdk_attribute("vertexai.preview.generative_models:ToolConfig", required=_SDK_HINT)
 
 
-def vertexai_message_parser(
-    message: dict[str, Any],
-) -> Any:
+def vertexai_message_parser(message: Payload) -> Any:
     gm = _gm()
-    if isinstance(message["content"], str):
-        return gm.Content(
-            role=message["role"],
-            parts=[gm.Part.from_text(message["content"])],
-        )
-    if isinstance(message["content"], list):
-        parts: list[gm.Part] = []
-        for item in message["content"]:
-            if isinstance(item, str):
-                parts.append(gm.Part.from_text(item))
-            elif isinstance(item, gm.Part):
-                parts.append(item)
-            else:
-                raise ValueError(f"Unsupported content type in list: {type(item)}")
-        return gm.Content(
-            role=message["role"],
-            parts=parts,
-        )
-    raise ValueError("Unsupported message content type")
+    content = message["content"]
+    if not isinstance(content, (str, list)):
+        raise ValueError("Unsupported message content type")
+    parts = []
+    for item in [content] if isinstance(content, str) else content:
+        if not isinstance(item, (str, gm.Part)):
+            raise ValueError(f"Unsupported content type in list: {type(item)}")
+        parts.append(gm.Part.from_text(item) if isinstance(item, str) else item)
+    return gm.Content(role=message["role"], parts=parts)
 
 
-def vertexai_message_list_parser(
-    messages: list[dict[str, Any]],
-) -> list[Any]:
-    return [
-        vertexai_message_parser(message) if isinstance(message, dict) else message
-        for message in messages
-    ]
+def vertexai_message_list_parser(messages: list[Payload]) -> list[Any]:
+    return [vertexai_message_parser(message) if isinstance(message, dict) else message for message in messages]
 
 
 def vertexai_function_response_parser(response: Any, exception: Exception) -> Any:
     gm = _gm()
-    return gm.Content(
-        parts=[
-            gm.Part.from_function_response(
-                name=response.candidates[0].content.parts[0].function_call.name,
-                response={
-                    "content": (
-                        "Validation Error found:\n"
-                        f"{exception}\nRecall the function correctly, fix the errors"
-                    )
-                },
-            )
+    call = _call(getattr(_candidate(response), "parts", None) or ())
+    error = tool_correction(exception)
+    if not getattr(call, "name", None):
+        return gm.Content(role="user", parts=[gm.Part.from_text(error)])
+    part = gm.Part.from_function_response(name=call.name, response={"content": error})
+    return gm.Content(parts=[part])
+
+
+def reask_vertexai_tools(kwargs: Payload, response: Any, exception: Exception) -> Payload:
+    correction = vertexai_function_response_parser(response, exception)
+    return append_turns(kwargs, _candidate(response), correction)
+
+
+def reask_vertexai_json(kwargs: Payload, response: Any, exception: Exception) -> Payload:
+    correction = vertexai_message_parser(json_correction(exception, _response_text(response) or ""))
+    return append_turns(kwargs, _candidate(response), correction)
+
+
+def parse_vertexai_tools(response_model: Model, completion: Any, validation_context: Context = None) -> BaseModel:
+    """Parse VertexAI function-call responses."""
+    tool_call = _arguments(completion, required="VertexAI")
+    return response_model.model_validate(dict(tool_call), context=validation_context, strict=False)
+
+
+def _vertex_schema(model: Model) -> Payload:
+    schema = _resolve_refs(model.model_json_schema(), "vertexai")
+    return {"type": schema["type"], "properties": schema["properties"], "required": schema.get("required", [])}
+
+
+def _create_gemini_json_schema(model: Model) -> Payload:
+    if get_origin(model) is not None:
+        raise TypeError(f"Expected concrete model class, got type hint {model}")
+    return wire_schema(model, _vertex_schema)
+
+
+def _create_vertexai_tool(models: Any) -> Any:
+    gm = _gm()
+    if get_origin(models) is not None:
+        models = list(get_types_array(models))
+    elif not isinstance(models, list):
+        models = [models]
+
+    return gm.Tool(
+        function_declarations=[
+            gm.FunctionDeclaration(name=m.__name__, description=m.__doc__, parameters=_create_gemini_json_schema(m))
+            for m in models
         ]
     )
 
 
-def reask_vertexai_tools(
-    kwargs: dict[str, Any],
-    response: Any,
-    exception: Exception,
-):
-    """Build a VertexAI tool reask payload after validation failure."""
-    kwargs = kwargs.copy()
-    reask_msgs = [
-        response.candidates[0].content,
-        vertexai_function_response_parser(response, exception),
-    ]
-    kwargs["contents"].extend(reask_msgs)
-    return kwargs
+def vertexai_process_response(call_kwargs: Payload, model: Any) -> tuple[list[Any], list[Any], Any]:
+    config = _tool_config_cls()
+    turns = vertexai_message_list_parser(call_kwargs.pop("messages"))
+    calling = config.FunctionCallingConfig
+    return (turns, [_create_vertexai_tool(model)], config(function_calling_config=calling(mode=calling.Mode.ANY)))
 
 
-def reask_vertexai_json(
-    kwargs: dict[str, Any],
-    response: Any,
-    exception: Exception,
-):
-    """Build a VertexAI JSON reask payload after validation failure."""
-    kwargs = kwargs.copy()
-    reask_msgs = [
-        response.candidates[0].content,
-        vertexai_message_parser(
-            {
-                "role": "user",
-                "content": (
-                    f"Validation Errors found:\n{exception}\nRecall the function correctly, "
-                    f"fix the errors found in the following attempt:\n{response.text}"
-                ),
-            }
-        ),
-    ]
-    kwargs["contents"].extend(reask_msgs)
-    return kwargs
-
-
-def parse_vertexai_tools(
-    response_model: type[BaseModel],
-    completion: Any,
-    validation_context: dict[str, Any] | None = None,
-) -> BaseModel:
-    """Parse VertexAI function-call responses."""
-    tool_call = completion.candidates[0].content.parts[0].function_call.args
-    model = {field: tool_call[field] for field in tool_call}
-    return response_model.model_validate(
-        model,
-        context=validation_context,
-        strict=False,
-    )
-
-
-def parse_vertexai_json(
-    response_model: type[BaseModel],
-    completion: Any,
-    validation_context: dict[str, Any] | None = None,
-    strict: bool | None = None,
-) -> BaseModel:
-    """Parse VertexAI text JSON responses."""
-    return response_model.model_validate_json(
-        completion.text,
-        context=validation_context,
-        strict=strict,
-    )
-
-
-def _create_gemini_json_schema(model: type[BaseModel]) -> dict[str, Any]:
-    if get_origin(model) is not None:
-        raise TypeError(f"Expected concrete model class, got type hint {model}")
-
-    try:
-        import jsonref
-    except ImportError as err:
-        raise ConfigurationError(
-            "The 'jsonref' package is required for VertexAI structured output. "
-            "Install it with: pip install 'instructor[vertexai]'"
-        ) from err
-
-    schema = model.model_json_schema()
-    schema_without_refs: dict[str, Any] = jsonref.replace_refs(schema)  # type: ignore[assignment]
-    gemini_schema: dict[Any, Any] = {
-        "type": schema_without_refs["type"],
-        "properties": schema_without_refs["properties"],
-        "required": (
-            schema_without_refs["required"] if "required" in schema_without_refs else []
-        ),
-    }
-    return gemini_schema
-
-
-def _create_vertexai_tool(
-    models: type[BaseModel] | list[type[BaseModel]] | Any,
-) -> Any:
-    """Create a tool with function declarations for model(s)."""
-    gm = _gm()
-    if get_origin(models) is not None:
-        model_list = list(get_types_array(cast(Any, models)))
-    else:
-        model_list = models if isinstance(models, list) else [models]
-
-    declarations = []
-    for model in model_list:
-        parameters = _create_gemini_json_schema(model)
-        declaration = gm.FunctionDeclaration(
-            name=model.__name__,
-            description=model.__doc__,
-            parameters=parameters,
-        )
-        declarations.append(declaration)
-
-    return gm.Tool(function_declarations=declarations)
-
-
-def vertexai_process_response(
-    call_kwargs: dict[str, Any],
-    model: type[BaseModel] | list[type[BaseModel]] | Any,
-):
-    ToolConfig = _tool_config_cls()
-    messages: list[dict[str, str]] = call_kwargs.pop("messages")
-    contents = vertexai_message_list_parser(messages)  # type: ignore[arg-type]
-
-    tool = _create_vertexai_tool(models=model)
-
-    tool_config = ToolConfig(
-        function_calling_config=ToolConfig.FunctionCallingConfig(
-            mode=ToolConfig.FunctionCallingConfig.Mode.ANY,
-        )
-    )
-    return contents, [tool], tool_config
-
-
-def vertexai_process_json_response(call_kwargs: dict[str, Any], model: type[BaseModel]):
-    gm = _gm()
-    messages: list[dict[str, str]] = call_kwargs.pop("messages")
-    contents = vertexai_message_list_parser(messages)  # type: ignore[arg-type]
-
-    config: dict[str, Any] | None = call_kwargs.pop("generation_config", None)
-    response_schema = _create_gemini_json_schema(model)
-
-    generation_config = gm.GenerationConfig(
+def vertexai_process_json_response(call_kwargs: Payload, model: Model) -> tuple[list[Any], Any]:
+    turns = vertexai_message_list_parser(call_kwargs.pop("messages"))
+    config = _gm().GenerationConfig(
         response_mime_type="application/json",
-        response_schema=response_schema,
-        **(config if config else {}),
+        response_schema=_create_gemini_json_schema(model),
+        **(call_kwargs.pop("generation_config", None) or {}),
     )
-
-    return contents, generation_config
-
-
-class VertexAIHandlerBase(ModeHandler):
-    """Base handler for VertexAI modes."""
-
-    mode: Mode
-
-    def extract_streaming_json(
-        self, completion: TypingIterable[Any]
-    ) -> Generator[str, None, None]:
-        """Extract JSON chunks from VertexAI streaming responses."""
-        for chunk in completion:
-            try:
-                # `candidates` can be empty (e.g. a safety-blocked chunk),
-                # which raises IndexError rather than AttributeError — skip
-                # the chunk either way.
-                if self.mode == Mode.TOOLS:
-                    yield json.dumps(
-                        chunk.candidates[0].content.parts[0].function_call.args
-                    )
-                else:
-                    yield chunk.candidates[0].content.parts[0].text
-            except (AttributeError, IndexError):
-                continue
-
-    async def extract_streaming_json_async(
-        self, completion: AsyncGenerator[Any, None]
-    ) -> AsyncGenerator[str, None]:
-        """Extract JSON chunks from VertexAI async streams."""
-        async for chunk in completion:
-            try:
-                if self.mode == Mode.TOOLS:
-                    yield json.dumps(
-                        chunk.candidates[0].content.parts[0].function_call.args
-                    )
-                else:
-                    yield chunk.candidates[0].content.parts[0].text
-            except (AttributeError, IndexError):
-                continue
-
-    def _parse_streaming(
-        self,
-        response_model: type[BaseModel],
-        response: Any,
-        validation_context: dict[str, Any] | None,
-        strict: bool | None,
-    ) -> Any:
-        return parse_model_stream(
-            response_model,
-            response,
-            validation_context,
-            strict,
-            self.extract_streaming_json,
-            self.extract_streaming_json_async,
-            task_lists=self.mode == Mode.TOOLS,
-        )
-
-    def _finalize(
-        self,
-        response_model: type[BaseModel] | ParallelBase,  # noqa: ARG002
-        response: Any,
-        parsed: BaseModel,
-    ) -> Any:
-        if isinstance(parsed, AdapterBase):
-            return cast(Any, parsed).content
-        cast(Any, parsed)._raw_response = response
-        return parsed
+    return turns, config
 
 
-@register_mode_handler(Provider.VERTEXAI, Mode.TOOLS)
+class VertexAIHandlerBase(GoogleHandler):
+    _chunk_text = staticmethod(_candidate_text)
+
+    def _read(self, model: Model, response: Any, context: Context, strict: bool | None) -> Any:
+        if self.mode == Mode.MD_JSON:
+            return parse_vertexai_json(model, response, context, strict)
+        return parse_vertexai_tools(model, response, context)
+
+
 class VertexAIToolsHandler(VertexAIHandlerBase):
-    """Handler for VertexAI TOOLS mode."""
-
     mode = Mode.TOOLS
-
-    def prepare_request(
-        self,
-        response_model: type[BaseModel] | None,
-        kwargs: dict[str, Any],
-    ) -> tuple[type[BaseModel] | None, dict[str, Any]]:
-        new_kwargs = kwargs.copy()
-        return handle_vertexai_tools(response_model, new_kwargs)
-
-    def handle_reask(
-        self,
-        kwargs: dict[str, Any],
-        response: Any,
-        exception: Exception,
-    ) -> dict[str, Any]:
-        return reask_vertexai_tools(kwargs, response, exception)
-
-    def parse_response(
-        self,
-        response: Any,
-        response_model: type[BaseModel] | ParallelBase,
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-        stream: bool = False,
-        is_async: bool = False,  # noqa: ARG002
-    ) -> Any:
-        if (
-            stream
-            and inspect.isclass(response_model)
-            and issubclass(response_model, (IterableBase, PartialBase))
-        ):
-            return self._parse_streaming(
-                cast(type[BaseModel], response_model),
-                response,
-                validation_context,
-                strict,
-            )
-        if isinstance(response_model, ParallelBase):
-            parallel_model = cast(ParallelBase[Any], response_model)
-            return parallel_model.from_response(
-                response,
-                mode=Mode.VERTEXAI_PARALLEL_TOOLS,
-                validation_context=validation_context,
-                strict=strict,
-            )
-        if is_truncated_at_max_tokens(response):
-            raise IncompleteOutputException(last_completion=response)
-        parsed = parse_vertexai_tools(response_model, response, validation_context)
-        return self._finalize(response_model, response, parsed)
+    _task_lists = True
+    _request = staticmethod(handle_vertexai_tools)
+    handle_reask = staticmethod(reask_vertexai_tools)
 
 
-@register_mode_handler(Provider.VERTEXAI, Mode.MD_JSON)
 class VertexAIJSONHandler(VertexAIHandlerBase):
-    """Handler for VertexAI JSON mode."""
-
     mode = Mode.MD_JSON
-
-    def prepare_request(
-        self,
-        response_model: type[BaseModel] | None,
-        kwargs: dict[str, Any],
-    ) -> tuple[type[BaseModel] | None, dict[str, Any]]:
-        new_kwargs = kwargs.copy()
-        return handle_vertexai_json(response_model, new_kwargs)
-
-    def handle_reask(
-        self,
-        kwargs: dict[str, Any],
-        response: Any,
-        exception: Exception,
-    ) -> dict[str, Any]:
-        return reask_vertexai_json(kwargs, response, exception)
-
-    def parse_response(
-        self,
-        response: Any,
-        response_model: type[BaseModel],
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-        stream: bool = False,
-        is_async: bool = False,  # noqa: ARG002
-    ) -> Any:
-        if (
-            stream
-            and inspect.isclass(response_model)
-            and issubclass(response_model, (IterableBase, PartialBase))
-        ):
-            return self._parse_streaming(
-                response_model, response, validation_context, strict
-            )
-        if is_truncated_at_max_tokens(response):
-            raise IncompleteOutputException(last_completion=response)
-        parsed = parse_vertexai_json(
-            response_model, response, validation_context, strict
-        )
-        return self._finalize(response_model, response, parsed)
+    _request = staticmethod(handle_vertexai_json)
+    handle_reask = staticmethod(reask_vertexai_json)
 
 
-@register_mode_handler(Provider.VERTEXAI, Mode.PARALLEL_TOOLS)
 class VertexAIParallelToolsHandler(VertexAIHandlerBase):
-    """Handler for VertexAI parallel tools mode."""
-
     mode = Mode.PARALLEL_TOOLS
-
-    def prepare_request(
-        self,
-        response_model: type[BaseModel] | None,
-        kwargs: dict[str, Any],
-    ) -> tuple[type[BaseModel] | None, dict[str, Any]]:
-        new_kwargs = kwargs.copy()
-        if response_model is None:
-            return None, new_kwargs
-        return handle_vertexai_parallel_tools(response_model, new_kwargs)
-
-    def handle_reask(
-        self,
-        kwargs: dict[str, Any],
-        response: Any,
-        exception: Exception,
-    ) -> dict[str, Any]:
-        return reask_vertexai_tools(kwargs, response, exception)
-
-    def parse_response(
-        self,
-        response: Any,
-        response_model: type[BaseModel] | ParallelBase,
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-        stream: bool = False,  # noqa: ARG002
-        is_async: bool = False,  # noqa: ARG002
-    ) -> Any:
-        if isinstance(response_model, ParallelBase):
-            parallel_model = cast(ParallelBase[Any], response_model)
-            return parallel_model.from_response(
-                response,
-                mode=Mode.VERTEXAI_PARALLEL_TOOLS,
-                validation_context=validation_context,
-                strict=strict,
-            )
-        parsed = parse_vertexai_tools(response_model, response, validation_context)
-        return self._finalize(response_model, response, parsed)
+    _request = staticmethod(handle_vertexai_parallel_tools)
+    handle_reask = staticmethod(reask_vertexai_tools)
 
 
+_HANDLERS, _names = _publish(VertexAIToolsHandler, VertexAIJSONHandler, VertexAIParallelToolsHandler)
 __all__ = [
     "vertexai_function_response_parser",
     "vertexai_message_list_parser",
     "vertexai_message_parser",
     "vertexai_process_json_response",
     "vertexai_process_response",
-    "VertexAIToolsHandler",
-    "VertexAIJSONHandler",
-    "VertexAIParallelToolsHandler",
+    *_names,
 ]

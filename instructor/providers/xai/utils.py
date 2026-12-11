@@ -1,5 +1,5 @@
 """Compatibility facade for ``instructor.providers.xai.utils``."""
 
-from instructor.providers._compat import make_getattr
+from . import _helpers
 
-__getattr__ = make_getattr("xai", ("handlers",))
+__getattr__ = _helpers

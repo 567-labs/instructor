@@ -7,7 +7,6 @@ from types import SimpleNamespace
 from typing import Any, Union, cast
 
 import pytest
-from openai.types.chat import ChatCompletion
 from pydantic import BaseModel, ConfigDict
 
 from instructor.v2.core.errors import ResponseParsingError
@@ -19,6 +18,7 @@ from instructor.v2.providers.anthropic.parallel import (
 )
 from instructor.v2.providers.mistral.handlers import MistralToolsHandler
 from instructor.v2.providers.vertexai.parallel import VertexAIParallelModel
+from tests.coverage._openai import chat_completion, tool_call
 
 
 class Payment(BaseModel):
@@ -49,9 +49,7 @@ def test_parallel_models_reject_duplicate_schema_titles(factory: Any) -> None:
         factory(Iterable[Union[Payment, Contact]])
 
 
-@pytest.mark.parametrize(
-    "factory", [handle_parallel_model, handle_anthropic_parallel_model]
-)
+@pytest.mark.parametrize("factory", [handle_parallel_model, handle_anthropic_parallel_model])
 def test_tool_schemas_reject_duplicate_names(factory: Any) -> None:
     with pytest.raises(ValueError, match="unique.*Record"):
         factory(Iterable[Union[Payment, Contact]])
@@ -95,41 +93,8 @@ def test_distinct_names_preserve_tool_call_routing() -> None:
         model_config = ConfigDict(title="Contact")
 
     parallel = ParallelModel(Iterable[Union[PaymentRecord, ContactRecord]])
-    response = ChatCompletion.model_validate(
-        {
-            "id": "offline",
-            "object": "chat.completion",
-            "created": 0,
-            "model": "offline",
-            "choices": [
-                {
-                    "index": 0,
-                    "finish_reason": "tool_calls",
-                    "message": {
-                        "role": "assistant",
-                        "tool_calls": [
-                            {
-                                "id": "call_0",
-                                "type": "function",
-                                "function": {
-                                    "name": "Payment",
-                                    "arguments": '{"amount": 42}',
-                                },
-                            },
-                            {
-                                "id": "call_1",
-                                "type": "function",
-                                "function": {
-                                    "name": "Contact",
-                                    "arguments": '{"name": "Ada"}',
-                                },
-                            },
-                        ],
-                    },
-                }
-            ],
-        }
-    )
+    calls = [tool_call("Payment", {"amount": 42}, "call_0"), tool_call("Contact", {"name": "Ada"}, "call_1")]
+    response = chat_completion(tool_calls=calls)
     assert list(parallel.from_response(response, Mode.PARALLEL_TOOLS)) == [
         PaymentRecord(amount=42),
         ContactRecord(name="Ada"),

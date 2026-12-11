@@ -1,272 +1,172 @@
-"""Async validation decorators owned by the v2 runtime."""
+"""Explicit depth-first validation of Pydantic models and their nested containers."""
 
 from __future__ import annotations
 
-from inspect import signature
-from typing import Any, Callable, TypeVar, get_args, get_origin
+from collections.abc import Callable
+from functools import cache
+from inspect import Parameter, signature
+from typing import Any, TypeVar, cast
 
 from pydantic import BaseModel, ValidationInfo
-from typing_extensions import TypeAliasType
 
 from instructor.v2.core.errors import AsyncValidationError
+from instructor.v2.core.utils import type_nodes
 
 ASYNC_VALIDATOR_KEY = "__async_validator__"
 ASYNC_MODEL_VALIDATOR_KEY = "__async_model_validator__"
-T = TypeVar("T", bound=Callable[..., Any])
+T = TypeVar("T", bound=Callable[..., Any] | classmethod)
+V = TypeVar("V")
 
 
 class AsyncValidationContext:
     """Carry context through async validation hooks."""
 
-    context: dict[str, Any]
-
     def __init__(self, context: dict[str, Any]):
         self.context = context
 
 
-def async_field_validator(field: str, *fields: str) -> Callable[[T], T]:
-    """Mark a callable as an async field validator."""
-    field_names = field, *fields
-
-    def decorator(func: T) -> T:
+def _validator(*fields: str) -> Callable[[T], T]:
+    def decorate(member: T) -> T:
+        func = member.__func__ if isinstance(member, (classmethod, staticmethod)) else member
         params = signature(func).parameters
-        requires_validation_context = False
-        if len(params) == 3:
+        if not fields and len(params) > 2:
+            raise ValueError("Invalid Parameter Count!")
+        needs_info = len(params) == (3 if fields else 2)
+        if needs_info:
             if "info" not in params:
-                raise ValueError(
-                    "Async validator can only have a value parameter and an optional info parameter"
-                )
+                raise ValueError("Async validator can only have a value parameter and an optional info parameter")
             if params["info"].annotation not in (ValidationInfo, "ValidationInfo"):
-                raise ValueError(
-                    "Async validator info parameter must be of type ValidationInfo"
-                )
-            requires_validation_context = True
+                raise ValueError("Async validator info parameter must be of type ValidationInfo")
+            cast(Any, func).__async_keyword_info__ = params["info"].kind is Parameter.KEYWORD_ONLY
+        if fields:
+            setattr(func, ASYNC_VALIDATOR_KEY, (fields, func, needs_info))
+        else:
+            setattr(func, ASYNC_MODEL_VALIDATOR_KEY, (func, needs_info))
+        return member
 
-        setattr(
-            func, ASYNC_VALIDATOR_KEY, (field_names, func, requires_validation_context)
-        )
-        return func
+    return decorate
 
-    return decorator
+
+def async_field_validator(field: str, *fields: str) -> Callable[[T], T]:
+    """Mark a field validator for explicit asynchronous validation."""
+    return _validator(field, *fields)
 
 
 def async_model_validator() -> Callable[[T], T]:
-    """Mark a callable as an async model validator."""
-
-    def decorator(func: T) -> T:
-        params = signature(func).parameters
-        requires_validation_context = False
-        if len(params) > 2:
-            raise ValueError("Invalid Parameter Count!")
-
-        if len(params) == 2:
-            if "info" not in params:
-                raise ValueError(
-                    "Async validator can only have a value parameter and an optional info parameter"
-                )
-            if params["info"].annotation not in (ValidationInfo, "ValidationInfo"):
-                raise ValueError(
-                    "Async validator info parameter must be of type ValidationInfo"
-                )
-            requires_validation_context = True
-
-        setattr(
-            func,
-            ASYNC_MODEL_VALIDATOR_KEY,
-            (func, requires_validation_context),
-        )
-        return func
-
-    return decorator
+    """Mark a model validator for explicit asynchronous validation."""
+    return _validator()
 
 
-def _collect_markers(model_cls: type[BaseModel], key: str) -> list[Any]:
-    """Walk the MRO (base classes first) collecting distinct decorator markers.
+@cache
+def _framework():
+    from instructor.v2.core.function_calls import ResponseSchema
+    from instructor.v2.dsl.simple_type import AdapterBase
 
-    A subclass redefining a validator under the same attribute name overrides
-    the base class's version, matching normal Python method-override semantics.
-    """
-    markers: dict[str, Any] = {}
-    for klass in reversed(model_cls.__mro__):
-        for name, member in vars(klass).items():
-            marker = getattr(member, key, None)
-            if marker is not None:
-                markers[name] = marker
-            else:
-                markers.pop(name, None)
-    return list(markers.values())
+    # These are generated slots, not user methods. Learn the names from
+    # an empty model so they match the installed Pydantic version.
+    metadata = vars(AdapterBase).keys() | {
+        "__annotations__",
+        "__wrapped__",
+        "__instructor_source_validator__",
+        "__instructor_compiled__",
+    }
+    return {object, BaseModel, ResponseSchema}, metadata
+
+
+def _methods(cls: type[BaseModel]) -> dict[str, Any]:
+    bases, metadata = _framework()
+    return {
+        name: member.__func__ if isinstance(member, (classmethod, staticmethod)) else member
+        for base in reversed(cls.__mro__)
+        if base not in bases and not vars(base).keys() <= metadata
+        for name, member in vars(base).items()
+        if name not in metadata
+    }
 
 
 def model_declares_async_validators(model_cls: Any) -> bool:
-    """Detect validators on a model or any nested model, including containers."""
-    visited: set[type[BaseModel]] = set()
-
-    def declares(annotation: Any) -> bool:
-        origin = get_origin(annotation)
-        if origin is not None and origin is not annotation:
-            return any(declares(arg) for arg in get_args(annotation)) or declares(
-                origin
-            )
-        if isinstance(annotation, type) and issubclass(annotation, BaseModel):
-            if annotation in visited:
-                return False
-            visited.add(annotation)
-            if _collect_markers(annotation, ASYNC_VALIDATOR_KEY) or _collect_markers(
-                annotation, ASYNC_MODEL_VALIDATOR_KEY
-            ):
-                return True
-            return any(
-                declares(field.annotation) for field in annotation.model_fields.values()
-            )
-        return any(declares(arg) for arg in get_args(annotation))
-
-    return declares(model_cls)
+    """Check the model and nested types for asynchronous validators."""
+    return _find_validator(model_cls) is not None
 
 
-async def run_async_validators(value: Any, *, context: dict[str, Any] | None) -> Any:
-    """Recursively run declared async field/model validators over a parsed value.
+class _Validation:
+    def __init__(self, context: dict[str, Any] | None):
+        self.context = context
+        self.errors: list[ValueError] = []
+        self.active: set[int] = set()
 
-    Nested models inside lists, tuples, sets, frozensets and dictionary values
-    are validated depth-first so parent validators see the validated children. Returns the (possibly updated) value; raises
-    `AsyncValidationError` aggregating every failure found in the subtree.
-    """
-    if isinstance(value, BaseModel):
-        return await _run_on_model(value, context=context)
-    if isinstance(value, (list, tuple, set, frozenset, dict)):
-        errors: list[ValueError] = []
-        validated: list[Any] = []
-        items = value.values() if isinstance(value, dict) else value
-        for item in items:
-            try:
-                validated.append(await run_async_validators(item, context=context))
-            except AsyncValidationError as exc:
-                errors.extend(exc.errors)
-        if errors:
-            summary = "; ".join(str(error) for error in errors)
-            raise AsyncValidationError(
-                f"Async validation failed for {type(value).__name__}: {summary}",
-                errors=errors,
-            )
-        if isinstance(value, dict):
-            return dict(zip(value, validated))
-        if isinstance(value, list):
-            return validated
-        if isinstance(value, tuple):
-            return tuple(validated)
-        if isinstance(value, set):
-            return set(validated)
-        return frozenset(validated)
-    return value
-
-
-async def _run_on_model(
-    model: BaseModel, *, context: dict[str, Any] | None
-) -> BaseModel:
-    model_cls = type(model)
-    info = AsyncValidationContext(context or {})
-    errors: list[ValueError] = []
-    updates: dict[str, Any] = {}
-
-    for field_name in model_cls.model_fields:
-        current = getattr(model, field_name)
+    async def apply(self, info: AsyncValidationContext, check: Callable[..., Any], needs_info: bool, *args: Any) -> Any:
         try:
-            new_value = await run_async_validators(current, context=context)
-        except AsyncValidationError as exc:
-            errors.extend(exc.errors)
-            continue
-        if new_value is not current:
-            updates[field_name] = new_value
-    if updates:
-        model = model.model_copy(update=updates)
-        updates = {}
-
-    for field_names, validator, needs_info in _collect_markers(
-        model_cls, ASYNC_VALIDATOR_KEY
-    ):
-        for field_name in field_names:
-            if field_name not in model_cls.model_fields:
-                continue
-            current = updates.get(field_name, getattr(model, field_name))
-            try:
-                new_value = (
-                    await validator(model_cls, current, info)
-                    if needs_info
-                    else await validator(model_cls, current)
-                )
-            except ValueError as exc:
-                errors.append(exc)
-                continue
-            if new_value is not current:
-                updates[field_name] = new_value
-    if updates:
-        model = model.model_copy(update=updates)
-
-    for validator, needs_info in _collect_markers(model_cls, ASYNC_MODEL_VALIDATOR_KEY):
-        try:
-            result = (
-                await validator(model, info) if needs_info else await validator(model)
-            )
+            if needs_info and getattr(check, "__async_keyword_info__", False):
+                return await check(*args, info=info)
+            return await check(*args, info) if needs_info else await check(*args)
         except ValueError as exc:
-            errors.append(exc)
-            continue
-        if result is not None:
-            model = result
+            self.errors.append(exc)
+            return args[-1]
 
-    if errors:
-        summary = "; ".join(str(error) for error in errors)
-        raise AsyncValidationError(
-            f"Async validation failed for {model_cls.__name__}: {summary}",
-            errors=errors,
-        )
+    async def model(self, model: BaseModel) -> BaseModel:
+        cls = type(model)
+        info = AsyncValidationContext(self.context if self.context is not None else {})
+        values = {key: await self.visit(getattr(model, key)) for key in cls.model_fields}
+        methods = _methods(cls).values()
+        for method in methods:
+            if marker := getattr(method, ASYNC_VALIDATOR_KEY, None):
+                names, check, needs_info = marker
+                for name in names:
+                    if name in values:
+                        values[name] = await self.apply(info, check, needs_info, cls, values[name])
+        changes = {k: v for k, v in values.items() if v is not getattr(model, k)}
+        if changes:
+            model = model.model_copy(update=changes)
+        for method in methods:
+            if marker := getattr(method, ASYNC_MODEL_VALIDATOR_KEY, None):
+                if (result := await self.apply(info, *marker, model)) is not None:
+                    model = result
+        return model
 
-    return model
+    async def visit(self, item: Any) -> Any:
+        if not isinstance(item, (BaseModel, dict, list, tuple, set, frozenset)):
+            return item
+        if id(item) in self.active:
+            self.errors.append(ValueError("Cyclic input in async validation"))
+            return item
+        self.active.add(id(item))
+        before = len(self.errors)
+        if isinstance(item, BaseModel):
+            updated = await self.model(item)
+        elif isinstance(item, dict):
+            updated = {k: await self.visit(v) for k, v in item.items()}
+        else:
+            # Use built-in containers. Subclass constructors may have other arguments.
+            container = next(cls for cls in (list, tuple, set, frozenset) if isinstance(item, cls))
+            updated = container([await self.visit(v) for v in item])
+        self.active.remove(id(item))
+        return updated if len(self.errors) == before else item
+
+
+async def run_async_validators(value: V, *, context: dict[str, Any] | None) -> V:
+    """Aggregate failures without committing failed child results."""
+    validation = _Validation(context)
+    result = await validation.visit(value)
+    if errors := validation.errors:
+        summary = "; ".join(map(str, errors))
+        raise AsyncValidationError(f"Async validation failed for {type(value).__name__}: {summary}", errors=errors)
+    return cast(V, result)
+
+
+def _find_validator(root: Any) -> str | None:
+    # Inherited and nested validators can change without a model rebuild.
+    for model in type_nodes(root):
+        for name, method in _methods(model).items():
+            if getattr(method, ASYNC_VALIDATOR_KEY, None) or getattr(method, ASYNC_MODEL_VALIDATOR_KEY, None):
+                return f"{model.__name__}.{name}"
+    return None
 
 
 def reject_async_validators(response_model: Any) -> None:
-    """Fail closed: the runtime does not execute marked asynchronous validators."""
-    if response_model is None:
-        return
-
-    seen: set[int] = set()
-
-    def visit(model: Any) -> None:
-        if id(model) in seen:
-            return
-        seen.add(id(model))
-        if isinstance(model, TypeAliasType):
-            visit(model.__value__)
-        origin = get_origin(model)
-        for argument in get_args(model):
-            visit(argument)
-        if origin is not None:
-            # Some generic aliases pass the type check but are invalid for issubclass.
-            visit(origin)
-            return
-        if not isinstance(model, type):
-            for child in getattr(model, "models", ()):
-                visit(child)
-            return
-        if issubclass(model, BaseModel):
-            # Inspect effective attributes, including inherited descriptors.
-            members = {}
-            for base in reversed(model.__mro__):
-                members.update(vars(base))
-            for name, member in members.items():
-                if isinstance(member, (classmethod, staticmethod)):
-                    member = member.__func__
-                if (
-                    getattr(member, ASYNC_VALIDATOR_KEY, None) is not None
-                    or getattr(member, ASYNC_MODEL_VALIDATOR_KEY, None) is not None
-                ):
-                    raise ValueError(
-                        f"{model.__name__}.{name}: Instructor async validators are "
-                        "not supported by the runtime. Use Pydantic validators or "
-                        "explicitly await validation before consuming results."
-                    )
-            for field in model.model_fields.values():
-                visit(field.annotation)
-        else:
-            for annotation in getattr(model, "__annotations__", {}).values():
-                visit(annotation)
-
-    visit(response_model)
+    """Reject implicit execution. Call run_async_validators explicitly instead."""
+    if response_model is not None and (name := _find_validator(response_model)):
+        raise ValueError(
+            f"{name}: Instructor async validators are not supported by the runtime. "
+            "Use Pydantic validators or explicitly await validation before consuming results."
+        )

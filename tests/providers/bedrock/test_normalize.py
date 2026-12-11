@@ -1,5 +1,7 @@
 from __future__ import annotations
+
 import pytest
+
 from instructor.v2.providers.bedrock.handlers import _normalize_bedrock_image_format
 
 

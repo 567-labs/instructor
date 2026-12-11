@@ -1,9 +1,11 @@
-"""Usage accumulation helpers owned by the v2 runtime."""
+"""Track disjoint token charges and SDK-specific breakdowns across retries."""
 
 from __future__ import annotations
 
-import copy
 import logging
+import sys
+from collections.abc import Iterable
+from copy import deepcopy as _usage_snapshot
 from numbers import Real
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 
@@ -12,206 +14,184 @@ from pydantic import BaseModel
 if TYPE_CHECKING:
     from anthropic.types import Usage as AnthropicUsage
     from openai.types import CompletionUsage as OpenAIUsage
+    from openai.types.responses import ResponseUsage
 
 logger = logging.getLogger("instructor")
 T_Response = TypeVar("T_Response")
 
 
-def _usage_snapshot(total_usage: Any) -> Any:
-    if isinstance(total_usage, BaseModel):
-        return total_usage.model_copy(deep=True)
-    return copy.deepcopy(total_usage)
+# Only these counters have historically been reported as zero when omitted.
+_DETAILS = {
+    "completion_tokens_details": {"audio_tokens": 0, "reasoning_tokens": 0},
+    "prompt_tokens_details": {"audio_tokens": 0, "cached_tokens": 0},
+}
+_EMPTY_CHAT = {"completion_tokens": 0, "prompt_tokens": 0, "total_tokens": 0, **_DETAILS}
 
 
-def _usage_total_tokens(total_usage: Any) -> int | None:
-    direct_total = getattr(total_usage, "total_tokens", None)
-    if isinstance(direct_total, Real) and not isinstance(direct_total, bool):
-        return int(direct_total)
+_CACHE_TOKENS = {"cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}
 
-    token_fields = (
-        "input_tokens",
-        "output_tokens",
-        "cache_creation_input_tokens",
-        "cache_read_input_tokens",
+
+def _first_usage(usage: Any, messages: bool = False) -> OpenAIUsage | AnthropicUsage | None:
+    """Add a standard first record to zero without allocating and merging an empty total."""
+    module, name = (
+        ("anthropic.types.usage", "Usage") if messages else ("openai.types.completion_usage", "CompletionUsage")
     )
-    values = [getattr(total_usage, field, None) for field in token_fields]
-    numeric_values = [
-        int(value)
-        for value in values
-        if isinstance(value, Real) and not isinstance(value, bool)
-    ]
-    return sum(numeric_values) if numeric_values else None
+    cls = type(usage)
+    if cls is not getattr(sys.modules.get(module), name, None) or usage.model_extra:
+        return None
+    raw = vars(usage)
+    if messages:
+        # These defaults are scalars. Nested and extra metadata need a deep copy.
+        fields = _CACHE_TOKENS | {k: v for k, v in raw.items() if v is not None}
+        if any(type(v) not in (int, str) for v in fields.values()):
+            return None
+    else:
+        fields = raw | _DETAILS
+        for name, defaults in _DETAILS.items():
+            if (detail := raw.get(name)) is not None:
+                if BaseModel not in type(detail).__mro__ or detail.model_extra:
+                    return None
+                fields[name] = defaults | {k: v for k, v in vars(detail).items() if v is not None}
+    try:
+        total = cls.__pydantic_validator__.validate_python(fields, strict=True)
+    except ValueError:
+        return None
+    _fill_defaults(usage, total, messages)
+    return total
 
 
-def _field_names(model: BaseModel) -> set[str]:
-    """Return declared and Pydantic extra field names for a model."""
-    return set(type(model).model_fields) | set(model.model_extra or {})
+def _fill_defaults(usage: Any, total: Any, messages: bool) -> None:
+    """Echo validated defaults without replacing existing detail records."""
+    raw = vars(usage)
+    for name, default in (_CACHE_TOKENS if messages else _DETAILS).items():
+        if (detail := raw.get(name)) is None:
+            raw[name] = 0 if messages else type(vars(total)[name]).__pydantic_validator__.validate_python(default)
+            usage.__pydantic_fields_set__.add(name)
+        elif isinstance(default, dict):
+            for key, value in default.items():
+                if vars(detail).get(key) is None:
+                    setattr(detail, key, value)
 
 
-def _all_field_names(*models: BaseModel) -> set[str]:
-    return {field_name for model in models for field_name in _field_names(model)}
+def _usage_total_tokens(total_usage: Any, *, verify: bool = False) -> int | None:
+    """Keep reported totals for accounting. Verify disjoint counters before authorizing a retry."""
+    total = getattr(total_usage, "total_tokens", None)
+    fields = ("input_tokens", "output_tokens", *_CACHE_TOKENS)
+    if total is not None:
+        if type(total) is not int or total < 0:
+            return None
+        if not verify:
+            return total
+        chat = hasattr(total_usage, "prompt_tokens") or hasattr(total_usage, "completion_tokens")
+        fields = ("prompt_tokens", "completion_tokens") if chat else fields[:2]
+    count = 0
+    for key in fields:
+        value = getattr(total_usage, key, None)
+        if value is None and (total is not None or key in _CACHE_TOKENS):
+            continue
+        if type(value) is not int or value < 0:
+            return None
+        count += value
+    if total is None:
+        return count
+    # Detailed cache and reasoning counts overlap with the input and output totals.
+    return total if total >= count else None
 
 
 def _is_numeric(value: object) -> bool:
-    return isinstance(value, Real) and not isinstance(value, bool)
+    return type(value) is int or (isinstance(value, Real) and not isinstance(value, bool))
 
 
-def _zero_numeric_fields(model: BaseModel) -> BaseModel:
-    for field_name in _field_names(model):
-        value = getattr(model, field_name, None)
-        if isinstance(value, BaseModel):
-            _zero_numeric_fields(value)
-        elif _is_numeric(value):
-            setattr(model, field_name, 0)
-    return model
+def _usage_fields(response: BaseModel, total: BaseModel) -> Iterable[str]:
+    names = type(total).model_fields
+    if type(total) is type(response) and not (response.model_extra or total.model_extra):
+        return names
+    return set(names).union(type(response).model_fields, response.model_extra or (), total.model_extra or ())
 
 
-def _accumulate_models(response: BaseModel, total: BaseModel) -> None:
-    for field_name in _all_field_names(response, total):
-        response_value = getattr(response, field_name, None)
-        total_value = getattr(total, field_name, None)
-        if isinstance(response_value, BaseModel):
-            if not isinstance(total_value, BaseModel):
-                total_value = _zero_numeric_fields(response_value.model_copy(deep=True))
-                setattr(total, field_name, total_value)
-            _accumulate_models(response_value, total_value)
-            setattr(response, field_name, total_value.model_copy(deep=True))
-        elif isinstance(total_value, BaseModel):
-            setattr(response, field_name, total_value.model_copy(deep=True))
-        elif _is_numeric(response_value):
-            response_number = cast(Real, response_value)
-            total_number = cast(Real, total_value) if _is_numeric(total_value) else 0
-            value = total_number + response_number
-            setattr(total, field_name, value)
-            setattr(response, field_name, value)
-        elif _is_numeric(total_value):
-            setattr(response, field_name, total_value)
-        elif response_value is not None:
-            setattr(total, field_name, response_value)
-            setattr(response, field_name, response_value)
-        elif total_value is not None:
-            setattr(response, field_name, total_value)
+def _accumulate_models(response: BaseModel, total: BaseModel, names: Iterable[str] | None = None) -> None:
+    """Add counters and echo independent totals back to the latest SDK usage."""
+    for name in _usage_fields(response, total) if names is None else names:
+        current = getattr(response, name, None)
+        previous = getattr(total, name, None)
+        if previous is None and current is None:
+            continue
+        if current is None:
+            setattr(response, name, _usage_snapshot(previous))
+        elif isinstance(previous, BaseModel):
+            if isinstance(current, BaseModel):
+                _accumulate_models(current, previous)
+            if type(current) is not type(previous):
+                setattr(response, name, _usage_snapshot(previous))
+        elif previous is not None and _is_numeric(current):
+            value = (previous if _is_numeric(previous) else 0) + current
+            setattr(total, name, value)
+            if value != current or type(value) is not type(current):
+                setattr(response, name, value)
+        elif _is_numeric(previous) and not isinstance(current, BaseModel):
+            setattr(response, name, previous)
+        else:
+            setattr(total, name, _usage_snapshot(current))
 
 
-def _response_usage_as_completion(response_usage: Any) -> Any:
-    """Project an OpenAI Responses-API ``ResponseUsage`` onto a Chat ``CompletionUsage``.
+def _add_responses(usage: ResponseUsage, total: OpenAIUsage) -> None:
+    """Map Responses counters without constructing and merging a second Chat record."""
+    from openai.types.completion_usage import CompletionTokensDetails, PromptTokensDetails
 
-    The Responses API reports ``input_tokens``/``output_tokens`` while the running
-    total is a Chat ``CompletionUsage`` (``prompt_tokens``/``completion_tokens``).
-    Projecting onto the shared shape lets us reuse :func:`_accumulate_models`
-    instead of maintaining a parallel accumulation code path.
-    """
-    from openai.types.completion_usage import (
-        CompletionTokensDetails,
-        CompletionUsage,
-        PromptTokensDetails,
-    )
+    # Resolve the charge before echoing cumulative counts into this attempt.
+    usage.total_tokens = total.total_tokens = total.total_tokens + (_usage_total_tokens(usage) or 0)
+    if total.prompt_tokens_details is None:
+        total.prompt_tokens_details = PromptTokensDetails(cached_tokens=0)
+    if total.completion_tokens_details is None:
+        total.completion_tokens_details = CompletionTokensDetails(reasoning_tokens=0)
+    for source, target in (("input_tokens", "prompt_tokens"), ("output_tokens", "completion_tokens")):
+        count = getattr(usage, source, None)
+        value = getattr(total, target) + (count if type(count) is int else 0)
+        setattr(total, target, value)
+        setattr(usage, source, value)
+        detail = getattr(usage, source + "_details", None)
+        if isinstance(detail, BaseModel):
+            # Cache writes and reasoning are breakdowns of the charge. Do not
+            # copy fields unique to Chat (e.g. audio_tokens) into Responses.
+            _accumulate_models(detail, getattr(total, target + "_details"), detail.model_fields_set)
 
-    in_details = getattr(response_usage, "input_tokens_details", None)
-    out_details = getattr(response_usage, "output_tokens_details", None)
-    cached_tokens = getattr(in_details, "cached_tokens", None) or 0
-    reasoning_tokens = getattr(out_details, "reasoning_tokens", None) or 0
 
-    return CompletionUsage(
-        prompt_tokens=response_usage.input_tokens,
-        completion_tokens=response_usage.output_tokens,
-        total_tokens=response_usage.total_tokens,
-        prompt_tokens_details=PromptTokensDetails(cached_tokens=cached_tokens),
-        completion_tokens_details=CompletionTokensDetails(
-            reasoning_tokens=reasoning_tokens
-        ),
-    )
+def _usage_kind(usage: object, total: object) -> str | None:
+    # A genuine SDK object already has its class loaded. Never import a
+    # different SDK to decide whether a usage pair belongs to it.
+    chat = getattr(sys.modules.get("openai.types.completion_usage"), "CompletionUsage", ())
+    if isinstance(total, chat):
+        if isinstance(usage, chat):
+            return "chat"
+        responses = sys.modules.get("openai.types.responses")
+        if isinstance(usage, getattr(responses, "ResponseUsage", ())):
+            return "responses"
+    messages = getattr(sys.modules.get("anthropic.types.usage"), "Usage", ())
+    if isinstance(total, messages) and isinstance(usage, messages):
+        return "messages"
+    return None
 
 
 def has_compatible_usage(response: object, total_usage: object) -> bool:
-    """Return whether a response exposes usage supported by the accumulator."""
-    response_usage = getattr(response, "usage", None)
-
-    from openai.types import CompletionUsage as _OpenAIUsage
-
-    if isinstance(response_usage, _OpenAIUsage) and isinstance(
-        total_usage, _OpenAIUsage
-    ):
-        return True
-
-    # The Responses API returns a distinct ``ResponseUsage`` shape against the same
-    # Chat-shaped running total; it is compatible once projected (see update below).
-    try:
-        from openai.types.responses import ResponseUsage as _ResponseUsage
-
-        if isinstance(response_usage, _ResponseUsage) and isinstance(
-            total_usage, _OpenAIUsage
-        ):
-            return True
-    except ImportError:
-        pass
-
-    try:
-        from anthropic.types import Usage as _AnthropicUsage
-
-        return isinstance(response_usage, _AnthropicUsage) and isinstance(
-            total_usage, _AnthropicUsage
-        )
-    except ImportError:
-        return False
+    return _usage_kind(getattr(response, "usage", None), total_usage) is not None
 
 
-def update_total_usage(
-    response: T_Response | None,
-    total_usage: OpenAIUsage | AnthropicUsage,
-) -> T_Response | None:
+def update_total_usage(response: T_Response, total_usage: OpenAIUsage | AnthropicUsage) -> T_Response:
     if response is None:
-        return None
-
-    from openai.types import CompletionUsage as _OpenAIUsage
-
-    response_usage = getattr(response, "usage", None)
-    if isinstance(response_usage, _OpenAIUsage) and isinstance(
-        total_usage, _OpenAIUsage
-    ):
-        _accumulate_models(response_usage, total_usage)
         return response
+    usage: Any = getattr(response, "usage", None)
+    kind = _usage_kind(usage, total_usage)
+    if kind == "chat":
+        _accumulate_models(usage, total_usage)
+    elif kind == "responses":
+        _add_responses(usage, cast("OpenAIUsage", total_usage))
+    else:
+        try:
+            from instructor.v2.providers.anthropic.usage import update_total_usage as accumulate
 
-    # OpenAI Responses API returns ``ResponseUsage`` (input/output_tokens) against
-    # the same Chat-shaped running total. Project it onto ``CompletionUsage`` and
-    # accumulate through the shared path, then echo the running totals back.
-    try:
-        from openai.types.responses import ResponseUsage as _ResponseUsage
-
-        if isinstance(response_usage, _ResponseUsage) and isinstance(
-            total_usage, _OpenAIUsage
-        ):
-            _accumulate_models(
-                _response_usage_as_completion(response_usage), total_usage
-            )
-            response_usage.input_tokens = total_usage.prompt_tokens
-            response_usage.output_tokens = total_usage.completion_tokens
-            response_usage.total_tokens = total_usage.total_tokens
-            if response_usage.input_tokens_details is not None:
-                details = total_usage.prompt_tokens_details
-                if details is not None:
-                    response_usage.input_tokens_details.cached_tokens = (
-                        details.cached_tokens
-                    )
-            if response_usage.output_tokens_details is not None:
-                details = total_usage.completion_tokens_details
-                if details is not None:
-                    response_usage.output_tokens_details.reasoning_tokens = (
-                        details.reasoning_tokens
-                    )
-            return response
-    except ImportError:
-        pass
-
-    try:
-        from instructor.v2.providers.anthropic.usage import (
-            update_total_usage as update_anthropic_total_usage,
-        )
-
-        if update_anthropic_total_usage(response_usage, total_usage):
-            return response
-    except ImportError:
-        pass
-
-    logger.debug("No compatible response.usage found, token usage not updated.")
+            if accumulate(usage, total_usage):
+                return response
+        except ImportError:
+            pass
+        logger.debug("No compatible response.usage found, token usage not updated.")
     return response

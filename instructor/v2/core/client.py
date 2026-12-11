@@ -1,82 +1,89 @@
 from __future__ import annotations
 
+from collections import deque
+from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Callable, Generator, Iterable, Sequence
+from contextlib import suppress
 from copy import copy
 from types import MemberDescriptorType
-from typing import (
-    TYPE_CHECKING,
-    Generic,
-    Callable,
-    Literal,
-    Any,
-    cast,
-    get_origin,
-    get_args,
-)
+from typing import TYPE_CHECKING, Any, Generic, cast, get_args, get_origin
+
+from pydantic_core import PydanticUndefined, PydanticUndefinedType
+from typing_extensions import Self, TypeVar, Unpack, overload
+
+from instructor._types import Message, RequestOptions, TypeForm
+from instructor.v2.core.hooks import HandlerType, HookNameType, Hooks, _capture_raw
+from instructor.v2.core.hooks import HookName as HookName
+from instructor.v2.core.mode import RESPONSES_MODES
+from instructor.v2.core.protocols import AsyncRetry, Context, Payload, SyncRetry
+from instructor.v2.core.providers import Mode, Provider
+from instructor.v2.core.utils import is_async, is_model, reject_async_validators
+from instructor.v2.dsl._stream import _ownership
+from instructor.v2.dsl.partial import Partial, _partials, _snapshot_interval
+
+_Messages = Sequence[Message]
+_Input = str | _Messages | None
 
 if TYPE_CHECKING:
-    import openai
-    from openai.types.chat import ChatCompletionMessageParam
+    from collections.abc import Mapping
 
-from instructor.v2.core.mode import Mode
-from instructor.v2.core.providers import Provider
-from tenacity import (
-    AsyncRetrying,
-    Retrying,
-)
-from collections.abc import Generator, Iterable, Awaitable, AsyncGenerator, Coroutine
-from typing_extensions import Self, TypeVar, overload
-from pydantic_core import PydanticUndefined, PydanticUndefinedType
-from instructor.v2.dsl.partial import Partial, _snapshot_interval
-from instructor.v2.core.hooks import Hooks, HookNameType, HookName as HookName
+    from pydantic import BaseModel
+
+    class _ResponsesOptions(RequestOptions, total=False):
+        input: str | Iterable[Mapping[str, object] | BaseModel]
+else:
+    _ResponsesOptions = RequestOptions
+T = TypeVar("T", default=Any)
+
+_Retries = SyncRetry | AsyncRetry
+_Strict = bool | PydanticUndefinedType
 
 
-T = TypeVar("T")
+def _capture(model: TypeForm[Any] | None, hooks: Hooks | None) -> tuple[Hooks | None, deque[Any] | None]:
+    # Primitive values and parallel iterators cannot carry _raw_response.
+    # Keep just the latest attempt on a request-local hook.
+    if model is None or is_model(model):
+        return hooks, None
+    return _capture_raw(hooks)
 
 
-def _require_client(client: object, *types: type) -> None:
-    if not isinstance(client, types):
-        from instructor.v2.core.errors import ClientError
-
-        names = ", ".join(t.__name__ for t in types)
-        raise ClientError(
-            f"Client must be an instance of one of: {names}. Got: {type(client).__name__}"
-        )
-
-
-def _strict_kwargs(
-    strict: bool | PydanticUndefinedType, create: Callable[..., Any] | None = None
-) -> dict[str, bool]:
+def _response_options(options: Payload, context: Context, strict: _Strict, budget: int | None) -> None:
+    options["context"] = context
     if isinstance(strict, bool):
-        return {"strict": strict}
-    if create is None or getattr(create, "_instructor_patched_create", False) is True:
-        return {}
-    # User-supplied create callables historically receive strict=True by default.
-    return {"strict": True}
+        options["strict"] = strict
+    if budget is not None:
+        options["token_budget"] = budget
+
+
+def _stream_model(model: Any, stream: Any, interval: int) -> Any:
+    if stream is not Partial:
+        return stream[model]
+    if _snapshot_interval(interval) == 1:
+        return _partials.resolve(model)
+    # Custom cadence belongs to this invocation, never the shared class.
+    target = stream[model]
+    target.__instructor_snapshot_interval__ = interval
+    return target
 
 
 class _ResponseBase:
-    def _forward(
-        self,
-        create: Callable[..., Any],
-        messages: Any,
-        model: Any,
-        retries: int | Retrying | AsyncRetrying,
-        kwargs: dict[str, Any],
-    ) -> Any:
-        return create(
-            messages=self._normalize_messages(messages, kwargs),
-            response_model=model,
-            max_retries=retries,
-            **kwargs,
-        )
+    _native: Callable[..., Any] | None = None
+
+    def __getattr__(self, attr: str) -> Any:
+        # Keep retrieve, cancel, compact and future SDK resources available.
+        return getattr(object.__getattribute__(self, "client").client.responses, attr)
+
+    def _forward(self, create: Callable[..., T], messages: _Input, model: Any, retries: _Retries, kwargs: Payload) -> T:
+        if self._native is not None:
+            kwargs["_instructor_responses"] = True
+        turns = self._normalize_messages(messages, kwargs)
+        return create(messages=turns, response_model=model, max_retries=retries, **kwargs)
 
     @staticmethod
-    def _normalize_messages(
-        messages: str | list[ChatCompletionMessageParam] | None,
-        kwargs: dict[str, Any],
-    ) -> str | list[ChatCompletionMessageParam]:
+    def _normalize_messages(messages: _Input, kwargs: Payload) -> _Messages:
         if messages is None:
             if "input" not in kwargs:
+                if any(kwargs.get(key) for key in ("prompt", "previous_response_id", "conversation")):
+                    return []
                 raise TypeError("Either 'messages' or 'input' must be provided")
             messages = kwargs.pop("input")
         elif "input" in kwargs:
@@ -90,303 +97,103 @@ class _ResponseBase:
 class Response(_ResponseBase):
     """Helper for responses API using a patched client."""
 
-    def __init__(
-        self,
-        client: Instructor[Any],
-    ):
+    def __init__(self, client: Instructor[Any]):
         self.client = client
 
-    @overload
     def create(
         self,
-        messages: str | list[ChatCompletionMessageParam] | None = None,
-        response_model: type[T] = ...,
-        max_retries: int | Retrying = 3,
-        context: dict[str, Any] | None = None,
-        strict: bool = True,
+        messages: _Input = None,
+        response_model: TypeForm[T] | None = None,
+        max_retries: SyncRetry = 3,
+        context: Context = None,
+        strict: _Strict = PydanticUndefined,
         token_budget: int | None = None,
-        **kwargs: Any,
-    ) -> T: ...
-
-    @overload
-    def create(
-        self,
-        messages: str | list[ChatCompletionMessageParam] | None = None,
-        response_model: None = None,
-        max_retries: int | Retrying = 3,
-        context: dict[str, Any] | None = None,
-        strict: bool = True,
-        token_budget: None = None,
-        **kwargs: Any,
-    ) -> Any: ...
-
-    def create(
-        self,
-        messages: str | list[ChatCompletionMessageParam] | None = None,
-        response_model: type[T] | None = None,
-        max_retries: int | Retrying = 3,
-        context: dict[str, Any] | None = None,
-        strict: bool | PydanticUndefinedType = PydanticUndefined,
-        token_budget: int | None = None,
-        **kwargs,
-    ) -> T | Any:
-        kwargs.update(_strict_kwargs(strict), context=context)
-        if token_budget is not None:
-            kwargs["token_budget"] = token_budget
-        return self._forward(
-            self.client.create, messages, response_model, max_retries, kwargs
-        )
-
-    @overload
-    def create_with_completion(
-        self,
-        messages: str | list[ChatCompletionMessageParam] | None = None,
-        response_model: type[T] = ...,
-        max_retries: int | Retrying = 3,
-        **kwargs: Any,
-    ) -> tuple[T, Any]: ...
-
-    @overload
-    def create_with_completion(
-        self,
-        messages: str | list[ChatCompletionMessageParam] | None = None,
-        response_model: None = None,
-        max_retries: int | Retrying = 3,
-        **kwargs: Any,
-    ) -> tuple[Any, Any]: ...
+        **kwargs: Unpack[_ResponsesOptions],
+    ) -> T:
+        _response_options(kwargs, context, strict, token_budget)
+        return self._forward(self.client.create, messages, response_model, max_retries, kwargs)
 
     def create_with_completion(
         self,
-        messages: str | list[ChatCompletionMessageParam] | None = None,
-        response_model: type[T] | None = None,
-        max_retries: int | Retrying = 3,
-        **kwargs,
+        messages: _Input = None,
+        response_model: TypeForm[T] | None = None,
+        max_retries: SyncRetry = 3,
+        **kwargs: Unpack[_ResponsesOptions],
     ) -> tuple[T, Any]:
-        return self._forward(
-            self.client.create_with_completion,
-            messages,
-            response_model,
-            max_retries,
-            kwargs,
-        )
-
-    @overload
-    def create_iterable(
-        self,
-        messages: str | list[ChatCompletionMessageParam] | None = None,
-        response_model: type[T] = ...,
-        max_retries: int | Retrying = 3,
-        **kwargs: Any,
-    ) -> Generator[T, None, None]: ...
-
-    @overload
-    def create_iterable(
-        self,
-        messages: str | list[ChatCompletionMessageParam] | None = None,
-        response_model: None = None,
-        max_retries: int | Retrying = 3,
-        **kwargs: Any,
-    ) -> Generator[Any, None, None]: ...
+        return self._forward(self.client.create_with_completion, messages, response_model, max_retries, kwargs)
 
     def create_iterable(
         self,
-        messages: str | list[ChatCompletionMessageParam] | None = None,
+        messages: _Input = None,
+        response_model: TypeForm[T] | None = None,
+        max_retries: SyncRetry = 3,
+        **kwargs: Unpack[_ResponsesOptions],
+    ) -> Generator[T]:
+        return self._forward(self.client.create_iterable, messages, response_model, max_retries, kwargs)
+
+    def create_partial(
+        self,
+        messages: _Input = None,
         response_model: type[T] | None = None,
-        max_retries: int | Retrying = 3,
-        **kwargs,
-    ) -> Generator[T, None, None]:
-        return self._forward(
-            self.client.create_iterable, messages, response_model, max_retries, kwargs
-        )
-
-    @overload
-    def create_partial(
-        self,
-        messages: str | list[ChatCompletionMessageParam] | None = None,
-        response_model: type[T] = ...,
-        max_retries: int | Retrying = 3,
-        **kwargs: Any,
-    ) -> Generator[T, None, None]: ...
-
-    @overload
-    def create_partial(
-        self,
-        messages: str | list[ChatCompletionMessageParam] | None = None,
-        response_model: None = None,
-        max_retries: int | Retrying = 3,
-        **kwargs: Any,
-    ) -> Generator[Any, None, None]: ...
-
-    def create_partial(
-        self,
-        messages: str | list[ChatCompletionMessageParam] | None = None,
-        response_model: type[T] | None = None,
-        max_retries: int | Retrying = 3,
-        **kwargs,
-    ) -> Generator[T, None, None]:
-        return self._forward(
-            self.client.create_partial, messages, response_model, max_retries, kwargs
-        )
+        max_retries: SyncRetry = 3,
+        **kwargs: Unpack[_ResponsesOptions],
+    ) -> Generator[T]:
+        return self._forward(self.client.create_partial, messages, response_model, max_retries, kwargs)
 
 
 class AsyncResponse(_ResponseBase):
     def __init__(self, client: AsyncInstructor):
         self.client = client
 
-    @overload
     async def create(
         self,
-        messages: str | list[ChatCompletionMessageParam] | None = None,
-        response_model: type[T] = ...,
-        max_retries: int | AsyncRetrying = 3,
-        context: dict[str, Any] | None = None,
-        strict: bool = True,
+        messages: _Input = None,
+        response_model: TypeForm[T] | None = None,
+        max_retries: AsyncRetry = 3,
+        context: Context = None,
+        strict: _Strict = PydanticUndefined,
         token_budget: int | None = None,
-        **kwargs: Any,
-    ) -> T: ...
-
-    @overload
-    async def create(
-        self,
-        messages: str | list[ChatCompletionMessageParam] | None = None,
-        response_model: None = None,
-        max_retries: int | AsyncRetrying = 3,
-        context: dict[str, Any] | None = None,
-        strict: bool = True,
-        token_budget: None = None,
-        **kwargs: Any,
-    ) -> Any: ...
-
-    async def create(
-        self,
-        messages: str | list[ChatCompletionMessageParam] | None = None,
-        response_model: type[T] | None = None,
-        max_retries: int | AsyncRetrying = 3,
-        context: dict[str, Any] | None = None,
-        strict: bool | PydanticUndefinedType = PydanticUndefined,
-        token_budget: int | None = None,
-        **kwargs,
-    ) -> T | Any:
-        kwargs.update(_strict_kwargs(strict), context=context)
-        if token_budget is not None:
-            kwargs["token_budget"] = token_budget
-        return await self._forward(
-            self.client.create, messages, response_model, max_retries, kwargs
-        )
-
-    @overload
-    async def create_with_completion(
-        self,
-        messages: str | list[ChatCompletionMessageParam] | None = None,
-        response_model: type[T] = ...,
-        max_retries: int | AsyncRetrying = 3,
-        **kwargs: Any,
-    ) -> tuple[T, Any]: ...
-
-    @overload
-    async def create_with_completion(
-        self,
-        messages: str | list[ChatCompletionMessageParam] | None = None,
-        response_model: None = None,
-        max_retries: int | AsyncRetrying = 3,
-        **kwargs: Any,
-    ) -> tuple[Any, Any]: ...
+        **kwargs: Unpack[_ResponsesOptions],
+    ) -> T:
+        _response_options(kwargs, context, strict, token_budget)
+        return await self._forward(self.client.create, messages, response_model, max_retries, kwargs)
 
     async def create_with_completion(
         self,
-        messages: str | list[ChatCompletionMessageParam] | None = None,
-        response_model: type[T] | None = None,
-        max_retries: int | AsyncRetrying = 3,
-        **kwargs,
+        messages: _Input = None,
+        response_model: TypeForm[T] | None = None,
+        max_retries: AsyncRetry = 3,
+        **kwargs: Unpack[_ResponsesOptions],
     ) -> tuple[T, Any]:
-        return await self._forward(
-            self.client.create_with_completion,
-            messages,
-            response_model,
-            max_retries,
-            kwargs,
-        )
-
-    @overload
-    async def create_iterable(
-        self,
-        messages: str | list[ChatCompletionMessageParam] | None = None,
-        response_model: type[T] = ...,
-        max_retries: int | AsyncRetrying = 3,
-        **kwargs: Any,
-    ) -> AsyncGenerator[T, None]: ...
-
-    @overload
-    async def create_iterable(
-        self,
-        messages: str | list[ChatCompletionMessageParam] | None = None,
-        response_model: None = None,
-        max_retries: int | AsyncRetrying = 3,
-        **kwargs: Any,
-    ) -> AsyncGenerator[Any, None]: ...
+        return await self._forward(self.client.create_with_completion, messages, response_model, max_retries, kwargs)
 
     async def create_iterable(
         self,
-        messages: str | list[ChatCompletionMessageParam] | None = None,
+        messages: _Input = None,
+        response_model: TypeForm[T] | None = None,
+        max_retries: AsyncRetry = 3,
+        **kwargs: Unpack[_ResponsesOptions],
+    ) -> AsyncGenerator[T]:
+        return self._forward(self.client.create_iterable, messages, response_model, max_retries, kwargs)
+
+    def create_partial(
+        self,
+        messages: _Input = None,
         response_model: type[T] | None = None,
-        max_retries: int | AsyncRetrying = 3,
-        **kwargs,
-    ) -> AsyncGenerator[T, None]:
-        return self._forward(
-            self.client.create_iterable, messages, response_model, max_retries, kwargs
-        )
-
-    @overload
-    def create_partial(
-        self,
-        messages: str | list[ChatCompletionMessageParam] | None = None,
-        response_model: type[T] = ...,
-        max_retries: int | AsyncRetrying = 3,
-        **kwargs: Any,
-    ) -> AsyncGenerator[T, None]: ...
-
-    @overload
-    def create_partial(
-        self,
-        messages: str | list[ChatCompletionMessageParam] | None = None,
-        response_model: None = None,
-        max_retries: int | AsyncRetrying = 3,
-        **kwargs: Any,
-    ) -> AsyncGenerator[Any, None]: ...
-
-    def create_partial(
-        self,
-        messages: str | list[ChatCompletionMessageParam] | None = None,
-        response_model: type[T] | None = None,
-        max_retries: int | AsyncRetrying = 3,
-        **kwargs: Any,
-    ) -> AsyncGenerator[T, None]:
-        return self._forward(
-            self.client.create_partial, messages, response_model, max_retries, kwargs
-        )
+        max_retries: AsyncRetry = 3,
+        **kwargs: Unpack[_ResponsesOptions],
+    ) -> AsyncGenerator[T]:
+        return self._forward(self.client.create_partial, messages, response_model, max_retries, kwargs)
 
 
 _ResponseT = TypeVar("_ResponseT", bound=_ResponseBase, default=Response)
 
 
-def _uses_responses_api(client: Any, mode: Mode) -> bool:
-    if mode not in (Mode.RESPONSES_TOOLS, Mode.RESPONSES_TOOLS_WITH_INBUILT_TOOLS):
-        return False
-    import openai
-
-    assert isinstance(client, (openai.OpenAI, openai.AsyncOpenAI))
-    return True
-
-
 class Instructor(Generic[_ResponseT]):
-    """Sync client wrapper that adds structured output support."""
+    """Wrap a provider call with structured responses, defaults and hooks."""
 
-    client: Any | None
-    create_fn: Callable[..., Any]
-    mode: Mode
     default_model: str | None = None
-    provider: Provider
-    hooks: Hooks
+    _openai = False
 
     def __init__(
         self,
@@ -407,12 +214,12 @@ class Instructor(Generic[_ResponseT]):
         self.provider = provider
         self.hooks = hooks or Hooks()
 
-        if _uses_responses_api(client, mode):
+        if mode in RESPONSES_MODES:
+            import openai
+
+            assert isinstance(client, (openai.OpenAI, openai.AsyncOpenAI))
             self.responses: _ResponseT = cast(
-                _ResponseT,
-                AsyncResponse(client=self)
-                if isinstance(self, AsyncInstructor)
-                else Response(client=self),
+                _ResponseT, AsyncResponse(client=self) if isinstance(self, AsyncInstructor) else Response(client=self)
             )
 
     @classmethod
@@ -423,364 +230,170 @@ class Instructor(Generic[_ResponseT]):
         create: Callable[..., Any],
         provider: Provider,
         mode: Mode,
-        defaults: dict[str, Any],
+        defaults: Payload,
         **patch_options: Any,
     ) -> Self:
         """Use the same provider and mode for the patch and its client wrapper."""
-        patched = patch(func=create, provider=provider, mode=mode, **patch_options)
-        return cls(
-            client=client, create=patched, provider=provider, mode=mode, **defaults
-        )
+        if issubclass(cls, AsyncInstructor) and not is_async(create):
+            from instructor.v2.providers._clients import as_async
 
-    def on(
-        self,
-        hook_name: HookNameType,
-        handler: Callable[[Any], None],
-    ) -> None:
+            create = as_async(create)
+        patched = patch(func=create, provider=provider, mode=mode, **patch_options)
+        wrapper = cls(client=client, create=patched, provider=provider, mode=mode, **defaults)
+        wrapper.default_model = patch_options.get("default_model") or defaults.get("model")
+        return wrapper
+
+    def on(self, hook_name: HookNameType, handler: HandlerType) -> None:
         self.hooks.on(hook_name, handler)
 
-    def off(
-        self,
-        hook_name: HookNameType,
-        handler: Callable[[Any], None],
-    ) -> None:
+    def off(self, hook_name: HookNameType, handler: HandlerType) -> None:
         self.hooks.off(hook_name, handler)
 
-    def clear(
-        self,
-        hook_name: HookNameType | None = None,
-    ) -> None:
+    def clear(self, hook_name: HookNameType | None = None) -> None:
         self.hooks.clear(hook_name)
 
     @property
     def chat(self) -> Self:
         return self
 
-    @property
-    def completions(self) -> Self:
-        return self
-
-    @property
-    def messages(self) -> Self:
-        return self
-
-    @overload
-    def create(
-        self: AsyncInstructor,
-        response_model: type[T],
-        messages: list[ChatCompletionMessageParam],
-        max_retries: int | AsyncRetrying = 3,
-        context: dict[str, Any] | None = None,
-        strict: bool = True,
-        hooks: Hooks | None = None,
-        token_budget: int | None = None,
-        **kwargs: Any,
-    ) -> Awaitable[T]: ...
-
-    @overload
-    def create(
-        self: Self,
-        response_model: type[T],
-        messages: list[ChatCompletionMessageParam],
-        max_retries: int | Retrying = 3,
-        context: dict[str, Any] | None = None,
-        strict: bool = True,
-        hooks: Hooks | None = None,
-        token_budget: int | None = None,
-        **kwargs: Any,
-    ) -> T: ...
-
-    @overload
-    def create(
-        self: AsyncInstructor,
-        response_model: None,
-        messages: list[ChatCompletionMessageParam],
-        max_retries: int | AsyncRetrying = 3,
-        context: dict[str, Any] | None = None,
-        strict: bool = True,
-        hooks: Hooks | None = None,
-        token_budget: None = None,
-        **kwargs: Any,
-    ) -> Awaitable[Any]: ...
-
-    @overload
-    def create(
-        self: Self,
-        response_model: None,
-        messages: list[ChatCompletionMessageParam],
-        max_retries: int | Retrying = 3,
-        context: dict[str, Any] | None = None,
-        strict: bool = True,
-        hooks: Hooks | None = None,
-        token_budget: None = None,
-        **kwargs: Any,
-    ) -> Any: ...
+    completions = messages = chat
 
     def create(
         self,
-        response_model: type[T] | None,
-        messages: list[ChatCompletionMessageParam],
-        max_retries: int | Retrying | AsyncRetrying = 3,
-        context: dict[str, Any] | None = None,
-        strict: bool | PydanticUndefinedType = PydanticUndefined,
+        response_model: TypeForm[T] | None,
+        messages: _Messages,
+        max_retries: SyncRetry = 3,
+        context: Context = None,
+        strict: _Strict = PydanticUndefined,
         hooks: Hooks | None = None,
         token_budget: int | None = None,
-        **kwargs: Any,
-    ) -> T | Any | Awaitable[T] | Awaitable[Any]:
-        return self._request(
-            response_model,
-            messages,
-            max_retries,
-            context,
-            strict,
-            hooks,
-            kwargs,
-            token_budget=token_budget,
-        )
-
-    @overload
-    def create_partial(
-        self: AsyncInstructor,
-        response_model: type[T],
-        messages: list[ChatCompletionMessageParam],
-        max_retries: int | AsyncRetrying = 3,
-        context: dict[str, Any] | None = None,
-        strict: bool = True,
-        hooks: Hooks | None = None,
-        *,
-        snapshot_interval: int = 1,
-        **kwargs: Any,
-    ) -> AsyncGenerator[T, None]: ...
-
-    @overload
-    def create_partial(
-        self: Self,
-        response_model: type[T],
-        messages: list[ChatCompletionMessageParam],
-        max_retries: int | Retrying = 3,
-        context: dict[str, Any] | None = None,
-        strict: bool = True,
-        hooks: Hooks | None = None,
-        *,
-        snapshot_interval: int = 1,
-        **kwargs: Any,
-    ) -> Generator[T, None, None]: ...
+        **kwargs: Unpack[RequestOptions],
+    ) -> T:
+        if token_budget is not None:
+            kwargs["token_budget"] = token_budget
+        return self._request(response_model, messages, max_retries, context, strict, hooks, kwargs)
 
     def create_partial(
         self,
         response_model: type[T],
-        messages: list[ChatCompletionMessageParam],
-        max_retries: int | Retrying | AsyncRetrying = 3,
-        context: dict[str, Any] | None = None,
-        strict: bool | PydanticUndefinedType = PydanticUndefined,
+        messages: _Messages,
+        max_retries: SyncRetry = 3,
+        context: Context = None,
+        strict: _Strict = PydanticUndefined,
         hooks: Hooks | None = None,
         *,
         snapshot_interval: int = 1,
-        **kwargs: Any,
-    ) -> Generator[T, None, None] | AsyncGenerator[T, None]:
+        **kwargs: Unpack[RequestOptions],
+    ) -> Generator[T]:
         return self._request(
-            response_model,
-            messages,
-            max_retries,
-            context,
-            strict,
-            hooks,
-            kwargs,
-            stream=Partial,
-            snapshot_interval=snapshot_interval,
+            response_model, messages, max_retries, context, strict, hooks, kwargs, Partial, snapshot_interval
         )
-
-    @overload
-    def create_iterable(
-        self: AsyncInstructor,
-        messages: list[ChatCompletionMessageParam],
-        response_model: type[T],
-        max_retries: int | AsyncRetrying = 3,
-        context: dict[str, Any] | None = None,
-        strict: bool = True,
-        hooks: Hooks | None = None,
-        **kwargs: Any,
-    ) -> AsyncGenerator[T, None]: ...
-
-    @overload
-    def create_iterable(
-        self: Self,
-        messages: list[ChatCompletionMessageParam],
-        response_model: type[T],
-        max_retries: int | Retrying = 3,
-        context: dict[str, Any] | None = None,
-        strict: bool = True,
-        hooks: Hooks | None = None,
-        **kwargs: Any,
-    ) -> Generator[T, None, None]: ...
 
     def create_iterable(
         self,
-        messages: list[ChatCompletionMessageParam],
-        response_model: type[T],
-        max_retries: int | Retrying | AsyncRetrying = 3,
-        context: dict[str, Any] | None = None,
-        strict: bool | PydanticUndefinedType = PydanticUndefined,
+        messages: _Messages,
+        response_model: TypeForm[T],
+        max_retries: SyncRetry = 3,
+        context: Context = None,
+        strict: _Strict = PydanticUndefined,
         hooks: Hooks | None = None,
-        **kwargs: Any,
-    ) -> Generator[T, None, None] | AsyncGenerator[T, None]:
-        return self._request(
-            response_model,
-            messages,
-            max_retries,
-            context,
-            strict,
-            hooks,
-            kwargs,
-            stream=Iterable,
-        )
-
-    @overload
-    def create_with_completion(
-        self: AsyncInstructor,
-        messages: list[ChatCompletionMessageParam],
-        response_model: type[T],
-        max_retries: int | AsyncRetrying = 3,
-        context: dict[str, Any] | None = None,
-        strict: bool = True,
-        hooks: Hooks | None = None,
-        **kwargs: Any,
-    ) -> Awaitable[tuple[T, Any]]: ...
-
-    @overload
-    def create_with_completion(
-        self: Self,
-        messages: list[ChatCompletionMessageParam],
-        response_model: type[T],
-        max_retries: int | Retrying = 3,
-        context: dict[str, Any] | None = None,
-        strict: bool = True,
-        hooks: Hooks | None = None,
-        **kwargs: Any,
-    ) -> tuple[T, Any]: ...
-
-    @overload
-    def create_with_completion(
-        self: AsyncInstructor,
-        messages: list[ChatCompletionMessageParam],
-        response_model: None,
-        max_retries: int | AsyncRetrying = 3,
-        context: dict[str, Any] | None = None,
-        strict: bool = True,
-        hooks: Hooks | None = None,
-        **kwargs: Any,
-    ) -> Awaitable[tuple[Any, Any]]: ...
-
-    @overload
-    def create_with_completion(
-        self: Self,
-        messages: list[ChatCompletionMessageParam],
-        response_model: None,
-        max_retries: int | Retrying = 3,
-        context: dict[str, Any] | None = None,
-        strict: bool = True,
-        hooks: Hooks | None = None,
-        **kwargs: Any,
-    ) -> tuple[Any, Any]: ...
+        **kwargs: Unpack[RequestOptions],
+    ) -> Generator[T]:
+        return self._request(response_model, messages, max_retries, context, strict, hooks, kwargs, Iterable)
 
     def create_with_completion(
         self,
-        messages: list[ChatCompletionMessageParam],
-        response_model: type[T] | None,
-        max_retries: int | Retrying | AsyncRetrying = 3,
-        context: dict[str, Any] | None = None,
-        strict: bool | PydanticUndefinedType = PydanticUndefined,
+        messages: _Messages,
+        response_model: TypeForm[T] | None,
+        max_retries: SyncRetry = 3,
+        context: Context = None,
+        strict: _Strict = PydanticUndefined,
         hooks: Hooks | None = None,
-        **kwargs: Any,
-    ) -> tuple[Any, Any] | Awaitable[tuple[Any, Any]]:
-        response = self._request(
-            response_model, messages, max_retries, context, strict, hooks, kwargs
-        )
-        return response, response if response_model is None else response._raw_response
+        **kwargs: Unpack[RequestOptions],
+    ) -> tuple[T, Any]:
+        hooks, latest = _capture(response_model, hooks)
+        response = self._request(response_model, messages, max_retries, context, strict, hooks, kwargs, latest=latest)
+        raw = response if response_model is None else getattr(response, "_raw_response", None)
+        return response, latest[0] if latest else raw
 
     def _request(
         self,
         model: Any,
-        messages: list[ChatCompletionMessageParam],
-        retries: int | Retrying | AsyncRetrying,
-        context: dict[str, Any] | None,
-        strict: bool | PydanticUndefinedType,
+        messages: _Messages,
+        retries: _Retries,
+        context: Context,
+        strict: _Strict,
         hooks: Hooks | None,
-        kwargs: dict[str, Any],
-        *,
-        token_budget: int | None = None,
+        kwargs: Payload,
         stream: Any = None,
         snapshot_interval: int = 1,
+        *,
+        latest: deque[Any] | None = None,
     ) -> Any:
-        from instructor.v2.validation.async_validators import reject_async_validators
-
-        reject_async_validators(model)
-        if stream and not isinstance(self, AsyncInstructor):
+        patched = getattr(self.create_fn, "_instructor_patched_create", False) is True
+        if latest is not None and patched:
+            kwargs["_raw_completion"] = latest
+        if stream or not patched:
+            reject_async_validators(model)
+        if stream:
             kwargs["stream"] = True
         kwargs = self.handle_kwargs(kwargs)
-        if stream and isinstance(self, AsyncInstructor):
-            kwargs["stream"] = True
-        if token_budget is not None:
-            kwargs["token_budget"] = token_budget
-        combined = self.hooks if hooks is None else self.hooks + hooks
         if stream:
-            model = stream[model]
-            if stream is Partial:
-                # Partial creates a fresh class per invocation. Keep parser options
-                # off the SDK payload, validation context and caller's model.
-                model.__instructor_snapshot_interval__ = _snapshot_interval(
-                    snapshot_interval
-                )
-        return self.create_fn(
-            response_model=model,
-            messages=messages,
-            max_retries=retries,
-            context=context,
-            **_strict_kwargs(strict, self.create_fn),
-            hooks=combined,
-            **kwargs,
-        )
+            model = _stream_model(model, stream, snapshot_interval)
+        if isinstance(strict, bool) or not patched:
+            kwargs["strict"] = strict if isinstance(strict, bool) else True
+        kwargs["messages"] = messages if isinstance(messages, list) else list(messages)
+        kwargs["hooks"] = self.hooks if hooks is None else self.hooks + hooks
+        kwargs.update(response_model=model, max_retries=retries, context=context)
+        send = self.create_fn
+        if self._openai:
+            from instructor.v2.core.openai_endpoints import prefer_responses
 
-    def handle_kwargs(self, kwargs: dict[str, Any]) -> dict[str, Any]:
-        """
-        Handle and process keyword arguments for the API call.
+            explicit = kwargs.pop("_instructor_responses", False)
+            if explicit or (
+                self.mode is Mode.TOOLS
+                and model is not None
+                and prefer_responses(kwargs.get("model", self.default_model), self.client)
+            ):
+                if not explicit:
+                    kwargs.setdefault("store", False)
+                send = self.responses._native or send
+        return send(**kwargs)
 
-        This method merges the provided kwargs with the default kwargs stored in the instance.
-        It ensures that any kwargs passed to the method call take precedence over the default ones.
-        """
+    def handle_kwargs(self, kwargs: Payload) -> Payload:
+        """Apply client defaults without overriding request options."""
         for key, value in self.kwargs.items():
-            if key not in kwargs:
-                kwargs[key] = value
+            kwargs.setdefault(key, value)
         return kwargs
 
     def __copy__(self) -> Self:
         copied = object.__new__(type(self))
         copied.__dict__.update(self.__dict__)
         for cls in type(self).__mro__:
-            for descriptor in vars(cls).values():
-                if isinstance(descriptor, MemberDescriptorType):
-                    try:
-                        value = descriptor.__get__(self, type(self))
-                    except AttributeError:
-                        continue
-                    descriptor.__set__(copied, value)
+            if "__slots__" in vars(cls):
+                for descriptor in vars(cls).values():
+                    if isinstance(descriptor, MemberDescriptorType):
+                        with suppress(AttributeError):  # Leave unassigned slots untouched.
+                            descriptor.__set__(copied, descriptor.__get__(self, type(self)))
+        # Do not invoke __getattr__ and accidentally load an SDK endpoint.
         try:
             responses = object.__getattribute__(self, "responses")
         except AttributeError:
-            responses = None
-        if (
-            isinstance(responses, (Response, AsyncResponse))
-            and responses.client is self
-        ):
+            return copied
+        if isinstance(responses, (Response, AsyncResponse)) and responses.client is self:
             copied.responses = copy(responses)
             copied.responses.client = copied
         return copied
 
     def __getattr__(self, attr: str) -> Any:
-        if attr not in {"create", "chat", "messages"}:
-            return getattr(object.__getattribute__(self, "client"), attr)
+        if attr in {"create", "chat", "messages"}:
+            return object.__getattribute__(self, attr)
+        if attr == "responses" and self._openai:
+            from instructor.v2.providers.openai.client import _structured_responses
 
-        return getattr(self, attr)
+            self.responses = _structured_responses(self)
+            return self.responses
+        return getattr(object.__getattribute__(self, "client"), attr)
 
 
 class AsyncInstructor(Instructor[AsyncResponse]):
@@ -788,210 +401,100 @@ class AsyncInstructor(Instructor[AsyncResponse]):
 
     async def create(  # type: ignore[override]  # ty: ignore[invalid-method-override]
         self,
-        response_model: type[T] | None,
-        messages: list[ChatCompletionMessageParam],
-        max_retries: int | AsyncRetrying = 3,
-        context: dict[str, Any] | None = None,
-        strict: bool | PydanticUndefinedType = PydanticUndefined,
+        response_model: TypeForm[T] | None,
+        messages: _Messages,
+        max_retries: AsyncRetry = 3,
+        context: Context = None,
+        strict: _Strict = PydanticUndefined,
         hooks: Hooks | None = None,
         token_budget: int | None = None,
-        **kwargs: Any,
-    ) -> T | Any:
-        # Check if the response model is an iterable type
-        if (
-            get_origin(response_model) in {Iterable}
-            and get_args(response_model)
-            and get_args(response_model)[0] is not None
-            and self.mode not in Mode.parallel_modes()
+        **kwargs: Unpack[RequestOptions],
+    ) -> T:
+        if token_budget is not None:
+            kwargs["token_budget"] = token_budget
+        origin = get_origin(response_model)
+        if origin in (AsyncIterable, AsyncIterator, AsyncGenerator) or (
+            origin is Iterable and self.mode not in Mode.parallel_modes()
         ):
-            from instructor.v2.validation.async_validators import (
-                reject_async_validators,
-            )
-
-            reject_async_validators(response_model)
-            kwargs = self.handle_kwargs(kwargs)
-            if token_budget is not None:
-                kwargs["token_budget"] = token_budget
-
-            return self.create_iterable(
-                messages=messages,
-                response_model=get_args(response_model)[0],
-                max_retries=max_retries,
-                context=context,
-                **_strict_kwargs(strict),
-                hooks=hooks,  # Pass the per-call hooks to create_iterable
-                **kwargs,
-            )
-
-        return await self._request(
-            response_model,
-            messages,
-            max_retries,
-            context,
-            strict,
-            hooks,
-            kwargs,
-            token_budget=token_budget,
-        )
+            if items := get_args(response_model):
+                reject_async_validators(response_model)
+                stream = self.create_iterable(messages, items[0], max_retries, context, strict, hooks, **kwargs)
+                return cast(T, stream)
+        return await self._request(response_model, messages, max_retries, context, strict, hooks, kwargs)
 
     async def create_partial(  # type: ignore[override]  # ty: ignore[invalid-method-override]
         self,
         response_model: type[T],
-        messages: list[ChatCompletionMessageParam],
-        max_retries: int | AsyncRetrying = 3,
-        context: dict[str, Any] | None = None,
-        strict: bool | PydanticUndefinedType = PydanticUndefined,
+        messages: _Messages,
+        max_retries: AsyncRetry = 3,
+        context: Context = None,
+        strict: _Strict = PydanticUndefined,
         hooks: Hooks | None = None,
         *,
         snapshot_interval: int = 1,
-        **kwargs: Any,
-    ) -> AsyncGenerator[T, None]:
+        **kwargs: Unpack[RequestOptions],
+    ) -> AsyncGenerator[T]:
         response = await self._request(
-            response_model,
-            messages,
-            max_retries,
-            context,
-            strict,
-            hooks,
-            kwargs,
-            stream=Partial,
-            snapshot_interval=snapshot_interval,
+            response_model, messages, max_retries, context, strict, hooks, kwargs, Partial, snapshot_interval
         )
-        try:
+        async with _ownership(response):
             async for item in response:
                 yield item
-        finally:
-            close = getattr(response, "aclose", None)
-            if callable(close):
-                await close()
 
     async def create_iterable(  # type: ignore[override]  # ty: ignore[invalid-method-override]
         self,
-        messages: list[ChatCompletionMessageParam],
-        response_model: type[T],
-        max_retries: int | AsyncRetrying = 3,
-        context: dict[str, Any] | None = None,
-        strict: bool | PydanticUndefinedType = PydanticUndefined,
+        messages: _Messages,
+        response_model: TypeForm[T],
+        max_retries: AsyncRetry = 3,
+        context: Context = None,
+        strict: _Strict = PydanticUndefined,
         hooks: Hooks | None = None,
-        **kwargs: Any,
-    ) -> AsyncGenerator[T, None]:
-        response = await self._request(
-            response_model,
-            messages,
-            max_retries,
-            context,
-            strict,
-            hooks,
-            kwargs,
-            stream=Iterable,
-        )
-        try:
+        **kwargs: Unpack[RequestOptions],
+    ) -> AsyncGenerator[T]:
+        response = await self._request(response_model, messages, max_retries, context, strict, hooks, kwargs, Iterable)
+        async with _ownership(response):
             async for item in response:
                 yield item
-        finally:
-            close = getattr(response, "aclose", None)
-            if callable(close):
-                await close()
 
     async def create_with_completion(  # type: ignore[override]  # ty: ignore[invalid-method-override]
         self,
-        messages: list[ChatCompletionMessageParam],
-        response_model: type[T] | None,
-        max_retries: int | AsyncRetrying = 3,
-        context: dict[str, Any] | None = None,
-        strict: bool | PydanticUndefinedType = PydanticUndefined,
+        messages: _Messages,
+        response_model: TypeForm[T] | None,
+        max_retries: AsyncRetry = 3,
+        context: Context = None,
+        strict: _Strict = PydanticUndefined,
         hooks: Hooks | None = None,
-        **kwargs: Any,
-    ) -> tuple[Any, Any]:
+        **kwargs: Unpack[RequestOptions],
+    ) -> tuple[T, Any]:
+        hooks, latest = _capture(response_model, hooks)
         response = await self._request(
-            response_model, messages, max_retries, context, strict, hooks, kwargs
+            response_model, messages, max_retries, context, strict, hooks, kwargs, latest=latest
         )
-        return response, response if response_model is None else response._raw_response
+        raw = response if response_model is None else getattr(response, "_raw_response", None)
+        return response, latest[0] if latest else raw
 
 
-@overload
-def from_openai(
-    client: openai.OpenAI,
-    mode: Mode = Mode.TOOLS,
-    **kwargs: Any,
-) -> Instructor: ...
+if TYPE_CHECKING:
+    from instructor.v2.providers.litellm.client import from_litellm as from_litellm
+    from instructor.v2.providers.openai.client import from_openai as from_openai
+else:
+    from instructor import _optional as sdk
 
+    @overload
+    def from_openai(client: sdk.openai.OpenAI, mode: Mode = Mode.TOOLS, **kwargs: Any) -> Instructor: ...
 
-@overload
-def from_openai(
-    client: openai.AsyncOpenAI,
-    mode: Mode = Mode.TOOLS,
-    **kwargs: Any,
-) -> AsyncInstructor: ...
+    @overload
+    def from_openai(client: sdk.openai.AsyncOpenAI, mode: Mode = Mode.TOOLS, **kwargs: Any) -> AsyncInstructor: ...
 
+    def from_openai(client, mode=Mode.TOOLS, **kwargs):
+        """Forward to the OpenAI adapter without loading its SDK on import."""
+        from instructor.v2.providers.openai.client import from_openai as wrap
 
-def from_openai(
-    client: openai.OpenAI | openai.AsyncOpenAI,
-    mode: Mode = Mode.TOOLS,
-    **kwargs: Any,
-) -> Instructor | AsyncInstructor:
-    """Compatibility wrapper for the v2 OpenAI factory."""
-    from instructor.v2.providers.openai.client import from_openai as from_openai_v2
+        return wrap(client=client, mode=mode, **kwargs)
 
-    return from_openai_v2(client=client, mode=mode, **kwargs)
+    def from_litellm(completion, mode=Mode.TOOLS, *, async_client=None, **kwargs):
+        from instructor.v2.providers.litellm.client import from_litellm as wrap
 
-
-@overload
-def from_litellm(
-    completion: Callable[..., Coroutine[Any, Any, T]],
-    mode: Mode = Mode.TOOLS,
-    *,
-    async_client: Literal[True],
-    **kwargs: Any,
-) -> AsyncInstructor: ...
-
-
-@overload
-def from_litellm(
-    completion: Callable[..., Awaitable[T]],
-    mode: Mode = Mode.TOOLS,
-    *,
-    async_client: Literal[True],
-    **kwargs: Any,
-) -> AsyncInstructor: ...
-
-
-@overload
-def from_litellm(
-    completion: Callable[..., object],
-    mode: Mode = Mode.TOOLS,
-    *,
-    async_client: Literal[False] = False,
-    **kwargs: Any,
-) -> Instructor: ...
-
-
-def from_litellm(
-    completion: Callable[..., object] | Callable[..., Awaitable[Any]],
-    mode: Mode = Mode.TOOLS,
-    *,
-    async_client: bool | None = None,
-    **kwargs: Any,
-) -> Instructor | AsyncInstructor:
-    """Compatibility wrapper for the v2 LiteLLM factory."""
-    from instructor.v2.providers.litellm.client import from_litellm as from_litellm_v2
-
-    if async_client is True:
-        return from_litellm_v2(
-            completion=cast(Callable[..., Awaitable[Any]], completion),
-            mode=mode,
-            async_client=True,
-            **kwargs,
-        )
-    if async_client is False:
-        return from_litellm_v2(
-            completion=completion,
-            mode=mode,
-            async_client=False,
-            **kwargs,
-        )
-    return from_litellm_v2(
-        completion=completion,
-        mode=mode,
-        **kwargs,
-    )
+        if async_client is not None:
+            kwargs["async_client"] = async_client
+        return wrap(completion=completion, mode=mode, **kwargs)

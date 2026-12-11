@@ -4,9 +4,11 @@ Tests VertexAI's ability to handle mixed content with gm.Part objects.
 """
 
 from itertools import product
-from pydantic import BaseModel
-import vertexai.generative_models as gm  # type: ignore
+
 import pytest
+import vertexai.generative_models as gm
+from pydantic import BaseModel
+
 import instructor
 
 from .util import models, modes
@@ -33,17 +35,7 @@ def test_mixed_content_types(model, mode):
         "Name: Mouse, Price: 29.99",
     ]
 
-    resp = client.create(
-        response_model=Order,
-        messages=[
-            {
-                "role": "user",
-                "content": content,
-            },
-        ],
-    )
+    resp = client.create(response_model=Order, messages=[{"role": "user", "content": content}])
 
-    assert len(resp.items) == 2
-    assert {x.name.lower() for x in resp.items} == {"laptop", "mouse"}
-    assert {x.price for x in resp.items} == {999.99, 29.99}
+    assert sorted((x.name.lower(), x.price) for x in resp.items) == [("laptop", 999.99), ("mouse", 29.99)]
     assert resp.customer.lower() == "alice"

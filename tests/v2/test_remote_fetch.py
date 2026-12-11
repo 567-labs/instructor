@@ -1,265 +1,202 @@
+"""Remote media bounds and address validation (000d893e, 6f2a34bb, 5ea35cdb)."""
+
 from __future__ import annotations
 
 import base64
-from unittest.mock import Mock
 import ipaddress
 import socket
+from collections.abc import Generator
+from contextlib import contextmanager
 from types import SimpleNamespace
-from typing import Any
+from typing import cast
+from unittest.mock import Mock, patch
 
 import pytest
+import requests
+from hypothesis import example, given, strategies as st
 
 from instructor.v2.core import remote
 
-
-class FakeSocket:
-    def __init__(self, address: str) -> None:
-        self.address = address
-
-    def getpeername(self) -> tuple[str, int]:
-        return self.address, 443
+PUBLIC = "93.184.216.34"
+URL = "https://media.example/file"
 
 
-class FakeResponse:
-    def __init__(
-        self,
-        *,
-        status_code: int = 200,
-        headers: dict[str, str] | None = None,
-        chunks: list[bytes] | None = None,
-        peer: str | None = "93.184.216.34",
-    ) -> None:
-        self.status_code = status_code
-        self.headers = headers or {}
-        self.chunks = chunks or []
-        sock = FakeSocket(peer) if peer else None
-        self.raw = SimpleNamespace(_connection=SimpleNamespace(sock=sock))
-        self.closed = False
-
-    def raise_for_status(self) -> None:
-        if self.status_code >= 400:
-            response = remote.requests.Response()
-            response.status_code = self.status_code
-            response.raise_for_status()
-
-    def iter_content(self, *, chunk_size: int) -> list[bytes]:
-        assert chunk_size > 0
-        return self.chunks
-
-    def close(self) -> None:
-        self.closed = True
+def peer_socket(address):
+    return SimpleNamespace(getpeername=lambda: (address, 443))
 
 
-class FakeSession:
-    def __init__(self, responses: list[FakeResponse]) -> None:
-        self.responses = responses
-        self.requests: list[tuple[str, str, dict[str, Any]]] = []
-        self.closed = False
-
-    def request(self, method: str, url: str, **kwargs: Any) -> FakeResponse:
-        self.requests.append((method, url, kwargs))
-        return self.responses.pop(0)
-
-    def close(self) -> None:
-        self.closed = True
+def reply(*, status_code=200, headers=None, chunks=(), peer=PUBLIC) -> requests.Response:
+    response = requests.Response()
+    response.status_code = status_code
+    response.headers.update(headers or {})
+    raw = Mock(_connection=SimpleNamespace(sock=peer_socket(peer) if peer else None), _fp=None)
+    raw.stream.return_value = iter(chunks)
+    response.raw = raw
+    return response
 
 
-@pytest.fixture
+@contextmanager
+def respond(*responses: requests.Response) -> Generator[Mock, None, None]:
+    session = Mock(spec=requests.Session)
+    session.request.side_effect = responses
+    with patch.object(remote, "_new_session", return_value=session):
+        try:
+            yield session.request
+        finally:
+            session.close.assert_called_once_with()
+            for call, response in zip(session.request.call_args_list, responses, strict=True):
+                assert call.kwargs["stream"] and not call.kwargs["allow_redirects"]
+                raw = cast(Mock, response.raw)
+                raw.release_conn.assert_called_once_with()
+                if call.args[0] == "HEAD" or response.status_code != 200:
+                    raw.stream.assert_not_called()
+
+
+@pytest.fixture(autouse=True)
 def public_dns(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        remote.socket,
-        "getaddrinfo",
-        lambda *_args, **_kwargs: [
-            (
-                remote.socket.AF_INET,
-                remote.socket.SOCK_STREAM,
-                6,
-                "",
-                ("93.184.216.34", 443),
-            )
-        ],
+        socket, "getaddrinfo", lambda *_args, **_kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (PUBLIC, 443))]
     )
 
 
-def test_public_transport_connects_to_the_validated_address(
-    monkeypatch: pytest.MonkeyPatch,
-    public_dns: None,  # noqa: ARG001
-) -> None:
-    sock = Mock(spec=remote.socket.socket)
-    monkeypatch.setattr(remote.socket, "socket", lambda *_args: sock)
-    option = (remote.socket.IPPROTO_TCP, remote.socket.TCP_NODELAY, 1)
-    connection = remote._PublicHTTPSConnection(
-        "media.example", 443, timeout=2, socket_options=[option]
-    )
+def test_public_transport_connects_to_the_validated_address(monkeypatch: pytest.MonkeyPatch) -> None:
+    sock = Mock(spec=socket.socket)
+    monkeypatch.setattr(socket, "socket", lambda *_args: sock)
+    option = (socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    connection = remote._PublicHTTPSConnection("media.example", 443, timeout=2, socket_options=[option])
 
     assert connection._new_conn() is sock
     sock.settimeout.assert_called_once_with(2)
     sock.setsockopt.assert_called_once_with(*option)
-    sock.connect.assert_called_once_with(("93.184.216.34", 443))
+    sock.connect.assert_called_once_with((PUBLIC, 443))
+    # A default-timeout sentinel leaves the operating system setting intact.
+    sock.reset_mock()
+    monkeypatch.setattr(connection, "timeout", object())
+    assert connection._new_conn() is sock
+    sock.settimeout.assert_not_called()
 
 
-def test_rejects_loopback_before_connecting(monkeypatch: pytest.MonkeyPatch) -> None:
-    session = FakeSession([])
-    monkeypatch.setattr(remote, "_new_session", lambda: session)
+def test_session_never_buffers_a_redirect_body() -> None:
+    # Requests normally reads the body even with allow_redirects=False.
+    raw = Mock(_original_response=None)
+    raw.stream.side_effect = AssertionError("redirect body was read")
+    redirect = requests.Response()
+    redirect.status_code = 302
+    redirect.headers["Location"] = "/next"
+    redirect.raw = raw
+    with remote._new_session() as session:
+        assert not session.trust_env
+        with patch.object(session.get_adapter(URL), "send", return_value=redirect):
+            with session.get(URL, stream=True, allow_redirects=False) as response:
+                assert response.headers["Location"] == "/next"
+    raw.stream.assert_not_called()
+    raw.close.assert_called_once()
 
-    with pytest.raises(remote.RemoteFetchError, match="non-public"):
-        remote.fetch_remote_content(
-            "http://127.0.0.1/internal.wav",
-            max_bytes=1024,
-        )
 
-    assert session.requests == []
-    assert session.closed
+def test_rejects_private_urls_without_sending(monkeypatch: pytest.MonkeyPatch) -> None:
+    dns = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.7", 443))]
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *_, **__: dns)
+    for url in (URL, "http://127.0.0.1"):
+        with respond(), pytest.raises(remote.RemoteFetchError, match="non-public"):
+            remote.fetch_remote_content(url, max_bytes=1024)
+        with respond(), pytest.raises(remote.RemoteFetchError, match="non-public"):
+            remote.probe_remote_content_type(url)
 
 
-def test_rejects_hostname_resolving_to_private_address(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    session = FakeSession([])
-    monkeypatch.setattr(remote, "_new_session", lambda: session)
-    monkeypatch.setattr(
-        remote.socket,
-        "getaddrinfo",
-        lambda *_args, **_kwargs: [
-            (
-                remote.socket.AF_INET,
-                remote.socket.SOCK_STREAM,
-                6,
-                "",
-                ("10.0.0.7", 443),
+@pytest.mark.parametrize(
+    ("response", "reason"),
+    [
+        (reply(peer=None), "verify.*connection peer"),
+        (reply(peer="127.0.0.1"), "non-public"),
+        (reply(status_code=302), "missing a location"),
+        (reply(status_code=302, headers={"Location": "http://169.254.169.254"}), "non-public"),
+    ],
+)
+def test_blocks_unsafe_response(response: requests.Response, reason: str) -> None:
+    with respond(response), pytest.raises(remote.RemoteFetchError, match=reason):
+        remote.fetch_remote_content(URL, max_bytes=4)
+
+
+@given(st.lists(st.binary(max_size=20), max_size=8), st.integers(1, 100), st.none() | st.integers(0, 120))
+@example([b"", b"ok"], 2, None)
+def test_limits_declared_and_streamed_bytes(chunks: list[bytes], limit: int, declared: int | None) -> None:
+    """000d893e. Neither chunking nor a false Content-Length can bypass the limit."""
+    body = b"".join(chunks)
+    headers = {} if declared is None else {"Content-Length": str(declared)}
+    with respond(reply(headers=headers, chunks=chunks)):
+        if max(declared or 0, len(body)) > limit:
+            with pytest.raises(remote.RemoteFetchError, match=f"{limit}-byte limit"):
+                remote.fetch_remote_content(URL, max_bytes=limit)
+        else:
+            assert remote.fetch_remote_content(URL, max_bytes=limit) == remote.RemoteContent(body, None, URL)
+
+
+@pytest.mark.parametrize("length", ["invalid", "-1", "1_2", "１２", ""])
+def test_rejects_invalid_content_length(length: str) -> None:
+    with (
+        respond(reply(headers={"Content-Length": length})),
+        pytest.raises(remote.RemoteFetchError, match="invalid Content-Length"),
+    ):
+        remote.fetch_remote_content(URL, max_bytes=1)
+
+
+def test_large_decimal_headers_do_not_require_unbounded_integer_parsing():
+    with (
+        respond(reply(headers={"Content-Length": "9" * 5000})),
+        pytest.raises(remote.RemoteFetchError, match="byte limit"),
+    ):
+        remote.fetch_remote_content(URL, max_bytes=1)
+    with respond(reply(headers={"Content-Length": "0" * 5000 + "1"})):
+        remote.fetch_remote_content(URL, max_bytes=1)
+
+
+@given(
+    st.lists(st.sampled_from([301, 302, 303, 307, 308]), max_size=6),
+    st.sampled_from(["Image/PNG", "AUDIO/X-Wav", "Application/PDF"]),
+    st.text(max_size=32),
+)
+def test_redirect_chain_is_bounded(statuses: list[int], mime: str, parameters: str) -> None:
+    """000d893e, 6f2a34bb. Only the final public response determines the normalized type."""
+    hops = [reply(status_code=n, headers={"Location": f"/{i}"}) for i, n in enumerate(statuses)]
+    if len(hops) > remote.MAX_REDIRECTS:
+        with respond(*hops), pytest.raises(remote.RemoteFetchError, match="exceeded.*redirects"):
+            remote.fetch_remote_content(URL, max_bytes=7)
+    else:
+        ok = reply(headers={"Content-Type": f" {mime} ;{parameters}"}, chunks=[b"png", b"data"])
+        final = f"https://media.example/{len(hops) - 1}" if hops else URL
+        with respond(*hops, ok):
+            assert remote.fetch_remote_content(URL, max_bytes=7) == remote.RemoteContent(
+                b"pngdata", mime.lower(), final
             )
-        ],
-    )
-
-    with pytest.raises(remote.RemoteFetchError, match="non-public"):
-        remote.fetch_remote_content(
-            "https://media.example/internal.png",
-            max_bytes=1024,
-        )
-
-    assert session.requests == []
 
 
-def test_rejects_redirect_to_private_address(
-    monkeypatch: pytest.MonkeyPatch,
-    public_dns: None,  # noqa: ARG001
-) -> None:
-    response = FakeResponse(
-        status_code=302,
-        headers={"Location": "http://169.254.169.254/latest/meta-data"},
-    )
-    session = FakeSession([response])
-    monkeypatch.setattr(remote, "_new_session", lambda: session)
-
-    with pytest.raises(remote.RemoteFetchError, match="non-public"):
-        remote.fetch_remote_content(
-            "https://media.example/image.png",
-            max_bytes=1024,
-        )
-
-    assert len(session.requests) == 1
-    assert response.closed
+@pytest.mark.parametrize("status", [200, 405, 501, 404])
+def test_probe_falls_back_only_when_head_is_unsupported(status: int) -> None:
+    ok = reply(headers={"Content-Type": "Audio/WAV; rate=44100"})
+    if status == 404:
+        with respond(reply(status_code=status)), pytest.raises(requests.HTTPError):
+            remote.probe_remote_content_type(URL)
+        return
+    prefix = [] if status == 200 else [reply(status_code=status)]
+    with respond(*prefix, ok) as request:
+        assert remote.probe_remote_content_type(URL) == "audio/wav"
+        verbs = [call.args[0] for call in request.call_args_list]
+        assert verbs == (["HEAD", "GET"] if prefix else ["HEAD"])
 
 
-def test_rejects_private_connected_peer_after_public_dns(
-    monkeypatch: pytest.MonkeyPatch,
-    public_dns: None,  # noqa: ARG001
-) -> None:
-    response = FakeResponse(peer="127.0.0.1")
-    session = FakeSession([response])
-    monkeypatch.setattr(remote, "_new_session", lambda: session)
-
-    with pytest.raises(remote.RemoteFetchError, match="non-public"):
-        remote.fetch_remote_content(
-            "https://media.example/image.png",
-            max_bytes=1024,
-        )
-
-    assert response.closed
+def test_probe_cannot_redirect_to_private_address_on_fallback() -> None:
+    redirect = reply(status_code=302, headers={"Location": "http://127.0.0.1"})
+    with respond(reply(status_code=405), redirect), pytest.raises(remote.RemoteFetchError):
+        remote.probe_remote_content_type(URL)
 
 
-def test_rejects_unverifiable_connected_peer(
-    monkeypatch: pytest.MonkeyPatch,
-    public_dns: None,  # noqa: ARG001
-) -> None:
-    response = FakeResponse(peer=None)
-    session = FakeSession([response])
-    monkeypatch.setattr(remote, "_new_session", lambda: session)
+def test_anthropic_uppercase_url_downloads_pdf_through_public_transport() -> None:
+    from instructor.v2.core.multimodal import PDF
 
-    with pytest.raises(remote.RemoteFetchError, match="verify.*connection peer"):
-        remote.fetch_remote_content(
-            "https://media.example/image.png",
-            max_bytes=1024,
-        )
-
-    assert response.closed
-
-
-def test_rejects_oversized_declared_length(
-    monkeypatch: pytest.MonkeyPatch,
-    public_dns: None,  # noqa: ARG001
-) -> None:
-    response = FakeResponse(headers={"Content-Length": "1025"})
-    session = FakeSession([response])
-    monkeypatch.setattr(remote, "_new_session", lambda: session)
-
-    with pytest.raises(remote.RemoteFetchError, match="1024-byte limit"):
-        remote.fetch_remote_content(
-            "https://media.example/image.png",
-            max_bytes=1024,
-        )
-
-
-def test_rejects_oversized_streamed_body(
-    monkeypatch: pytest.MonkeyPatch,
-    public_dns: None,  # noqa: ARG001
-) -> None:
-    response = FakeResponse(chunks=[b"a" * 700, b"b" * 400])
-    session = FakeSession([response])
-    monkeypatch.setattr(remote, "_new_session", lambda: session)
-
-    with pytest.raises(remote.RemoteFetchError, match="1024-byte limit"):
-        remote.fetch_remote_content(
-            "https://media.example/image.png",
-            max_bytes=1024,
-        )
-
-
-def test_returns_bounded_content_and_normalized_media_type(
-    monkeypatch: pytest.MonkeyPatch,
-    public_dns: None,  # noqa: ARG001
-) -> None:
-    response = FakeResponse(
-        headers={
-            "Content-Type": "Image/PNG; charset=binary",
-            "Content-Length": "7",
-        },
-        chunks=[b"png", b"data"],
-        peer="93.184.216.34",
-    )
-    session = FakeSession([response])
-    monkeypatch.setattr(remote, "_new_session", lambda: session)
-
-    result = remote.fetch_remote_content(
-        "https://media.example/image.png",
-        max_bytes=1024,
-    )
-
-    assert result.content == b"pngdata"
-    assert result.content_type == "image/png"
-    assert result.url == "https://media.example/image.png"
-    assert session.requests[0][2]["allow_redirects"] is False
-    assert session.requests[0][2]["stream"] is True
-    assert response.closed
-    assert session.closed
-
-
-def test_session_ignores_ambient_proxy_and_credentials() -> None:
-    session = remote._new_session()
-    try:
-        assert session.trust_env is False
-    finally:
-        session.close()
+    with respond(reply(chunks=[b"%PDF-1.4"])) as request:
+        document = PDF(source=URL.upper()).to_anthropic()
+        assert base64.b64decode(document["source"]["data"]) == b"%PDF-1.4"
+        assert request.call_args.args == ("GET", URL.upper())
 
 
 @pytest.mark.parametrize(
@@ -286,297 +223,71 @@ def test_rejects_invalid_address_value() -> None:
 
 
 @pytest.mark.parametrize("result", [socket.gaierror(), []])
-def test_rejects_unresolvable_hostname(
-    monkeypatch: pytest.MonkeyPatch,
-    result: BaseException | list[Any],
-) -> None:
-    def resolve(*_args: Any, **_kwargs: Any) -> list[Any]:
-        if isinstance(result, BaseException):
-            raise result
-        return result
-
-    monkeypatch.setattr(remote.socket, "getaddrinfo", resolve)
-
-    with pytest.raises(remote.RemoteFetchError, match="Unable to resolve"):
+def test_rejects_unresolvable_hostname(result):
+    with (
+        patch.object(socket, "getaddrinfo", side_effect=[result]),
+        pytest.raises(remote.RemoteFetchError, match="resolve"),
+    ):
         remote._validate_public_url("http://missing.example/image.png")
 
 
-def test_follows_safe_redirect_and_closes_intermediate_response(
-    monkeypatch: pytest.MonkeyPatch,
-    public_dns: None,  # noqa: ARG001
-) -> None:
-    redirect = FakeResponse(status_code=302, headers={"Location": "/final.png"})
-    final = FakeResponse(headers={"Content-Type": "image/png"}, chunks=[b"ok"])
-    session = FakeSession([redirect, final])
-    monkeypatch.setattr(remote, "_new_session", lambda: session)
+@given(st.integers(max_value=0) | st.booleans() | st.floats())
+@example(float("nan"))
+def test_rejects_unbounded_or_invalid_limits_before_io(limit) -> None:
+    with patch.object(remote, "_new_session") as start, pytest.raises(ValueError, match="greater than zero"):
+        remote.fetch_remote_content(URL, max_bytes=limit)
+    start.assert_not_called()
 
-    result = remote.fetch_remote_content(
-        "https://media.example/start.png",
-        max_bytes=1024,
+
+def test_peer_can_be_detached_into_the_response():
+    response = reply(peer=None, chunks=[b"x"])
+    cast(Mock, response.raw)._fp = SimpleNamespace(
+        fp=SimpleNamespace(raw=SimpleNamespace(_sock=peer_socket("8.8.4.4")))
     )
-
-    assert result.url == "https://media.example/final.png"
-    assert redirect.closed
-    assert final.closed
+    with respond(response):
+        assert remote.fetch_remote_content(URL, max_bytes=1).content == b"x"
 
 
-def test_rejects_redirect_without_location(
-    monkeypatch: pytest.MonkeyPatch,
-    public_dns: None,  # noqa: ARG001
-) -> None:
-    response = FakeResponse(status_code=302)
-    session = FakeSession([response])
-    monkeypatch.setattr(remote, "_new_session", lambda: session)
-
-    with pytest.raises(remote.RemoteFetchError, match="missing a location"):
-        remote.fetch_remote_content("https://media.example/start", max_bytes=1024)
-
-    assert response.closed
-
-
-def test_rejects_too_many_redirects(
-    monkeypatch: pytest.MonkeyPatch,
-    public_dns: None,  # noqa: ARG001
-) -> None:
-    responses = [
-        FakeResponse(status_code=302, headers={"Location": f"/{index}"})
-        for index in range(remote.MAX_REDIRECTS + 1)
-    ]
-    session = FakeSession(responses)
-    monkeypatch.setattr(remote, "_new_session", lambda: session)
-
-    with pytest.raises(remote.RemoteFetchError, match="exceeded.*redirects"):
-        remote.fetch_remote_content("https://media.example/start", max_bytes=1024)
-
-
-def test_probes_content_type_and_closes_resources(
-    monkeypatch: pytest.MonkeyPatch,
-    public_dns: None,  # noqa: ARG001
-) -> None:
-    response = FakeResponse(headers={"Content-Type": "Audio/WAV; rate=44100"})
-    session = FakeSession([response])
-    monkeypatch.setattr(remote, "_new_session", lambda: session)
-
-    assert remote.probe_remote_content_type("https://media.example/clip") == "audio/wav"
-    assert session.requests[0][0] == "HEAD"
-    assert response.closed
-    assert session.closed
-
-
-@pytest.mark.parametrize("status_code", [405, 501])
-def test_probe_falls_back_to_get_when_head_is_not_supported(
-    monkeypatch: pytest.MonkeyPatch,
-    public_dns: None,  # noqa: ARG001
-    status_code: int,
-) -> None:
-    head_response = FakeResponse(status_code=status_code)
-    get_response = FakeResponse(headers={"Content-Type": "Image/PNG"})
-    session = FakeSession([head_response, get_response])
-    monkeypatch.setattr(remote, "_new_session", lambda: session)
-
-    assert (
-        remote.probe_remote_content_type("https://media.example/content") == "image/png"
-    )
-    assert [method for method, _, _ in session.requests] == ["HEAD", "GET"]
-    assert head_response.closed
-    assert get_response.closed
-    assert session.closed
-
-
-def test_fallback_get_rejects_private_redirect(
-    monkeypatch: pytest.MonkeyPatch,
-    public_dns: None,  # noqa: ARG001
-) -> None:
-    head = FakeResponse(status_code=405)
-    redirect = FakeResponse(
-        status_code=302, headers={"Location": "http://127.0.0.1/secret"}
-    )
-    session = FakeSession([head, redirect])
-    monkeypatch.setattr(remote, "_new_session", lambda: session)
-
-    with pytest.raises(remote.RemoteFetchError):
-        remote.probe_remote_content_type("https://media.example/content")
-
-    assert [method for method, _, _ in session.requests] == ["HEAD", "GET"]
-    assert head.closed and redirect.closed and session.closed
-
-
-def test_probe_does_not_retry_other_http_errors(
-    monkeypatch: pytest.MonkeyPatch,
-    public_dns: None,  # noqa: ARG001
-) -> None:
-    response = FakeResponse(status_code=404)
-    session = FakeSession([response])
-    monkeypatch.setattr(remote, "_new_session", lambda: session)
-
-    with pytest.raises(remote.requests.HTTPError):
-        remote.probe_remote_content_type("https://media.example/content")
-
-    assert [method for method, _, _ in session.requests] == ["HEAD"]
-    assert response.closed
-    assert session.closed
-
-
-def test_probe_closes_session_when_url_validation_fails(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    session = FakeSession([])
-    monkeypatch.setattr(remote, "_new_session", lambda: session)
-
-    with pytest.raises(remote.RemoteFetchError):
-        remote.probe_remote_content_type("http://127.0.0.1/clip")
-
-    assert session.closed
-
-
-@pytest.mark.parametrize("declared_length", ["invalid", "-1"])
-def test_rejects_invalid_declared_length(
-    monkeypatch: pytest.MonkeyPatch,
-    public_dns: None,  # noqa: ARG001
-    declared_length: str,
-) -> None:
-    response = FakeResponse(headers={"Content-Length": declared_length})
-    session = FakeSession([response])
-    monkeypatch.setattr(remote, "_new_session", lambda: session)
-
-    with pytest.raises(remote.RemoteFetchError, match="invalid Content-Length"):
-        remote.fetch_remote_content("https://media.example/image", max_bytes=1024)
-
-
-def test_ignores_empty_stream_chunks_and_missing_content_type(
-    monkeypatch: pytest.MonkeyPatch,
-    public_dns: None,  # noqa: ARG001
-) -> None:
-    response = FakeResponse(chunks=[b"", b"ok"])
-    session = FakeSession([response])
-    monkeypatch.setattr(remote, "_new_session", lambda: session)
-
-    result = remote.fetch_remote_content(
-        "https://media.example/image",
-        max_bytes=1024,
-    )
-
-    assert result.content == b"ok"
-    assert result.content_type is None
-
-
-def test_rejects_nonpositive_download_limit() -> None:
-    with pytest.raises(ValueError, match="greater than zero"):
-        remote.fetch_remote_content("https://media.example/image", max_bytes=0)
-
-
-@pytest.mark.parametrize(
-    "address",
-    [
-        "64:ff9b::a9fe:a9fe",
-        "64:ff9b:1:a9fe:a9:fe00::",
-        "64:ff9b::7f00:1",
-        "64:ff9b::a00:1",
-        "::169.254.169.254",
-        "2002:a9fe:a9fe::",
-        "::ffff:169.254.169.254",
-    ],
-    ids=[
-        "nat64-well-known-metadata",
-        "nat64-local-use-metadata",
-        "nat64-loopback",
-        "nat64-rfc1918",
-        "ipv4-compatible-metadata",
-        "sixtofour-metadata",
-        "ipv4-mapped-metadata",
-    ],
-)
-def test_rejects_ipv6_transition_addresses_embedding_private_ipv4(address: str) -> None:
-    """CPython reports these as globally routable because it judges the wrapper, but a
-    NAT64/6to4 host delivers the traffic to the embedded IPv4, which reaches loopback,
-    RFC1918 or the cloud metadata endpoint."""
+def assert_blocked(v6):
     with pytest.raises(remote.RemoteFetchError, match="non-public"):
-        remote._validate_public_address(address)
-
-    with pytest.raises(remote.RemoteFetchError, match="non-public"):
-        remote._validate_public_url(f"http://[{address}]/latest/meta-data/")
+        remote._validate_public_url(f"https://[{v6}]/latest/meta-data/")
 
 
-@pytest.mark.parametrize(
-    "address",
-    [
-        "2606:4700:4700::1111",
-        "64:ff9b::808:808",
-    ],
-)
-def test_allows_public_ipv6_and_transition_wrappers_around_public_ipv4(
-    address: str,
-) -> None:
-    """A transition wrapper around a public IPv4 must keep working, otherwise IPv6-only
-    egress through NAT64 breaks."""
-    remote._validate_public_address(address)
-    remote._validate_public_url(f"http://[{address}]/image.png")
+@given(st.ip_addresses(network="fec0::/10") | st.ip_addresses(network="64:ff9b:1::/48"))
+@example("64:ff9b:1:a9fe:a9:fe00::")
+@example("64:ff9b:1:808:8:800::")
+@example("64:ff9b:1:808:8:800:a9fe:a9fe")
+@example("64:ff9b:1:ffff:ffff:ffff:808:808")
+def test_site_local_and_local_nat64_are_unsafe_regardless_of_prefix_layout(address):
+    assert_blocked(address)
 
 
-@pytest.mark.parametrize(
-    ("address", "destinations"),
-    [
-        ("::", ()),
-        ("::1", ()),
-        ("::808:808", ("8.8.8.8",)),
-        ("::ffff:8.8.8.8", ("8.8.8.8",)),
-        ("2002:0808:0808::", ("8.8.8.8",)),
-        ("2001:0000:0808:0808:0000:0000:f7f7:f7f7", ("8.8.8.8", "8.8.8.8")),
-    ],
-)
-def test_transition_destinations_are_decoded_independently_of_wrapper_policy(
-    address: str, destinations: tuple[str, ...]
-) -> None:
-    assert remote._embedded_ipv4(ipaddress.IPv6Address(address)) == tuple(
-        ipaddress.IPv4Address(destination) for destination in destinations
-    )
+@pytest.mark.parametrize("address", ["2606:4700:4700::1111", "64:ff9b::808:808"])
+def test_public_ipv6_or_nat64_egress_works(address):
+    remote._validate_public_url(f"https://[{address}]/image.png")
 
 
-@pytest.mark.parametrize(
-    "address",
-    [
-        "2001:0000:0a00:0001:0000:0000:f7f7:f7f7",
-        "2001:0000:0808:0808:0000:0000:5601:5601",
-    ],
-    ids=["private-teredo-server", "private-teredo-client"],
-)
-def test_rejects_teredo_with_private_server_or_client(address: str) -> None:
-    with pytest.raises(remote.RemoteFetchError, match="non-public"):
-        remote._validate_public_address(address)
-
-
-@pytest.mark.parametrize(
-    "address",
-    [
-        "64:ff9b:1:808:8:800::",
-        "64:ff9b:1:808:8:800:a9fe:a9fe",
-        "64:ff9b:1:ffff:ffff:ffff:808:808",
-    ],
-)
-def test_rejects_local_nat64_prefix_without_guessing_translation_layout(
-    address: str,
-) -> None:
-    with pytest.raises(remote.RemoteFetchError, match="non-public"):
-        remote._validate_public_address(address)
-
-
-def test_anthropic_uppercase_url_downloads_pdf_through_public_transport(
-    monkeypatch: pytest.MonkeyPatch,
-    public_dns: None,  # noqa: ARG001
-) -> None:
-    from instructor.v2.core.multimodal import PDF
-    from instructor.v2.providers.anthropic.multimodal import pdf_to_anthropic
-
-    source = "HTTPS://media.example.test/document.pdf"
-    content = b"%PDF-1.4\nOffline PDF fixture."
-    session = FakeSession([FakeResponse(chunks=[content])])
-    monkeypatch.setattr(remote, "_new_session", lambda: session)
-
-    document = pdf_to_anthropic(PDF.model_construct(source=source, data=None))
-
-    assert document["source"]["type"] == "base64"
-    assert base64.b64decode(document["source"]["data"]) == content
-    assert len(session.requests) == 1
-    method, url, _ = session.requests[0]
-    assert method == "GET" and url.lower() == source.lower()
-    assert session.closed
+@given(st.ip_addresses(v=4))
+@example(ipaddress.IPv4Address("169.254.169.254"))
+@example(ipaddress.IPv4Address("127.0.0.1"))
+@example(ipaddress.IPv4Address("10.0.0.1"))
+@example(ipaddress.IPv4Address("8.8.8.8"))
+@example(ipaddress.IPv4Address(0))
+@example(ipaddress.IPv4Address(1))
+def test_transition_formats_cannot_hide_a_private_destination(v4):
+    """6f2a34bb, 5ea35cdb. Check both Teredo endpoints and every supported IPv4 embedding."""
+    public = ipaddress.IPv4Address("8.8.8.8")
+    envelopes = {
+        ipaddress.IPv6Address(int(v4)): (v4,) if int(v4) > 1 else (),
+        ipaddress.IPv6Address(f"::ffff:{v4}"): (v4,),
+        ipaddress.IPv6Address(f"64:ff9b::{v4}"): (v4,),
+        ipaddress.IPv6Address(b"\x20\x02" + v4.packed + bytes(10)): (v4,),
+    }
+    for server, client in ((v4, public), (public, v4)):
+        scrambled = bytes(octet ^ 255 for octet in client.packed)
+        teredo = b"\x20\x01\0\0" + server.packed + bytes(4) + scrambled
+        envelopes[ipaddress.IPv6Address(teredo)] = (server, client)
+    for v6, expected in envelopes.items():
+        assert remote._embedded_ipv4(v6) == expected
+        if not v4.is_global or v4.is_multicast:
+            assert_blocked(v6)

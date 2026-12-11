@@ -1,11 +1,8 @@
 [src]
-respect-ignore-files = true
-exclude = [
-    ".venv/",
-    "docs/",
-    "examples/",
-    "plan/",
-    "scripts/",
-    "tests/",
-    "**/*.ipynb",
-]
+include = ["instructor", "tests", "scripts", "benchmarks"]
+
+[[overrides]]
+include = ["scripts/*.py"]
+[overrides.analysis]
+# The front-matter utility and Python 3.10 release scripts use these optional imports.
+allowed-unresolved-imports = ["frontmatter", "tomli"]

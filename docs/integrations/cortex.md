@@ -5,14 +5,14 @@ description: "Learn how to use Cortex with Instructor for structured outputs. Co
 
 # Structured outputs with Cortex
 
-Cortex.cpp is a runtime that helps you run open source LLMs out of the box. It supports a wide variety of models and powers their [Jan](https://jan.ai) platform. This guide provides a quickstart on how to use Cortex with instructor for structured outputs.
+Install the OpenAI extra to use this compatible endpoint.
 
 ## Quick Start
 
 Instructor comes with support for the OpenAI client out of the box, so you don't need to install anything extra.
 
 ```bash
-pip install "instructor"
+pip install "instructor[openai]"
 ```
 
 Once you've done so, make sure to pull the model that you'd like to use. In this example, we'll be using a quantized llama3.2 model.

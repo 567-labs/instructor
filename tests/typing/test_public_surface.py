@@ -1,26 +1,20 @@
 from __future__ import annotations
 
 # mypy: disable-error-code=unused-coroutine
-
 from collections.abc import AsyncGenerator, Generator
 from types import CoroutineType
 from typing import TYPE_CHECKING, Any, Protocol
 
-from typing_extensions import assert_type
-
 import openai
 from pydantic import BaseModel
+from typing_extensions import assert_type
 
 from instructor import patch
 from instructor.v2.auto_client import from_provider
-from instructor.v2.core.client import (
-    AsyncInstructor,
-    AsyncResponse,
-    Instructor,
-    Response,
-)
+from instructor.v2.core.client import AsyncInstructor, AsyncResponse, Instructor, Response
 from instructor.v2.core.function_calls import response_schema
 from instructor.v2.core.mode import Mode
+from instructor.v2.core.protocols import AsyncStreamExtractor
 from instructor.v2.dsl.maybe import Maybe, MaybeBase
 from instructor.v2.dsl.parallel import ParallelBase
 from instructor.v2.dsl.partial import Partial
@@ -50,8 +44,8 @@ if TYPE_CHECKING:
     from instructor.v2.providers.cerebras.client import from_cerebras
     from instructor.v2.providers.cohere.client import from_cohere
     from instructor.v2.providers.fireworks.client import from_fireworks
-    from instructor.v2.providers.genai.client import from_genai
     from instructor.v2.providers.gemini.client import from_gemini
+    from instructor.v2.providers.genai.client import from_genai
     from instructor.v2.providers.groq.client import from_groq
     from instructor.v2.providers.litellm.client import from_litellm
     from instructor.v2.providers.mistral.client import from_mistral
@@ -70,33 +64,16 @@ class MistralClient(Protocol):
     chat: Any
 
 
-def check_response_helpers(
-    sync_response: Response, async_response: AsyncResponse
-) -> None:
+def check_response_helpers(sync_response: Response, async_response: AsyncResponse) -> None:
     assert_type(sync_response.create(response_model=User), User)
     assert_type(sync_response.create(response_model=User, token_budget=1_000), User)
     assert_type(sync_response.create(response_model=None), Any)
-    assert_type(
-        sync_response.create_with_completion(response_model=User),
-        tuple[User, Any],
-    )
-    assert_type(
-        sync_response.create_with_completion(response_model=None), tuple[Any, Any]
-    )
-    assert_type(
-        sync_response.create_iterable(response_model=User),
-        Generator[User, None, None],
-    )
-    assert_type(
-        sync_response.create_iterable(response_model=None), Generator[Any, None, None]
-    )
-    assert_type(
-        sync_response.create_partial(response_model=User),
-        Generator[User, None, None],
-    )
-    assert_type(
-        sync_response.create_partial(response_model=None), Generator[Any, None, None]
-    )
+    assert_type(sync_response.create_with_completion(response_model=User), tuple[User, Any])
+    assert_type(sync_response.create_with_completion(response_model=None), tuple[Any, Any])
+    assert_type(sync_response.create_iterable(response_model=User), Generator[User, None, None])
+    assert_type(sync_response.create_iterable(response_model=None), Generator[Any, None, None])
+    assert_type(sync_response.create_partial(response_model=User), Generator[User, None, None])
+    assert_type(sync_response.create_partial(response_model=None), Generator[Any, None, None])
 
     create_coro = async_response.create(response_model=User, token_budget=1_000)
     create_any_coro = async_response.create(response_model=None)
@@ -108,62 +85,32 @@ def check_response_helpers(
     partial_any_stream = async_response.create_partial(response_model=None)
 
     assert_type(create_coro, CoroutineType[Any, Any, User])
-    assert_type(
-        create_any_coro,
-        CoroutineType[Any, Any, Any],
-    )
-    assert_type(
-        completion_coro,
-        CoroutineType[Any, Any, tuple[User, Any]],
-    )
-    assert_type(
-        completion_any_coro,
-        CoroutineType[Any, Any, tuple[Any, Any]],
-    )
-    assert_type(
-        iterable_coro,
-        CoroutineType[Any, Any, AsyncGenerator[User, None]],
-    )
-    assert_type(
-        iterable_any_coro,
-        CoroutineType[Any, Any, AsyncGenerator[Any, None]],
-    )
+    assert_type(create_any_coro, CoroutineType[Any, Any, Any])
+    assert_type(completion_coro, CoroutineType[Any, Any, tuple[User, Any]])
+    assert_type(completion_any_coro, CoroutineType[Any, Any, tuple[Any, Any]])
+    assert_type(iterable_coro, CoroutineType[Any, Any, AsyncGenerator[User, None]])
+    assert_type(iterable_any_coro, CoroutineType[Any, Any, AsyncGenerator[Any, None]])
     assert_type(partial_stream, AsyncGenerator[User, None])
     assert_type(partial_any_stream, AsyncGenerator[Any, None])
 
 
-def check_client_stream_helpers(
-    sync_client: Instructor, async_client: AsyncInstructor
-) -> None:
+def check_client_stream_helpers(sync_client: Instructor, async_client: AsyncInstructor) -> None:
     assert_type(sync_client.responses, Response)
     assert_type(async_client.responses, AsyncResponse)
-    assert_type(
-        sync_client.create_iterable(response_model=User, messages=[]),
-        Generator[User, None, None],
-    )
-    assert_type(
-        sync_client.create_partial(response_model=User, messages=[]),
-        Generator[User, None, None],
-    )
-    assert_type(
-        async_client.create_iterable(response_model=User, messages=[]),
-        AsyncGenerator[User, None],
-    )
-    assert_type(
-        async_client.create_partial(response_model=User, messages=[]),
-        AsyncGenerator[User, None],
-    )
+    assert_type(sync_client.create_iterable(response_model=User, messages=[]), Generator[User, None, None])
+    assert_type(sync_client.create_partial(response_model=User, messages=[]), Generator[User, None, None])
+    assert_type(async_client.create_iterable(response_model=User, messages=[]), AsyncGenerator[User, None])
+    assert_type(async_client.create_partial(response_model=User, messages=[]), AsyncGenerator[User, None])
 
 
-def check_openai_compatible_factories(
-    sync_client: openai.OpenAI,
-    async_client: openai.AsyncOpenAI,
-) -> None:
+def check_openai_compatible_factories(sync_client: openai.OpenAI, async_client: openai.AsyncOpenAI) -> None:
     assert_type(from_anyscale("model"), Instructor)
     assert_type(from_anyscale("model", async_client=True), AsyncInstructor)
     assert_type(from_anyscale(sync_client), Instructor)
     assert_type(from_anyscale(async_client), AsyncInstructor)
 
+    assert_type(from_litellm(_sync_completion, async_client=True), AsyncInstructor)
+    assert_type(from_litellm(_async_completion), AsyncInstructor)
     assert_type(from_together("model"), Instructor)
     assert_type(from_together("model", async_client=True), AsyncInstructor)
     assert_type(from_together(sync_client), Instructor)
@@ -205,6 +152,13 @@ async def check_patch_create() -> None:
     async_create = patch(create=_async_completion)
     assert_type(sync_create(response_model=User), User)
     assert_type(await async_create(response_model=User), User)
+    assert_type(sync_create(response_model=list[User]), list[User])
+    assert_type(await async_create(response_model=int), int)
+    assert_type(sync_create(), Any)
+
+
+def check_stream_contract(extract: AsyncStreamExtractor, chunks: AsyncGenerator[Any, None]) -> None:
+    assert_type(extract(chunks), AsyncGenerator[str, None])
 
 
 def check_litellm_factory() -> None:
@@ -213,9 +167,7 @@ def check_litellm_factory() -> None:
 
 
 def check_bool_selected_factories(
-    gemini_model: legacy_genai.GenerativeModel,
-    vertex_model: gm.GenerativeModel,
-    mistral_client: MistralClient,
+    gemini_model: legacy_genai.GenerativeModel, vertex_model: gm.GenerativeModel, mistral_client: MistralClient
 ) -> None:
     assert_type(from_gemini(gemini_model), Instructor)
     assert_type(from_gemini(gemini_model, use_async=True), AsyncInstructor)
@@ -277,7 +229,51 @@ def check_base_model_helpers() -> None:
 
 
 def check_parallel_wrapper(parallel: ParallelBase[User]) -> None:
-    assert_type(
-        parallel.from_response(response=None, mode=Mode.TOOLS),
-        Generator[User, None, None],
+    assert_type(parallel.from_response(response=None, mode=Mode.TOOLS), Generator[User, None, None])
+
+
+def check_batch_types() -> None:
+    from instructor.batch import (
+        BatchError,
+        BatchProcessor,
+        BatchSuccess,
+        extract_results,
+        filter_errors,
+        filter_successful,
+        get_results_by_custom_id,
     )
+
+    batch = BatchProcessor("openai/model", User)
+    from collections.abc import Iterator
+
+    rows = batch.parse_results("")
+    assert_type(batch.iter_results("id", "out"), Iterator[BatchSuccess[User] | BatchError])
+    assert_type(rows, list[BatchSuccess[User] | BatchError])
+    assert_type(filter_successful(rows), list[BatchSuccess[User]])
+    assert_type(filter_errors(rows), list[BatchError])
+    assert_type(extract_results(rows), list[User])
+    item = get_results_by_custom_id(rows)["row"]
+    if item.success:
+        assert_type(item.result, User)
+    else:
+        assert_type(item, BatchError)
+
+
+def check_dynamic_gateway_flags(client: MistralClient, flag: bool):
+    from instructor.v2.providers.mistral.client import from_mistral
+
+    assert_type(from_mistral(client, use_async=flag), Instructor | AsyncInstructor)
+    assert_type(from_zai("model", async_client=flag), Instructor | AsyncInstructor)
+    assert_type(from_together("model", Mode.TOOLS, None, flag), Instructor | AsyncInstructor)
+    assert_type(from_together("model", Mode.TOOLS, None, True), AsyncInstructor)
+
+
+def check_subclass_identity():
+    from instructor import patch
+
+    class Custom(openai.OpenAI): ...
+
+    class AsyncCustom(openai.AsyncOpenAI): ...
+
+    assert_type(patch(Custom()), Custom)
+    assert_type(patch(AsyncCustom()), AsyncCustom)

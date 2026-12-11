@@ -1,10 +1,12 @@
 # /// script
 # requires-python = ">=3.10"
 # dependencies = ["z3-solver==5.4.1.0"]
+# [tool.ty.analysis]
+# allowed-unresolved-imports = ["z3"]
 # ///
 """Check inductive lemmas with Z3. See benchmarks/invariants.md for scope."""
 
-from z3 import And, Bools, If, Implies, Ints, Not, Or, Solver, Xor, unsat
+from z3 import And, Bools, If, Implies, Ints, Not, Or, Reals, Solver, Xor, unsat
 
 
 def prove(name, premises, conclusion):
@@ -94,8 +96,98 @@ def extraction():
         ),
     )
 
+    k, p, q = Ints("markers latest_marker next_marker")
+    prove(
+        "Sorted ancestor positions advance by at least one",
+        [k >= 0, p >= k - 1, p < q],
+        q >= k,
+    )
+    depth, limit = Ints("depth depth_limit")
+    prove(
+        "A short span or absence of a late ancestor rules out excess nesting",
+        [depth >= 1, n >= 2 * depth, p >= depth - 2, Or(n <= 2 * limit, p < limit - 1)],
+        depth <= limit,
+    )
+
+
+def decisions():
+    lo, hi, t, u = Reals("lo hi t u")
+    x = lo * (1 - t) + hi * t
+    y = lo * (1 - u) + hi * u
+    prove(
+        "exact score interpolation is bounded and monotone",
+        [lo < hi, 0 <= t, t <= u, u <= 1],
+        And(
+            lo <= x, x <= y, y <= hi, Implies(t == 0, x == lo), Implies(u == 1, y == hi)
+        ),
+    )
+
+
+def complexity():
+    def score(fields, depth, tokens, recursive):
+        def cap(value, maximum):
+            return If(value < maximum, value, maximum)
+
+        raw = (
+            cap(fields * 2, 30)
+            + cap(depth * 8, 32)
+            + cap(tokens / 100, 18)
+            + If(recursive, 20, 0)
+        )
+        return If(raw < 0, 0, raw)
+
+    f, g, d, e, t, u = Ints("fields more_fields depth more_depth tokens more_tokens")
+    r, s = Bools("recursive still_recursive")
+    x, y = score(f, d, t, r), score(g, e, u, s)
+    prove(
+        "schema complexity is bounded and monotonic",
+        [f <= g, d <= e, t <= u, Implies(r, s)],
+        And(0 <= x, x <= y, y <= 100),
+    )
+
+
+def download():
+    limit, size, a, b = Ints("limit size first_chunk second_chunk")
+    initial = [limit > 0, 0 <= size, size <= limit, a >= 0, b >= 0]
+    updated = If(size + a > limit, size, size + a)
+    prove(
+        "each write preserves the byte cap",
+        initial,
+        And(size <= updated, updated <= limit),
+    )
+    prove(
+        "chunk boundaries do not change acceptance",
+        initial,
+        (size + a + b <= limit) == And(size + a <= limit, updated + b <= limit),
+    )
+
+
+def retry_budget():
+    budget, billed, observed, reported, components = Ints(
+        "budget previous_charge previous_components reported components"
+    )
+    total, known, prior = Bools("has_total complete_components complete_history")
+    charge = If(total, reported, components)
+    trusted = And(prior, components >= 0, If(total, reported >= components, known))
+    authorized = And(trusted, billed + charge < budget)
+    premises = [budget > 0, billed >= observed, observed >= 0]
+    prove(
+        "trusted charges cover every prefix of known disjoint counts",
+        [*premises, trusted],
+        And(billed + charge >= billed, billed + charge >= observed + components),
+    )
+    prove(
+        "a budgeted retry requires known usage below the limit",
+        [*premises, authorized],
+        And(prior, Or(total, known), observed + components < budget),
+    )
+
 
 if __name__ == "__main__":
+    complexity()
     citations()
     sanitizer()
     extraction()
+    decisions()
+    download()
+    retry_budget()

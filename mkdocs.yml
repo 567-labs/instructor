@@ -7,7 +7,6 @@ site_url: https://python.useinstructor.com/
 edit_uri: edit/main/docs/
 exclude_docs: |
   /AGENT.md
-  /api-docstring-assessment.md
   /jobs.md
   /templates/
 draft_docs: |
@@ -175,6 +174,7 @@ nav:
   - Integrations:
     - Overview: 'integrations/index.md'
     - Model IDs by Provider: 'integrations/model-selection.md'
+    - Deprecated APIs: "integrations/deprecations.md"
     # Major cloud providers
     - OpenAI: 'integrations/openai.md'
     - OpenAI-compatible gateways: 'integrations/openai-compatible-gateways.md'
@@ -285,7 +285,6 @@ nav:
     - Caching: 'concepts/caching.md'
     - Prompt Caching: 'concepts/prompt_caching.md'
     - Logging: 'concepts/logging.md'
-    - Distillation: "concepts/distillation.md"
     - Dictionary Operations: 'concepts/dictionary_operations.md'
     - Union: 'concepts/union.md'
     - Unions: 'concepts/unions.md'
@@ -353,7 +352,7 @@ nav:
       - Generate in Parallel: 'prompting/decomposition/skeleton_of_thought.md'
   - CLI Reference:
       - "CLI Reference": "cli/index.md"
-      - "Finetuning GPT-3.5": "cli/finetune.md"
+      - "OpenAI Files": "cli/files.md"
       - "Usage Tracking": "cli/usage.md"
       - "Batch Jobs": "cli/batch.md"
   - Find Jobs (External):
@@ -363,19 +362,25 @@ nav:
 plugins:
   - llmstxt:
       markdown_description: >
-        Instructor is a Python library that makes it easy to work with structured outputs 
-        from large language models (LLMs). Built on top of Pydantic, it provides a simple, 
-        type-safe way to extract structured data from LLM responses across multiple providers 
-        including OpenAI, Anthropic, Google, and many others.
+        Instructor 2.0 validates structured model outputs against Python types.
+        Use Python 3.10 or later and install the SDKs you need, such as
+        `instructor[openai]`, `instructor[anthropic]` or `instructor[openai,anthropic]`.
+        The base package installs no provider SDK. Use `instructor[legacy]` to
+        restore the 1.x default dependencies.
       sections:
         Getting Started:
           - index.md: Introduction to structured outputs with LLMs
           - getting-started.md: Quick start guide
-          - installation.md: Installation instructions
+          - installation.md: Installation and optional features
+          - api.md: Sync and async client methods
+          - modes-comparison.md: Choose an output mode
+          - learning/getting_started/installation.md: SDKs and credentials
         Core Concepts:
           - concepts/*.md
         Integrations:
           - integrations/*.md
+        Command Line:
+          - cli/*.md
   - redirects:
       redirect_maps:
          # Keep links to unfinished guides pointed at their technique summaries.
@@ -449,7 +454,8 @@ plugins:
           options:
             members_order: alphabetical
             allow_inspection: true
-            show_bases: true
+            show_source: false
+            show_signature_annotations: true
   - blog:
       enabled: !ENV CI
       blog_dir: "blog"

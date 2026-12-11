@@ -134,7 +134,7 @@ print(f"Skills: {', '.join(person.skills)}")
 To get started with Instructor, install it via pip:
 
 ```shell
-pip install instructor pydantic
+pip install "instructor[openai]"
 ```
 
 You'll also need to set up your API keys for the LLM provider you're using.

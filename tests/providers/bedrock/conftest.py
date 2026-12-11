@@ -1,13 +1,14 @@
 from __future__ import annotations
+
 import base64
+
 import pytest
 
 
 @pytest.fixture(scope="session")
 def tiny_png_bytes() -> bytes:
     return base64.b64decode(
-        b"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNgYAAAAAMA"
-        b"ASsJTYQAAAAASUVORK5CYII="
+        b"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNgYAAAAAMAASsJTYQAAAAASUVORK5CYII="
     )
 
 
@@ -18,6 +19,4 @@ def tiny_png_data_url(tiny_png_bytes: bytes) -> str:
 
 @pytest.fixture(scope="session")
 def tiny_pdf_bytes() -> bytes:
-    return base64.b64decode(
-        b"JVBERi0xLjQKJSVPRgoAAAAQAAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-    )
+    return base64.b64decode(b"JVBERi0xLjQKJSVPRgoAAAAQAAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")

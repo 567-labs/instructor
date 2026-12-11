@@ -5,10 +5,10 @@ from __future__ import annotations
 import json
 from typing import Any
 
+import pytest
 from openai import AsyncOpenAI, OpenAI
 from openai.types.chat import ChatCompletion
 from openai.types.responses import Response
-import pytest
 
 import instructor
 from instructor import Mode
@@ -19,13 +19,7 @@ CHAT_PAYLOAD: dict[str, Any] = {
     "object": "chat.completion",
     "created": 1,
     "model": "local",
-    "choices": [
-        {
-            "index": 0,
-            "message": {"role": "assistant", "content": "hello"},
-            "finish_reason": "stop",
-        }
-    ],
+    "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}],
 }
 
 RESPONSES_PAYLOAD: dict[str, Any] = {
@@ -54,15 +48,10 @@ CASES = [
 ]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("use_async", [False, True], ids=["sync", "async"])
 @pytest.mark.parametrize(("mode", "path", "payload", "completion_type"), CASES)
 async def test_create_with_completion_without_model_returns_raw_completion(
-    mode: Mode,
-    path: str,
-    payload: dict[str, Any],
-    completion_type: type,
-    use_async: bool,
+    mode: Mode, path: str, payload: dict[str, Any], completion_type: type, use_async: bool
 ) -> None:
     paths: list[str] = []
 
@@ -73,18 +62,14 @@ async def test_create_with_completion_without_model_returns_raw_completion(
 
     transport = httpx.MockTransport(handle)
     sdk: Any = (
-        AsyncOpenAI(
-            api_key="local-only", http_client=httpx.AsyncClient(transport=transport)
-        )
+        AsyncOpenAI(api_key="local-only", http_client=httpx.AsyncClient(transport=transport))
         if use_async
         else OpenAI(api_key="local-only", http_client=httpx.Client(transport=transport))
     )
     client = instructor.from_openai(sdk, mode=mode)
 
     call = client.create_with_completion(
-        messages=[{"role": "user", "content": "hi"}],
-        response_model=None,
-        model="local",
+        messages=[{"role": "user", "content": "hi"}], response_model=None, model="local"
     )
     result, completion = await call if use_async else call
 

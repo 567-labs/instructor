@@ -1,26 +1,18 @@
-"""Tests for the schema complexity pre-flight analyzer.
-
-Covers simple schemas, deeply nested models, recursive structures, large enums,
-wide objects, and mixed complexity patterns to ensure accurate detection and
-scoring.
-"""
-
 from __future__ import annotations
 
 import warnings
+from dataclasses import replace
 from enum import Enum
-
-from pydantic import BaseModel, create_model
 from typing import Any
 
-from instructor.v2.core.schema_analyzer import (
-    SchemaFinding,
-    Severity,
-    analyze_schema,
-)
+import pytest
+from hypothesis import example, given, strategies as st
+from pydantic import BaseModel, create_model
 
-
-# --- Test Models (ordered so dependencies come before usage) ---
+from instructor.v2.core import auto_mode
+from instructor.v2.core.auto_mode import select_mode
+from instructor.v2.core.providers import Mode, Provider
+from instructor.v2.core.schema_analyzer import SchemaAnalysis, SchemaFinding, Severity, _schema_depth, analyze_schema
 
 
 class SimpleModel(BaseModel):
@@ -28,15 +20,8 @@ class SimpleModel(BaseModel):
     age: int
 
 
-class Address(BaseModel):
-    street: str
-    city: str
-    zip_code: str
-
-
-class NestedModel(BaseModel):
-    address: Address
-    name: str
+class ModelWithList(BaseModel):
+    items: list[SimpleModel]
 
 
 class RecursiveModel(BaseModel):
@@ -49,93 +34,29 @@ class OptionalRecursiveModel(BaseModel):
     parent: OptionalRecursiveModel | None = None
 
 
-class Level5(BaseModel):
-    value: str
+def fields(count: int) -> type[BaseModel]:
+    names: dict[str, Any] = {f"field_{index}": (int, ...) for index in range(count)}
+    return create_model(f"Fields{count}", **names)
 
 
-class Level4(BaseModel):
-    level5: Level5
+def nested(depth: int) -> type[BaseModel]:
+    child = fields(1)
+    for i in range(1, depth):
+        child = create_model(f"Level{i}", child=(child, ...))
+    return child
 
 
-class Level3(BaseModel):
-    level4: Level4
+def choices(count: int) -> type[BaseModel]:
+    Options = Enum("Options", {f"A{i}": i for i in range(count)})
+    return create_model(f"Choice{count}", item=(Options, ...))
 
 
-class Level2(BaseModel):
-    level3: Level3
+class DataA(SimpleModel):
+    name: str = "a"
 
 
-class Level1(BaseModel):
-    level2: Level2
-
-
-class DeeplyNested(BaseModel):
-    level1: Level1
-
-
-class WideModel(BaseModel):
-    field_01: str
-    field_02: str
-    field_03: str
-    field_04: str
-    field_05: str
-    field_06: str
-    field_07: str
-    field_08: str
-    field_09: str
-    field_10: str
-    field_11: str
-    field_12: str
-
-
-BigValues = [f"cat_{i}" for i in range(25)]
-BigCategory = Enum("BigCategory", {v: v for v in BigValues})
-
-
-class ModelWithLargeEnum(BaseModel):
-    category: BigCategory
-
-
-HugeValues = [f"item_{i}" for i in range(60)]
-HugeEnum = Enum("HugeEnum", {v: v for v in HugeValues})
-
-
-class ModelWithHugeEnum(BaseModel):
-    item: HugeEnum
-
-
-class ModelWithManyRequired(BaseModel):
-    f01: str
-    f02: str
-    f03: str
-    f04: str
-    f05: str
-    f06: str
-    f07: str
-    f08: str
-    f09: str
-    f10: str
-    f11: str
-    f12: str
-    f13: str
-
-
-class EmptyModel(BaseModel):
-    pass
-
-
-class DataA(BaseModel):
-    kind: str = "a"
-    value_a: int
-
-
-class DataB(BaseModel):
-    kind: str = "b"
-    value_b: str
-
-
-class ModelWithUnion(BaseModel):
-    data: DataA | DataB
+class DataB(SimpleModel):
+    name: str = "b"
 
 
 class ModelWithOptionals(BaseModel):
@@ -145,213 +66,76 @@ class ModelWithOptionals(BaseModel):
     optional_3: float | None = None
 
 
-class ListItem(BaseModel):
-    name: str
-    quantity: int
+NestedModel = create_model("NestedModel", address=(fields(3), ...), name=(str, ...))
+ModelWithUnion = create_model("ModelWithUnion", data=(DataA | DataB, ...))
 
 
-class ModelWithList(BaseModel):
-    items: list[ListItem]
-
-
-# --- Tests ---
-
-
-class TestSimpleSchemas:
-    def test_simple_model_low_complexity(self):
-        result = analyze_schema(SimpleModel)
-        assert result.complexity_score < 20
-        assert result.total_fields == 2
-        assert result.max_depth == 1
-        assert not result.has_recursion
-        assert not result.has_errors
-        assert not result.has_warnings
-
-    def test_empty_model(self):
-        result = analyze_schema(EmptyModel)
-        assert result.complexity_score == 0
-        assert result.total_fields == 0
-        assert result.max_depth == 0
-        assert not result.has_recursion
-
-    def test_model_with_optionals(self):
-        result = analyze_schema(ModelWithOptionals)
-        assert result.num_required == 1
-        assert result.num_optional == 3
-        assert result.total_fields == 4
-
-    def test_nested_model_adds_depth(self):
-        result = analyze_schema(NestedModel)
-        assert result.max_depth >= 2
-        assert result.total_fields >= 5
-
-
-class TestRecursiveSchemas:
-    def test_recursive_model_detected(self):
-        result = analyze_schema(RecursiveModel)
-        assert result.has_recursion
-        assert any(f.code == "RECURSIVE_REF" for f in result.findings)
-
-    def test_optional_recursive_model_detected(self):
-        result = analyze_schema(OptionalRecursiveModel)
-        assert result.has_recursion
-
-    def test_recursive_model_recommends_md_json(self):
-        result = analyze_schema(RecursiveModel)
-        assert result.recommended_mode == "MD_JSON"
-
-
-class TestDeepNesting:
-    def test_deeply_nested_reports_high_depth(self):
-        result = analyze_schema(DeeplyNested)
-        assert result.max_depth >= 5
-
-    def test_depth_warning_threshold(self):
-        result = analyze_schema(DeeplyNested)
-        depth_findings = [
-            f for f in result.findings if f.code in ("DEPTH_HIGH", "DEPTH_EXCESSIVE")
-        ]
-        assert len(depth_findings) > 0
-
-
-class TestWideObjects:
-    def test_wide_model_triggers_warning(self):
-        result = analyze_schema(WideModel)
-        wide_findings = [f for f in result.findings if f.code == "WIDE_OBJECT"]
-        assert len(wide_findings) > 0
-
-    def test_wide_model_counts_fields_correctly(self):
-        result = analyze_schema(WideModel)
-        assert result.total_fields == 12
-
-
-class TestEnums:
-    def test_large_enum_triggers_warning(self):
-        result = analyze_schema(ModelWithLargeEnum)
-        enum_findings = [f for f in result.findings if f.code == "ENUM_LARGE"]
-        assert len(enum_findings) > 0
-
-    def test_huge_enum_triggers_error(self):
-        result = analyze_schema(ModelWithHugeEnum)
-        enum_findings = [f for f in result.findings if f.code == "ENUM_TOO_LARGE"]
-        assert len(enum_findings) > 0
-
-
-class TestRequiredFields:
-    def test_many_required_triggers_warning(self):
-        result = analyze_schema(ModelWithManyRequired)
-        required_findings = [f for f in result.findings if f.code == "MANY_REQUIRED"]
-        assert len(required_findings) > 0
-
-    def test_required_count_accurate(self):
-        result = analyze_schema(ModelWithManyRequired)
-        assert result.num_required == 13
-
-
-class TestUnionTypes:
-    def test_union_model_handles_variants(self):
-        result = analyze_schema(ModelWithUnion)
-        assert result.total_fields >= 2
-        assert not result.has_recursion
-
-    def test_union_model_low_complexity(self):
-        result = analyze_schema(ModelWithUnion)
-        assert result.complexity_score < 50
-
-
-class TestListFields:
-    def test_list_model_adds_depth(self):
-        result = analyze_schema(ModelWithList)
-        assert result.max_depth >= 2
-
-    def test_list_item_fields_counted(self):
-        result = analyze_schema(ModelWithList)
-        assert result.total_fields >= 3
-
-
-class TestComplexityScore:
-    def test_score_bounded_0_to_100(self):
-        for model in [SimpleModel, RecursiveModel, DeeplyNested, WideModel]:
-            result = analyze_schema(model)
-            assert 0 <= result.complexity_score <= 100
-
-    def test_simple_lower_than_recursive(self):
-        simple = analyze_schema(SimpleModel)
-        recursive = analyze_schema(RecursiveModel)
-        assert simple.complexity_score < recursive.complexity_score
-
-    def test_simple_lower_than_deeply_nested(self):
-        simple = analyze_schema(SimpleModel)
-        deep = analyze_schema(DeeplyNested)
-        assert simple.complexity_score < deep.complexity_score
-
-
-class TestTokenOverhead:
-    def test_estimated_tokens_proportional_to_fields(self):
-        simple = analyze_schema(SimpleModel)
-        wide = analyze_schema(WideModel)
-        assert wide.estimated_token_overhead > simple.estimated_token_overhead
-
-    def test_empty_model_zero_overhead(self):
-        result = analyze_schema(EmptyModel)
-        assert result.estimated_token_overhead == 0
-
-
-class TestWarningEmission:
-    def test_warn_flag_emits_python_warnings(self):
-        with warnings.catch_warnings(record=True) as w:
-            warnings.simplefilter("always")
-            analyze_schema(WideModel, warn=True)
-            assert len(w) > 0
-            assert any("[instructor]" in str(warning.message) for warning in w)
-
-    def test_no_warnings_for_simple_model(self):
-        with warnings.catch_warnings(record=True) as w:
-            warnings.simplefilter("always")
-            analyze_schema(SimpleModel, warn=True)
-            assert len(w) == 0
-
-
-class TestSchemaFinding:
-    def test_finding_has_all_fields(self):
-        finding = SchemaFinding(
-            severity=Severity.WARNING,
-            code="TEST",
-            message="test message",
-            path="$.field",
-            suggestion="do something",
+@pytest.mark.parametrize(
+    "model,total,depth,required,score,mode,codes",
+    [
+        (SimpleModel, 2, 1, 2, 12, None, ()),
+        (fields(0), 0, 0, 0, 0, None, ()),
+        (NestedModel, 5, 2, 5, 26, None, ()),
+        (ModelWithUnion, 5, 2, 3, 26, None, ()),
+        (ModelWithOptionals, 4, 1, 1, 16, None, ()),
+        (ModelWithList, 3, 3, 3, 30, None, ()),
+        (RecursiveModel, 2, 2, 1, 40, "MD_JSON", ("RECURSIVE_REF",)),
+        (OptionalRecursiveModel, 2, 1, 1, 32, "MD_JSON", ("RECURSIVE_REF",)),
+        (nested(6), 6, 6, 6, 44, "JSON_SCHEMA", ("DEPTH_HIGH",)),
+        (nested(8), 8, 8, 8, 49, "JSON_SCHEMA", ("DEPTH_EXCESSIVE",)),
+        (fields(12), 12, 1, 12, 33, None, ("WIDE_OBJECT",)),
+        (fields(13), 13, 1, 13, 35, None, ("WIDE_OBJECT", "MANY_REQUIRED")),
+        (choices(15), 1, 1, 1, 10, None, ()),
+        (choices(16), 1, 1, 1, 10, None, ("ENUM_LARGE",)),
+        (choices(50), 1, 1, 1, 10, None, ("ENUM_LARGE",)),
+        (choices(51), 1, 1, 1, 10, None, ("ENUM_TOO_LARGE",)),
+    ],
+)
+def test_analyzer(model, total, depth, required, score, mode, codes):
+    with warnings.catch_warnings(record=True) as emitted:
+        warnings.simplefilter("always")
+        result = analyze_schema(model, warn=True)
+    assert result.total_fields == total and result.max_depth == depth
+    assert (result.num_required, result.num_optional) == (required, total - required)
+    assert result.has_recursion == ("RECURSIVE_REF" in codes)
+    assert result.estimated_token_overhead == total * 15
+    assert (result.complexity_score, result.recommended_mode) == (score, mode)
+    assert tuple(f.code for f in result.findings) == codes
+    errors = {"ENUM_TOO_LARGE", "DEPTH_EXCESSIVE"}
+    assert result.has_errors == bool(errors.intersection(codes))
+    assert result.has_warnings == bool(set(codes) - errors)
+    for finding, warning in zip(result.findings, emitted, strict=True):
+        assert (
+            str(warning.message) == f"[instructor] {finding.code}: {finding.message} Suggestion: {finding.suggestion}"
         )
-        assert finding.severity == Severity.WARNING
-        assert finding.code == "TEST"
-        assert finding.path == "$.field"
-
-    def test_severity_enum_values(self):
-        assert Severity.INFO.value == "info"
-        assert Severity.WARNING.value == "warning"
-        assert Severity.ERROR.value == "error"
 
 
-class TestSchemaAnalysisProperties:
-    def test_has_errors_false_for_simple(self):
-        result = analyze_schema(SimpleModel)
-        assert not result.has_errors
+@given(st.integers(), st.integers(), st.integers(), st.booleans())
+def test_complexity_is_bounded_and_monotonic(count, depth, tokens, recursive):
+    analysis = SchemaAnalysis(
+        total_fields=count, max_depth=depth, estimated_token_overhead=tokens, has_recursion=recursive
+    )
+    score = analysis.complexity_score
+    analysis.total_fields += 1
+    analysis.max_depth += 1
+    analysis.estimated_token_overhead += 1
+    assert 0 <= score <= analysis.complexity_score <= 100
 
-    def test_has_errors_true_for_huge_enum(self):
-        result = analyze_schema(ModelWithHugeEnum)
-        assert result.has_errors
 
-    def test_has_warnings_false_for_simple(self):
-        result = analyze_schema(SimpleModel)
-        assert not result.has_warnings
-
-    def test_has_warnings_true_for_wide(self):
-        result = analyze_schema(WideModel)
-        assert result.has_warnings
+def test_cached_reports_are_private_including_mutable_findings():
+    assert [s.value for s in Severity] == ["info", "warning", "error"]
+    original = analyze_schema(RecursiveModel)
+    report = analyze_schema(RecursiveModel)
+    finding = report.findings[0]
+    assert isinstance(finding, SchemaFinding) and finding.severity is Severity.WARNING and finding.path.startswith("$")
+    finding.code = "edit"
+    report.findings.clear()
+    report.has_recursion = False
+    assert analyze_schema(RecursiveModel) == original
+    assert select_mode(RecursiveModel, Provider.OPENAI) is Mode.MD_JSON
 
 
 def test_shared_definitions_count_once_and_preserve_depth():
-    from pydantic import create_model
-
     leaf = create_model("Leaf", value=(str, ...))
     branch = leaf
     for index in range(12):
@@ -376,13 +160,18 @@ def test_tuple_and_dictionary_values_are_analyzed():
     assert report.max_depth == 3
 
 
-def test_provider_independent_schema_hints():
-    from instructor.v2.core.schema_analyzer import SchemaAnalysis
-
-    assert SchemaAnalysis().recommended_mode is None
-    assert SchemaAnalysis(max_depth=5).recommended_mode == "JSON_SCHEMA"
-    wide = SchemaAnalysis(total_fields=50, max_depth=5, estimated_token_overhead=1800)
-    assert wide.recommended_mode == "JSON_SCHEMA"
+@pytest.mark.parametrize("live", [True, False])
+def test_rebuilds_and_dynamic_hooks_update_schema_recommendations(live):
+    schema = {"properties": {"value": {}}}
+    extra = (lambda data: data.update(schema)) if live else schema
+    model = create_model("Changing", __config__={"json_schema_extra": extra})
+    assert select_mode(model, Provider.OPENAI) is Mode.TOOLS
+    for _ in range(4):
+        schema["properties"] = {"inner": {"properties": schema["properties"]}}
+    if not live:
+        model.model_rebuild(force=True)
+    assert analyze_schema(model).recommended_mode == "JSON_SCHEMA"
+    assert select_mode(model, Provider.OPENAI) is Mode.JSON_SCHEMA
 
 
 def test_boolean_items_and_missing_local_references(monkeypatch):
@@ -390,26 +179,146 @@ def test_boolean_items_and_missing_local_references(monkeypatch):
         pass
 
     monkeypatch.setattr(
-        Container,
-        "model_json_schema",
-        lambda: {
-            "type": "array",
-            "prefixItems": [True, {"$ref": "#/$defs/Absent"}],
-        },
+        Container, "model_json_schema", lambda: {"type": "array", "prefixItems": [True, {"$ref": "#/$defs/Absent"}]}
     )
     report = analyze_schema(Container)
     assert report.max_depth == 1
     assert report.total_fields == 0
 
 
-def test_field_count_error_starts_above_fifty_fields() -> None:
-    for count, expected in ((50, False), (51, True)):
-        fields: dict[str, Any] = {
-            f"field_{index}": (int, ...) for index in range(count)
-        }
-        result = analyze_schema(create_model("WideSchema", **fields))
-        assert result.total_fields == count
-        assert (
-            any(finding.code == "TOO_MANY_FIELDS" for finding in result.findings)
-            is expected
-        )
+@pytest.mark.parametrize("count", [20, 21, 50, 51])
+def test_field_thresholds(count: int) -> None:
+    report = analyze_schema(fields(count))
+    assert report.total_fields == report.num_required == count
+    codes = {f.code for f in report.findings}
+    assert ("MANY_FIELDS" in codes) == (20 < count <= 50)
+    assert ("TOO_MANY_FIELDS" in codes) == (count > 50)
+    assert report.has_errors == (count > 50)
+
+
+@given(st.integers(0, 16), st.integers(0, 16))
+def test_siblings_of_shared_references_count_once_per_use(left, right):
+    def branch(n):
+        return {"$ref": "#/$defs/Shared~1~0", "properties": {f"v{i}": {} for i in range(n)}}
+
+    schema = {
+        "$defs": {"Shared/~": {"properties": {"name": {}}, "required": ["name"]}},
+        "properties": {"left": branch(left), "right": branch(right)},
+    }
+    result = SchemaAnalysis()
+    assert _schema_depth(schema, result) == 2
+    assert result.num_required == 1
+    assert result.total_fields == result.num_optional + 1 == 3 + left + right
+
+
+@pytest.mark.parametrize(
+    "provider", [Provider.OPENAI, Provider.ANTHROPIC, Provider.GENAI, Provider.COHERE, Provider.MISTRAL]
+)
+def test_ordinary_models_prefer_tools(provider):
+    for strict in (True, False):
+        for model in (SimpleModel, ModelWithList):
+            assert select_mode(model, provider, prefer_strict=strict) is Mode.TOOLS
+
+
+def test_perplexity_only_suggests_its_declared_mode():
+    assert select_mode(SimpleModel, Provider.PERPLEXITY) is Mode.MD_JSON
+
+
+@pytest.mark.parametrize("model", [RecursiveModel, OptionalRecursiveModel])
+def test_recursive_models_and_precomputed_recursion_prefer_json(model):
+    for provider, mode in (
+        (Provider.OPENAI, Mode.MD_JSON),
+        (Provider.ANTHROPIC, Mode.JSON),
+        (Provider.GENAI, Mode.JSON),
+    ):
+        assert select_mode(model, provider) is mode
+        assert select_mode(SimpleModel, provider, analysis=analyze_schema(model)) is mode
+
+
+@pytest.mark.parametrize("provider", [Provider.OPENAI, Provider.BEDROCK])
+def test_deep_models_prefer_strict_schemas(provider):
+    model = nested(6)
+    assert select_mode(model, provider) is Mode.JSON_SCHEMA
+    assert select_mode(model, provider, prefer_strict=False) is Mode.TOOLS
+
+
+@pytest.mark.parametrize("provider", [Provider.OPENAI, Provider.MISTRAL, Provider.BEDROCK])
+@given(tokens=st.integers(0, 2400), strict=st.booleans())
+@example(tokens=1600, strict=True)
+@example(tokens=1700, strict=True)
+@example(tokens=1700, strict=False)
+def test_shallow_precomputed_score_controls_mode(provider, tokens, strict):
+    analysis = SchemaAnalysis(total_fields=15, max_depth=3, estimated_token_overhead=tokens)
+    assert analysis.complexity_score == 54 + min(tokens // 100, 18)
+    high = Mode.JSON_SCHEMA if strict else Mode.MD_JSON
+    assert select_mode(SimpleModel, provider, analysis=analysis, prefer_strict=strict) is (
+        high if tokens >= 1700 else Mode.TOOLS
+    )
+
+
+@given(st.lists(st.sampled_from(list(Mode)), unique=True), st.booleans(), st.booleans(), st.integers(0, 20))
+def test_every_suggestion_is_supported_even_by_a_custom_provider(modes, strict, recursive, depth):
+    spec = replace(auto_mode.PROVIDER_SPECS[Provider.OPENAI], supported_modes=tuple(modes))
+    analysis = SchemaAnalysis(has_recursion=recursive, max_depth=depth, total_fields=42, estimated_token_overhead=1800)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(auto_mode, "PROVIDER_SPECS", {Provider.OPENAI: spec})
+        if not modes:
+            with pytest.raises(ValueError, match="No structured-output modes"):
+                select_mode(SimpleModel, Provider.OPENAI)
+            return
+        mode = select_mode(SimpleModel, Provider.OPENAI, analysis=analysis, prefer_strict=strict)
+        assert mode in modes
+        if set(modes).isdisjoint([Mode.JSON, Mode.MD_JSON, Mode.JSON_SCHEMA, Mode.TOOLS]):
+            assert mode == modes[0]
+
+
+@pytest.mark.parametrize("provider", [Provider.UNKNOWN, Provider.OLLAMA])
+def test_no_declared_modes_requires_deployment_choice(provider):
+    with pytest.raises(ValueError, match="No structured-output modes"):
+        select_mode(SimpleModel, provider)
+
+
+@given(st.text(alphabet="abc/ ~é%", min_size=1, max_size=16), st.booleans())
+def test_equivalent_pointers_count_a_definition_once_and_detect_back_edges(name, recursive):
+    from urllib.parse import quote
+
+    key = quote(name.replace("~", "~0").replace("/", "~1"))
+    child = {"properties": {"back": {"$ref": "#"} if recursive else {}}}
+    schema = {"properties": {name: child, "link": {"$ref": "#/properties/" + key}}}
+    report = SchemaAnalysis()
+    assert _schema_depth(schema, report) == 2
+    assert report.has_recursion is recursive
+    assert report.num_optional == report.total_fields == 3
+
+
+@given(st.one_of(st.text(), st.integers(), st.none(), st.lists(st.integers())))
+def test_reference_to_data_cannot_replace_a_schema(value):
+    from instructor.v2.providers.openai.schema import make_strict_schema
+
+    with pytest.raises(ValueError, match="must target a schema"):
+        make_strict_schema({"$ref": "#/const", "const": value})
+
+
+def test_back_edge_from_reference_target_through_a_property():
+    a = {"properties": {"b": {"$ref": "#/properties/a"}}}
+    schema = {"$ref": "#/properties/a/properties/b", "properties": {"a": a}}
+    report = SchemaAnalysis()
+    assert _schema_depth(schema, report) == 2
+    assert report.has_recursion and report.total_fields == 2
+
+
+def test_analysis_uses_the_same_annotation_as_the_request():
+    from dataclasses import dataclass
+
+    from typing_extensions import TypeAliasType
+
+    @dataclass(frozen=True, slots=True)
+    class Year:
+        value: int
+
+    Period = TypeAliasType("Period", Year | None)
+    assert analyze_schema(Period) == analyze_schema(Year | None)
+    assert analyze_schema(Period).total_fields == 2  # Envelope and value.
+    assert select_mode(RecursiveModel | None, Provider.OPENAI) is Mode.MD_JSON
+    with pytest.raises(TypeError, match="no schema"):
+        analyze_schema(None)

@@ -1,12 +1,7 @@
-"""v2 Mistral provider.
+from instructor.v2.providers import TYPE_CHECKING, _exports
 
-Provides Instructor integration with Mistral AI using the v2 registry system.
-Supports TOOLS, JSON_SCHEMA, and MD_JSON modes.
-"""
-
-try:
-    from instructor.v2.providers.mistral.client import from_mistral
-except ImportError:
-    from_mistral = None
+if TYPE_CHECKING:
+    from .client import from_mistral
 
 __all__ = ["from_mistral"]
+__getattr__ = _exports(globals())

@@ -2,65 +2,53 @@
 
 from __future__ import annotations
 
-import json
-import re
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from copy import deepcopy
 from functools import lru_cache
-from textwrap import dedent
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
-from openai.types.chat import ChatCompletionMessageParam
 from pydantic import BaseModel
 
-from instructor.v2.dsl.partial import Partial, PartialBase
+from instructor._optional import sdk_attribute
+from instructor._types import Message
 from instructor.v2.core.errors import ConfigurationError
-from instructor.v2.core.multimodal import Audio, Image, PDF
-from instructor.v2.core.messages import (
-    copy_messages_for_mutation,
-    get_message_content,
-)
+from instructor.v2.core.handler import Model, Payload, Request
+from instructor.v2.core.messages import get_message_content, with_instruction
+from instructor.v2.core.multimodal import PDF, Audio, Image
+from instructor.v2.core.streaming import supports_stream
+from instructor.v2.core.wire_schema import _local_ref, schema_children, schema_instruction, wire_schema
+from instructor.v2.dsl.partial import _partials
+from instructor.v2.providers.genai.request import _LEGACY_OPTIONS as _OPENAI_TO_GEMINI_MAP
+from instructor.v2.providers.genai.request import OPENAI_TO_GEMINI_MAP, apply_openai_generation_config
+from instructor.v2.providers.genai.request import update_genai_kwargs as update_genai_kwargs
 
 if TYPE_CHECKING:
+    from google.genai import types as genai_types
     from google.genai.types import Content as GenAIContent
     from google.genai.types import File as GenAIFile
 else:
-    GenAIContent = Any
-    GenAIFile = Any
-
-_OPENAI_TO_GEMINI_MAP = {
-    "max_tokens": "max_output_tokens",
-    "temperature": "temperature",
-    "n": "candidate_count",
-    "top_p": "top_p",
-    "stop": "stop_sequences",
-}
+    GenAIContent = GenAIFile = Any
 
 
 @lru_cache(maxsize=1)
 def _default_safety_thresholds() -> dict[Any, Any] | None:
-    try:
-        from google.genai.types import HarmBlockThreshold, HarmCategory
-    except ImportError:
-        try:
-            from google.generativeai.types import (  # type: ignore
-                HarmBlockThreshold,
-                HarmCategory,
+    # A legacy client should not need a second SDK just for its enum members.
+    for name in ("google.generativeai.types", "google.genai.types"):
+        sdk = sdk_attribute(name)
+        if hasattr(sdk, "HarmBlockThreshold") and hasattr(sdk, "HarmCategory"):
+            harm = sdk.HarmCategory
+            blocked = (
+                harm.HARM_CATEGORY_HATE_SPEECH,
+                harm.HARM_CATEGORY_HARASSMENT,
+                harm.HARM_CATEGORY_DANGEROUS_CONTENT,
             )
-        except ImportError:
-            return None
-
-    return {
-        HarmCategory.HARM_CATEGORY_HATE_SPEECH: HarmBlockThreshold.BLOCK_ONLY_HIGH,
-        HarmCategory.HARM_CATEGORY_HARASSMENT: HarmBlockThreshold.BLOCK_ONLY_HIGH,
-        HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT: HarmBlockThreshold.BLOCK_ONLY_HIGH,
-    }
+            return dict.fromkeys(blocked, sdk.HarmBlockThreshold.BLOCK_ONLY_HIGH)
+    return None
 
 
-def _get_model_schema(response_model: Any) -> dict[str, Any]:
-    if hasattr(response_model, "model_json_schema") and callable(
-        response_model.model_json_schema
-    ):
-        return response_model.model_json_schema()
-    return getattr(response_model, "model_json_schema", {})  # type: ignore[return-value]
+def _get_model_schema(response_model: Any) -> Payload:
+    schema = getattr(response_model, "model_json_schema", {})
+    return wire_schema(response_model) if callable(schema) else schema
 
 
 def _get_model_name(response_model: Any) -> str:
@@ -68,591 +56,349 @@ def _get_model_name(response_model: Any) -> str:
 
 
 def is_truncated_at_max_tokens(response: Any) -> bool:
-    """Both Google SDK enums expose MAX_TOKENS by name; one stringifies to an integer."""
     candidates = getattr(response, "candidates", None)
-    if not candidates:
-        return False
-    finish_reason = getattr(candidates[0], "finish_reason", None)
-    if finish_reason is None:
-        return False
-    name = getattr(finish_reason, "name", None)
-    if name is not None:
-        return name == "MAX_TOKENS"
-    return str(finish_reason).split(".")[-1] == "MAX_TOKENS"
+    reason = getattr(candidates[0], "finish_reason", None) if candidates else None
+    return getattr(reason, "name", None) == "MAX_TOKENS" or str(reason).rpartition(".")[2] == "MAX_TOKENS"
 
 
-def extract_gemini_chunk_text(chunk: Any) -> str:
+def _candidate_text(chunk: Any) -> str | None:
+    return chunk.candidates[0].content.parts[0].text
+
+
+def extract_gemini_chunk_text(chunk: Any) -> str | None:
     try:
         return chunk.text
-    except (AttributeError, ValueError):
-        # `candidates` (and a candidate's `parts`) can be empty — e.g. a
-        # safety-blocked chunk or a trailing usage-only chunk — in which
-        # case this raises IndexError. Both callers of this function
-        # already wrap the call in `except (AttributeError, IndexError)`
-        # to skip such chunks, so let it propagate rather than swallowing
-        # it here and returning an empty string.
-        part_text = chunk.candidates[0].content.parts[0].text
-        if part_text:
+    except (AttributeError, ValueError) as exc:
+        # Let the stream decoder skip empty candidates and usage-only events.
+        if part_text := _candidate_text(chunk):
             return part_text
+        if "valid `Part`" in str(exc):
+            return None  # The legacy SDK rejects a finish event with no text.
         raise
 
 
-def transform_to_gemini_prompt(
-    messages_chatgpt: list[ChatCompletionMessageParam],
-) -> list[dict[str, Any]]:
-    if not messages_chatgpt:
-        return []
-
-    system_prompts: list[str] = []
-    for message in messages_chatgpt:
-        if message.get("role") == "system":
-            content = message.get("content", "")
-            if isinstance(content, str) and content:
-                system_prompts.append(content)
-            elif isinstance(content, list):
-                for item in content:
-                    item_dict = cast(dict[str, Any], item)
-                    text = item_dict.get("text")
-                    if item_dict.get("type") == "text" and isinstance(text, str):
-                        system_prompts.append(text)
-
-    system_prompt = ""
-    if system_prompts:
-        system_prompt = "\n\n".join(filter(None, system_prompts))
-
-    messages_gemini: list[dict[str, Any]] = []
-    role_map = {
-        "user": "user",
-        "assistant": "model",
-    }
-
-    for message in messages_chatgpt:
-        role = message.get("role", "")
-        if role in role_map:
-            gemini_role = role_map[role]
-            messages_gemini.append(
-                {"role": gemini_role, "parts": get_message_content(message)}
-            )
-
-    if system_prompt:
-        if messages_gemini:
-            first_message = messages_gemini[0]
-            first_message["parts"].insert(0, f"*{system_prompt}*")
-        else:
-            messages_gemini.append({"role": "user", "parts": [f"*{system_prompt}*"]})
-
-    return messages_gemini
+def _system_text(messages: Iterable[object]) -> Iterator[str]:
+    for turn in messages:
+        if not isinstance(turn, dict) or turn.get("role") != "system":
+            continue
+        content = turn.get("content")
+        for part in content if isinstance(content, list) else (content,):
+            if isinstance(part, dict) and part.get("type") == "text":
+                part = part.get("text")
+            if isinstance(part, str):
+                yield part
 
 
-def verify_no_unions(obj: dict[str, Any]) -> bool:  # noqa: ARG001
+def transform_to_gemini_prompt(messages_chatgpt: Sequence[Message]) -> list[Payload]:
+    """Hoist system text without changing the caller's messages."""
+    turns: list[Payload] = [
+        {"role": "user" if message["role"] == "user" else "model", "parts": get_message_content(message)}
+        for message in messages_chatgpt
+        if message.get("role") in ("user", "assistant")
+    ]
+    if prompt := "\n\n".join(filter(None, _system_text(messages_chatgpt))):
+        if not turns:
+            turns.append({"role": "user", "parts": []})
+        turns[0]["parts"].insert(0, f"*{prompt}*")
+    return turns
+
+
+def verify_no_unions(obj: Payload) -> bool:  # noqa: ARG001
     return True
 
 
-def map_to_gemini_function_schema(obj: dict[str, Any]) -> dict[str, Any]:
+class _FunctionSchema(BaseModel, defer_build=True):
+    description: str | None = None
+    enum: list[str] | None = None
+    example: Any | None = None
+    format: str | None = None
+    nullable: bool | None = None
+    items: _FunctionSchema | None = None
+    required: list[str] | None = None
+    type: str | None = None
+    anyOf: list[Payload] | None = None
+    properties: dict[str, _FunctionSchema] | None = None
+
+
+def _resolve_refs(obj: Payload, extra: str, project: Callable[[Payload], None] | None = None) -> Payload:
+    """Expand references only in schema positions. Examples and defaults are opaque."""
     try:
         import jsonref
     except ImportError as err:
         raise ConfigurationError(
-            "The 'jsonref' package is required for Gemini structured output. "
-            "Install it with: pip install 'instructor[google-genai]'"
+            f"The 'jsonref' package is required for structured output. Install 'instructor[{extra}]'."
         ) from err
 
-    class FunctionSchema(BaseModel):
-        description: str | None = None
-        enum: list[str] | None = None
-        example: Any | None = None
-        format: str | None = None
-        nullable: bool | None = None
-        items: FunctionSchema | None = None
-        required: list[str] | None = None
-        type: str | None = None
-        anyOf: list[dict[str, Any]] | None = None
-        properties: dict[str, FunctionSchema] | None = None
+    # Resolve against the original definitions, copying only referenced nodes.
+    schema = deepcopy({key: value for key, value in obj.items() if key != "$defs"})
+    remaining = 4096
 
-    schema: dict[str, Any] = jsonref.replace_refs(obj, lazy_load=False)
-    schema.pop("$defs", None)
+    def visit(node: Payload, active: frozenset[str]) -> None:
+        nonlocal remaining
+        while isinstance(ref := node.get("$ref"), str):
+            if ref in active:
+                raise ConfigurationError("Recursive references cannot be expanded into Google tool parameters")
+            if not remaining:
+                raise ConfigurationError("Google tool schema reference expansion limit exceeded")
+            remaining -= 1
+            active = active | {ref}
+            try:
+                target = _local_ref(obj, ref)
+                if not isinstance(target, dict):
+                    raise ValueError("Expected a schema object")
+            except (LookupError, TypeError, ValueError) as exc:
+                raise jsonref.JsonRefError(f"Unresolvable JSON pointer {ref!r}: {exc}", node) from exc
+            del node["$ref"]
+            node.update(deepcopy(target) | node)
+        node.pop("$defs", None)
+        for _, child in schema_children(node):
+            visit(child, active)
+        if project:
+            project(node)
 
-    def transform_schema_node(node: Any) -> Any:
-        if isinstance(node, list):
-            return [transform_schema_node(item) for item in node]
+    visit(schema, frozenset())
+    return schema
 
-        if not isinstance(node, dict):
-            return node
 
-        transformed = {}
+def map_to_gemini_function_schema(obj: Payload) -> Payload:
+    def project(node: Payload) -> None:
+        variants = node.get("anyOf", ())
+        if len(variants) == 2:
+            non_null = [item for item in variants if item.get("type") != "null"]
+            if len(non_null) == 1:
+                del node["anyOf"]
+                node.update(non_null[0] | node, nullable=True)
+        if "enum" in node:
+            node.setdefault("format", "enum")
 
-        for key, value in node.items():
-            if key == "enum":
-                transformed[key] = value
-                transformed["format"] = "enum"
-            elif key == "anyOf" and isinstance(value, list) and len(value) == 2:
-                non_null_items = [
-                    item
-                    for item in value
-                    if not (isinstance(item, dict) and item.get("type") == "null")
-                ]
-
-                if len(non_null_items) == 1:
-                    actual_type = transform_schema_node(non_null_items[0])
-                    transformed.update(actual_type)
-                    transformed["nullable"] = True
-                else:
-                    transformed[key] = transform_schema_node(value)
-            else:
-                transformed[key] = transform_schema_node(value)
-
-        return transformed
-
-    schema = transform_schema_node(schema)
-
+    schema = _resolve_refs(obj, "google-genai", project)
     if not verify_no_unions(schema):
-        raise ValueError(
-            "Gemini does not support Union types (except Optional). Please change your function schema"
-        )
+        raise ValueError("Gemini does not support Union types (except Optional). Please change your function schema")
 
-    return FunctionSchema(**schema).model_dump(exclude_none=True, exclude_unset=True)
+    return _FunctionSchema.model_validate(schema).model_dump(exclude_none=True)
 
 
-if TYPE_CHECKING:
-    from google.genai import types as genai_types
+def _google_parameters(model: Model) -> Payload:
+    return map_to_gemini_function_schema(model.model_json_schema())
 
 
-def map_to_genai_schema(obj: dict[str, Any]) -> genai_types.Schema:
+def map_to_genai_schema(obj: Payload | Model) -> genai_types.Schema:
     from google.genai import types
 
-    schema = map_to_gemini_function_schema(obj)
-
-    def normalize(node: Any) -> Any:
-        if isinstance(node, list):
-            return [normalize(item) for item in node]
-
-        if not isinstance(node, dict):
-            return node
-
-        key_map = {
-            "anyOf": "any_of",
-            "$ref": "ref",
-            "$defs": "defs",
-            "maxItems": "max_items",
-            "minItems": "min_items",
-            "maxLength": "max_length",
-            "minLength": "min_length",
-            "maxProperties": "max_properties",
-            "minProperties": "min_properties",
-        }
-
-        normalized: dict[str, Any] = {}
-        for key, value in node.items():
-            normalized[key_map.get(key, key)] = normalize(value)
-        return normalized
-
-    return types.Schema.model_validate(normalize(schema))
+    schema = wire_schema(obj, _google_parameters) if isinstance(obj, type) else map_to_gemini_function_schema(obj)
+    return types.Schema.model_validate(schema)
 
 
-def update_genai_kwargs(
-    kwargs: dict[str, Any], base_config: dict[str, Any]
-) -> dict[str, Any]:
-    """Compatibility wrapper for the GenAI-owned request policy."""
-    from instructor.v2.providers.genai.request import (
-        update_genai_kwargs as update_genai_kwargs_impl,
-    )
-
-    return update_genai_kwargs_impl(kwargs, base_config)
-
-
-def update_gemini_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
+def update_gemini_kwargs(kwargs: Payload) -> Payload:
     result = kwargs.copy()
-
     if "generation_config" in result:
-        gen_config = result["generation_config"].copy()
-        result["generation_config"] = gen_config
-
-        for openai_key, gemini_key in _OPENAI_TO_GEMINI_MAP.items():
-            if openai_key in gen_config:
-                val = gen_config.pop(openai_key)
-                if val is not None:
-                    gen_config[gemini_key] = val
-
+        config = dict(result["generation_config"] or {})
+        result["generation_config"] = apply_openai_generation_config(config, config, _OPENAI_TO_GEMINI_MAP)
     if "messages" in result:
         result["contents"] = transform_to_gemini_prompt(result.pop("messages"))
 
-    default_safety_thresholds = _default_safety_thresholds()
-    if default_safety_thresholds is None:
-        result.setdefault("safety_settings", {})
-        return result
-
-    safety_settings = result.get("safety_settings", {}).copy()
-    result["safety_settings"] = safety_settings
-
-    for category, threshold in default_safety_thresholds.items():
-        current = safety_settings.get(category)
-        if current is None or current > threshold:
-            safety_settings[category] = threshold
-
+    if isinstance(result.get("safety_settings"), (list, tuple)):
+        return result  # The SDK also accepts native, explicitly configured entries.
+    settings = dict(result.get("safety_settings") or {})
+    for category, threshold in (_default_safety_thresholds() or {}).items():
+        current = settings.get(category)
+        # Legacy protobufs use numeric ranks. GenAI enums are strings, whose
+        # lexical order does not reflect the strength of the safety threshold.
+        if isinstance(current, int):
+            weaker = current > (threshold if isinstance(threshold, int) else 3)
+        else:
+            weaker = current in (None, "BLOCK_NONE", "OFF", "HARM_BLOCK_THRESHOLD_UNSPECIFIED")
+        if weaker:
+            settings[category] = threshold
+    result["safety_settings"] = settings
     return result
 
 
-def extract_genai_system_message(
-    messages: list[dict[str, Any]],
-) -> str:
-    system_messages = ""
+def extract_genai_system_message(messages: Sequence[object]) -> str:
+    system = "".join(part + "\n\n" for part in _system_text(messages))
+    if system and all(isinstance(turn, dict) and turn.get("role") == "system" for turn in messages):
+        raise ValueError("At least one user message must be included. A system message alone is not sufficient.")
+    if any(close in system.partition(start)[2] for start, close in (("{{", "}}"), ("{%", "%}"))):
+        raise ValueError("Jinja templating is not supported in system messages with Google GenAI, only user messages.")
+    return system
 
-    for message in messages:
-        if isinstance(message, str):
-            continue
-        if isinstance(message, dict):
-            if message.get("role") == "system":
-                if isinstance(message.get("content"), str):
-                    system_messages += message.get("content", "") + "\n\n"
-                elif isinstance(message.get("content"), list):
-                    for item in message.get("content", []):
-                        if isinstance(item, str):
-                            system_messages += item + "\n\n"
 
-    if system_messages and len(messages) == 1:
-        raise ValueError(
-            "At least one user message must be included. A system message alone is not sufficient."
-        )
+def _part(item: Any) -> genai_types.Part:
+    if isinstance(item, str):
+        from google.genai import types
 
-    if re.search(r"{{.*?}}|{%.*?%}", system_messages):
-        raise ValueError(
-            "Jinja templating is not supported in system messages with Google GenAI, only user messages."
-        )
-
-    return system_messages
+        return types.Part.from_text(text=item)
+    if isinstance(item, (Image, Audio, PDF)):
+        return item.to_genai()
+    raise ValueError(f"Unsupported content item type: {type(item)}")
 
 
 def convert_to_genai_messages(
-    messages: list[
-        str | dict[str, Any] | list[dict[str, Any]] | GenAIContent | GenAIFile
-    ],
-) -> list[Any]:
+    messages: Sequence[str | Payload | GenAIContent | GenAIFile],
+) -> list[GenAIContent | GenAIFile]:
     from google.genai import types
 
-    result: list[types.Content | types.File] = []
-
+    result: list[GenAIContent | GenAIFile] = []
     for message in messages:
+        if isinstance(message, (types.Content, types.File)):
+            result.append(message)
+            continue
         if isinstance(message, str):
-            result.append(
-                types.Content(
-                    role="user",
-                    parts=[types.Part.from_text(text=message)],
-                )
-            )
-        elif isinstance(message, types.Content):
-            result.append(message)
-        elif isinstance(message, types.File):
-            result.append(message)
+            role, content = "user", message
         elif isinstance(message, dict):
-            assert "role" in message
-            assert "content" in message
-
-            if message["role"] == "system":
+            if "role" not in message or "content" not in message:
+                raise AssertionError("GenAI messages need both role and content")
+            role, content = message["role"], message["content"]
+            if role == "system":
                 continue
-
-            if message["role"] not in {"user", "model"}:
-                raise ValueError(f"Unsupported role: {message['role']}")
-
-            if isinstance(message["content"], str):
-                result.append(
-                    types.Content(
-                        role=message["role"],
-                        parts=[types.Part.from_text(text=message["content"])],
-                    )
-                )
-
-            elif isinstance(message["content"], list):
-                content_parts = []
-
-                for content_item in message["content"]:
-                    if isinstance(content_item, str):
-                        content_parts.append(types.Part.from_text(text=content_item))
-                    elif isinstance(content_item, (Image, Audio, PDF)):
-                        content_parts.append(content_item.to_genai())
-                    else:
-                        raise ValueError(
-                            f"Unsupported content item type: {type(content_item)}"
-                        )
-
-                result.append(
-                    types.Content(
-                        role=message["role"],
-                        parts=content_parts,
-                    )
-                )
-            else:
-                raise ValueError(
-                    f"Unsupported content type: {type(message['content'])}"
-                )
+            if role not in ("user", "model"):
+                raise ValueError(f"Unsupported role: {role}")
         else:
             raise ValueError(f"Unsupported message type: {type(message)}")
-
+        if not isinstance(content, (list, str)):
+            raise ValueError(f"Unsupported content type: {type(content)}")
+        parts = [_part(content)] if isinstance(content, str) else list(map(_part, content))
+        result.append(types.Content(role=role, parts=parts))
     return result
 
 
-def handle_genai_message_conversion(
-    new_kwargs: dict[str, Any], autodetect_images: bool = False
-) -> dict[str, Any]:
+def _system(kwargs: Payload) -> str | None:
+    prompt = kwargs.pop("system", None)
+    return extract_genai_system_message(kwargs["messages"]) if prompt is None and "messages" in kwargs else prompt
+
+
+_RESERVED = {"generation_config", "safety_settings", "thinking_config", "cached_content", "response_model", "kwargs"}
+_GENERATION_KEYS = _RESERVED.union(OPENAI_TO_GEMINI_MAP)
+
+
+def _configure_genai(
+    options: Payload,
+    schema: Payload | None,
+    autodetect_images: bool,
+    media: Callable[[list[Any], bool], list[Any]] | None = None,
+    *,
+    tool: Model | None = None,
+) -> Payload:
     from google.genai import types
-
-    messages = new_kwargs.get("messages", [])
-
-    new_kwargs["contents"] = convert_to_genai_messages(messages)
 
     from instructor.v2.core.multimodal import extract_genai_multimodal_content
 
-    new_kwargs["contents"] = extract_genai_multimodal_content(
-        new_kwargs["contents"], autodetect_images
-    )
-
-    base_config: dict[str, Any] = {}
-    system_message = new_kwargs.pop("system", None)
-    if system_message is None:
-        system_message = extract_genai_system_message(messages)
-    if system_message:
-        base_config["system_instruction"] = system_message
-
-    # Fold `generation_config`, `safety_settings` and `thinking_config` into `config` the same
-    # way the structured-output path does. Otherwise these would be passed as raw keyword
-    # arguments to `generate_content`, which raises e.g. "got an unexpected keyword argument
-    # 'generation_config'" when `response_model=None` (see #2366).
-    generation_config = update_genai_kwargs(new_kwargs, base_config)
-    new_kwargs["config"] = types.GenerateContentConfig(**generation_config)
-
-    new_kwargs.pop("messages", None)
-    new_kwargs.pop("generation_config", None)
-    new_kwargs.pop("safety_settings", None)
-    new_kwargs.pop("thinking_config", None)
-
-    return new_kwargs
+    system = _system(options)
+    if "messages" in options or "contents" not in options:
+        turns = convert_to_genai_messages(options.pop("messages", []))
+        options["contents"] = (media or extract_genai_multimodal_content)(turns, autodetect_images)
+    config = update_genai_kwargs(options, schema)
+    if config.get("cached_content") is None:
+        if system:
+            config["system_instruction"] = system
+        if tool is not None:
+            config.update(_genai_tool(tool))
+    if config:
+        options["config"] = types.GenerateContentConfig(**config)
+    for key in options.keys() & _GENERATION_KEYS:
+        del options[key]
+    return options
 
 
-def handle_gemini_json(
-    response_model: type[Any] | None, new_kwargs: dict[str, Any]
-) -> tuple[type[Any] | None, dict[str, Any]]:
-    if "model" in new_kwargs:
+def handle_genai_message_conversion(new_kwargs: Payload, autodetect_images: bool = False) -> Payload:
+    return _configure_genai(new_kwargs, {}, autodetect_images)
+
+
+def _gemini(model: Any, kwargs: Payload, *, tools: bool) -> Request:
+    if "model" in kwargs:
         raise ConfigurationError(
             "Gemini `model` must be set while patching the client, not passed as a parameter to the create method"
         )
-
-    if response_model is None:
-        new_kwargs = update_gemini_kwargs(new_kwargs)
-        return None, new_kwargs
-
-    message = dedent(
-        f"""
-        As a genius expert, your task is to understand the content and provide
-        the parsed objects in json that match the following json_schema:\n
-
-        {json.dumps(_get_model_schema(response_model), indent=2, ensure_ascii=False)}
-
-        Make sure to return an instance of the JSON, not the schema itself
-        """
-    )
-
-    messages = copy_messages_for_mutation(new_kwargs.get("messages") or [])
-    new_kwargs["messages"] = messages
-    if not messages or messages[0].get("role") != "system":
-        messages.insert(0, {"role": "system", "content": message})
-    else:
-        messages[0]["content"] += f"\n\n{message}"
-
-    new_kwargs["generation_config"] = new_kwargs.get("generation_config", {}) | {
-        "response_mime_type": "application/json"
-    }
-
-    new_kwargs = update_gemini_kwargs(new_kwargs)
-    return response_model, new_kwargs
+    if model is not None:
+        kwargs = kwargs.copy()
+        if tools:
+            kwargs["tools"] = [model.gemini_schema]
+            policy = {"mode": "ANY", "allowed_function_names": [_get_model_name(model)]}
+            kwargs["tool_config"] = {"function_calling_config": policy}
+        else:
+            source = model if callable(getattr(model, "model_json_schema", None)) else _get_model_schema(model)
+            kwargs["messages"] = with_instruction(kwargs.get("messages") or [], schema_instruction(source))
+            config = kwargs.get("generation_config") or {}
+            kwargs["generation_config"] = dict(config, response_mime_type="application/json")
+    return model, update_gemini_kwargs(kwargs)
 
 
-def handle_gemini_tools(
-    response_model: type[Any] | None, new_kwargs: dict[str, Any]
-) -> tuple[type[Any] | None, dict[str, Any]]:
-    if "model" in new_kwargs:
-        raise ConfigurationError(
-            "Gemini `model` must be set while patching the client, not passed as a parameter to the create method"
-        )
-
-    if response_model is None:
-        new_kwargs = update_gemini_kwargs(new_kwargs)
-        return None, new_kwargs
-
-    new_kwargs["tools"] = [response_model.gemini_schema]
-    new_kwargs["tool_config"] = {
-        "function_calling_config": {
-            "mode": "ANY",
-            "allowed_function_names": [_get_model_name(response_model)],
-        },
-    }
-
-    new_kwargs = update_gemini_kwargs(new_kwargs)
-    return response_model, new_kwargs
+def handle_gemini_json(response_model: type[Any] | None, new_kwargs: Payload) -> Request:
+    return _gemini(response_model, new_kwargs, tools=False)
 
 
-def _genai_schema_config(
-    model: type[Any], *, tools: bool, cached: bool = False
-) -> dict[str, Any]:
+def handle_gemini_tools(response_model: type[Any] | None, new_kwargs: Payload) -> Request:
+    return _gemini(response_model, new_kwargs, tools=True)
+
+
+def _genai_tool(model: type[Any]) -> Payload:
     from google.genai import types
 
-    if not tools:
-        map_to_gemini_function_schema(_get_model_schema(model))
-        return {"response_mime_type": "application/json", "response_schema": model}
+    name = _get_model_name(model)
+    params = map_to_genai_schema(model if issubclass(model, BaseModel) else _get_model_schema(model))
+    call = types.FunctionDeclaration(name=name, description=model.__doc__, parameters=params)
+    policy = types.FunctionCallingConfig(mode=types.FunctionCallingConfigMode.ANY, allowed_function_names=[name])
+    tool = types.Tool(function_declarations=[call])
+    return {"tools": [tool], "tool_config": types.ToolConfig(function_calling_config=policy)}
 
-    declaration = types.FunctionDeclaration(
-        name=_get_model_name(model),
-        description=getattr(model, "__doc__", None),
-        parameters=map_to_genai_schema(_get_model_schema(model)),
-    )
-    if cached:
-        return {}
-    return {
-        "tools": [types.Tool(function_declarations=[declaration])],
-        "tool_config": types.ToolConfig(
-            function_calling_config=types.FunctionCallingConfig(
-                mode=types.FunctionCallingConfigMode.ANY,
-                allowed_function_names=[_get_model_name(model)],
-            )
-        ),
-    }
+
+def _wrap_streaming_model(response_model: Model | None, stream: bool) -> Model | None:
+    if stream and isinstance(response_model, type) and not supports_stream(response_model):
+        return _partials.resolve(response_model)
+    return response_model
 
 
 def _handle_genai(
-    response_model: type[Any] | None,
-    new_kwargs: dict[str, Any],
-    autodetect_images: bool,
-    *,
-    tools: bool,
-) -> tuple[type[Any] | None, dict[str, Any]]:
-    from google.genai import types
-
-    if response_model is None:
-        new_kwargs = handle_genai_message_conversion(new_kwargs, autodetect_images)
-        return None, new_kwargs
-
-    if new_kwargs.get("stream", False) and not issubclass(response_model, PartialBase):
-        response_model = Partial[response_model]
-
-    user_config = new_kwargs.get("config")
-    if isinstance(user_config, dict):
-        thinking = user_config.get("thinking_config")
-        cached = user_config.get("cached_content")
-    else:
-        thinking = getattr(user_config, "thinking_config", None)
-        cached = getattr(user_config, "cached_content", None)
-    if thinking is not None:
-        new_kwargs.setdefault("thinking_config", thinking)
-
-    base_config = (
-        _genai_schema_config(response_model, tools=True, cached=cached is not None)
-        if tools
-        else {}
-    )
-    if new_kwargs.get("system"):
-        system_message = new_kwargs.pop("system")
-    elif new_kwargs.get("messages"):
-        system_message = extract_genai_system_message(new_kwargs["messages"])
-    else:
-        system_message = None
-
-    new_kwargs["contents"] = convert_to_genai_messages(new_kwargs["messages"])
-
-    from instructor.v2.core.multimodal import extract_genai_multimodal_content
-
-    new_kwargs["contents"] = extract_genai_multimodal_content(
-        new_kwargs["contents"], autodetect_images
-    )
-
-    if not tools:
-        base_config = _genai_schema_config(response_model, tools=False)
-    if cached is None:
-        base_config["system_instruction"] = system_message
-    generation_config = update_genai_kwargs(new_kwargs, base_config)
-
-    new_kwargs["config"] = types.GenerateContentConfig(**generation_config)
-
-    new_kwargs.pop("response_model", None)
-    new_kwargs.pop("messages", None)
-    new_kwargs.pop("generation_config", None)
-    new_kwargs.pop("safety_settings", None)
-    new_kwargs.pop("thinking_config", None)
-
-    return response_model, new_kwargs
+    response_model: Model | None, new_kwargs: Payload, autodetect_images: bool, *, tools: bool
+) -> Request:
+    model = _wrap_streaming_model(response_model, bool(new_kwargs.get("stream")))
+    if model is None:
+        return None, handle_genai_message_conversion(new_kwargs, autodetect_images=autodetect_images)
+    schema = {} if tools else {"response_mime_type": "application/json", "response_schema": model}
+    return model, _configure_genai(new_kwargs, schema, autodetect_images, tool=model if tools else None)
 
 
 def handle_genai_structured_outputs(
-    response_model: type[Any] | None,
-    new_kwargs: dict[str, Any],
-    autodetect_images: bool = False,
-) -> tuple[type[Any] | None, dict[str, Any]]:
+    response_model: Model | None, new_kwargs: Payload, autodetect_images: bool = False
+) -> Request:
     return _handle_genai(response_model, new_kwargs, autodetect_images, tools=False)
 
 
-def handle_genai_tools(
-    response_model: type[Any] | None,
-    new_kwargs: dict[str, Any],
-    autodetect_images: bool = False,
-) -> tuple[type[Any] | None, dict[str, Any]]:
+def handle_genai_tools(response_model: Model | None, new_kwargs: Payload, autodetect_images: bool = False) -> Request:
     return _handle_genai(response_model, new_kwargs, autodetect_images, tools=True)
 
 
-def handle_vertexai_parallel_tools(
-    response_model: type[Any], new_kwargs: dict[str, Any]
-) -> tuple[Any, dict[str, Any]]:
-    from typing import get_args
-
+def handle_vertexai_parallel_tools(response_model: type[Any], new_kwargs: Payload) -> tuple[Any, Payload]:
     from instructor.v2.providers.vertexai.parallel import VertexAIParallelModel
-    from instructor.v2.providers.vertexai.handlers import vertexai_process_response
 
-    if new_kwargs.get("stream", False):
-        raise ConfigurationError(
-            "stream=True is not supported when using VERTEXAI_PARALLEL_TOOLS mode"
-        )
+    if response_model is None:
+        return None, new_kwargs
+    if new_kwargs.get("stream"):
+        raise ConfigurationError("stream=True is not supported when using VERTEXAI_PARALLEL_TOOLS mode")
 
-    model_types = list(get_args(response_model))
-    contents, tools, tool_config = vertexai_process_response(new_kwargs, model_types)
-    new_kwargs["contents"] = contents
-    new_kwargs["tools"] = tools
-    new_kwargs["tool_config"] = tool_config
-
+    handle_vertexai_tools(response_model, new_kwargs)
     return VertexAIParallelModel(typehint=response_model), new_kwargs
 
 
-def handle_vertexai_tools(
-    response_model: type[Any] | None, new_kwargs: dict[str, Any]
-) -> tuple[type[Any] | None, dict[str, Any]]:
+def handle_vertexai_tools(response_model: Any, new_kwargs: Payload) -> Request:
     from instructor.v2.providers.vertexai.handlers import vertexai_process_response
 
-    if response_model is None:
-        return None, new_kwargs
-
-    contents, tools, tool_config = vertexai_process_response(new_kwargs, response_model)
-
-    new_kwargs["contents"] = contents
-    new_kwargs["tools"] = tools
-    new_kwargs["tool_config"] = tool_config
+    if response_model is not None:
+        turns, tools, config = vertexai_process_response(new_kwargs, response_model)
+        new_kwargs.update(contents=turns, tools=tools, tool_config=config)
     return response_model, new_kwargs
 
 
-def handle_vertexai_json(
-    response_model: type[Any] | None, new_kwargs: dict[str, Any]
-) -> tuple[type[Any] | None, dict[str, Any]]:
-    from instructor.v2.providers.vertexai.handlers import (
-        vertexai_process_json_response,
-    )
+def handle_vertexai_json(response_model: type[Any] | None, new_kwargs: Payload) -> Request:
+    from instructor.v2.providers.vertexai.handlers import vertexai_process_json_response
 
-    if response_model is None:
-        return None, new_kwargs
-
-    contents, generation_config = vertexai_process_json_response(
-        new_kwargs, response_model
-    )
-
-    new_kwargs["contents"] = contents
-    new_kwargs["generation_config"] = generation_config
+    if response_model is not None:
+        turns, config = vertexai_process_json_response(new_kwargs, response_model)
+        new_kwargs.update(contents=turns, generation_config=config)
     return response_model, new_kwargs
 
 
-def reask_genai_tools(*args: Any, **kwargs: Any) -> dict[str, Any]:
+def reask_genai_tools(*args: Any, **kwargs: Any) -> Payload:
     """Compatibility shim for the GenAI-owned reask helper."""
     from instructor.v2.providers.genai.handlers import reask_genai_tools as impl
 

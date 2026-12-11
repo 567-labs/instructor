@@ -39,18 +39,11 @@ def test_genai_factory_exposes_normalized_mode(monkeypatch: pytest.MonkeyPatch) 
     assert client.mode is Mode.TOOLS
 
 
-def test_openai_connection_errors_only_skip_outside_strict_provider_runs(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_openai_connection_errors_only_skip_outside_strict_provider_runs(monkeypatch: pytest.MonkeyPatch) -> None:
     from tests.v2.test_provider_modes import _skip_on_provider_quota
 
     exc = InstructorRetryException(
-        ValueError("Connection error"),
-        last_completion=None,
-        n_attempts=1,
-        messages=[],
-        create_kwargs={},
-        total_usage=0,
+        ValueError("Connection error"), last_completion=None, n_attempts=1, messages=[], create_kwargs={}, total_usage=0
     )
 
     monkeypatch.delenv("CI", raising=False)

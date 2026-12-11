@@ -4,7 +4,7 @@
   <b>English</b> · <a href="https://github.com/567-labs/instructor/blob/main/README.zh.md">简体中文</a>
 </p>
 
-Define the data you need as a Pydantic model. Instructor asks your LLM for those fields and validates the response. [Install Instructor](https://python.useinstructor.com/installation/) and set `OPENAI_API_KEY` to run this example.
+Define the data you need as a Pydantic model. Instructor asks your LLM for those fields and validates the response. [Install `instructor[openai]`](docs/installation.md) and set `OPENAI_API_KEY` to run this example.
 
 ```python
 import instructor
@@ -21,16 +21,20 @@ class User(BaseModel):
 client = instructor.from_provider("openai/gpt-6-luna")
 user = client.chat.completions.create(
     response_model=User,
-    reasoning_effort="none",
     messages=[{"role": "user", "content": "John is 25 years old"}],
 )
 
 print(user)  # User(name='John', age=25)
 ```
 
+The same client supports `client.responses.create(input="John is 25 years old", response_model=User, store=False)`.
+See [OpenAI model defaults](docs/integrations/model-selection.md#openai-request-defaults) for endpoint and reasoning options.
+
+If the input might contain no match, use `response_model=User | None` and tell the model when to return null. The result is a `User` or `None`. [See nullable responses and frozen dataclasses](docs/concepts/maybe.md).
+
 If a response fails validation, Instructor can retry with feedback from Pydantic. [Extract your first record](https://python.useinstructor.com/getting-started/) or [stream a list of records](https://python.useinstructor.com/concepts/iterable/).
 
-Instructor 1.18 adds classification and scoring through the OpenAI Decisions API and Jev. [Define a decision model in Python](https://python.useinstructor.com/concepts/decisions/).
+Instructor supports classification and scoring through the OpenAI Decisions API and Jev. [Define a decision model in Python](https://python.useinstructor.com/concepts/decisions/).
 
 [![PyPI](https://img.shields.io/pypi/v/instructor?style=flat-square)](https://pypi.org/project/instructor/)
 [![Downloads](https://img.shields.io/pypi/dm/instructor?style=flat-square)](https://pypi.org/project/instructor/)
@@ -110,16 +114,23 @@ user = client.chat.completions.create(
 </tr>
 </table>
 
-## Install in seconds
+## Choose your provider
+
+Instructor 2.0 requires Python 3.10 or later. The base package installs no
+provider SDK. For the example above, install the OpenAI extra.
 
 ```bash
-pip install instructor
+pip install "instructor[openai]"
 ```
 
-Or with your package manager:
+For Claude, use `instructor[anthropic]`. Use `instructor[openai,anthropic]`
+for both, or `instructor[legacy]` for the 1.x default dependencies.
+[See the optional features and migration guide](docs/installation.md).
+
+With uv or Poetry, run
 ```bash
-uv add instructor
-poetry add instructor
+uv add "instructor[openai]"
+poetry add "instructor[openai]"
 ```
 
 ## Works with every major provider

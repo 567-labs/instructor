@@ -1,5 +1,5 @@
 """Compatibility facade for ``instructor.providers.writer.utils``."""
 
-from instructor.providers._compat import make_getattr
+from . import _helpers
 
-__getattr__ = make_getattr("writer", ("handlers",))
+__getattr__ = _helpers

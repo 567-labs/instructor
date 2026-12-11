@@ -5,13 +5,13 @@ from openai import AsyncOpenAI, OpenAI
 from pydantic import BaseModel
 
 import instructor
-
 from instructor.v2.validation.async_validators import (
     async_field_validator,
     async_model_validator,
-    run_async_validators,
     model_declares_async_validators,
+    run_async_validators,
 )
+from tests._models import turn
 
 
 class Ordered(BaseModel):
@@ -33,33 +33,24 @@ def test_sync_client_rejects_nested_async_validators_before_request() -> None:
     with OpenAI(api_key="unused", base_url="http://localhost:1") as sdk:
         client = instructor.from_openai(sdk)
         with pytest.raises(ValueError, match="async validators are not supported"):
-            client.create(
-                model="unused",
-                response_model=Parent,
-                messages=[{"role": "user", "content": "unused"}],
-            )
+            client.create(model="unused", response_model=Parent, messages=turn("unused"))
 
 
 def test_validation_lazy_helpers_match_direct_exports() -> None:
     from instructor.v2 import validation
     from instructor.v2.core.validators import Validator
-    from instructor.v2.validation.llm_validators import (
-        llm_validator,
-        openai_moderation,
-    )
+    from instructor.v2.validation.llm_validators import llm_validator, openai_moderation
 
     assert validation.llm_validator is llm_validator
     assert validation.openai_moderation is openai_moderation
-    assert validation.__getattr__("Validator") is Validator
+    assert validation.Validator is Validator
 
 
-@pytest.mark.asyncio
 async def test_async_field_validators_chain_results() -> None:
     result = await run_async_validators(Ordered(value="x"), context=None)
     assert result.value == "prefix:x:suffix"
 
 
-@pytest.mark.asyncio
 async def test_undecorated_override_suppresses_inherited_validator() -> None:
     class Child(Ordered):
         async def prefix(cls, value: str) -> str:
@@ -85,7 +76,6 @@ def test_recursive_model_without_validators_terminates() -> None:
     assert not model_declares_async_validators(Node)
 
 
-@pytest.mark.asyncio
 async def test_nested_container_transformations_preserve_original() -> None:
     class Parent(BaseModel):
         children: dict[str, tuple[Ordered, list[Ordered]]]
@@ -98,7 +88,6 @@ async def test_nested_container_transformations_preserve_original() -> None:
     assert original.children["group"][1][0].value == "b"
 
 
-@pytest.mark.asyncio
 async def test_model_validator_errors_are_reported() -> None:
     from instructor.v2.core.errors import AsyncValidationError
 
@@ -114,7 +103,6 @@ async def test_model_validator_errors_are_reported() -> None:
     assert len(error.value.errors) == 1
 
 
-@pytest.mark.asyncio
 async def test_inherited_validator_for_subclass_field_is_ignored_on_base() -> None:
     class Base(BaseModel):
         @async_field_validator("value")
@@ -128,27 +116,15 @@ async def test_inherited_validator_for_subclass_field_is_ignored_on_base() -> No
     assert (await run_async_validators(Child(value=" x "), context=None)).value == "x"
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("workflow", ["stream", "list", "partial", "parallel"])
 async def test_unsupported_async_workflows_fail_before_request(workflow: str) -> None:
     async with AsyncOpenAI(api_key="unused", base_url="http://localhost:1") as sdk:
-        mode = (
-            instructor.Mode.PARALLEL_TOOLS
-            if workflow == "parallel"
-            else instructor.Mode.TOOLS
-        )
+        mode = instructor.Mode.PARALLEL_TOOLS if workflow == "parallel" else instructor.Mode.TOOLS
         client = instructor.from_openai(sdk, mode=mode)
         response_model = (
-            list[Ordered]
-            if workflow == "list"
-            else instructor.Partial[Ordered]
-            if workflow == "partial"
-            else Ordered
+            list[Ordered] if workflow == "list" else instructor.Partial[Ordered] if workflow == "partial" else Ordered
         )
         with pytest.raises(ValueError, match="async validators are not supported"):
             await client.create(
-                model="unused",
-                response_model=response_model,
-                messages=[{"role": "user", "content": "unused"}],
-                stream=workflow == "stream",
+                model="unused", response_model=response_model, messages=turn("unused"), stream=workflow == "stream"
             )

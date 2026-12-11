@@ -4,316 +4,218 @@ from __future__ import annotations
 
 import traceback
 import warnings
-
-import builtins
-from typing import Any, TypeVar, cast
+from functools import wraps
+from typing import Any, cast
 
 import pytest
-from pydantic import BaseModel
+from hypothesis import given, strategies as st
 
 from instructor.v2.core import registry as registry_module
 from instructor.v2.core.errors import ConfigurationError
 from instructor.v2.core.hooks import HookName, Hooks
 from instructor.v2.core.mode import Mode, reset_deprecated_mode_warnings
-from instructor.v2.core.providers import (
-    Provider,
-    get_provider,
-    normalize_mode_for_provider,
-    provider_from_mode,
-)
+from instructor.v2.core.providers import Provider, get_provider, normalize_mode_for_provider, provider_from_mode
 from instructor.v2.core.registry import ModeHandlers, ModeRegistry
 
-T = TypeVar("T", bound=BaseModel)
 
-
-def _request(response_model: Any, kwargs: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
+def _request(response_model, kwargs):
     return response_model, kwargs
 
 
-def _reask(
-    kwargs: dict[str, Any], response: Any, exception: Exception
-) -> dict[str, Any]:
+def _reask(kwargs, response, exception):
     del response, exception
     return kwargs
 
 
-def _response(
-    response: Any,
-    response_model: type[T],
-    validation_context: dict[str, Any] | None = None,
-    strict: bool | None = None,
-    stream: bool = False,
-    is_async: bool = False,
-) -> T:
+def _response(response, response_model, validation_context=None, strict=None, stream=False, is_async=False):
     del stream, is_async
-    return response_model.model_validate(
-        response, context=validation_context, strict=strict
-    )
+    return response_model.model_validate(response, context=validation_context, strict=strict)
 
 
 def _handlers() -> ModeHandlers:
     return ModeHandlers(_request, _reask, _response)
 
 
-def test_hooks_reject_invalid_name_and_remove_or_clear_registered_handlers() -> None:
-    hooks = Hooks()
-    seen: list[str] = []
-
-    def first(response: str) -> None:
-        seen.append(f"first:{response}")
-
-    def second(response: str) -> None:
-        seen.append(f"second:{response}")
-
-    def missing(response: str) -> None:
-        seen.append(f"missing:{response}")
-
-    hooks.on(HookName.COMPLETION_RESPONSE, first)
-    hooks.on("completion:response", second)
-    hooks.off("completion:kwargs", first)
-    hooks.off("completion:response", missing)
-    hooks.off("completion:response", first)
-    hooks.emit_completion_response("one")
-    assert seen == ["second:one"]
-
-    hooks.clear("completion:response")
-    hooks.emit_completion_response("two")
-    assert seen == ["second:one"]
-
-    hooks.on("completion:response", first)
-    hooks.clear()
-    hooks.emit_completion_response("three")
-    assert seen == ["second:one"]
-
+def test_invalid_names_and_operands():
+    hooks, invalid = Hooks(), cast(Any, "completion:missing")
     with pytest.raises(ValueError, match="Invalid hook name: completion:missing"):
-        hooks.get_hook_name(cast(Any, "completion:missing"))
-
-
-def test_hooks_self_removal_does_not_skip_the_next_handler() -> None:
-    hooks = Hooks()
-    seen: list[str] = []
-
-    def once(response: str) -> None:
-        seen.append(f"once:{response}")
-        hooks.off("completion:response", once)
-
-    def always(response: str) -> None:
-        seen.append(f"always:{response}")
-
-    hooks.on("completion:response", once)
-    hooks.on("completion:response", always)
-
-    hooks.emit_completion_response("first")
-    hooks.emit_completion_response("second")
-
-    assert seen == ["once:first", "always:first", "always:second"]
-
-
-def test_hooks_new_handlers_start_with_the_next_emission() -> None:
-    hooks = Hooks()
-    seen: list[str] = []
-
-    def register(response: str) -> None:
-        seen.append(f"register:{response}")
-        if response == "first":
-            hooks.on("completion:response", added)
-
-    def added(response: str) -> None:
-        seen.append(f"added:{response}")
-
-    hooks.on("completion:response", register)
-
-    hooks.emit_completion_response("first")
-    hooks.emit_completion_response("second")
-
-    assert seen == ["register:first", "register:second", "added:second"]
-
-
-def test_hooks_emit_retry_events_with_metadata_and_remove_the_final_handler() -> None:
-    hooks = Hooks()
-    error = ValueError("invalid response")
-    seen: list[tuple[str, Exception, dict[str, Any]]] = []
-
-    def last_attempt(value: Exception, **kwargs: Any) -> None:
-        seen.append(("last", value, kwargs))
-
-    def parse_error(value: Exception, **kwargs: Any) -> None:
-        seen.append(("parse", value, kwargs))
-
-    hooks.on("completion:last_attempt", last_attempt)
-    hooks.on("parse:error", parse_error)
-    hooks.emit_completion_last_attempt(error, attempt_number=3, is_last_attempt=True)
-    hooks.emit_parse_error(error, attempt_number=2)
-
-    assert seen == [
-        ("last", error, {"attempt_number": 3, "is_last_attempt": True}),
-        ("parse", error, {"attempt_number": 2}),
-    ]
-
-    hooks.off("parse:error", parse_error)
-    assert HookName.PARSE_ERROR not in hooks._handlers
-    hooks.emit_parse_error(error, attempt_number=3)
-    assert len(seen) == 2
-
-
-def test_hooks_fall_back_for_legacy_handler_and_keep_emitting_after_error() -> None:
-    hooks = Hooks()
-    error = RuntimeError("request failed")
-    seen: list[tuple[str, Exception]] = []
-
-    def legacy_handler(value: Exception) -> None:
-        seen.append(("legacy", value))
-
-    def broken_handler(_value: Exception, **_kwargs: Any) -> None:
-        raise LookupError("hook exploded")
-
-    def final_handler(value: Exception, **_kwargs: Any) -> None:
-        seen.append(("final", value))
-
-    hooks.on("completion:error", legacy_handler)
-    hooks.on("completion:error", broken_handler)
-    hooks.on("completion:error", final_handler)
-
-    with pytest.warns(UserWarning, match="Error in completion:error handler") as record:
-        hooks.emit_completion_error(error, attempt_number=2, max_attempts=3)
-
-    assert seen == [("legacy", error), ("final", error)]
-    assert len(record) == 1
-    assert "LookupError" in str(record[0].message)
-    assert "hook exploded" not in str(record[0].message)
-
-
-def test_hooks_fall_back_when_handler_signature_is_unavailable() -> None:
-    class OpaqueHandler:
-        def __init__(self) -> None:
-            self.calls: list[Exception] = []
-
-        @property
-        def __signature__(self) -> object:
-            raise ValueError("signature unavailable")
-
-        def __call__(self, error: Exception) -> None:
-            self.calls.append(error)
-
-    hooks = Hooks()
-    handler = OpaqueHandler()
-    error = RuntimeError("request failed")
-    hooks.on("completion:error", handler)
-
-    hooks.emit_completion_error(error, attempt_number=1)
-
-    assert handler.calls == [error]
-
-
-def test_hooks_combine_in_place_and_copy_keep_handler_order_and_independence() -> None:
-    first = Hooks()
-    second = Hooks()
-    third = Hooks()
-    seen: list[str] = []
-
-    def first_handler(*_args: Any, **_kwargs: Any) -> None:
-        seen.append("first")
-
-    def second_handler(*_args: Any, **_kwargs: Any) -> None:
-        seen.append("second")
-
-    def third_handler(*_args: Any, **_kwargs: Any) -> None:
-        seen.append("third")
-
-    first.on("completion:kwargs", first_handler)
-    second.on("completion:kwargs", second_handler)
-    third.on("completion:kwargs", third_handler)
-
-    added = first + second
-    added.emit_completion_arguments(model="example")
-    assert seen == ["first", "second"]
-
-    copied = added.copy()
-    added.off("completion:kwargs", second_handler)
-    seen.clear()
-    copied.emit_completion_arguments(model="example")
-    assert seen == ["first", "second"]
-
-    seen.clear()
-    first += second
-    first.emit_completion_arguments(model="example")
-    assert seen == ["first", "second"]
-
-    seen.clear()
-    combined = Hooks.combine(first, third)
-    combined.emit_completion_arguments(model="example")
-    assert seen == ["first", "second", "third"]
-
-    assert first.__add__(cast(Any, object())) is NotImplemented
-    assert first.__iadd__(cast(Any, object())) is NotImplemented
+        hooks.get_hook_name(invalid)
+    assert hooks.__add__(invalid) is hooks.__iadd__(invalid) is NotImplemented
     with pytest.raises(TypeError, match="Expected Hooks instance"):
-        Hooks.combine(first, cast(Any, object()))
+        Hooks.combine(hooks, invalid)
 
 
-def test_registry_rejects_duplicate_lazy_registration_for_eager_and_lazy_modes() -> (
-    None
-):
-    registry = ModeRegistry()
-    registry.register(Provider.OPENAI, Mode.JSON, _request, _reask, _response)
+@given(st.lists(st.sampled_from(("remove", "add", "keep")), max_size=20))
+def test_mutation_affects_only_the_next_emission(actions):
+    hooks, seen = Hooks(), []
 
-    with pytest.raises(ConfigurationError, match="already registered"):
-        registry.register_lazy(Provider.OPENAI, Mode.JSON, _handlers)
+    def register(index, action):
+        def handler(first):
+            seen.append(index)
+            if first and action == "remove":
+                hooks.off("completion:response", handler)
+            if first and action == "add":
+                hooks.on("completion:response", lambda _: seen.append(-index - 1))
 
-    registry.register_lazy(Provider.ANTHROPIC, Mode.TOOLS, _handlers)
-    with pytest.raises(ConfigurationError, match="already registered"):
-        registry.register_lazy(Provider.ANTHROPIC, Mode.TOOLS, _handlers)
+        hooks.on(HookName.COMPLETION_RESPONSE, handler)
+
+    for i, action in enumerate(actions):
+        register(i, action)
+    hooks.emit_completion_response(True)
+    assert seen == list(range(len(actions)))
+    seen.clear()
+    hooks.emit_completion_response(False)
+    retained = [i for i, action in enumerate(actions) if action != "remove"]
+    added = [-i - 1 for i, action in enumerate(actions) if action == "add"]
+    assert seen == retained + added
+    assert bool(hooks._handlers) == bool(seen)
 
 
-def test_registry_reports_lazy_providers_and_loads_each_handler_once() -> None:
-    registry = ModeRegistry()
-    loaded: list[str] = []
+@given(st.lists(st.integers(0, 4)), st.lists(st.integers(0, 4)), st.integers(0, 4))
+def test_combining_and_copying_preserves_order_and_duplicate_callbacks(left, right, remove):
+    seen = []
 
-    def load_openai() -> ModeHandlers:
-        loaded.append("openai")
-        return _handlers()
+    def callback(n):
+        return lambda **kwargs: seen.append((n, kwargs))
 
-    def load_anthropic() -> ModeHandlers:
-        loaded.append("anthropic")
-        return _handlers()
+    callbacks = [callback(n) for n in range(5)]
+    a, b = Hooks(), Hooks()
+    for hooks, values in ((a, left), (b, right)):
+        for value in values:
+            hooks.on("completion:kwargs", callbacks[value])
+    combined = a + b
+    copied = combined.copy()
+    original = a
+    a += b
+    assert a is original
+    combined.off("completion:kwargs", callbacks[remove])
+    kept = left + right
+    if remove in kept:
+        kept.remove(remove)
+    b.clear("completion:kwargs")
+    for hooks, expected in ((combined, kept), (copied, left + right), (a, left + right), (b, [])):
+        seen.clear()
+        hooks.emit_completion_arguments(model="local")
+        assert seen == [(n, {"model": "local"}) for n in expected]
+        hooks.clear()
+        assert not hooks._handlers
 
-    registry.register_lazy(Provider.OPENAI, Mode.JSON, load_openai)
-    registry.register_lazy(Provider.ANTHROPIC, Mode.JSON, load_anthropic)
-    registry.register_lazy(Provider.COHERE, Mode.TOOLS, _handlers)
 
-    assert registry.get_providers_for_mode(Mode.JSON) == [
-        Provider.ANTHROPIC,
-        Provider.OPENAI,
+@pytest.mark.parametrize("event", [HookName.COMPLETION_ERROR, HookName.COMPLETION_LAST_ATTEMPT, HookName.PARSE_ERROR])
+def test_error_dispatch_survives_opaque_and_failing_handlers(event):
+    seen, error, hooks = [], ValueError("invalid"), Hooks()
+
+    class Opaque:
+        __signature__ = object()
+
+        def __call__(self, error):
+            seen.append(error)
+
+    def broken(value):
+        seen.append(value)
+        raise TypeError("private detail")
+
+    for listener in (Opaque(), broken, lambda value, **kwargs: seen.append((value, kwargs))):
+        hooks.on(event, listener)
+    with pytest.warns(UserWarning, match=f"Error in {event.value} handler") as caught:
+        getattr(hooks, "emit_" + event.name.lower())(error, attempt_number=3)
+    assert seen == [error, error, (error, {"attempt_number": 3})]
+    assert len(caught) == 1 and "TypeError" in str(caught[0].message)
+    assert "private detail" not in str(caught[0].message)
+
+
+@given(st.dictionaries(st.sampled_from(["error", "other", "attempt_number"]), st.integers()))
+def test_callbacks_follow_python_argument_binding(metadata):
+    seen, hooks = [], Hooks()
+
+    def named(error, **kw):
+        seen.append((error, kw))
+
+    def positional(error, /, **kw):
+        seen.append((error, kw))
+
+    class Callback:
+        def method(self, error, *, attempt_number=None):
+            seen.append((error, attempt_number))
+
+    method = Callback().method
+
+    @wraps(method)
+    def wrapped(*args, **kw):
+        method(*args, **kw)
+
+    @wraps(named)
+    def variadic(*args, **kw):
+        named(*args, **kw)
+
+    @wraps(positional)
+    def mutating(*_args, **kw):
+        kw.clear()
+
+    for callback in (mutating, named, variadic, positional, method, wrapped):
+        hooks.on(HookName.PARSE_ERROR, callback)
+    exc = ValueError()
+    hooks.emit(HookName.PARSE_ERROR, exc, **metadata)
+    extra = {k: v for k, v in metadata.items() if k != "error"}
+    assert seen == [
+        (exc, extra),
+        (exc, extra),
+        (exc, metadata),
+        (exc, metadata.get("attempt_number")),
+        (exc, metadata.get("attempt_number")),
     ]
-    assert loaded == []
 
-    first = registry.get_handlers(Provider.OPENAI, Mode.JSON)
-    second = registry.get_handlers(Provider.OPENAI, Mode.JSON)
-    assert first is second
-    assert loaded == ["openai"]
 
+KEYS = st.tuples(
+    st.sampled_from([Provider.OPENAI, Provider.ANTHROPIC, Provider.COHERE]), st.sampled_from([Mode.JSON, Mode.TOOLS])
+)
+
+
+@given(st.lists(st.tuples(KEYS, st.sampled_from(("lazy", "publish", "read"))), max_size=30))
+def test_registry_transitions_and_queries(operations):
+    """96984048. A mode stays discoverable before, during and after import."""
+    registry, known, pending, loaded = ModeRegistry(), set(), set(), []
+
+    def load(key):
+        assert registry.is_registered(*key) and key in registry.list_modes()
+        loaded.append(key)
+        return _handlers()
+
+    for key, op in operations:
+        provider, mode = key
+        loaded.clear()
+        if op == "lazy" and key in known:
+            with pytest.raises(ConfigurationError, match="already registered"):
+                registry.register_lazy(*key, _handlers)
+        elif op == "lazy":
+            registry.register_lazy(*key, lambda key=key: load(key))
+            known.add(key)
+            pending.add(key)
+        elif op == "publish":
+            registry.register(provider, mode, _request, _reask, _response)
+            known.add(key)
+            pending.discard(key)
+        elif key in known:
+            assert registry.get_handlers(*key) is registry.get_handlers(*key)
+            assert registry.get_handler(*key) is _request
+        else:
+            with pytest.raises(KeyError, match="not registered"):
+                registry.get_handlers(*key)
+        ordered = sorted(known, key=lambda k: (k[0].value, k[1].value))
+        assert registry.list_modes() == ordered
+        assert registry.get_providers_for_mode(mode) == [p for p, m in ordered if m == mode]
+        assert registry.get_modes_for_provider(provider) == [m for p, m in ordered if p == provider]
+        assert loaded == ([key] if op == "read" and key in pending else [])
+        pending.difference_update(loaded)
+
+
+def test_registry_distinguishes_unknown_and_absent_callbacks():
+    registry, key = ModeRegistry(), (Provider.OPENAI, Mode.JSON)
+    registry.register_lazy(*key, _handlers)
     with pytest.raises(KeyError, match="No stream_extractor registered"):
-        registry.get_handler(Provider.OPENAI, Mode.JSON, "stream")
-
-
-def test_registry_queries_eager_and_lazy_modes_and_validates_lookups() -> None:
-    registry = ModeRegistry()
-    registry.register_lazy(Provider.OPENAI, Mode.JSON, _handlers)
-    registry.register(Provider.OPENAI, Mode.JSON, _request, _reask, _response)
-    registry.register_lazy(Provider.OPENAI, Mode.TOOLS, _handlers)
-    registry.register_lazy(Provider.COHERE, Mode.JSON, _handlers)
-    registry.register(Provider.ANTHROPIC, Mode.TOOLS, _request, _reask, _response)
-
-    assert registry.get_modes_for_provider(Provider.OPENAI) == [Mode.JSON, Mode.TOOLS]
-    assert registry.get_providers_for_mode(Mode.TOOLS) == [
-        Provider.ANTHROPIC,
-        Provider.OPENAI,
-    ]
-    assert registry.get_handler(Provider.OPENAI, Mode.JSON, "request") is _request
-
+        registry.get_handler(*key, "stream")
     with pytest.raises(ValueError, match="Invalid handler_type: unknown"):
-        registry.get_handler(Provider.OPENAI, Mode.JSON, "unknown")
-    with pytest.raises(KeyError, match="is not registered"):
-        registry.get_handlers(Provider.CEREBRAS, Mode.JSON)
+        registry.get_handler(*key, "unknown")
 
 
 def test_registry_normalizes_legacy_mode_before_handler_lookup() -> None:
@@ -329,15 +231,11 @@ def test_registry_normalizes_legacy_mode_before_handler_lookup() -> None:
     reset_deprecated_mode_warnings()
 
 
-def test_registry_finds_bound_handler_class_and_handles_unbound_or_missing_modes() -> (
-    None
-):
+def test_registry_finds_bound_handler_class_and_handles_unbound_or_missing_modes() -> None:
     registry = ModeRegistry()
 
     class Handler:
-        def request(
-            self, response_model: Any, kwargs: dict[str, Any]
-        ) -> tuple[Any, dict[str, Any]]:
+        def request(self, response_model: Any, kwargs: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
             return response_model, kwargs
 
     assert registry.get_handler_class(Provider.OPENAI, Mode.JSON) is None
@@ -350,63 +248,36 @@ def test_registry_finds_bound_handler_class_and_handles_unbound_or_missing_modes
     assert registry.get_handler_class(Provider.ANTHROPIC, Mode.JSON) is None
 
 
-def test_register_default_lazy_handlers_preserves_existing_registration(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+@given(st.permutations([Mode.TOOLS, Mode.JSON, Mode.JSON_SCHEMA, Mode.PARALLEL_TOOLS]))
+def test_default_modes_never_override_eager_or_lazy_extensions(modes):
+    eager, lazy, load, other = modes
     registry = ModeRegistry()
-    existing_loader = _handlers
-    registry.register_lazy(Provider.OPENAI, Mode.JSON, existing_loader)
-    monkeypatch.setattr(registry_module, "mode_registry", registry)
-    monkeypatch.setattr(
-        registry_module,
-        "_DEFAULT_HANDLER_SPECS",
-        {
-            Provider.OPENAI: (
-                "instructor.v2.providers.openai.handlers",
-                (Mode.JSON, Mode.TOOLS),
-            )
-        },
-    )
-
-    registry_module._register_default_lazy_handlers()
-
-    assert registry._lazy_loaders[(Provider.OPENAI, Mode.JSON)] is existing_loader
-    assert (Provider.OPENAI, Mode.TOOLS) in registry._lazy_loaders
-    assert registry.list_modes() == [
-        (Provider.OPENAI, Mode.JSON),
-        (Provider.OPENAI, Mode.TOOLS),
-    ]
+    provider = Provider.OPENAI
+    registry.register(provider, eager, _request, _reask, _response)
+    registry.register_lazy(provider, lazy, _handlers)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(registry_module, "mode_registry", registry)
+        registry_module._register_default_lazy_handlers()
+        assert registry.get_handlers(provider, load).request_handler is not _request
+        assert set(registry._handlers) == {(provider, eager), (provider, load)}
+        assert registry._lazy_loaders[provider, lazy] is _handlers
+        assert (provider, other) in registry._lazy_loaders
+        assert registry.get_handler(provider, eager) is _request
+        assert registry.get_handlers(provider, lazy).request_handler is _request
 
 
-def test_lazy_handler_loader_imports_provider_module_and_returns_registration(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_extension_can_register_during_import(monkeypatch):
     registry = ModeRegistry()
-    imports: list[str] = []
-    original_import = builtins.__import__
-
-    def import_and_register(
-        name: str,
-        globals: dict[str, Any] | None = None,
-        locals: dict[str, Any] | None = None,
-        fromlist: tuple[str, ...] = (),
-        level: int = 0,
-    ) -> Any:
-        if name == "instructor.v2.providers.example.handlers":
-            imports.append(name)
-            registry.register(Provider.OPENAI, Mode.JSON, _request, _reask, _response)
-            return object()
-        return original_import(name, globals, locals, fromlist, level)
-
     monkeypatch.setattr(registry_module, "mode_registry", registry)
-    monkeypatch.setattr(builtins, "__import__", import_and_register)
+    key = Provider.OPENAI, Mode.JSON
+    name = "instructor.v2.providers.example.handlers"
 
-    handlers = registry_module._lazy_handler_loader(
-        "instructor.v2.providers.example.handlers", Provider.OPENAI, Mode.JSON
-    )
+    def load(module, **_):
+        assert module == name
+        registry.register(*key, _request, _reask, _response)
 
-    assert imports == ["instructor.v2.providers.example.handlers"]
-    assert handlers.request_handler is _request
+    monkeypatch.setattr(registry_module, "__import__", load, raising=False)
+    assert registry_module._lazy_handler_loader(name, *key).request_handler is _request
 
 
 def test_unknown_provider_url_does_not_guess_a_provider() -> None:
@@ -419,15 +290,15 @@ def test_provider_helpers_detect_known_urls_and_normalize_legacy_modes() -> None
     assert provider_from_mode(Mode.JSON, Provider.COHERE) is Provider.COHERE
     reset_deprecated_mode_warnings()
     with pytest.warns(DeprecationWarning, match="Mode.ANTHROPIC_TOOLS is deprecated"):
-        normalized = normalize_mode_for_provider(
-            Mode.ANTHROPIC_TOOLS, Provider.ANTHROPIC
-        )
+        normalized = normalize_mode_for_provider(Mode.ANTHROPIC_TOOLS, Provider.ANTHROPIC)
     assert normalized is Mode.TOOLS
     assert normalize_mode_for_provider(Mode.JSON, Provider.COHERE) is Mode.JSON
     reset_deprecated_mode_warnings()
 
 
-def test_hook_warning_hides_caller_source_and_chained_runtime_values() -> None:
+@given(st.uuids())
+def test_hook_warning_hides_caller_source_and_chained_runtime_values(key):
+    """2a8db246. Even warnings-as-errors must exclude a provider's private payload."""
     hooks = Hooks()
 
     def fail(error: Exception) -> None:
@@ -437,20 +308,42 @@ def test_hook_warning_hides_caller_source_and_chained_runtime_values() -> None:
     with pytest.warns(UserWarning) as caught:
         hooks.emit(HookName.COMPLETION_ERROR, RuntimeError("private inline detail"))
     warning = caught[0]
-    formatted = warnings.formatwarning(
-        warning.message, warning.category, warning.filename, warning.lineno
-    )
+    formatted = warnings.formatwarning(warning.message, warning.category, warning.filename, warning.lineno)
     assert "private inline detail" not in formatted
 
-    runtime_value = "private " + "provider value"
+    runtime_value = f"private-{key}"
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         with pytest.raises(UserWarning) as raised:
             hooks.emit_completion_error(RuntimeError(runtime_value))
-    trace = "".join(
-        traceback.format_exception(
-            type(raised.value), raised.value, raised.value.__traceback__
-        )
-    )
+    trace = "".join(traceback.format_exception(type(raised.value), raised.value, raised.value.__traceback__))
     assert runtime_value not in trace
     assert "private hook detail" not in trace
+
+
+@given(st.integers(), st.booleans())
+def test_hook_receives_requested_metadata_exactly_once(number: int, last: bool):
+    """9eebba28. Adding metadata must preserve callbacks that request a subset."""
+    calls = []
+    hooks = Hooks()
+    hooks.emit_completion_response("unused")
+    assert not hooks._handlers
+
+    def callback(exc: Exception, /, *, attempt_number: int):
+        calls.append((exc, attempt_number))
+
+    hooks.on(HookName.COMPLETION_ERROR, callback)
+    exc = ValueError("invalid")
+    hooks.emit_completion_error(exc, attempt_number=number, is_last_attempt=last)
+    assert calls == [(exc, number)]
+
+
+@given(detect=st.booleans(), messages=st.lists(st.text()))
+def test_request_handlers_own_their_option_dictionary(detect, messages):
+    handlers = _handlers()
+    handlers.message_converter = lambda messages, autodetect_images=False: messages[::-1] if autodetect_images else []
+    turns = [{"content": text} for text in messages]
+    options = {"messages": turns, "autodetect_images": detect}
+    _, outgoing = handlers.prepare(None, options, parallel=False)
+    assert outgoing == {"messages": turns[::-1] if detect else []}
+    assert options == {"messages": turns, "autodetect_images": detect}

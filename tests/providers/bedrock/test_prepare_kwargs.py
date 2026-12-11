@@ -2,9 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from instructor.v2.providers.bedrock.handlers import (
-    _prepare_bedrock_converse_kwargs_internal,
-)
+from instructor.v2.providers.bedrock.handlers import _prepare_bedrock_converse_kwargs_internal
 
 
 def test_prepare_bedrock_kwargs_openai_text_plus_image(tiny_png_data_url: str):
@@ -22,7 +20,7 @@ def test_prepare_bedrock_kwargs_openai_text_plus_image(tiny_png_data_url: str):
                     {"type": "text", "text": "hi"},
                     {"type": "image_url", "image_url": {"url": tiny_png_data_url}},
                 ],
-            },
+            }
         ],
     }
 
@@ -48,15 +46,7 @@ def test_prepare_bedrock_kwargs_openai_image_url_rejects_http():
     call_kwargs = {
         "model": "anthropic.claude-3-5-sonnet",
         "messages": [
-            {
-                "role": "user",
-                "content": [
-                    {
-                        "type": "image_url",
-                        "image_url": {"url": "https://example.com/image.jpg"},
-                    }
-                ],
-            }
+            {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "https://example.com/image.jpg"}}]}
         ],
     }
     with pytest.raises(ValueError, match="Unsupported image_url scheme for Bedrock"):
@@ -87,11 +77,7 @@ def test_prepare_bedrock_kwargs_routes_top_k_to_additional_fields():
 
 def test_prepare_bedrock_kwargs_top_k_camel_case():
     """topK (camelCase) is also routed to additionalModelRequestFields."""
-    call_kwargs = {
-        "model": "anthropic.claude-3-5-sonnet",
-        "topK": 100,
-        "messages": [{"role": "user", "content": "hi"}],
-    }
+    call_kwargs = {"model": "anthropic.claude-3-5-sonnet", "topK": 100, "messages": [{"role": "user", "content": "hi"}]}
 
     out = _prepare_bedrock_converse_kwargs_internal(call_kwargs)
 

@@ -2,86 +2,53 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+from functools import cache
 from inspect import signature
+from typing import TYPE_CHECKING, TypeVar
 
-from instructor.v2.core.mode import Mode
-from instructor.v2.core.providers import Provider
-from instructor.v2.core.registry import mode_registry
+from instructor.v2.core.providers import Mode, Provider
+from instructor.v2.core.registry import ModeHandlers, mode_registry
+
+if TYPE_CHECKING:
+    from instructor.v2.core.handler import ModeHandler
+
+H = TypeVar("H", bound=type)
 
 
-def register_mode_handler(
-    provider: Provider | Iterable[Provider],
-    mode: Mode,
-):
-    """Decorator to register a mode handler class.
+def _instantiate(cls: type, mode: Mode):
+    try:
+        sig = signature(cls)
+    except (TypeError, ValueError):
+        return cls(mode=mode)
+    try:
+        sig.bind(mode=mode)
+    except TypeError:
+        handler = cls()
+        if hasattr(handler, "mode"):
+            handler.mode = mode
+        return handler
+    # Never catch a TypeError from inside the constructor.
+    return cls(mode=mode)
 
-    The decorated class must implement RequestHandler, ReaskHandler,
-    and ResponseParser protocols via prepare_request, handle_reask,
-    and parse_response methods.
 
-    Args:
-        provider: Provider enum value (for tracking) or list of providers
-        mode: Mode enum value
+def register_mode_handler(provider: Provider | Iterable[Provider], mode: Mode | None = None) -> Callable[[H], H]:
+    """Share one instance. Omit mode to use the handler's declared default."""
 
-    Returns:
-        Decorator function
-
-    Raises:
-        TypeError: If handler construction fails. Constructor errors propagate
-            without retrying initialization with different arguments.
-
-    Example:
-        >>> from instructor import Mode
-        >>> @register_mode_handler(Provider.ANTHROPIC, Mode.ANTHROPIC_TOOLS)
-        ... class AnthropicToolsHandler:
-        ...     def prepare_request(self, response_model, kwargs):
-        ...         return response_model, kwargs
-        ...     def handle_reask(self, kwargs, response, exception):
-        ...         return kwargs
-        ...     def parse_response(self, response, response_model, **kwargs):
-        ...         return response_model.model_validate(response)
-    """
-
-    def decorator(handler_class: type) -> type:
-        """Register the handler class."""
-        providers = list(provider) if isinstance(provider, Iterable) else [provider]
-
-        # Shared handler classes registered for multiple compatible providers should
-        # remain the same object across those providers.
-        try:
-            handler_signature = signature(handler_class)
-        except (TypeError, ValueError):
-            handler_signature = None
-
-        try:
-            if handler_signature is not None:
-                handler_signature.bind(mode=mode)
-        except TypeError:
-            handler = handler_class()
-            if hasattr(handler, "mode"):
-                handler.mode = mode
-        else:
-            handler = handler_class(mode=mode)
-
-        for target_provider in providers:
-            mode_registry.register(
-                mode=mode,
-                provider=target_provider,
-                request_handler=handler.prepare_request,
-                reask_handler=handler.handle_reask,
-                response_parser=handler.parse_response,
-                stream_extractor=getattr(handler, "extract_streaming_json", None),
-                stream_extractor_async=getattr(
-                    handler, "extract_streaming_json_async", None
-                ),
-                message_converter=getattr(handler, "convert_messages", None),
-                template_handler=getattr(handler, "apply_templates", None),
-                supports_schema_strict=getattr(
-                    handler, "supports_schema_strict", False
-                ),
-            )
-
+    def decorator(handler_class: H) -> H:
+        handler = handler_class() if mode is None else _instantiate(handler_class, mode)
+        selected = handler.mode if mode is None else mode
+        callbacks = vars(ModeHandlers._bind(handler))
+        for target_provider in (provider,) if isinstance(provider, Provider) else provider:
+            mode_registry.register(provider=target_provider, mode=selected, **callbacks)
         return handler_class
 
     return decorator
+
+
+M = TypeVar("M", bound="ModeHandler")
+
+
+def _publish(*handlers: type[M]) -> tuple[dict[Mode, Callable[[], M]], list[str]]:
+    """Declare built-ins without registering other providers. Gateways share one instance per mode."""
+    return {Mode(getattr(cls, "mode", None)): cache(cls) for cls in handlers}, [cls.__name__ for cls in handlers]

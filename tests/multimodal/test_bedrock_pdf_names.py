@@ -7,7 +7,6 @@ import pytest
 
 from instructor.processing.multimodal import PDF
 
-
 PDF_BYTES = b"%PDF-1.4\ntest content"
 PDF_DATA = base64.b64encode(PDF_BYTES).decode("ascii")
 
@@ -16,6 +15,8 @@ PDF_DATA = base64.b64encode(PDF_BYTES).decode("ascii")
 @pytest.mark.parametrize(
     "name,expected",
     [
+        ("my@doc#2024!.pdf", "mydoc2024pdf"),
+        ("my-doc (2024) [final].pdf", "my-doc (2024) [final]pdf"),
         ("monthly_report", "monthlyreport"),
         ("___", "document"),
         ("!!!", "document"),
@@ -29,23 +30,16 @@ PDF_DATA = base64.b64encode(PDF_BYTES).decode("ascii")
         ("R\u00e9sum\u00e9_2026", "R\u00e9sum\u00e92026"),
     ],
 )
-def test_bedrock_pdf_name_constraints(
-    name: str, expected: str, s3_source: bool
-) -> None:
+def test_bedrock_pdf_name_constraints(name: str, expected: str, s3_source: bool) -> None:
     """Sanitize names while preserving byte and S3 document payloads."""
-    pdf = PDF(
-        source="s3://bucket/report.pdf" if s3_source else "inline-pdf",
-        data=None if s3_source else PDF_DATA,
-    )
+    pdf = PDF(source="s3://bucket/report.pdf" if s3_source else "inline-pdf", data=None if s3_source else PDF_DATA)
     original = pdf.model_dump()
 
     document = pdf.to_bedrock(name=name)["document"]
 
     assert document["name"] == expected
     assert document["format"] == "pdf"
-    assert document["source"] == (
-        {"s3Location": {"uri": pdf.source}} if s3_source else {"bytes": PDF_BYTES}
-    )
+    assert document["source"] == ({"s3Location": {"uri": pdf.source}} if s3_source else {"bytes": PDF_BYTES})
     assert pdf.model_dump() == original
 
 
@@ -82,3 +76,22 @@ def test_bedrock_pdf_s3_default_name() -> None:
         "name": "document",
         "source": {"s3Location": {"uri": pdf.source}},
     }
+
+
+@pytest.mark.parametrize("source", [object(), "https://example.invalid/", f"data:application/pdf;base64,{PDF_DATA}"])
+def test_document_without_a_filename(source):
+    pdf = PDF.model_construct(source=source, data=PDF_DATA)
+    assert pdf.to_bedrock()["document"] == {"format": "pdf", "name": "document", "source": {"bytes": PDF_BYTES}}
+
+
+@pytest.mark.parametrize("source", ["s3://missing-key", "s3://bucket/", "s3:///key"])
+def test_s3_requires_bucket_and_key(source):
+    with pytest.raises(ValueError, match="Invalid S3 URI format"):
+        PDF(source=source).to_bedrock()
+
+
+def test_local_string_keeps_its_filename_with_supplied_bytes(tmp_path):
+    path = tmp_path / "local_scan.pdf"
+    path.touch()
+    document = PDF(source=str(path), data=PDF_DATA).to_bedrock()["document"]
+    assert document == {"format": "pdf", "name": "localscanpdf", "source": {"bytes": PDF_BYTES}}

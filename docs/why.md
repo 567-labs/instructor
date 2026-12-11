@@ -205,7 +205,7 @@ Every day without Instructor is another day of:
 
 Install Instructor:
 ```bash
-pip install instructor
+pip install "instructor[openai]"
 ```
 
 Try it in 30 seconds:

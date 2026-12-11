@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncGenerator, Callable, Generator, Iterable
+from collections.abc import AsyncGenerator, Generator, Iterable
+from types import GenericAlias
 from typing import Any, Union, cast
 
 import pytest
+from hypothesis import given, strategies as st
 from openai.types.chat import ChatCompletion
 from pydantic import BaseModel, ValidationError, ValidationInfo, field_validator
 
-from instructor.v2.core.errors import ResponseParsingError
+from instructor.v2.core.errors import IncompleteOutputException, ResponseParsingError
 from instructor.v2.core.mode import Mode
 from instructor.v2.dsl.iterable import IterableBase, IterableModel
 from instructor.v2.dsl.parallel import (
@@ -47,7 +49,7 @@ class EmailIterable(IterableBase):
 
 
 class UnionIterable(IterableBase):
-    task_type = Union[EmailJob, SmsJob]  # ty: ignore[invalid-assignment]
+    task_type = Union[EmailJob, SmsJob]
 
 
 def extract_deltas(completion: Iterable[Any]) -> Generator[str, None, None]:
@@ -55,199 +57,77 @@ def extract_deltas(completion: Iterable[Any]) -> Generator[str, None, None]:
         yield event["delta"]
 
 
-async def extract_deltas_async(
-    completion: AsyncGenerator[dict[str, str], None],
-) -> AsyncGenerator[str, None]:
+async def extract_deltas_async(completion: AsyncGenerator[dict[str, str], None]) -> AsyncGenerator[str, None]:
     async for event in completion:
         yield event["delta"]
 
 
 def tool_response(*calls: tuple[str, str]) -> ChatCompletion:
     return chat_completion(
-        tool_calls=[
-            tool_call(name, arguments, f"call-{index}")
-            for index, (name, arguments) in enumerate(calls)
-        ],
+        tool_calls=[tool_call(name, arguments, f"call-{index}") for index, (name, arguments) in enumerate(calls)],
         finish_reason="tool_calls",
     )
 
 
-def test_iterable_sync_stream_handles_split_objects_and_custom_list_parser() -> None:
-    split_stream = [
-        {"delta": '{"tasks": ['},
-        {"delta": '{"address": "first@example.test", "attempts": 2},'},
-        {"delta": '{"address": "second@example.test"}]}'},
-    ]
-    parsed = list(
-        EmailIterable.from_streaming_response(
-            split_stream,
-            stream_extractor=extract_deltas,
-            context={"domain": "example.test"},
+async def emails(chunks, asynchronous, whole_lists=False):
+    events = [{"delta": part} for part in chunks]
+    context = {"domain": "example.test"}
+    if asynchronous:
+        parser = EmailIterable.tasks_from_task_list_chunks_async if whole_lists else None
+        source = EmailIterable.from_streaming_response_async(
+            async_items(events), extract_deltas_async, parser, context=context
         )
-    )
-    assert parsed == [
-        EmailJob(address="first@example.test", attempts=2),
-        EmailJob(address="second@example.test"),
-    ]
-
-    list_stream = [
-        {"delta": ""},
-        {"delta": '{"tasks": []}'},
-        {"delta": '{"tasks": [{"address": "third@example.test"}]}'},
-    ]
-    assert list(
-        EmailIterable.from_streaming_response(
-            list_stream,
-            stream_extractor=extract_deltas,
-            task_parser=EmailIterable.tasks_from_task_list_chunks,
-        )
-    ) == [EmailJob(address="third@example.test")]
+        return [item async for item in source]
+    parse = EmailIterable.tasks_from_task_list_chunks if whole_lists else None
+    return list(EmailIterable.from_streaming_response(events, extract_deltas, parse, context=context))
 
 
-@pytest.mark.asyncio
-async def test_iterable_async_stream_handles_split_objects_and_custom_list_parser() -> (
-    None
-):
-    split_stream = async_items(
-        [
-            {"delta": '{"tasks":'},
-            {"delta": " ["},
-            {"delta": '{"address": "first@example.test", "attempts": 2},'},
-            {"delta": '{"address": "second@example.test"}]}'},
-        ]
-    )
-    parsed = [
-        item
-        async for item in EmailIterable.from_streaming_response_async(
-            split_stream,
-            stream_extractor=extract_deltas_async,
-            context={"domain": "example.test"},
-        )
-    ]
-    assert parsed == [
-        EmailJob(address="first@example.test", attempts=2),
-        EmailJob(address="second@example.test"),
-    ]
-
-    list_stream = async_items(
-        [
-            {"delta": ""},
-            {"delta": '{"tasks": []}'},
-            {"delta": '{"tasks": [{"address": "third@example.test"}]}'},
-        ]
-    )
-    assert [
-        item
-        async for item in EmailIterable.from_streaming_response_async(
-            list_stream,
-            stream_extractor=extract_deltas_async,
-            task_parser=EmailIterable.tasks_from_task_list_chunks_async,
-        )
-    ] == [EmailJob(address="third@example.test")]
+@pytest.mark.parametrize("whole", [True, False])
+async def test_iterable_custom_parsers_keep_order_and_receive_context(asynchronous, whole):
+    first, last = EmailJob(address="a@example.test", attempts=2), EmailJob(address="b@example.test")
+    doc = json.dumps({"tasks": [first.model_dump(), {"address": last.address}]})
+    chunks = ["", '{"tasks":[]}', doc] if whole else list(doc)
+    assert await emails(chunks, asynchronous, whole) == [first, last]
+    with pytest.raises(ValidationError, match="must use example.test"):
+        await emails(['{"tasks":[{"address":"a@other.test"}]}'], asynchronous, whole)
 
 
-def test_iterable_sync_rejects_missing_extractor_and_malformed_task_lists() -> None:
-    missing_extractor = cast(
-        Callable[[Iterable[Any]], Generator[str, None, None]], None
-    )
+@pytest.mark.parametrize("chunk,error", [("not-json", json.JSONDecodeError), ('{"items":[]}', KeyError)])
+async def test_custom_list_parser_rejects_malformed_envelopes(chunk, error, asynchronous):
+    with pytest.raises(error):
+        await emails([chunk], asynchronous, True)
+
+
+@pytest.mark.parametrize("method", ["from_streaming_response", "extract_json"])
+async def test_iterable_requires_extractor(method, asynchronous):
     with pytest.raises(ValueError, match="stream_extractor is required"):
-        list(
-            EmailIterable.from_streaming_response(
-                [], stream_extractor=missing_extractor
-            )
-        )
-    with pytest.raises(ValueError, match="stream_extractor is required"):
-        list(EmailIterable.extract_json([], stream_extractor=missing_extractor))
-
-    with pytest.raises(json.JSONDecodeError):
-        list(EmailIterable.tasks_from_task_list_chunks(["not-json"]))
-    with pytest.raises(KeyError, match="tasks"):
-        list(EmailIterable.tasks_from_task_list_chunks(['{"items": []}']))
-    with pytest.raises(ValidationError):
-        list(
-            EmailIterable.tasks_from_task_list_chunks(
-                ['{"tasks": [{"address": "bad@other.test"}]}'],
-                context={"domain": "example.test"},
-            )
-        )
+        if asynchronous:
+            source = getattr(EmailIterable, method + "_async")(async_items([]), stream_extractor=None)
+            await anext(source)
+        else:
+            next(getattr(EmailIterable, method)([], stream_extractor=None))
 
 
-@pytest.mark.asyncio
-async def test_iterable_async_rejects_missing_extractor_and_malformed_task_lists() -> (
-    None
-):
-    missing_extractor = cast(
-        Callable[[AsyncGenerator[Any, None]], AsyncGenerator[str, None]], None
+async def test_extract_json_helpers_preserve_real_chunk_order():
+    events = [{"delta": "first"}, {"delta": "second"}]
+    parts = EmailIterable.extract_json_async(async_items(events), extract_deltas_async)
+    assert (
+        [item async for item in parts]
+        == list(EmailIterable.extract_json(events, extract_deltas))
+        == ["first", "second"]
     )
-    with pytest.raises(ValueError, match="stream_extractor is required"):
-        [
-            item
-            async for item in EmailIterable.from_streaming_response_async(
-                async_items([]), stream_extractor=missing_extractor
-            )
-        ]
-    with pytest.raises(ValueError, match="stream_extractor is required"):
-        [
-            item
-            async for item in EmailIterable.extract_json_async(
-                async_items([]), stream_extractor=missing_extractor
-            )
-        ]
-
-    with pytest.raises(json.JSONDecodeError):
-        [
-            item
-            async for item in EmailIterable.tasks_from_task_list_chunks_async(
-                async_items(["not-json"])
-            )
-        ]
-    with pytest.raises(KeyError, match="tasks"):
-        [
-            item
-            async for item in EmailIterable.tasks_from_task_list_chunks_async(
-                async_items(['{"items": []}'])
-            )
-        ]
-    with pytest.raises(ValidationError):
-        [
-            item
-            async for item in EmailIterable.tasks_from_task_list_chunks_async(
-                async_items(['{"tasks": [{"address": "bad@other.test"}]}']),
-                context={"domain": "example.test"},
-            )
-        ]
-
-
-@pytest.mark.asyncio
-async def test_extract_json_helpers_preserve_real_chunk_order() -> None:
-    completion = [{"delta": "first"}, {"delta": "second"}]
-    assert list(EmailIterable.extract_json(completion, extract_deltas)) == [
-        "first",
-        "second",
-    ]
-    assert [
-        chunk
-        async for chunk in EmailIterable.extract_json_async(
-            async_items(completion), extract_deltas_async
-        )
-    ] == ["first", "second"]
 
 
 def test_iterable_union_parser_tries_each_model_and_reports_invalid_payload() -> None:
-    assert UnionIterable.extract_cls_task_type('{"address": "a@example.test"}') == (
-        EmailJob(address="a@example.test")
-    )
-    assert UnionIterable.extract_cls_task_type('{"number": "+15550001111"}') == (
-        SmsJob(number="+15550001111")
-    )
+    assert UnionIterable.extract_cls_task_type('{"address": "a@example.test"}') == (EmailJob(address="a@example.test"))
+    assert UnionIterable.extract_cls_task_type('{"number": "+15550001111"}') == (SmsJob(number="+15550001111"))
     with pytest.raises(ValueError, match="Failed to extract task type"):
         UnionIterable.extract_cls_task_type('{"unknown": true}')
 
 
 def test_iterable_object_scanner_ignores_escaped_quotes_and_braces_in_strings() -> None:
     task_json, remaining = IterableBase.get_object(
-        r'{"address": "first\"{tag}@example.test"}, {"number": "+15550001111"}',
-        0,
+        r'{"address": "first\"{tag}@example.test"}, {"number": "+15550001111"}', 0
     )
 
     assert task_json is not None
@@ -270,20 +150,11 @@ def test_iterable_model_supports_custom_names_union_names_and_forward_refs() -> 
 def test_parallel_base_validates_real_tool_calls_context_and_strictness() -> None:
     model = ParallelBase(EmailJob, SmsJob)
     response = tool_response(
-        ("EmailJob", '{"address": "a@example.test", "attempts": 2}'),
-        ("SmsJob", '{"number": "+15550001111"}'),
+        ("EmailJob", '{"address": "a@example.test", "attempts": 2}'), ("SmsJob", '{"number": "+15550001111"}')
     )
     assert list(
-        model.from_response(
-            response,
-            mode=Mode.TOOLS,
-            validation_context={"domain": "example.test"},
-            strict=True,
-        )
-    ) == [
-        EmailJob(address="a@example.test", attempts=2),
-        SmsJob(number="+15550001111"),
-    ]
+        model.from_response(response, mode=Mode.TOOLS, validation_context={"domain": "example.test"}, strict=True)
+    ) == [EmailJob(address="a@example.test", attempts=2), SmsJob(number="+15550001111")]
 
     with pytest.raises(ValidationError):
         list(
@@ -296,13 +167,13 @@ def test_parallel_base_validates_real_tool_calls_context_and_strictness() -> Non
     with pytest.raises(ValidationError):
         list(
             model.from_response(
-                tool_response(
-                    ("EmailJob", '{"address": "a@example.test", "attempts": "2"}')
-                ),
+                tool_response(("EmailJob", '{"address": "a@example.test", "attempts": "2"}')),
                 mode=Mode.TOOLS,
                 strict=True,
             )
         )
+    with pytest.raises(ResponseParsingError, match="No choices"):
+        model.from_response(object(), mode=Mode.TOOLS)
     with pytest.raises(ResponseParsingError, match="MissingJob"):
         list(model.from_response(tool_response(("MissingJob", "{}")), mode=Mode.TOOLS))
 
@@ -312,26 +183,42 @@ def test_parallel_base_requires_at_least_one_model() -> None:
         ParallelBase()
 
 
-def test_parallel_type_helpers_support_single_and_union_models() -> None:
-    assert get_types_array(Iterable[EmailJob]) == (EmailJob,)
-    assert get_types_array(Iterable[Union[EmailJob, SmsJob]]) == (EmailJob, SmsJob)
-    assert is_union_type(Iterable[Union[EmailJob, SmsJob]]) is True
-    assert is_union_type(Iterable[EmailJob]) is False
+@given(models=st.lists(st.sampled_from([EmailJob, SmsJob]), min_size=1, unique=True))
+def test_parallel_type_hints_name_exactly_the_available_tools(models):
+    """f41b8e49. Reject non-iterable annotations before registering any tool."""
+    item = models[0] if len(models) == 1 else models[0] | models[1]
+    hint = Iterable[item]
+    names = [model.__name__ for model in models]
+    assert get_types_array(hint) == tuple(models)
+    assert is_union_type(hint) == (len(models) > 1)
+    assert not is_union_type(Iterable)
+    assert [tool["function"]["name"] for tool in handle_parallel_model(hint)] == names
+    assert [tool["name"] for tool in handle_anthropic_parallel_model(hint)] == names
+    for factory in (ParallelModel, VertexAIParallelModel, AnthropicParallelModel):
+        assert list(factory(hint).registry) == names
+    for invalid in (list[item], item, Iterable, GenericAlias(Iterable, ())):
+        with pytest.raises(TypeError, match="Model should be with Iterable"):
+            get_types_array(invalid)
 
-    with pytest.raises(TypeError, match="Model should be with Iterable"):
-        get_types_array(list[EmailJob])
+
+def test_dataclass_items_validate_when_received_in_separate_fragments() -> None:
+    from dataclasses import dataclass
+
+    from instructor.v2.core.response_model import prepare_response_model
+
+    @dataclass
+    class Point:
+        x: int
+        y: int
+
+    items = cast(Any, prepare_response_model(Iterable[Point]))
+    chunks = ['{"tasks":[{"x":"3",', '"y":4},{"x":1,"y":2}]}']
+    assert list(items.tasks_from_chunks(chunks)) == [Point(3, 4), Point(1, 2)]
 
 
-def test_parallel_schema_and_provider_factories_register_all_models() -> None:
-    typehint = Iterable[Union[EmailJob, SmsJob]]
-    openai_tools = handle_parallel_model(typehint)
-    anthropic_tools = handle_anthropic_parallel_model(typehint)
-
-    assert [tool["function"]["name"] for tool in openai_tools] == [
-        "EmailJob",
-        "SmsJob",
-    ]
-    assert [tool["name"] for tool in anthropic_tools] == ["EmailJob", "SmsJob"]
-    assert set(ParallelModel(typehint).registry) == {"EmailJob", "SmsJob"}
-    assert set(VertexAIParallelModel(typehint).registry) == {"EmailJob", "SmsJob"}
-    assert set(AnthropicParallelModel(typehint).registry) == {"EmailJob", "SmsJob"}
+@given(st.text(max_size=20))
+def test_direct_parallel_parser_rejects_parseable_but_truncated_calls(number):
+    reply = chat_completion(tool_calls=[tool_call("SmsJob", {"number": number})], finish_reason="length")
+    with pytest.raises(IncompleteOutputException) as error:
+        ParallelBase(SmsJob).from_response(reply, Mode.TOOLS)
+    assert error.value.last_completion is reply

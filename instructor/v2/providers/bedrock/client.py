@@ -1,102 +1,49 @@
-"""v2 Bedrock client factory."""
+"""Bedrock SDK client bindings."""
 
 from __future__ import annotations
 
-import logging
-import os
-from typing import TYPE_CHECKING, Any, Literal, overload
+from typing import Any, TypeAlias, overload
 
-from instructor.v2.core.errors import log_provider_initialization_error
-from instructor.v2.core.client import AsyncInstructor, Instructor
-from instructor.v2.core.mode import Mode
-from instructor.v2.core.providers import Provider
-from instructor.v2.core.patch import patch_v2
+import instructor as api
+from instructor import _optional as optional
+from instructor.v2.core.providers import Mode, Provider
+from instructor.v2.providers._clients import Async, Sync, bind, check_type, client_exports, require_sdk
 
-# Ensure handlers are registered (decorators auto-register on import)
-from instructor.v2.providers.bedrock import handlers  # noqa: F401
+_Client: TypeAlias = "optional.bedrock.BaseClient"
 
-logger = logging.getLogger("instructor.auto_client")
-
-if TYPE_CHECKING:
-    from botocore.client import BaseClient
-else:
-    try:
-        from botocore.client import BaseClient
-    except ImportError:
-        BaseClient = None
+__getattr__ = client_exports(globals(), BaseClient="botocore.client:BaseClient")
 
 
 @overload
 def from_bedrock(
-    client: BaseClient,
-    mode: Mode = Mode.TOOLS,
-    async_client: Literal[False] = False,
-    model: str | None = None,
-    **kwargs: Any,
-) -> Instructor: ...
+    client: _Client, mode: Mode = ..., async_client: Sync = False, model: str | None = None, **kw: Any
+) -> api.Instructor: ...
 
 
 @overload
 def from_bedrock(
-    client: BaseClient,
-    mode: Mode = Mode.TOOLS,
-    async_client: Literal[True] = True,
-    model: str | None = None,
-    **kwargs: Any,
-) -> AsyncInstructor: ...
+    client: _Client, mode: Mode = ..., async_client: Async = ..., model: str | None = None, **kw: Any
+) -> api.AsyncInstructor: ...
 
 
 def from_bedrock(
-    client: BaseClient,
-    mode: Mode = Mode.TOOLS,
-    async_client: bool = False,
-    model: str | None = None,
-    **kwargs: Any,
-) -> Instructor | AsyncInstructor:
-    """Wrap a Bedrock SDK client for structured output.
-
-    Set async_client=True to expose boto3 Converse through an async wrapper.
-    The model and extra options supply defaults for requests.
-    Invalid clients raise ClientError. Unsupported modes raise ModeError.
-    """
+    client: _Client, mode: Mode = Mode.TOOLS, async_client: bool = False, model: str | None = None, **kwargs: Any
+) -> api.Instructor | api.AsyncInstructor:
+    """Wrap boto3 Converse. Async calls run outside the event loop."""
     from instructor.v2.core.registry import require_mode
 
-    if BaseClient is None:
-        from instructor.v2.core.errors import ClientError
-
-        raise ClientError(
-            "botocore is not installed. Install it with: pip install boto3"
-        )
-
+    sdk_type = require_sdk(__getattr__("BaseClient"), "botocore", "boto3")
     mode = require_mode(Provider.BEDROCK, mode)
+    check_type(client, sdk_type, "botocore.client.BaseClient")
 
-    if not isinstance(client, BaseClient):
-        from instructor.v2.core.errors import ClientError
+    async def converse(**options: Any) -> Any:
+        # boto3 is synchronous. Keep its I/O off the caller's event loop.
+        from asyncio import to_thread
 
-        raise ClientError(
-            f"Client must be an instance of botocore.client.BaseClient. "
-            f"Got: {type(client).__name__}"
-        )
+        return await to_thread(client.converse, **options)
 
-    create = client.converse
-
-    if async_client:
-
-        async def async_wrapper(**async_kwargs: Any):
-            return create(**async_kwargs)
-
-        return AsyncInstructor._from_sdk(
-            patch_v2,
-            client,
-            async_wrapper,
-            Provider.BEDROCK,
-            mode,
-            kwargs,
-            default_model=model,
-        )
-    return Instructor._from_sdk(
-        patch_v2, client, create, Provider.BEDROCK, mode, kwargs, default_model=model
-    )
+    create = converse if async_client else client.converse
+    return bind(__getattr__, Provider.BEDROCK, mode, client, create, async_client, kwargs, default_model=model)
 
 
 def _runtime_client(api_key: str | None, aws_kwargs: dict[str, Any]) -> Any:
@@ -112,87 +59,13 @@ def _runtime_client(api_key: str | None, aws_kwargs: dict[str, Any]) -> Any:
     except ImportError as exc:
         from instructor.v2.core.errors import ConfigurationError
 
-        raise ConfigurationError(
-            "Install the instructor[bedrock] extra to use Bedrock API keys."
-        ) from exc
+        raise ConfigurationError("Install the instructor[bedrock] extra to use Bedrock API keys.") from exc
 
     session = get_session()
     session.register_component(
-        "token_provider",
-        ScopedEnvTokenProvider(session, environ={"AWS_BEARER_TOKEN_BEDROCK": api_key}),
+        "token_provider", ScopedEnvTokenProvider(session, environ={"AWS_BEARER_TOKEN_BEDROCK": api_key})
     )
-    return boto3.Session(botocore_session=session).client(
-        "bedrock-runtime", **aws_kwargs
-    )
-
-
-def _build_from_model(
-    *,
-    provider: str,
-    model_name: str,
-    async_client: bool,
-    mode: Mode | None,
-    api_key: str | None = None,
-    kwargs: dict[str, Any],
-    provider_info: dict[str, str],
-) -> Instructor | AsyncInstructor:
-    """Construct and wrap a native Bedrock SDK client for ``from_provider``."""
-    try:
-        if "region" in kwargs:
-            region = kwargs.pop("region")
-        else:
-            logger.debug(
-                "AWS_DEFAULT_REGION is not set. Using default region us-east-1"
-            )
-            region = os.environ.get("AWS_DEFAULT_REGION", "us-east-1")
-
-        aws_kwargs = {}
-        for key in [
-            "aws_access_key_id",
-            "aws_secret_access_key",
-            "aws_session_token",
-        ]:
-            if key in kwargs:
-                aws_kwargs[key] = kwargs.pop(key)
-            elif key.upper() in os.environ:
-                logger.debug(f"Using {key.upper()} from environment variable")
-                aws_kwargs[key] = os.environ[key.upper()]
-
-        aws_kwargs["region_name"] = region
-        client = _runtime_client(api_key, aws_kwargs)
-
-        if mode is None:
-            if model_name and (
-                "anthropic" in model_name.lower() or "claude" in model_name.lower()
-            ):
-                default_mode = Mode.TOOLS
-            else:
-                default_mode = Mode.MD_JSON
-        else:
-            default_mode = mode
-
-        result = from_bedrock(
-            client,
-            mode=default_mode,
-            async_client=async_client,
-            model=model_name,
-            **kwargs,
-        )
-        logger.info(
-            "Client initialized",
-            extra={**provider_info, "status": "success"},
-        )
-        return result
-    except ImportError:
-        from instructor.v2.core.errors import ConfigurationError
-
-        raise ConfigurationError(
-            "The boto3 package is required to use the AWS Bedrock provider. "
-            "Install it with `pip install boto3`."
-        ) from None
-    except Exception as e:
-        log_provider_initialization_error(logger, provider, e, provider_info)
-        raise
+    return boto3.Session(botocore_session=session).client("bedrock-runtime", **aws_kwargs)
 
 
 __all__ = ["from_bedrock"]

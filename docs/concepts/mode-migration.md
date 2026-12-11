@@ -1,114 +1,54 @@
 ---
-title: Mode Migration Guide
-description: Migrate from provider-specific modes to the core modes in Instructor.
+title: Migrate legacy mode names
+description: Find the current mode for every legacy name and see which names have provider-specific exceptions.
 ---
 
 # Mode Migration Guide
 
-This guide helps you move from provider-specific modes to the core modes.
-Core modes work across providers and are the recommended choice for new code.
-
-!!! note "V2 Preview"
-
-    Provider-specific modes are deprecated in v2. They still work, emit warnings, and map to core modes.
-
-## Core Modes
-
-These are the core modes you should use:
-
-- `TOOLS`: Tool or function calling
-- `JSON_SCHEMA`: Native schema support when a provider has it
-- `MD_JSON`: JSON extracted from text or code blocks
-- `PARALLEL_TOOLS`: Multiple tool calls in one response
-- `RESPONSES_TOOLS`: OpenAI Responses API tools
+Keep your client, model ID and response type. For a default extraction,
+leave `mode` unset. If you need a specific output protocol, choose one
+from the [provider compatibility table](../modes-comparison.md#mode-compatibility-list).
 
 ## Quick Mapping
 
-Use this table to replace legacy modes:
+The adapter normalizes these older names when it supports the target mode.
+A deprecated alias can emit a warning. For example, the Anthropic client
+maps `Mode.ANTHROPIC_JSON` to `Mode.JSON`.
 
-| Legacy Mode | Core Mode |
-|------------|-----------|
-| `FUNCTIONS` | `TOOLS` |
-| `TOOLS_STRICT` | `TOOLS` |
-| `ANTHROPIC_TOOLS` | `TOOLS` |
-| `ANTHROPIC_JSON` | `MD_JSON` |
-| `COHERE_TOOLS` | `TOOLS` |
-| `COHERE_JSON_SCHEMA` | `JSON_SCHEMA` |
-| `XAI_TOOLS` | `TOOLS` |
-| `XAI_JSON` | `MD_JSON` |
-| `MISTRAL_TOOLS` | `TOOLS` |
-| `MISTRAL_STRUCTURED_OUTPUTS` | `JSON_SCHEMA` |
-| `FIREWORKS_TOOLS` | `TOOLS` |
-| `FIREWORKS_JSON` | `MD_JSON` |
-| `CEREBRAS_TOOLS` | `TOOLS` |
-| `CEREBRAS_JSON` | `MD_JSON` |
-| `WRITER_TOOLS` | `TOOLS` |
-| `WRITER_JSON` | `MD_JSON` |
-| `BEDROCK_TOOLS` | `TOOLS` |
-| `BEDROCK_JSON` | `MD_JSON` |
-| `PERPLEXITY_JSON` | `MD_JSON` |
-| `VERTEXAI_TOOLS` | `TOOLS` |
-| `VERTEXAI_JSON` | `MD_JSON` |
-| `VERTEXAI_PARALLEL_TOOLS` | `PARALLEL_TOOLS` |
+<!-- BEGIN generated aliases -->
 
-## Example: Anthropic
+| Older names | Core mode |
+| --- | --- |
+| `ANTHROPIC_JSON`, `AZURE_JSON`, `GENAI_JSON`, `GENAI_STRUCTURED_OUTPUTS` | `JSON` |
+| `ANTHROPIC_PARALLEL_TOOLS`, `VERTEXAI_PARALLEL_TOOLS` | `PARALLEL_TOOLS` |
+| `ANTHROPIC_REASONING_TOOLS`, `ANTHROPIC_TOOLS`, `AZURE_TOOLS`, `BEDROCK_TOOLS`, `CEREBRAS_TOOLS`, `COHERE_TOOLS`, `FIREWORKS_TOOLS`, `FUNCTIONS`, `GEMINI_TOOLS`, `GENAI_TOOLS`, `MINIMAX_TOOLS`, `MISTRAL_TOOLS`, `SARVAM_TOOLS`, `TOOLS_STRICT`, `VERTEXAI_TOOLS`, `WRITER_TOOLS`, `XAI_TOOLS` | `TOOLS` |
+| `BEDROCK_JSON`, `CEREBRAS_JSON`, `FIREWORKS_JSON`, `GEMINI_JSON`, `MINIMAX_JSON`, `PERPLEXITY_JSON`, `SARVAM_JSON`, `VERTEXAI_JSON`, `WRITER_JSON`, `XAI_JSON` | `MD_JSON` |
+| `COHERE_JSON_SCHEMA`, `JSON_O1`, `MISTRAL_STRUCTURED_OUTPUTS`, `OPENROUTER_STRUCTURED_OUTPUTS` | `JSON_SCHEMA` |
+| `RESPONSES_TOOLS_WITH_INBUILT_TOOLS` | `RESPONSES_TOOLS` |
 
-**Before:**
+<!-- END generated aliases -->
+
+**Bedrock is an exception.** Its `Mode.TOOLS_STRICT` handler explicitly
+enables strict tool schemas. Keep that mode when you need that behavior on
+Bedrock. On OpenAI, use `Mode.TOOLS` and pass `strict=True` on the call.
+
+## Examples
+
+Both providers support the same tool mode. The client translates the
+schema and the tool choice for the selected model.
 
 ```python
 import instructor
 from instructor import Mode
 
-client = instructor.from_provider(
-    "anthropic/claude-haiku-5-5",
-    mode=Mode.ANTHROPIC_TOOLS,
+claude = instructor.from_provider("anthropic/claude-haiku-5-5", mode=Mode.TOOLS)
+bedrock = instructor.from_provider(
+    "bedrock/global.anthropic.claude-haiku-5-5", mode=Mode.TOOLS
 )
 ```
 
-**After:**
-
-```python
-import instructor
-from instructor import Mode
-
-client = instructor.from_provider(
-    "anthropic/claude-haiku-5-5",
-    mode=Mode.TOOLS,
-)
-```
-
-## Example: Bedrock
-
-**Before:**
-
-```python
-import instructor
-from instructor import Mode
-
-client = instructor.from_provider(
-    "bedrock/global.anthropic.claude-haiku-5-5",
-    mode=Mode.BEDROCK_TOOLS,
-)
-```
-
-**After:**
-
-```python
-import instructor
-from instructor import Mode
-
-client = instructor.from_provider(
-    "bedrock/global.anthropic.claude-haiku-5-5",
-    mode=Mode.BEDROCK_TOOLS,
-)
-```
-
-## Notes
-
-- Legacy modes still work but show a deprecation warning.
-- Use core modes for new code and docs.
-- Core tests are parameterized by provider and mode for consistent coverage.
-- Streaming extraction is now handled by provider handlers instead of the DSL.
-- Legacy `ResponseSchema.parse_*` helpers are deprecated. Use `process_response` or
-  `ResponseSchema.from_response` with core modes so the v2 registry handles parsing.
-- See [Mode Comparison](../modes-comparison.md) for details.
+The older `ResponseSchema.parse_*` class methods still delegate to the
+registry. For code that parses a saved response, use
+`ResponseSchema.from_response(..., provider=..., mode=...)`.
+See [provider and Instructor deprecations](../integrations/deprecations.md)
+for SDK migrations and endpoint shutdowns.

@@ -1,0 +1,14 @@
+extend = "../.ruff.toml"
+target-version = "py310"
+line-length = 120
+
+[lint]
+extend-select = ["C901", "F", "I", "RUF100"]
+# Keep tuple-based isinstance checks in the request and streaming loops.
+extend-ignore = ["UP038"]
+
+[lint.isort]
+split-on-trailing-comma = false
+
+[format]
+skip-magic-trailing-comma = true

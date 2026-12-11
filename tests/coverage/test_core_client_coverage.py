@@ -1,26 +1,24 @@
 from __future__ import annotations
 
 import inspect
-from collections.abc import AsyncIterable, Iterable
+from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Iterable
 from copy import copy
-from typing import Any, cast, get_args, get_origin
+from typing import Any, cast, get_origin
+from unittest.mock import AsyncMock, Mock
 
-from tests import openai_http as httpx
 import openai
 import pytest
+from hypothesis import given, strategies as st
 from openai.types.chat import ChatCompletionMessageParam
 from pydantic import BaseModel, PrivateAttr
 from typing_extensions import get_overloads
 
 from instructor.v2.core import client as core_client
-from instructor.v2.core.client import (
-    AsyncInstructor,
-    AsyncResponse,
-    Instructor,
-    Response,
-)
+from instructor.v2.core.client import AsyncInstructor, AsyncResponse, Instructor, Response
 from instructor.v2.core.hooks import HookName, Hooks
 from instructor.v2.core.mode import Mode
+from tests import openai_http as httpx
+from tests.coverage._streams import async_items, collect_items, resolve
 
 
 class User(BaseModel):
@@ -28,9 +26,7 @@ class User(BaseModel):
     _raw_response: Any = PrivateAttr(default=None)
 
 
-MESSAGES: list[ChatCompletionMessageParam] = [
-    {"role": "user", "content": "Return a user"}
-]
+MESSAGES: list[ChatCompletionMessageParam] = [{"role": "user", "content": "Return a user"}]
 
 
 def hooks_with_handler(label: str, events: list[str]) -> Hooks:
@@ -44,81 +40,35 @@ def assert_combined_hooks(hooks: Hooks, events: list[str]) -> None:
     assert events[-2:] == ["client", "call"]
 
 
-def test_response_normalizes_input_alias_and_rejects_ambiguous_messages() -> None:
-    kwargs: dict[str, Any] = {"input": "hello", "temperature": 0}
-
-    assert Response._normalize_messages(None, kwargs) == [
-        {"role": "user", "content": "hello"}
-    ]
-    assert kwargs == {"temperature": 0}
-    assert Response._normalize_messages(MESSAGES, {}) is MESSAGES
-
+@given(st.text(max_size=35), st.booleans())
+async def test_responses_endpoint_and_input_alias_match_the_client(asynchronous, text, alias):
+    """b7b919fd. Each access path uses the right sync or async endpoint and returns its raw reply."""
+    send = AsyncMock() if asynchronous else Mock()
+    sdk: Any = Mock(
+        spec=openai.AsyncOpenAI if asynchronous else openai.OpenAI, chat=Mock(), responses=Mock(create=send)
+    )
+    endpoint = core_client.from_openai(sdk, Mode.RESPONSES_TOOLS).responses
+    assert type(endpoint) is (AsyncResponse if asynchronous else Response)
+    turns = [{"role": "user", "content": text}]
+    inputs: dict[str, Any] = {"input": text} if alias else {"messages": turns}
+    result = await resolve(endpoint.create(response_model=None, temperature=0, **inputs), asynchronous)
+    assert result is send.return_value
+    send.assert_called_once_with(input=[{"role": "user", "content": text or []}], temperature=0)
+    sdk.chat.completions.create.assert_not_called()
+    assert endpoint._normalize_messages(MESSAGES, {}) is MESSAGES
     with pytest.raises(TypeError, match="Either 'messages' or 'input'"):
-        Response._normalize_messages(None, {})
+        endpoint._normalize_messages(None, {})
     with pytest.raises(TypeError, match="Pass only one of 'messages' or 'input'"):
-        Response._normalize_messages(MESSAGES, {"input": "duplicate"})
-
-
-def test_sync_client_forwards_defaults_aliases_and_per_call_hooks(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    warnings: list[str] = []
-    monkeypatch.setattr(
-        Mode,
-        "warn_mode_functions_deprecation",
-        lambda: warnings.append("functions"),
-    )
-    events: list[str] = []
-    client_hooks = hooks_with_handler("client", events)
-    call_hooks = hooks_with_handler("call", events)
-    received: list[dict[str, Any]] = []
-    underlying = type("UnderlyingClient", (), {"account": "local"})()
-
-    def create(**kwargs: Any) -> User:
-        received.append(kwargs)
-        return User(name="Ada")
-
-    client = Instructor(
-        client=underlying,
-        create=create,
-        mode=Mode.FUNCTIONS,
-        hooks=client_hooks,
-        model="default-model",
-        temperature=0.1,
-    )
-
-    result = client.create(
-        response_model=User,
-        messages=MESSAGES,
-        hooks=call_hooks,
-        model="call-model",
-    )
-
-    assert result == User(name="Ada")
-    assert warnings == ["functions"]
-    assert received[0]["model"] == "call-model"
-    assert received[0]["temperature"] == 0.1
-    assert received[0]["messages"] is MESSAGES
-    assert received[0]["response_model"] is User
-    assert_combined_hooks(received[0]["hooks"], events)
-    assert client.chat.completions.messages is client
-    assert client.account == "local"
-    assert Instructor.__getattr__(client, "create").__self__ is client
+        endpoint._normalize_messages(MESSAGES, {"input": text})
 
 
 @pytest.mark.parametrize("client_class", [Instructor, AsyncInstructor])
 @pytest.mark.parametrize("underlying", [None, object()])
-def test_shallow_copy_preserves_client_state(
-    client_class: type[Instructor], underlying: Any
-) -> None:
+def test_shallow_copy_preserves_client_state(client_class: type[Instructor], underlying: Any) -> None:
     def create(**_kwargs: Any) -> User:
         return User(name="Ada")
 
-    client = client_class(
-        client=underlying,
-        create=create,
-        model="default-model",
-    )
+    client = client_class(client=underlying, create=create, model="default-model")
 
     copied = copy(client)
 
@@ -134,16 +84,10 @@ def test_shallow_copy_preserves_client_state(
 
 
 @pytest.mark.parametrize("client_class", [Instructor, AsyncInstructor])
-def test_shallow_copy_preserves_inherited_and_private_slots(
-    client_class: type[Instructor],
-) -> None:
-    slotted_base = type(
-        "SlottedBase", (client_class,), {"__slots__": ("inherited_state",)}
-    )
+def test_shallow_copy_preserves_inherited_and_private_slots(client_class: type[Instructor]) -> None:
+    slotted_base = type("SlottedBase", (client_class,), {"__slots__": ("inherited_state",)})
     slotted_client = type(
-        "SlottedClient",
-        (slotted_base,),
-        {"__slots__": ("custom_state", "__private_state", "unset_state")},
+        "SlottedClient", (slotted_base,), {"__slots__": ("custom_state", "__private_state", "unset_state")}
     )
     client = slotted_client(client=None, create=lambda **kwargs: kwargs)
     client.inherited_state = object()
@@ -159,599 +103,205 @@ def test_shallow_copy_preserves_inherited_and_private_slots(
     assert not hasattr(copied, "unset_state")
 
 
-@pytest.mark.parametrize(
-    "mode", [Mode.RESPONSES_TOOLS, Mode.RESPONSES_TOOLS_WITH_INBUILT_TOOLS]
-)
-@pytest.mark.parametrize(
-    "client_class",
-    [
-        Instructor,
-        type("SlottedInstructor", (Instructor,), {"__slots__": ("responses",)}),
-    ],
-)
-def test_shallow_copy_rebinds_sync_response_facade(
-    mode: Mode, client_class: type[Instructor]
-) -> None:
-    received: list[dict[str, Any]] = []
-
-    def create(**kwargs: Any) -> User:
-        received.append(kwargs)
-        return User(name="Original")
-
-    def copied_create(**kwargs: Any) -> User:
-        received.append(kwargs)
-        return User(name="Copied")
-
-    transport = httpx.MockTransport(
-        lambda request: httpx.Response(503, request=request)
+@pytest.mark.parametrize("mode", [Mode.RESPONSES_TOOLS, Mode.RESPONSES_TOOLS_WITH_INBUILT_TOOLS])
+@pytest.mark.parametrize("slotted", [False, True])
+async def test_shallow_copy_rebinds_responses(mode, slotted, asynchronous):
+    cls = AsyncInstructor if asynchronous else Instructor
+    if slotted:
+        cls = type("Slotted", (cls,), {"__slots__": ("responses",)})
+    transport = httpx.MockTransport(lambda _: pytest.fail("unexpected network call"))
+    native = (
+        openai.AsyncOpenAI(api_key="offline", http_client=httpx.AsyncClient(transport=transport))
+        if asynchronous
+        else openai.OpenAI(api_key="offline", http_client=httpx.Client(transport=transport))
     )
-    with openai.OpenAI(
-        api_key="offline-key",
-        base_url="https://offline.invalid/v1",
-        http_client=httpx.Client(transport=transport),
-    ) as native_client:
-        client = client_class(
-            client=native_client,
-            create=create,
-            mode=mode,
-            model="original-model",
-        )
+    try:
+        mock = AsyncMock if asynchronous else Mock
+        client = cls(native, mock(return_value=User(name="Original")), mode=mode, model="Original")
         copied = copy(client)
-        copied.create_fn = copied_create
-        copied.kwargs = {"model": "copied-model"}
+        copied.create_fn = mock(return_value=User(name="Copied"))
+        copied.kwargs = {"model": "Copied"}
         copied.hooks = Hooks()
-
-        assert isinstance(copied.responses, Response)
-        assert isinstance(client.responses, Response)
-        assert copied.responses.create(input="Return a user", response_model=User) == (
-            User(name="Copied")
-        )
-        assert client.responses.create(input="Return a user", response_model=User) == (
-            User(name="Original")
-        )
         assert copied.responses is not client.responses
-        assert copied.responses.client is copied
-        assert client.responses.client is client
-        assert copied.client is native_client
-        assert [call["model"] for call in received] == [
-            "copied-model",
-            "original-model",
-        ]
-        assert received[0]["hooks"] is copied.hooks
-        assert received[1]["hooks"] is client.hooks
+        for owner, name in ((copied, "Copied"), (client, "Original")):
+            assert owner.client is native
+            assert isinstance(owner.responses, AsyncResponse if asynchronous else Response)
+            assert owner.responses.client is owner
+            result = await resolve(owner.responses.create(input="Return a user", response_model=User), asynchronous)
+            assert result == User(name=name)
+            assert isinstance(owner.create_fn, Mock)
+            assert owner.create_fn.call_args.kwargs["model"] == name
+            assert owner.create_fn.call_args.kwargs["hooks"] is owner.hooks
+        # An explicitly borrowed frontend must stay attached to its actual owner.
+        cast(Any, copied).responses = client.responses
+        assert copy(copied).responses is client.responses
+    finally:
+        await resolve(native.close(), asynchronous)
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "mode", [Mode.RESPONSES_TOOLS, Mode.RESPONSES_TOOLS_WITH_INBUILT_TOOLS]
+@pytest.mark.parametrize("responses", [False, True])
+async def test_client_methods_preserve_defaults_hooks_and_stream_protocol(monkeypatch, asynchronous, responses):
+    events = []
+    hooks = hooks_with_handler("client", events)
+    local = hooks_with_handler("call", events)
+    complete = User(name="Ada")
+    complete._raw_response = object()
+    tasks = [complete, User(name="Grace")]
+    snapshots = [User.model_construct(name=None), complete]
+
+    def reply(**request):
+        if not request.get("stream"):
+            return complete
+        items = tasks if get_origin(request["response_model"]) is Iterable else snapshots
+        return async_items(items) if asynchronous else iter(items)
+
+    create = (AsyncMock if asynchronous else Mock)(side_effect=reply)
+    cls = AsyncInstructor if asynchronous else Instructor
+    warnings = Mock()
+    monkeypatch.setattr(Mode, "warn_mode_functions_deprecation", warnings)
+    sdk = Mock(account="local")
+    client = cls(sdk, create, Mode.FUNCTIONS, hooks=hooks, model="default", temperature=0.1, max_retries=9)
+    assert warnings.call_count == int(not asynchronous)
+    assert client.chat.completions.messages is client and client.account == "local"
+    assert client.__getattr__("create").__self__ is client
+    target: Any = client
+    if responses:
+        target = AsyncResponse(client) if isinstance(client, AsyncInstructor) else Response(client)
+    context = {"request": 1}
+
+    def options(text, attempts):
+        turns = {"input": text} if responses else {"messages": MESSAGES, "hooks": local}
+        return {**turns, "response_model": User, "max_retries": attempts}
+
+    request = target.create(**options("one", 1), strict=False, context=context, temperature=0, model="override")
+    assert await resolve(request, asynchronous) is complete
+    parsed, raw = await resolve(target.create_with_completion(**options("raw", 2)), asynchronous)
+    assert parsed is complete and raw is complete._raw_response
+    # Only the async Responses facade requires awaiting create_iterable first.
+    rows = await resolve(target.create_iterable(**options("list", 3)), responses and asynchronous)
+    assert await collect_items(rows, asynchronous) == tasks
+    partials = target.create_partial(**options("partial", 4), strict=False)
+    assert await collect_items(partials, asynchronous) == snapshots
+
+    calls = [call.kwargs for call in create.call_args_list]
+    assert [c["max_retries"] for c in calls] == [1, 2, 3, 4]
+    assert calls[0]["strict"] is calls[3]["strict"] is False
+    assert calls[0]["response_model"] is User and calls[0]["context"] is context
+    assert calls[2]["stream"] is calls[3]["stream"] is True
+    assert calls[3]["response_model"]._original_model is User
+    assert calls[2]["response_model"] == Iterable[User]
+    for text, call in zip(("one", "raw", "list", "partial"), calls, strict=True):
+        assert call["model"] == ("override" if text == "one" else "default")
+        assert call["temperature"] == (0 if text == "one" else 0.1)
+        if responses:
+            assert call["messages"] == [{"role": "user", "content": text}]
+            assert call["hooks"] is hooks
+        else:
+            assert call["messages"] is MESSAGES
+            assert_combined_hooks(call["hooks"], events)
+
+
+@pytest.mark.parametrize("hint", [Iterable[User], AsyncIterable[User], AsyncIterator[User], AsyncGenerator[User, None]])
+@given(names=st.lists(st.text(max_size=25), max_size=5))
+async def test_async_iterable_annotation_implies_a_stream(hint, names):
+    """fd391e1e, 694414e9. Awaiting create returns one lazy stream, in input order."""
+    tasks = [User(name=name) for name in names]
+    create = AsyncMock(return_value=async_items(tasks))
+    client = AsyncInstructor(None, create)
+    rows = await client.create(hint, MESSAGES)
+    create.assert_not_called()
+    assert await collect_items(rows, True) == tasks
+    assert create.call_args.kwargs["stream"] is True
+    assert create.call_args.kwargs["response_model"] == Iterable[User]
+
+
+@given(
+    st.lists(
+        st.tuples(
+            st.sampled_from(HookName),
+            st.booleans(),
+            st.sampled_from(["on", "off", "clear", "reset"]),
+            st.integers(0, 2),
+        )
+    )
 )
-@pytest.mark.parametrize(
-    "client_class",
-    [
-        AsyncInstructor,
-        type(
-            "SlottedAsyncInstructor", (AsyncInstructor,), {"__slots__": ("responses",)}
-        ),
-    ],
-)
-async def test_shallow_copy_rebinds_async_response_facade(
-    mode: Mode, client_class: type[AsyncInstructor]
-) -> None:
-    received: list[dict[str, Any]] = []
-
-    async def create(**kwargs: Any) -> User:
-        received.append(kwargs)
-        return User(name="Original")
-
-    async def copied_create(**kwargs: Any) -> User:
-        received.append(kwargs)
-        return User(name="Copied")
-
-    transport = httpx.MockTransport(
-        lambda request: httpx.Response(503, request=request)
-    )
-    async with openai.AsyncOpenAI(
-        api_key="offline-key",
-        base_url="https://offline.invalid/v1",
-        http_client=httpx.AsyncClient(transport=transport),
-    ) as native_client:
-        client = client_class(
-            client=native_client,
-            create=create,
-            mode=mode,
-            model="original-model",
-        )
-        copied = copy(client)
-        copied.create_fn = copied_create
-        copied.kwargs = {"model": "copied-model"}
-        copied.hooks = Hooks()
-
-        assert isinstance(copied.responses, AsyncResponse)
-        assert isinstance(client.responses, AsyncResponse)
-        assert await copied.responses.create(
-            input="Return a user", response_model=User
-        ) == User(name="Copied")
-        assert await client.responses.create(
-            input="Return a user", response_model=User
-        ) == User(name="Original")
-        assert copied.responses is not client.responses
-        assert copied.responses.client is copied
-        assert client.responses.client is client
-        assert copied.client is native_client
-        assert [call["model"] for call in received] == [
-            "copied-model",
-            "original-model",
-        ]
-        assert received[0]["hooks"] is copied.hooks
-        assert received[1]["hooks"] is client.hooks
-
-
-def test_sync_streaming_and_completion_helpers_preserve_models_and_hooks() -> None:
-    events: list[str] = []
-    client_hooks = hooks_with_handler("client", events)
-    call_hooks = hooks_with_handler("call", events)
-    received: list[dict[str, Any]] = []
-    raw = object()
-
-    def create(**kwargs: Any) -> Any:
-        received.append(kwargs)
-        response_model = kwargs["response_model"]
-        if kwargs.get("stream"):
-            if get_origin(response_model) is Iterable:
-                return iter([User(name="Ada"), User(name="Grace")])
-            return iter([User.model_construct(name=None), User(name="Ada")])
-        result = User(name="Ada")
-        result._raw_response = raw
-        return result
-
-    client = Instructor(
-        client=None,
-        create=create,
-        hooks=client_hooks,
-        model="default-model",
-    )
-
-    partial = list(
-        client.create_partial(
-            response_model=User,
-            messages=MESSAGES,
-            hooks=call_hooks,
-            strict=False,
-        )
-    )
-    iterable = list(
-        client.create_iterable(
-            response_model=User,
-            messages=MESSAGES,
-            hooks=call_hooks,
-        )
-    )
-    parsed, completion = client.create_with_completion(
-        response_model=User,
-        messages=MESSAGES,
-        hooks=call_hooks,
-    )
-
-    assert partial[0].name is None
-    assert partial[1:] == [User(name="Ada")]
-    assert received[0]["response_model"]._original_model is User
-    assert received[0]["stream"] is True
-    assert received[0]["strict"] is False
-    assert iterable == [User(name="Ada"), User(name="Grace")]
-    assert get_origin(received[1]["response_model"]) is Iterable
-    assert get_args(received[1]["response_model"]) == (User,)
-    assert received[1]["stream"] is True
-    assert parsed.model_dump() == {"name": "Ada"}
-    assert completion is raw
-    assert all(call["model"] == "default-model" for call in received)
-    for call in received:
-        assert_combined_hooks(call["hooks"], events)
-
-
-@pytest.mark.asyncio
-async def test_async_client_forwards_defaults_and_dispatches_iterable_response() -> (
-    None
-):
-    events: list[str] = []
-    client_hooks = hooks_with_handler("client", events)
-    call_hooks = hooks_with_handler("call", events)
-    received: list[dict[str, Any]] = []
-
-    async def create(**kwargs: Any) -> Any:
-        received.append(kwargs)
-        if kwargs.get("stream"):
-
-            async def stream() -> Any:
-                yield User(name="Ada")
-                yield User(name="Grace")
-
-            return stream()
-        return User(name="Ada")
-
-    client = AsyncInstructor(
-        client=None,
-        create=create,
-        hooks=client_hooks,
-        model="default-model",
-    )
-
-    parsed = await client.create(
-        response_model=User,
-        messages=MESSAGES,
-        hooks=call_hooks,
-        temperature=0,
-    )
-    stream = await client.create(
-        response_model=Iterable[User],
-        messages=MESSAGES,
-        hooks=call_hooks,
-    )
-    iterable = [item async for item in cast(AsyncIterable[User], stream)]
-
-    assert parsed.model_dump() == {"name": "Ada"}
-    assert iterable == [User(name="Ada"), User(name="Grace")]
-    assert received[0]["model"] == "default-model"
-    assert received[0]["temperature"] == 0
-    assert get_origin(received[1]["response_model"]) is Iterable
-    assert get_args(received[1]["response_model"]) == (User,)
-    assert received[1]["stream"] is True
-    for call in received:
-        assert_combined_hooks(call["hooks"], events)
-
-
-@pytest.mark.asyncio
-async def test_async_streaming_and_completion_helpers_preserve_models_and_hooks() -> (
-    None
-):
-    events: list[str] = []
-    client_hooks = hooks_with_handler("client", events)
-    call_hooks = hooks_with_handler("call", events)
-    received: list[dict[str, Any]] = []
-    raw = object()
-
-    async def create(**kwargs: Any) -> Any:
-        received.append(kwargs)
-        if kwargs.get("stream"):
-
-            async def stream() -> Any:
-                yield User(name="Ada")
-
-            return stream()
-        result = User(name="Ada")
-        result._raw_response = raw
-        return result
-
-    client = AsyncInstructor(
-        client=None,
-        create=create,
-        hooks=client_hooks,
-        model="default-model",
-    )
-
-    partial = [
-        item
-        async for item in client.create_partial(
-            response_model=User,
-            messages=MESSAGES,
-            hooks=call_hooks,
-        )
-    ]
-    iterable = [
-        item
-        async for item in client.create_iterable(
-            response_model=User,
-            messages=MESSAGES,
-            hooks=call_hooks,
-        )
-    ]
-    parsed, completion = await client.create_with_completion(
-        response_model=User,
-        messages=MESSAGES,
-        hooks=call_hooks,
-    )
-
-    assert partial == [User(name="Ada")]
-    assert received[0]["response_model"]._original_model is User
-    assert received[0]["stream"] is True
-    assert iterable == [User(name="Ada")]
-    assert get_origin(received[1]["response_model"]) is Iterable
-    assert get_args(received[1]["response_model"]) == (User,)
-    assert received[1]["stream"] is True
-    assert parsed.model_dump() == {"name": "Ada"}
-    assert completion is raw
-    assert all(call["model"] == "default-model" for call in received)
-    for call in received:
-        assert_combined_hooks(call["hooks"], events)
-
-
-def test_sync_response_facade_normalizes_input_and_forwards_each_helper() -> None:
-    received: list[dict[str, Any]] = []
-    raw = object()
-
-    def create(**kwargs: Any) -> Any:
-        received.append(kwargs)
-        if kwargs.get("stream"):
-            return iter([User(name="Ada"), User(name="Grace")])
-        result = User(name="Ada")
-        result._raw_response = raw
-        return result
-
-    client = Instructor(client=None, create=create, model="offline-model")
-    response = Response(client)
-
-    parsed = response.create(
-        input="Return Ada",
-        response_model=User,
-        max_retries=1,
-        strict=False,
-        context={"source": "sync"},
-    )
-    with_completion, completion = response.create_with_completion(
-        input="Return Ada and the raw response",
-        response_model=User,
-        max_retries=2,
-    )
-    iterable = list(
-        response.create_iterable(
-            input="Return two users",
-            response_model=User,
-            max_retries=3,
-        )
-    )
-    partial = list(
-        response.create_partial(
-            input="Stream two users",
-            response_model=User,
-            max_retries=4,
-        )
-    )
-
-    assert parsed.model_dump() == {"name": "Ada"}
-    assert with_completion.model_dump() == {"name": "Ada"}
-    assert completion is raw
-    assert iterable == [User(name="Ada"), User(name="Grace")]
-    assert partial == [User(name="Ada"), User(name="Grace")]
-    assert [call["messages"][0]["content"] for call in received] == [
-        "Return Ada",
-        "Return Ada and the raw response",
-        "Return two users",
-        "Stream two users",
-    ]
-    assert [call["max_retries"] for call in received] == [1, 2, 3, 4]
-    assert received[0]["strict"] is False
-    assert received[0]["context"] == {"source": "sync"}
-    assert received[2]["stream"] is True
-    assert received[3]["stream"] is True
-    assert all(call["hooks"] is client.hooks for call in received)
-    assert all(call["model"] == "offline-model" for call in received)
-
-
-@pytest.mark.asyncio
-async def test_async_response_facade_normalizes_input_and_forwards_each_helper() -> (
-    None
-):
-    received: list[dict[str, Any]] = []
-    raw = object()
-
-    async def create(**kwargs: Any) -> Any:
-        received.append(kwargs)
-        if kwargs.get("stream"):
-
-            async def stream() -> Any:
-                yield User(name="Ada")
-                yield User(name="Grace")
-
-            return stream()
-        result = User(name="Ada")
-        result._raw_response = raw
-        return result
-
-    client = AsyncInstructor(client=None, create=create, model="offline-model")
-    response = AsyncResponse(client)
-
-    parsed = await response.create(
-        input="Return Ada",
-        response_model=User,
-        max_retries=1,
-        strict=False,
-        context={"source": "async"},
-    )
-    with_completion, completion = await response.create_with_completion(
-        input="Return Ada and the raw response",
-        response_model=User,
-        max_retries=2,
-    )
-    iterable_stream = await response.create_iterable(
-        input="Return two users",
-        response_model=User,
-        max_retries=3,
-    )
-    iterable = [item async for item in iterable_stream]
-    partial = [
-        item
-        async for item in response.create_partial(
-            input="Stream two users",
-            response_model=User,
-            max_retries=4,
-        )
-    ]
-
-    assert parsed.model_dump() == {"name": "Ada"}
-    assert with_completion.model_dump() == {"name": "Ada"}
-    assert completion is raw
-    assert iterable == [User(name="Ada"), User(name="Grace")]
-    assert partial == [User(name="Ada"), User(name="Grace")]
-    assert [call["messages"][0]["content"] for call in received] == [
-        "Return Ada",
-        "Return Ada and the raw response",
-        "Return two users",
-        "Stream two users",
-    ]
-    assert [call["max_retries"] for call in received] == [1, 2, 3, 4]
-    assert received[0]["strict"] is False
-    assert received[0]["context"] == {"source": "async"}
-    assert received[2]["stream"] is True
-    assert received[3]["stream"] is True
-    assert all(call["hooks"] is client.hooks for call in received)
-    assert all(call["model"] == "offline-model" for call in received)
-
-
-def test_client_hook_helpers_register_remove_and_clear_handlers() -> None:
-    events: list[str] = []
-
-    def on_response(_response: Any) -> None:
-        events.append("response")
-
-    def on_error(_error: Any) -> None:
-        events.append("error")
-
-    client = Instructor(client=None, create=lambda **_kwargs: User(name="Ada"))
-
-    client.on("completion:response", on_response)
-    client.hooks.emit_completion_response(object())
-    client.off("completion:response", on_response)
-    client.hooks.emit_completion_response(object())
-    assert events == ["response"]
-
-    client.on(HookName.COMPLETION_RESPONSE, on_response)
-    client.on(HookName.COMPLETION_ERROR, on_error)
-    client.clear(HookName.COMPLETION_RESPONSE)
-    client.hooks.emit_completion_response(object())
-    client.hooks.emit_completion_error(RuntimeError("offline failure"))
-    assert events == ["response", "error"]
-
-    client.clear()
-    client.hooks.emit_completion_error(RuntimeError("another failure"))
-    assert events == ["response", "error"]
-
-
-def test_response_mode_attaches_a_sync_response_facade_without_network() -> None:
-    transport = httpx.MockTransport(
-        lambda request: httpx.Response(503, request=request)
-    )
-    with openai.OpenAI(
-        api_key="offline-key",
-        base_url="https://offline.invalid/v1",
-        http_client=httpx.Client(transport=transport),
-    ) as native_client:
-        client = Instructor(
-            client=native_client,
-            create=lambda **_kwargs: User(name="Ada"),
-            mode=Mode.RESPONSES_TOOLS,
-        )
-
-        assert isinstance(client.responses, Response)
-        assert client.responses.client is client
-
-
-@pytest.mark.asyncio
-async def test_response_mode_attaches_an_async_response_facade_without_network() -> (
-    None
-):
-    transport = httpx.MockTransport(
-        lambda request: httpx.Response(503, request=request)
-    )
-    async with openai.AsyncOpenAI(
-        api_key="offline-key",
-        base_url="https://offline.invalid/v1",
-        http_client=httpx.AsyncClient(transport=transport),
-    ) as native_client:
-        client = AsyncInstructor(
-            client=native_client,
-            create=lambda **_kwargs: User(name="Ada"),
-            mode=Mode.RESPONSES_TOOLS_WITH_INBUILT_TOOLS,
-        )
-
-        assert isinstance(client.responses, AsyncResponse)
-        assert client.responses.client is client
-
-
-def test_openai_compat_wrapper_delegates_and_keeps_its_sync_async_overloads(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from instructor.v2.providers.openai import client as openai_client
-
-    received: list[dict[str, Any]] = []
-    expected = object()
-    source_client = cast(openai.OpenAI, object())
-
-    monkeypatch.setattr(
-        openai_client,
-        "from_openai",
-        lambda **kwargs: received.append(kwargs) or expected,
-    )
-
-    assert (
-        core_client.from_openai(
-            source_client,
-            mode=Mode.JSON,
-            model="local-model",
-        )
-        is expected
-    )
-    assert received == [
-        {"client": source_client, "mode": Mode.JSON, "model": "local-model"}
-    ]
-
-    overloads = get_overloads(core_client.from_openai)
-    assert len(overloads) == 2
-    assert [
-        tuple(inspect.signature(overload).parameters) for overload in overloads
-    ] == [
-        ("client", "mode", "kwargs"),
-        ("client", "mode", "kwargs"),
-    ]
-
-
-@pytest.mark.parametrize("async_client", [True, False, None])
-def test_litellm_compat_wrapper_preserves_explicit_and_inferred_client_modes(
-    monkeypatch: pytest.MonkeyPatch,
-    async_client: bool | None,
-) -> None:
-    from instructor.v2.providers.litellm import client as litellm_client
-
-    received: list[dict[str, Any]] = []
-    expected = object()
-
-    def completion(**_kwargs: Any) -> object:
-        return object()
-
-    async def async_completion(**_kwargs: Any) -> object:
-        return object()
-
-    monkeypatch.setattr(
-        litellm_client,
-        "from_litellm",
-        lambda **kwargs: received.append(kwargs) or expected,
-    )
-
-    if async_client is True:
-        wrapped = core_client.from_litellm(
-            async_completion,
-            mode=Mode.JSON,
-            async_client=True,
-            model="local-model",
-        )
-    elif async_client is False:
-        wrapped = core_client.from_litellm(
-            completion,
-            mode=Mode.JSON,
-            async_client=False,
-            model="local-model",
-        )
-    else:
-        wrapped = core_client.from_litellm(
-            completion,
-            mode=Mode.JSON,
-            model="local-model",
-        )
-    assert wrapped is expected
-    forwarded = received.pop()
-    expected_completion = async_completion if async_client is True else completion
-    assert forwarded["completion"] is expected_completion
-    assert forwarded["mode"] is Mode.JSON
-    assert forwarded["model"] == "local-model"
-    if async_client is None:
-        assert "async_client" not in forwarded
-    else:
-        assert forwarded["async_client"] is async_client
+def test_client_hooks_follow_an_ordered_multiset(steps):
+    """9ef3ebd4. String and enum names address the same event. Removal consumes one registration."""
+    client = Instructor(None, lambda **_: None)
+    expected = {event: [] for event in HookName}
+    seen = []
+    callbacks = [lambda i=i: seen.append(i) for i in range(3)]
+    for event, as_text, action, i in steps:
+        key = event.value if as_text else event
+        if action == "on":
+            client.on(key, callbacks[i])
+            expected[event].append(i)
+        elif action == "off":
+            client.off(key, callbacks[i])
+            if i in expected[event]:
+                expected[event].remove(i)
+        elif action == "clear":
+            client.clear(key)
+            expected[event].clear()
+        else:
+            client.clear()
+            expected = {event: [] for event in HookName}
+        for key, indices in expected.items():
+            assert (key in client.hooks._handlers) == bool(indices)
+            seen.clear()
+            client.hooks.emit(key)
+            assert seen == indices
+
+
+def test_compat_openai_forwarding_keeps_both_overloads(monkeypatch):
+    import instructor.core as legacy
+
+    assert legacy.__getattr__("client").Instructor is legacy.Instructor is Instructor
+    assert legacy.__getattr__("retry").retry_async is legacy.retry_async
+    assert legacy.from_openai is core_client.from_openai
+    wrap = Mock()
+    client = cast(openai.OpenAI, object())
+    monkeypatch.setattr("instructor.v2.providers.openai.client.from_openai", wrap)
+    assert core_client.from_openai(client, Mode.JSON, model="local") is wrap.return_value
+    wrap.assert_called_once_with(client=client, mode=Mode.JSON, model="local")
+    parameters = [tuple(inspect.signature(o).parameters) for o in get_overloads(core_client.from_openai)]
+    assert parameters == [("client", "mode", "kwargs")] * 2
+
+
+@pytest.mark.parametrize("flag", [True, False, None])
+def test_compat_litellm_forwarding_preserves_omitted_flag(monkeypatch, flag):
+    wrap = Mock()
+    monkeypatch.setattr("instructor.v2.providers.litellm.client.from_litellm", wrap)
+    completion = AsyncMock() if flag else Mock()
+    options = {} if flag is None else {"async_client": flag}
+    assert core_client.from_litellm(completion, Mode.JSON, model="local", **options) is wrap.return_value
+    wrap.assert_called_once_with(completion=completion, mode=Mode.JSON, model="local", **options)
+
+
+async def test_async_stream_ownership_accepts_iterators_without_aclose():
+    class Events:
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            raise StopAsyncIteration
+
+    async def create(**kwargs):
+        assert kwargs["stream"]
+        return Events()
+
+    client = AsyncInstructor(client=None, create=create)
+    assert [item async for item in client.create_iterable([], User)] == []
+
+
+async def test_async_unparameterized_iterable_fails_before_provider_io():
+    import typing
+
+    from instructor.v2.core.patch import patch
+
+    async def create(**_kwargs):
+        pytest.fail("expected a model error before provider invocation")
+
+    client = AsyncInstructor(client=None, create=patch(create=create))
+    with pytest.raises(ValueError, match="parameterized"):
+        await client.create(cast(Any, typing.Iterable), [])

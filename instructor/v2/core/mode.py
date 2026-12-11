@@ -1,167 +1,97 @@
 import enum
 import warnings
 
-
 # Track if deprecation warnings have been shown
 _functions_deprecation_shown = False
 _reasoning_tools_deprecation_shown = False
 
 
 class Mode(enum.Enum):
-    """
-    Mode enumeration for patching LLM API clients.
+    """Wire protocols supported by Instructor, including historical aliases."""
 
-    Each mode determines how the library formats and structures requests
-    to different provider APIs and how it processes their responses.
-    """
+    _value_: str
+    _replacement: str | None
 
-    # OpenAI modes
-    FUNCTIONS = "function_call"  # Deprecated
+    def __new__(cls, wire: str, replacement: str | None = None) -> "Mode":
+        member = object.__new__(cls)
+        member._value_ = wire
+        member._replacement = replacement
+        return member
+
+    FUNCTIONS = "function_call", "TOOLS"  # Deprecated
     PARALLEL_TOOLS = "parallel_tool_call"
     TOOLS = "tool_call"
-    TOOLS_STRICT = "tools_strict"
-    SARVAM_TOOLS = "sarvam_tools"
-    SARVAM_JSON = "sarvam_json"
-    MINIMAX_TOOLS = "minimax_tools"
-    MINIMAX_JSON = "minimax_json"
+    TOOLS_STRICT = "tools_strict", "TOOLS"
+    SARVAM_TOOLS = "sarvam_tools", "TOOLS"
+    SARVAM_JSON = "sarvam_json", "MD_JSON"
+    MINIMAX_TOOLS = "minimax_tools", "TOOLS"
+    MINIMAX_JSON = "minimax_json", "MD_JSON"
     JSON = "json_mode"
-    JSON_O1 = "json_o1"
+    JSON_O1 = "json_o1", "JSON_SCHEMA"
     MD_JSON = "markdown_json_mode"
     JSON_SCHEMA = "json_schema_mode"
 
-    # Add new modes to support responses api
     RESPONSES_TOOLS = "responses_tools"
-    RESPONSES_TOOLS_WITH_INBUILT_TOOLS = "responses_tools_with_inbuilt_tools"
+    RESPONSES_TOOLS_WITH_INBUILT_TOOLS = "responses_tools_with_inbuilt_tools", "RESPONSES_TOOLS"
 
-    # XAI modes
-    XAI_JSON = "xai_json"
-    XAI_TOOLS = "xai_tools"
+    XAI_JSON = "xai_json", "MD_JSON"
+    XAI_TOOLS = "xai_tools", "TOOLS"
 
-    # Anthropic modes
-    ANTHROPIC_TOOLS = "anthropic_tools"
-    ANTHROPIC_REASONING_TOOLS = "anthropic_reasoning_tools"
-    ANTHROPIC_JSON = "anthropic_json"
-    ANTHROPIC_PARALLEL_TOOLS = "anthropic_parallel_tools"
+    ANTHROPIC_TOOLS = "anthropic_tools", "TOOLS"
+    ANTHROPIC_REASONING_TOOLS = "anthropic_reasoning_tools", "TOOLS"
+    ANTHROPIC_JSON = "anthropic_json", "JSON"
+    ANTHROPIC_PARALLEL_TOOLS = "anthropic_parallel_tools", "PARALLEL_TOOLS"
 
-    # Mistral modes
-    MISTRAL_TOOLS = "mistral_tools"
-    MISTRAL_STRUCTURED_OUTPUTS = "mistral_structured_outputs"
+    MISTRAL_TOOLS = "mistral_tools", "TOOLS"
+    MISTRAL_STRUCTURED_OUTPUTS = "mistral_structured_outputs", "JSON_SCHEMA"
 
-    # Vertex AI & Google modes
-    VERTEXAI_TOOLS = "vertexai_tools"
-    VERTEXAI_JSON = "vertexai_json"
-    VERTEXAI_PARALLEL_TOOLS = "vertexai_parallel_tools"
-    GEMINI_JSON = "gemini_json"
-    GEMINI_TOOLS = "gemini_tools"
-    GENAI_TOOLS = "genai_tools"
-    GENAI_JSON = "genai_json"
-    GENAI_STRUCTURED_OUTPUTS = (
-        "genai_structured_outputs"  # Backwards compatibility alias
-    )
+    VERTEXAI_TOOLS = "vertexai_tools", "TOOLS"
+    VERTEXAI_JSON = "vertexai_json", "MD_JSON"
+    VERTEXAI_PARALLEL_TOOLS = "vertexai_parallel_tools", "PARALLEL_TOOLS"
+    GEMINI_JSON = "gemini_json", "MD_JSON"
+    GEMINI_TOOLS = "gemini_tools", "TOOLS"
+    GENAI_TOOLS = "genai_tools", "TOOLS"
+    GENAI_JSON = "genai_json", "JSON"
+    GENAI_STRUCTURED_OUTPUTS = "genai_structured_outputs", "JSON"
 
-    # Cohere modes
-    COHERE_TOOLS = "cohere_tools"
-    COHERE_JSON_SCHEMA = "json_object"
+    COHERE_TOOLS = "cohere_tools", "TOOLS"
+    COHERE_JSON_SCHEMA = "json_object", "JSON_SCHEMA"
 
-    # Cerebras modes
-    CEREBRAS_TOOLS = "cerebras_tools"
-    CEREBRAS_JSON = "cerebras_json"
+    CEREBRAS_TOOLS = "cerebras_tools", "TOOLS"
+    CEREBRAS_JSON = "cerebras_json", "MD_JSON"
 
-    # Fireworks modes
-    FIREWORKS_TOOLS = "fireworks_tools"
-    FIREWORKS_JSON = "fireworks_json"
+    FIREWORKS_TOOLS = "fireworks_tools", "TOOLS"
+    FIREWORKS_JSON = "fireworks_json", "MD_JSON"
 
     # Other providers
-    WRITER_TOOLS = "writer_tools"
-    WRITER_JSON = "writer_json"
-    BEDROCK_TOOLS = "bedrock_tools"
-    BEDROCK_JSON = "bedrock_json"
-    PERPLEXITY_JSON = "perplexity_json"
-    OPENROUTER_STRUCTURED_OUTPUTS = "openrouter_structured_outputs"
+    WRITER_TOOLS = "writer_tools", "TOOLS"
+    WRITER_JSON = "writer_json", "MD_JSON"
+    BEDROCK_TOOLS = "bedrock_tools", "TOOLS"
+    BEDROCK_JSON = "bedrock_json", "MD_JSON"
+    PERPLEXITY_JSON = "perplexity_json", "MD_JSON"
+    OPENROUTER_STRUCTURED_OUTPUTS = "openrouter_structured_outputs", "JSON_SCHEMA"
 
     # Typed decisions endpoints (not chat completions)
     DECISIONS = "decisions"
 
-    # Azure OpenAI / AI Foundry modes
-    AZURE_TOOLS = "azure_tools"
-    AZURE_JSON = "azure_json"
+    AZURE_TOOLS = "azure_tools", "TOOLS"
+    AZURE_JSON = "azure_json", "JSON"
 
-    # Classification helpers
     @classmethod
     def tool_modes(cls) -> set["Mode"]:
-        """Returns a set of all tool-based modes."""
-        return {
-            cls.FUNCTIONS,
-            cls.PARALLEL_TOOLS,
-            cls.TOOLS,
-            cls.TOOLS_STRICT,
-            cls.ANTHROPIC_TOOLS,
-            cls.ANTHROPIC_REASONING_TOOLS,
-            cls.ANTHROPIC_PARALLEL_TOOLS,
-            cls.MISTRAL_TOOLS,
-            cls.MINIMAX_TOOLS,
-            cls.SARVAM_TOOLS,
-            cls.VERTEXAI_TOOLS,
-            cls.VERTEXAI_PARALLEL_TOOLS,
-            cls.GEMINI_TOOLS,
-            cls.COHERE_TOOLS,
-            cls.CEREBRAS_TOOLS,
-            cls.FIREWORKS_TOOLS,
-            cls.WRITER_TOOLS,
-            cls.BEDROCK_TOOLS,
-            cls.OPENROUTER_STRUCTURED_OUTPUTS,
-            cls.MISTRAL_STRUCTURED_OUTPUTS,
-            cls.XAI_TOOLS,
-            cls.GENAI_TOOLS,
-            cls.RESPONSES_TOOLS,
-            cls.RESPONSES_TOOLS_WITH_INBUILT_TOOLS,
-            cls.AZURE_TOOLS,
-        }
+        return _TOOL_MODES.copy()
 
     @classmethod
     def json_modes(cls) -> set["Mode"]:
-        """Returns a set of all JSON-based modes."""
-        return {
-            cls.JSON,
-            cls.JSON_O1,
-            cls.MD_JSON,
-            cls.MINIMAX_JSON,
-            cls.SARVAM_JSON,
-            cls.JSON_SCHEMA,
-            cls.ANTHROPIC_JSON,
-            cls.VERTEXAI_JSON,
-            cls.GEMINI_JSON,
-            cls.GENAI_JSON,
-            cls.GENAI_STRUCTURED_OUTPUTS,
-            cls.COHERE_JSON_SCHEMA,
-            cls.CEREBRAS_JSON,
-            cls.FIREWORKS_JSON,
-            cls.WRITER_JSON,
-            cls.BEDROCK_JSON,
-            cls.PERPLEXITY_JSON,
-            cls.OPENROUTER_STRUCTURED_OUTPUTS,
-            cls.MISTRAL_STRUCTURED_OUTPUTS,
-            cls.XAI_JSON,
-            cls.AZURE_JSON,
-        }
+        return _JSON_MODES.copy()
 
     @classmethod
     def parallel_modes(cls) -> set["Mode"]:
-        """Return canonical and compatibility aliases for parallel tool modes."""
-        return {
-            cls.PARALLEL_TOOLS,
-            cls.ANTHROPIC_PARALLEL_TOOLS,
-            cls.VERTEXAI_PARALLEL_TOOLS,
-        }
+        return _PARALLEL_MODES.copy()
 
     @classmethod
     def warn_mode_functions_deprecation(cls):
-        """
-        Warn about FUNCTIONS mode deprecation.
-
-        Shows the warning only once per session to avoid spamming logs
-        with the same message.
-        """
+        """Warn about FUNCTIONS mode deprecation."""
         global _functions_deprecation_shown
         if not _functions_deprecation_shown:
             warnings.warn(
@@ -173,16 +103,7 @@ class Mode(enum.Enum):
 
     @classmethod
     def warn_anthropic_reasoning_tools_deprecation(cls):
-        """
-        Warn about ANTHROPIC_REASONING_TOOLS mode deprecation.
-
-        ANTHROPIC_TOOLS now supports extended thinking/reasoning via the
-        'thinking' parameter. Use Mode.ANTHROPIC_TOOLS with thinking={'type': 'enabled'}
-        instead of Mode.ANTHROPIC_REASONING_TOOLS.
-
-        Shows the warning only once per session to avoid spamming logs
-        with the same message.
-        """
+        """Warn about ANTHROPIC_REASONING_TOOLS mode deprecation."""
         global _reasoning_tools_deprecation_shown
         if not _reasoning_tools_deprecation_shown:
             warnings.warn(
@@ -195,13 +116,8 @@ class Mode(enum.Enum):
 
     @classmethod
     def warn_deprecated_mode(cls, mode: "Mode") -> None:
-        """Warn about provider-specific mode deprecation.
-
-        Uses a single warning per mode per process to reduce noise.
-        """
-        if mode not in DEPRECATED_TO_CORE:
-            return
-        if mode in _deprecated_modes_warned:
+        """Warn about provider-specific mode deprecation."""
+        if mode not in DEPRECATED_TO_CORE or mode in _deprecated_modes_warned:
             return
         _deprecated_modes_warned.add(mode)
         replacement = DEPRECATED_TO_CORE[mode]
@@ -217,66 +133,23 @@ class Mode(enum.Enum):
 
 _deprecated_modes_warned: set[Mode] = set()
 
-# Maps deprecated modes to their core replacements.
-# NOTE: Mode.JSON is not deprecated because GenAI uses it.
-DEPRECATED_TO_CORE: dict[Mode, Mode] = {
-    # OpenAI legacy modes
-    Mode.FUNCTIONS: Mode.TOOLS,
-    Mode.TOOLS_STRICT: Mode.TOOLS,
-    Mode.SARVAM_TOOLS: Mode.TOOLS,
-    Mode.SARVAM_JSON: Mode.MD_JSON,
-    Mode.MINIMAX_TOOLS: Mode.TOOLS,
-    Mode.MINIMAX_JSON: Mode.MD_JSON,
-    Mode.JSON_O1: Mode.JSON_SCHEMA,
-    Mode.RESPONSES_TOOLS_WITH_INBUILT_TOOLS: Mode.RESPONSES_TOOLS,
-    # Anthropic legacy modes
-    Mode.ANTHROPIC_TOOLS: Mode.TOOLS,
-    Mode.ANTHROPIC_REASONING_TOOLS: Mode.TOOLS,
-    Mode.ANTHROPIC_JSON: Mode.JSON,
-    Mode.ANTHROPIC_PARALLEL_TOOLS: Mode.PARALLEL_TOOLS,
-    # GenAI legacy modes
-    Mode.GENAI_TOOLS: Mode.TOOLS,
-    Mode.GENAI_JSON: Mode.JSON,
-    Mode.GENAI_STRUCTURED_OUTPUTS: Mode.JSON,
-    # Mistral legacy modes
-    Mode.MISTRAL_TOOLS: Mode.TOOLS,
-    Mode.MISTRAL_STRUCTURED_OUTPUTS: Mode.JSON_SCHEMA,
-    # Cohere legacy modes
-    Mode.COHERE_TOOLS: Mode.TOOLS,
-    Mode.COHERE_JSON_SCHEMA: Mode.JSON_SCHEMA,
-    # xAI legacy modes
-    Mode.XAI_TOOLS: Mode.TOOLS,
-    Mode.XAI_JSON: Mode.MD_JSON,
-    # Fireworks legacy modes
-    Mode.FIREWORKS_TOOLS: Mode.TOOLS,
-    Mode.FIREWORKS_JSON: Mode.MD_JSON,
-    # Cerebras legacy modes
-    Mode.CEREBRAS_TOOLS: Mode.TOOLS,
-    Mode.CEREBRAS_JSON: Mode.MD_JSON,
-    # Writer legacy modes
-    Mode.WRITER_TOOLS: Mode.TOOLS,
-    Mode.WRITER_JSON: Mode.MD_JSON,
-    # Bedrock legacy modes
-    Mode.BEDROCK_TOOLS: Mode.TOOLS,
-    Mode.BEDROCK_JSON: Mode.MD_JSON,
-    # Perplexity legacy modes
-    Mode.PERPLEXITY_JSON: Mode.MD_JSON,
-    # VertexAI legacy modes
-    Mode.VERTEXAI_TOOLS: Mode.TOOLS,
-    Mode.VERTEXAI_JSON: Mode.MD_JSON,
-    Mode.VERTEXAI_PARALLEL_TOOLS: Mode.PARALLEL_TOOLS,
-    # Gemini legacy modes
-    Mode.GEMINI_TOOLS: Mode.TOOLS,
-    Mode.GEMINI_JSON: Mode.MD_JSON,
-    # OpenRouter legacy modes
-    Mode.OPENROUTER_STRUCTURED_OUTPUTS: Mode.JSON_SCHEMA,
-    # Azure OpenAI / AI Foundry legacy modes
-    Mode.AZURE_TOOLS: Mode.TOOLS,
-    Mode.AZURE_JSON: Mode.JSON,
-}
+DEPRECATED_TO_CORE = {mode: Mode[mode._replacement] for mode in Mode if mode._replacement}
 
 
 def reset_deprecated_mode_warnings() -> None:
     """Reset deprecation warning tracking."""
-    global _deprecated_modes_warned
-    _deprecated_modes_warned = set()
+    _deprecated_modes_warned.clear()
+
+
+# Two historical structured-output modes are classified as both JSON and tools.
+def _aliases(*modes: Mode) -> set[Mode]:
+    return {m for m in Mode if DEPRECATED_TO_CORE.get(m, m) in modes}
+
+
+_PARALLEL_MODES = _aliases(Mode.PARALLEL_TOOLS)
+RESPONSES_MODES = _aliases(Mode.RESPONSES_TOOLS)
+_JSON_MODES = _aliases(Mode.JSON, Mode.MD_JSON, Mode.JSON_SCHEMA)
+_TOOL_MODES = _aliases(Mode.TOOLS, Mode.RESPONSES_TOOLS, Mode.PARALLEL_TOOLS) | {
+    Mode.MISTRAL_STRUCTURED_OUTPUTS,
+    Mode.OPENROUTER_STRUCTURED_OUTPUTS,
+}

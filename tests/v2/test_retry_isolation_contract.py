@@ -1,23 +1,14 @@
 from __future__ import annotations
 
 import json
-import threading
 from collections.abc import Iterator
-from contextlib import AsyncExitStack
 from copy import deepcopy
 from dataclasses import dataclass, field
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-from tests import openai_http as httpx
 import pytest
-from openai import AsyncOpenAI, OpenAI
-from openai.types.chat import ChatCompletion, ChatCompletionMessage
-from openai.types.chat.chat_completion import Choice
-from openai.types.chat.chat_completion_message_tool_call import (
-    ChatCompletionMessageToolCall,
-    Function,
-)
+from hypothesis import given, strategies as st
+from openai.types.chat import ChatCompletion
 from openai.types.completion_usage import CompletionUsage
 from pydantic import BaseModel, PrivateAttr, ValidationError
 
@@ -27,6 +18,10 @@ from instructor.v2.core.errors import InstructorRetryException
 from instructor.v2.core.messages import isolate_retry_kwargs
 from instructor.v2.core.mode import Mode
 from instructor.v2.core.providers import Provider
+from tests import openai_http as httpx
+from tests._http_server import QuietHandler, serve
+from tests.coverage._openai import chat_completion, tool_call
+from tests.coverage._streams import resolve
 
 
 class Answer(BaseModel):
@@ -37,31 +32,8 @@ class Answer(BaseModel):
 
 def _completion(call_id: str, *, valid: bool) -> ChatCompletion:
     answer = {"name": "Ada", "age": 37} if valid else {"name": "Ada"}
-    return ChatCompletion(
-        id=f"chatcmpl-{call_id}",
-        created=0,
-        model="local",
-        object="chat.completion",
-        choices=[
-            Choice(
-                index=0,
-                finish_reason="tool_calls",
-                message=ChatCompletionMessage(
-                    role="assistant",
-                    tool_calls=[
-                        ChatCompletionMessageToolCall(
-                            id=call_id,
-                            type="function",
-                            function=Function(
-                                name="Answer", arguments=json.dumps(answer)
-                            ),
-                        )
-                    ],
-                ),
-            )
-        ],
-        usage=CompletionUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15),
-    )
+    usage = CompletionUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15)
+    return chat_completion(tool_calls=[tool_call("Answer", answer, call_id)], usage=usage)
 
 
 @dataclass
@@ -75,50 +47,25 @@ class RetryEndpoint:
 def retry_endpoint() -> Iterator[RetryEndpoint]:
     endpoint = RetryEndpoint()
 
-    class Handler(BaseHTTPRequestHandler):
+    class Handler(QuietHandler):
         def do_POST(self) -> None:
-            endpoint.calls.append(
-                {
-                    "path": self.path,
-                    "body": json.loads(
-                        self.rfile.read(int(self.headers["Content-Length"]))
-                    ),
-                }
-            )
+            endpoint.calls.append({"path": self.path, "body": self.read_json()})
             if not endpoint.responses:
                 self.send_error(500, "No response queued for this request")
                 return
-            body = endpoint.responses.pop(0).model_dump_json().encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            self.send_json(endpoint.responses.pop(0).model_dump(mode="json"))
 
-        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002, ARG002
-            pass
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    endpoint.url = f"http://127.0.0.1:{server.server_port}/v1"
-    try:
+    with serve(Handler) as url:
+        endpoint.url = url + "/v1"
         yield endpoint
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join()
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
 @pytest.mark.parametrize("succeeds", [False, True], ids=["exhausted", "recovered"])
 async def test_public_retries_isolate_reused_caller_history_over_http(
-    retry_endpoint: RetryEndpoint, is_async: bool, succeeds: bool
+    retry_endpoint: RetryEndpoint, asynchronous: bool, succeeds: bool
 ) -> None:
     retry_endpoint.responses = [
-        _completion(f"call_{index}", valid=succeeds and index % 2 == 0)
-        for index in range(1, 5)
+        _completion(f"call_{index}", valid=succeeds and index % 2 == 0) for index in range(1, 5)
     ]
     messages = [
         {"role": "system", "content": "Extract the person."},
@@ -127,91 +74,31 @@ async def test_public_retries_isolate_reused_caller_history_over_http(
     kwargs: dict[str, Any] = {
         "model": "local",
         "messages": messages,
-        "tools": [
-            {
-                "type": "function",
-                "function": {
-                    "name": "Answer",
-                    "parameters": Answer.model_json_schema(),
-                },
-            }
-        ],
+        "tools": [{"type": "function", "function": {"name": "Answer", "parameters": Answer.model_json_schema()}}],
     }
     snapshot = deepcopy(kwargs)
-    failures: list[InstructorRetryException] = []
-    async with AsyncExitStack() as stack:
-        if is_async:
-            client = await stack.enter_async_context(
-                AsyncOpenAI(
-                    api_key="local-test-key",
-                    base_url=retry_endpoint.url,
-                    max_retries=0,
-                    http_client=httpx.AsyncClient(trust_env=False),
-                )
-            )
-        else:
-            client = stack.enter_context(
-                OpenAI(
-                    api_key="local-test-key",
-                    base_url=retry_endpoint.url,
-                    max_retries=0,
-                    http_client=httpx.Client(trust_env=False),
-                )
-            )
+    failures = []
+    async with httpx.connected(retry_endpoint.url, asynchronous) as client:
+        retry = retry_async if asynchronous else retry_sync
+
+        async def run():
+            return await resolve(retry(client.chat.completions.create, Answer, (), kwargs, max_retries=1), asynchronous)
+
         for _ in range(2):
             if succeeds:
-                if is_async:
-                    result = await retry_async(
-                        client.chat.completions.create,
-                        Answer,
-                        (),
-                        kwargs,
-                        mode=Mode.TOOLS,
-                        provider=Provider.OPENAI,
-                        max_retries=1,
-                    )
-                else:
-                    result = retry_sync(
-                        client.chat.completions.create,
-                        Answer,
-                        (),
-                        kwargs,
-                        mode=Mode.TOOLS,
-                        provider=Provider.OPENAI,
-                        max_retries=1,
-                    )
+                result = await run()
                 assert isinstance(result, Answer)
                 assert result.model_dump() == {"name": "Ada", "age": 37}
                 assert result._total_usage.total_tokens == 30
             else:
                 with pytest.raises(InstructorRetryException) as failure:
-                    if is_async:
-                        await retry_async(
-                            client.chat.completions.create,
-                            Answer,
-                            (),
-                            kwargs,
-                            mode=Mode.TOOLS,
-                            provider=Provider.OPENAI,
-                            max_retries=1,
-                        )
-                    else:
-                        retry_sync(
-                            client.chat.completions.create,
-                            Answer,
-                            (),
-                            kwargs,
-                            mode=Mode.TOOLS,
-                            provider=Provider.OPENAI,
-                            max_retries=1,
-                        )
-                failures.append(failure.value)
-                assert failure.value.n_attempts == 2
-                assert failure.value.failed_attempts is not None
-                assert len(failure.value.failed_attempts) == 2
-                assert failure.value.create_kwargs is not None
-                assert failure.value.create_kwargs["messages"] is not messages
-                assert len(failure.value.create_kwargs["messages"]) == len(messages) + 4
+                    await run()
+                exc = failure.value
+                assert exc.failed_attempts and len(exc.failed_attempts) == exc.n_attempts == 2
+                assert exc.create_kwargs is not None
+                history = exc.create_kwargs["messages"]
+                assert history is not messages and len(history) == len(messages) + 4
+                failures.append(history)
             assert kwargs == snapshot
             assert kwargs["messages"] is messages
 
@@ -229,20 +116,13 @@ async def test_public_retries_isolate_reused_caller_history_over_http(
             assistant, feedback = body["messages"][-2:]
             assert assistant["role"] == "assistant"
             assert assistant["tool_calls"][0]["id"] == f"call_{index}"
-            assert json.loads(assistant["tool_calls"][0]["function"]["arguments"]) == {
-                "name": "Ada"
-            }
+            assert json.loads(assistant["tool_calls"][0]["function"]["arguments"]) == {"name": "Ada"}
             assert feedback["role"] == "tool"
             assert feedback["tool_call_id"] == f"call_{index}"
             assert "age" in feedback["content"]
             assert "Field required" in feedback["content"]
     if failures:
-        assert failures[0].create_kwargs is not None
-        assert failures[1].create_kwargs is not None
-        assert (
-            failures[0].create_kwargs["messages"]
-            is not failures[1].create_kwargs["messages"]
-        )
+        assert failures[0] is not failures[1]
 
 
 def test_handle_reask_isolates_all_history_lists_with_real_sdk_response() -> None:
@@ -258,9 +138,7 @@ def test_handle_reask_isolates_all_history_lists_with_real_sdk_response() -> Non
     kwargs = {"messages": messages, "contents": contents, "chat_history": chat_history}
     snapshot = deepcopy(kwargs)
 
-    reasked = handle_reask_kwargs(
-        kwargs, Mode.TOOLS, response, failure.value, provider=Provider.OPENAI
-    )
+    reasked = handle_reask_kwargs(kwargs, Mode.TOOLS, response, failure.value, provider=Provider.OPENAI)
 
     assert kwargs == snapshot
     assert reasked["messages"] is not messages
@@ -275,24 +153,17 @@ def test_handle_reask_isolates_all_history_lists_with_real_sdk_response() -> Non
     assert kwargs == snapshot
 
 
-def test_isolate_retry_kwargs_copies_only_mutable_history_containers() -> None:
-    messages = [{"role": "user", "content": "Original message"}]
-    contents = ["Original contents"]
-    chat_history = [{"role": "USER", "message": "Original chat history"}]
-    tools = [{"name": "Answer"}]
-    kwargs = {
-        "messages": messages,
-        "contents": contents,
-        "chat_history": chat_history,
-        "tools": tools,
-    }
-    isolated = isolate_retry_kwargs(kwargs)
-
-    isolated["messages"].clear()
-    isolated["contents"].append("Retry contents")
-    isolated["chat_history"].append({"role": "CHATBOT", "message": "Retry"})
-    assert messages == [{"role": "user", "content": "Original message"}]
-    assert contents == ["Original contents"]
-    assert chat_history == [{"role": "USER", "message": "Original chat history"}]
-    assert isolated["tools"] is tools
-    assert isolated is not kwargs
+@given(st.text(), st.sampled_from(["content", "parts"]))
+def test_only_writable_history_is_detached(text, field):
+    """01469b69. Retry edits leave caller messages and opaque SDK objects intact."""
+    opaque = object()
+    history = [{field: [{"text": text}, opaque]}, opaque]
+    kwargs = dict.fromkeys(("messages", "contents", "chat_history", "tools"), history)
+    copied = isolate_retry_kwargs(kwargs)
+    assert copied is not kwargs and copied["tools"] is history
+    for key in ("messages", "contents", "chat_history"):
+        turns = copied[key]
+        assert turns.pop() is opaque
+        assert turns[0][field][1] is opaque
+        turns[0][field][0]["text"] += "!"
+        assert history == [{field: [{"text": text}, opaque]}, opaque]

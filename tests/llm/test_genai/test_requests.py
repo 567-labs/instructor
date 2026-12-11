@@ -1,0 +1,150 @@
+"""End-to-end Google calls. Local schema contracts live in tests/v2/test_google_schema.py."""
+
+from decimal import Decimal
+
+import pytest
+from google.genai import types
+from pydantic import BaseModel, field_validator
+
+from instructor import Mode
+from instructor.core.exceptions import InstructorRetryException
+from tests._models import User
+
+
+class Users(BaseModel):
+    users: list[User]
+
+
+def content(text):
+    return types.Content(role="user", parts=[types.Part.from_text(text=text)])
+
+
+FACT = "Ivan is 28 years old"
+TASK = "Make sure that the response is a list of users"
+USER = {"role": "user", "content": TASK}
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"messages": [FACT]},
+        {"messages": [{"role": "system", "content": FACT}, USER]},
+        {"messages": [{"role": "system", "content": ["Ivan is", " 28 years old"]}, USER]},
+        {"messages": [USER], "system": FACT},
+        {"messages": [content(TASK)], "system": FACT},
+    ],
+)
+async def test_prompt_formats(ask, options):
+    result = await ask(Users, **options)
+    assert result.users[0] == User(name="Ivan", age=28)
+
+
+TEMPLATE = "Extract {{name}} is {{age}} years old."
+
+
+@pytest.mark.parametrize(
+    "message", [content(TEMPLATE), {"role": "user", "content": TEMPLATE}, {"role": "user", "content": [TEMPLATE]}]
+)
+async def test_template_formats(ask, message):
+    values = {"name": "Jason", "age": 25}
+    result = await ask(User, messages=[message], context=values)
+    assert result.model_dump() == values
+
+
+async def test_optional_nested_model(ask):
+    class Address(BaseModel):
+        street: str
+        city: str
+
+    class Person(BaseModel):
+        name: str
+        address: Address | None = None
+
+    result = await ask(Person, "John loves to go gardening with his friends")
+    assert result.name == "John" and result.address is None
+
+
+async def test_1964_union(ask):
+    class Customer(BaseModel):
+        name: str
+        id_value: str | int
+
+    result = await ask(Customer, "User name is Alice with ID 12345")
+    assert result.name == "Alice" and result.id_value in ("12345", 12345)
+
+
+@pytest.mark.parametrize("mode", [Mode.GENAI_STRUCTURED_OUTPUTS, Mode.GENAI_TOOLS])
+async def test_profile(ask, mode, asynchronous):
+    class Profile(User):
+        email: str | None = None
+        is_premium: bool
+        score: float
+
+    prompt = "Create a user profile for John Doe, 25 years old, premium user with score 85.5"
+    result = await ask(Profile, prompt, mode=mode, asynchronous=asynchronous)
+    assert result.name == "John Doe" and result.email is None
+
+
+@pytest.mark.parametrize("mode", [Mode.GENAI_STRUCTURED_OUTPUTS, Mode.GENAI_TOOLS])
+async def test_employees(ask, mode, asynchronous):
+    class Employee(User):
+        department: str | None = None
+
+    class Team(BaseModel):
+        users: list[Employee]
+
+    prompt = "Create a list of 3 employees: Alice (30, Engineering), Bob (25, Marketing), Charlie (35)"
+    result = await ask(Team, prompt, mode=mode, asynchronous=asynchronous)
+    assert sorted((u.name, u.age, u.department) for u in result.users) == [
+        ("Alice", 30, "Engineering"),
+        ("Bob", 25, "Marketing"),
+        ("Charlie", 35, None),
+    ]
+
+
+async def test_invoice_decimals(ask, asynchronous):
+    class Receipt(BaseModel):
+        item: str
+        quantity: int
+        price: Decimal
+        total: Decimal
+
+    class Invoice(BaseModel):
+        receipts: list[Receipt]
+        grand_total: Decimal
+
+    order = (
+        "1 coffee for $4.25 and 1 muffin for $2.75"
+        if asynchronous
+        else "2 apples for $1.50 each and 3 bananas for $0.75 each"
+    )
+    result = await ask(Invoice, f"I bought {order}. Calculate the total.", asynchronous=asynchronous)
+    assert len(result.receipts) == 2 and isinstance(result.grand_total, Decimal)
+    for receipt in result.receipts:
+        assert isinstance(receipt.price, Decimal) and isinstance(receipt.total, Decimal)
+    if not asynchronous:
+        for name, quantity in (("apple", 2), ("banana", 3)):
+            assert any(name in r.item.lower() and r.quantity == quantity for r in result.receipts)
+
+
+async def test_price(ask):
+    class Product(BaseModel):
+        name: str
+        price: Decimal
+
+    result = await ask(Product, "The laptop costs $999.99")
+    assert result.name.lower() == "laptop" and result.price == Decimal("999.99")
+
+
+async def test_validation_retry_preserves_model_content(ask):
+    class Impossible(BaseModel):
+        value: int
+
+        @field_validator("value")
+        @classmethod
+        def reject(cls, _value: int) -> int:
+            raise ValueError("force retry for reask validation coverage")
+
+    with pytest.raises(InstructorRetryException) as error:
+        await ask(Impossible, "Return any integer value", mode=Mode.GENAI_TOOLS, max_retries=2)
+    assert error.value.n_attempts == 3

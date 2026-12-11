@@ -11,10 +11,10 @@ This guide covers everything you need to know about using DeepSeek with Instruct
 
 ## Quick Start
 
-Instructor comes with support for the OpenAI Client out of the box, so you don't need to install anything extra.
+Install the OpenAI extra to use this compatible endpoint.
 
 ```bash
-pip install "instructor"
+pip install "instructor[openai]"
 ```
 
 ⚠️ **Important**: You must set your DeepSeek API key before using the client. You can do this in two ways:

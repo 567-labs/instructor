@@ -12,7 +12,7 @@ In this article, we'll show you how to use Llama-cpp-python with instructor for 
 Let's start by installing the required libraries in your local python environment. This might take a while since we'll need to build and compile `llama-cpp` for your specific environment.
 
 ```bash
-pip install instructor pydantic
+pip install instructor
 ```
 
 Next, we'll install `llama-cpp-python` which is a python package that allows us to use llama-cpp with our python scripts.

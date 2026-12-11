@@ -27,7 +27,7 @@ If the LLM leaves out `city`, Pydantic reports the missing field. Instructor can
 
 ## A Simple Example
 
-[Install Instructor](./installation.md) and set `OPENAI_API_KEY` before running this example.
+[Install `instructor[openai]`](./installation.md) and set `OPENAI_API_KEY` before running this example.
 
 ```python
 import instructor
@@ -45,7 +45,6 @@ client = instructor.from_provider("openai/gpt-6-luna")
 # Extract structured data
 person = client.create(
     response_model=Person,
-    reasoning_effort="none",
     messages=[
         {"role": "user", "content": "Extract: John is 30 years old and lives in New York."}
     ]

@@ -26,21 +26,21 @@ For agent workflows, see [PydanticAI](https://ai.pydantic.dev/).
 
 ## Quick Start
 
-Use Python 3.10 or later. The base install includes Pydantic and the OpenAI SDK. See the [installation guide](./installation.md) for other providers.
+Use Python 3.10 or later. Choose the OpenAI extra for the example below. See the [installation guide](./installation.md) for other providers.
 
 === "pip"
     ```bash
-    pip install instructor
+    pip install "instructor[openai]"
     ```
 
 === "uv"
     ```bash
-    uv add instructor
+    uv add "instructor[openai]"
     ```
 
 === "poetry"
     ```bash
-    poetry add instructor
+    poetry add "instructor[openai]"
     ```
 
 ### Extract Structured Data
@@ -63,7 +63,6 @@ client = instructor.from_provider("openai/gpt-6-luna")
 # Extract structured data from natural language
 person = client.create(
     response_model=Person,
-    reasoning_effort="none",
     messages=[
         {"role": "user", "content": "Extract: John is a 30-year-old software engineer"}
     ],

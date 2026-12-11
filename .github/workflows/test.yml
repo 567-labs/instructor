@@ -16,7 +16,7 @@ jobs:
   select-tests:
     name: Select affected tests
     runs-on: ubuntu-latest
-    permissions:
+    permissions: &coverage-permissions
       contents: read
       actions: read
     outputs:
@@ -41,9 +41,7 @@ jobs:
     name: Core Tests
     needs: select-tests
     if: needs.select-tests.outputs.unit == 'true'
-    permissions:
-      contents: read
-      actions: read
+    permissions: *coverage-permissions
     uses: ./.github/workflows/unit-tests.yml
     with:
       shard: core
@@ -53,9 +51,7 @@ jobs:
     name: V2 Tests
     needs: select-tests
     if: needs.select-tests.outputs.unit == 'true'
-    permissions:
-      contents: read
-      actions: read
+    permissions: *coverage-permissions
     uses: ./.github/workflows/unit-tests.yml
     with:
       shard: v2
@@ -65,9 +61,7 @@ jobs:
     name: Offline Coverage Tests (Python ${{ matrix.python-version }})
     needs: select-tests
     if: needs.select-tests.outputs.unit == 'true'
-    permissions:
-      contents: read
-      actions: read
+    permissions: *coverage-permissions
     strategy:
       fail-fast: false
       matrix:
@@ -86,7 +80,8 @@ jobs:
     timeout-minutes: 30
 
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install uv
@@ -114,7 +109,8 @@ jobs:
           uv run --frozen --only-group coverage coverage json -o "$RUNNER_TEMP/coverage.json"
           uv run --frozen --only-group coverage python scripts/check_statement_coverage.py "$RUNNER_TEMP/coverage.json" 100
 
-  # Core provider tests for OpenAI
+  # Keep job names and test-step secrets explicit. A skipped install skips
+  # live tests; core-other also needs the environment for documented models.
   core-openai:
     name: Core Provider Tests (OpenAI)
     runs-on: ubuntu-latest
@@ -127,27 +123,26 @@ jobs:
       HAS_OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY != '' }}
 
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install test dependencies
+      - *checkout
+      - id: install
         if: ${{ env.HAS_OPENAI_API_KEY == 'true' }}
         uses: ./.github/actions/setup-test-environment
-      - name: Skip core provider tests (OpenAI)
-        if: ${{ env.HAS_OPENAI_API_KEY != 'true' }}
-        run: echo "Skipping OpenAI core provider tests (missing OPENAI_API_KEY)." | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Run core provider tests (OpenAI)
-        if: ${{ env.HAS_OPENAI_API_KEY == 'true' }}
+        id: live
+        if: steps.install.outcome == 'success'
         run: bash scripts/run_provider_tests.sh tests/llm/test_core_providers tests/llm/test_decisions tests/v2/test_provider_modes.py -v -m llm -k "openai and not azure"
         env:
           INSTRUCTOR_ENV: CI
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-
-      - name: Summarize provider test evidence
+      - &skip-unconfigured
+        name: Report skipped provider tests
+        if: steps.live.outcome == 'skipped'
+        run: echo "Skipping live provider tests (missing required configuration)." | tee -a "$GITHUB_STEP_SUMMARY"
+      - &evidence
+        name: Summarize provider test evidence
         if: always()
         run: python scripts/provider_test_evidence.py --reports "${RUNNER_TEMP}"
 
-  # Core provider tests for Anthropic
   core-anthropic:
     name: Core Provider Tests (Anthropic)
     runs-on: ubuntu-latest
@@ -160,27 +155,20 @@ jobs:
       HAS_ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}
 
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install test dependencies
+      - *checkout
+      - id: install
         if: ${{ env.HAS_ANTHROPIC_API_KEY == 'true' }}
         uses: ./.github/actions/setup-test-environment
-      - name: Skip core provider tests (Anthropic)
-        if: ${{ env.HAS_ANTHROPIC_API_KEY != 'true' }}
-        run: echo "Skipping Anthropic core provider tests (missing ANTHROPIC_API_KEY)." | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Run core provider tests (Anthropic)
-        if: ${{ env.HAS_ANTHROPIC_API_KEY == 'true' }}
+        id: live
+        if: steps.install.outcome == 'success'
         run: bash scripts/run_provider_tests.sh tests/llm/test_core_providers tests/v2/test_provider_modes.py -v -m llm -k "anthropic"
         env:
           INSTRUCTOR_ENV: CI
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      - *skip-unconfigured
+      - *evidence
 
-      - name: Summarize provider test evidence
-        if: always()
-        run: python scripts/provider_test_evidence.py --reports "${RUNNER_TEMP}"
-
-  # Core provider tests for Google
   core-google:
     name: Core Provider Tests (Google)
     runs-on: ubuntu-latest
@@ -194,28 +182,21 @@ jobs:
       HAS_GOOGLE_GENAI_MODEL: ${{ secrets.GOOGLE_GENAI_MODEL != '' }}
 
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install test dependencies
+      - *checkout
+      - id: install
         if: ${{ env.HAS_GOOGLE_API_KEY == 'true' && env.HAS_GOOGLE_GENAI_MODEL == 'true' }}
         uses: ./.github/actions/setup-test-environment
-      - name: Skip core provider tests (Google)
-        if: ${{ env.HAS_GOOGLE_API_KEY != 'true' || env.HAS_GOOGLE_GENAI_MODEL != 'true' }}
-        run: echo "Skipping Google core provider tests (missing GOOGLE_API_KEY or GOOGLE_GENAI_MODEL)." | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Run core provider tests (Google)
-        if: ${{ env.HAS_GOOGLE_API_KEY == 'true' && env.HAS_GOOGLE_GENAI_MODEL == 'true' }}
+        id: live
+        if: steps.install.outcome == 'success'
         run: bash scripts/run_provider_tests.sh tests/llm/test_core_providers tests/v2/test_provider_modes.py -v -m llm -k "google or genai"
         env:
           INSTRUCTOR_ENV: CI
           GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
           GOOGLE_GENAI_MODEL: ${{ secrets.GOOGLE_GENAI_MODEL }}
+      - *skip-unconfigured
+      - *evidence
 
-      - name: Summarize provider test evidence
-        if: always()
-        run: python scripts/provider_test_evidence.py --reports "${RUNNER_TEMP}"
-
-  # Core provider tests for other providers
   core-other:
     name: Core Provider Tests (Other)
     runs-on: ubuntu-latest
@@ -234,19 +215,11 @@ jobs:
       HAS_PERPLEXITY_API_KEY: ${{ secrets.PERPLEXITY_API_KEY != '' }}
 
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *checkout
       - name: Install test dependencies
         uses: ./.github/actions/setup-test-environment
-      - name: Skip core provider tests (Other)
-        if: >-
-          ${{ env.HAS_COHERE_API_KEY != 'true' && env.HAS_XAI_API_KEY != 'true'
-          && env.HAS_MISTRAL_API_KEY != 'true' && env.HAS_CEREBRAS_API_KEY != 'true'
-          && env.HAS_FIREWORKS_API_KEY != 'true' && env.HAS_WRITER_API_KEY != 'true'
-          && env.HAS_PERPLEXITY_API_KEY != 'true' }}
-        run: echo "Skipping core provider tests (Other) (missing provider secrets)." | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Run core provider tests (Cohere, xAI, Mistral, etc)
+        id: live
         if: >-
           ${{ env.HAS_COHERE_API_KEY == 'true' || env.HAS_XAI_API_KEY == 'true'
           || env.HAS_MISTRAL_API_KEY == 'true' || env.HAS_CEREBRAS_API_KEY == 'true'
@@ -262,9 +235,10 @@ jobs:
           FIREWORKS_API_KEY: ${{ secrets.FIREWORKS_API_KEY }}
           WRITER_API_KEY: ${{ secrets.WRITER_API_KEY }}
           PERPLEXITY_API_KEY: ${{ secrets.PERPLEXITY_API_KEY }}
+      - *skip-unconfigured
 
       - name: Check current documented model IDs
-        run: uv run --frozen pytest tests/llm/test_current_doc_models.py -v -rs --asyncio-mode=auto --junitxml="${RUNNER_TEMP}/provider-evidence-documented-models.xml"
+        run: uv run --frozen pytest tests/llm/test_current_doc_models.py -v -rs --junitxml="${RUNNER_TEMP}/provider-evidence-documented-models.xml"
         env:
           INSTRUCTOR_ENV: CI
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
@@ -274,12 +248,8 @@ jobs:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           TOGETHER_API_KEY: ${{ secrets.TOGETHER_API_KEY }}
+      - *evidence
 
-      - name: Summarize provider test evidence
-        if: always()
-        run: python scripts/provider_test_evidence.py --reports "${RUNNER_TEMP}"
-
-  # Provider tests run in parallel
   provider-tests:
     name: ${{ matrix.provider.name }} Tests
     runs-on: ubuntu-latest
@@ -288,14 +258,12 @@ jobs:
       !failure() && !cancelled() &&
       needs.select-tests.outputs.providers != '[]'
     env:
-      PROVIDER_TEST_REQUIREMENTS: PROVIDER_API_KEY
+      PROVIDER_TEST_REQUIREMENTS: ${{ matrix.provider.env_key == 'GOOGLE_API_KEY' && 'PROVIDER_API_KEY GOOGLE_GENAI_MODEL' || 'PROVIDER_API_KEY' }}
       HAS_PROVIDER_API_KEY: >-
         ${{ (matrix.provider.env_key == 'OPENAI_API_KEY' && secrets.OPENAI_API_KEY != '') ||
         (matrix.provider.env_key == 'ANTHROPIC_API_KEY' && secrets.ANTHROPIC_API_KEY != '') ||
         (matrix.provider.env_key == 'GOOGLE_API_KEY' && secrets.GOOGLE_API_KEY != '') ||
         (matrix.provider.env_key == 'WRITER_API_KEY' && secrets.WRITER_API_KEY != '') }}
-      PROVIDER_NAME: ${{ matrix.provider.name }}
-      PROVIDER_ENV_KEY: ${{ matrix.provider.env_key }}
       PROVIDER_TEST_PATH: ${{ matrix.provider.test_path }}
       HAS_GOOGLE_GENAI_MODEL: ${{ secrets.GOOGLE_GENAI_MODEL != '' }}
     strategy:
@@ -303,25 +271,15 @@ jobs:
       matrix:
         provider: ${{ fromJSON(needs.select-tests.outputs.providers || '[]') }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install test dependencies
-        if: ${{ env.HAS_PROVIDER_API_KEY == 'true' && ((matrix.provider.name != 'Gemini' && matrix.provider.name != 'Google GenAI' && matrix.provider.name != 'Vertex AI') || env.HAS_GOOGLE_GENAI_MODEL == 'true') }}
+      - *checkout
+      - id: install
+        if: >-
+          env.HAS_PROVIDER_API_KEY == 'true' &&
+          (matrix.provider.env_key != 'GOOGLE_API_KEY' || env.HAS_GOOGLE_GENAI_MODEL == 'true')
         uses: ./.github/actions/setup-test-environment
-      - name: Skip ${{ matrix.provider.name }} tests
-        if: >-
-          ${{ env.HAS_PROVIDER_API_KEY != 'true' ||
-          ((matrix.provider.name == 'Gemini' || matrix.provider.name == 'Google GenAI'
-          || matrix.provider.name == 'Vertex AI') && env.HAS_GOOGLE_GENAI_MODEL != 'true') }}
-        run: >-
-          echo "Skipping $PROVIDER_NAME tests
-          (missing $PROVIDER_ENV_KEY or GOOGLE_GENAI_MODEL)." | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Run ${{ matrix.provider.name }} tests
-        if: >-
-          ${{ env.HAS_PROVIDER_API_KEY == 'true' &&
-          ((matrix.provider.name != 'Gemini' && matrix.provider.name != 'Google GenAI'
-          && matrix.provider.name != 'Vertex AI') || env.HAS_GOOGLE_GENAI_MODEL == 'true') }}
+        id: live
+        if: steps.install.outcome == 'success'
         run: bash scripts/run_provider_tests.sh "$PROVIDER_TEST_PATH"
         env:
           INSTRUCTOR_ENV: CI
@@ -330,12 +288,9 @@ jobs:
           GOOGLE_API_KEY: ${{ matrix.provider.env_key == 'GOOGLE_API_KEY' && secrets.GOOGLE_API_KEY || '' }}
           WRITER_API_KEY: ${{ matrix.provider.env_key == 'WRITER_API_KEY' && secrets.WRITER_API_KEY || '' }}
           GOOGLE_GENAI_MODEL: ${{ matrix.provider.env_key == 'GOOGLE_API_KEY' && secrets.GOOGLE_GENAI_MODEL || '' }}
+      - *skip-unconfigured
+      - *evidence
 
-      - name: Summarize provider test evidence
-        if: always()
-        run: python scripts/provider_test_evidence.py --reports "${RUNNER_TEMP}"
-
-  # Auto client needs multiple providers
   auto-client-test:
     name: Auto Client Tests
     runs-on: ubuntu-latest
@@ -352,23 +307,16 @@ jobs:
       HAS_XAI_API_KEY: ${{ secrets.XAI_API_KEY != '' }}
 
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install test dependencies
-        if: ${{ env.HAS_OPENAI_API_KEY == 'true' && env.HAS_GOOGLE_API_KEY == 'true' && env.HAS_COHERE_API_KEY == 'true' && env.HAS_ANTHROPIC_API_KEY == 'true' && env.HAS_XAI_API_KEY == 'true' }}
+      - *checkout
+      - id: install
+        if: >-
+          env.HAS_OPENAI_API_KEY == 'true' && env.HAS_GOOGLE_API_KEY == 'true' &&
+          env.HAS_COHERE_API_KEY == 'true' && env.HAS_ANTHROPIC_API_KEY == 'true' &&
+          env.HAS_XAI_API_KEY == 'true'
         uses: ./.github/actions/setup-test-environment
-      - name: Skip Auto Client tests
-        if: >-
-          ${{ env.HAS_OPENAI_API_KEY != 'true' || env.HAS_GOOGLE_API_KEY != 'true'
-          || env.HAS_COHERE_API_KEY != 'true' || env.HAS_ANTHROPIC_API_KEY != 'true'
-          || env.HAS_XAI_API_KEY != 'true' }}
-        run: echo "Skipping Auto Client tests (missing one or more provider secrets)." | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Run Auto Client tests
-        if: >-
-          ${{ env.HAS_OPENAI_API_KEY == 'true' && env.HAS_GOOGLE_API_KEY == 'true'
-          && env.HAS_COHERE_API_KEY == 'true' && env.HAS_ANTHROPIC_API_KEY == 'true'
-          && env.HAS_XAI_API_KEY == 'true' }}
+        id: live
+        if: steps.install.outcome == 'success'
         run: bash scripts/run_provider_tests.sh --retry-failures tests/providers/test_auto_client.py -m llm
         env:
           INSTRUCTOR_ENV: CI
@@ -377,7 +325,5 @@ jobs:
           COHERE_API_KEY: ${{ secrets.COHERE_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
-
-      - name: Summarize provider test evidence
-        if: always()
-        run: python scripts/provider_test_evidence.py --reports "${RUNNER_TEMP}"
+      - *skip-unconfigured
+      - *evidence

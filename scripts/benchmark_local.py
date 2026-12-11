@@ -18,6 +18,7 @@ import sys
 import time
 import tracemalloc
 from typing import Any, Callable, cast
+from types import GenericAlias
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = {"small": (2, 1), "medium": (8, 16), "large": (32, 128)}
@@ -99,7 +100,7 @@ def fixture(case: str, chunk_chars: int, snapshot_interval: int = 1) -> dict[str
     width, rows = CASES[case]
     fields: dict[str, Any] = {f"field_{i}": (int, ...) for i in range(width)}
     record = create_model("Record", **fields)
-    model = create_model("Batch", records=(list[record], ...))
+    model = create_model("Batch", records=(GenericAlias(list, record), ...))
     expected = {
         "records": [
             {f"field_{i}": n * width + i for i in range(width)} for n in range(rows)

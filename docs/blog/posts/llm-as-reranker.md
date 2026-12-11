@@ -28,7 +28,7 @@ In this blog post, we'll show you how to create an LLM-based reranker using Inst
 - Leverage the power of large language models (LLMs)
 - Utilize structured outputs for precise information retrieval
 
-By the end of this tutorial, you'll be able to implement a llm reranker to label your synthetic data for fine-tuning a traditional reranker, or to build out an evaluation pipeline for your RAG system. Let's dive in!
+Build an LLM reranker to label synthetic data and evaluate retrieval quality.
 
 <!-- more -->
 
@@ -166,7 +166,7 @@ if __name__ == "__main__":
 
 This test demonstrates how the reranker evaluates and sorts the chunks based on their relevance to the query. The full implementation can be found in the `examples/reranker/run.py` file.
 
-If you want to extend this example, you could use the `rerank_results` function to label synthetic data for fine-tuning a traditional reranker, or to build out an evaluation pipeline for your RAG system.
+Use `rerank_results` to label search results in your retrieval evaluation pipeline.
 
 Moreover, we could also add validators to the `Label.chunk_id` field to ensure that the chunk_id is present in the `chunks` list. This might be useful if labels are `uuids` or complex strings and we want to ensure that the chunk_id is a valid index for the chunks list.
 

@@ -12,7 +12,6 @@ Replaces old initialization patterns with from_provider:
 import argparse
 import re
 from pathlib import Path
-from typing import List, Tuple
 
 
 # Mapping of provider names to their from_provider identifiers
@@ -45,7 +44,7 @@ PROVIDER_MAPPING = {
 }
 
 
-def find_markdown_files(docs_dir: Path) -> List[Path]:
+def find_markdown_files(docs_dir: Path) -> list[Path]:
     """Find all markdown files in the docs directory."""
     return list(docs_dir.rglob("*.md")) + list(docs_dir.rglob("*.ipynb"))
 
@@ -72,17 +71,10 @@ def extract_model_name(content: str, match_start: int, match_end: int) -> str:
 
 
 def format_provider_call(provider: str, model_name: str) -> str:
-    options = (
-        ', reasoning_effort="none"'
-        if provider == "openai" and model_name == "gpt-6-luna"
-        else ""
-    )
-    return f'instructor.from_provider("{provider}/{model_name}"{options})'
+    return f'instructor.from_provider("{provider}/{model_name}")'
 
 
-def replace_from_pattern(
-    content: str, provider: str, dry_run: bool = False
-) -> Tuple[str, int]:
+def replace_from_pattern(content: str, provider: str) -> tuple[str, int]:
     """
     Replace instructor.from_PROVIDER(Provider()) patterns.
 
@@ -114,7 +106,7 @@ def replace_from_pattern(
     return new_content, replacements
 
 
-def replace_patch_pattern(content: str, dry_run: bool = False) -> Tuple[str, int]:
+def replace_patch_pattern(content: str) -> tuple[str, int]:
     """
     Replace instructor.patch(Provider()) patterns.
 
@@ -183,7 +175,7 @@ def replace_patch_pattern(content: str, dry_run: bool = False) -> Tuple[str, int
     return new_content, replacements
 
 
-def replace_old_patterns(content: str, dry_run: bool = False) -> Tuple[str, int]:
+def replace_old_patterns(content: str) -> tuple[str, int]:
     """
     Replace all old initialization patterns.
 
@@ -194,14 +186,12 @@ def replace_old_patterns(content: str, dry_run: bool = False) -> Tuple[str, int]
     new_content = content
 
     # Replace instructor.patch() patterns first
-    new_content, patch_replacements = replace_patch_pattern(new_content, dry_run)
+    new_content, patch_replacements = replace_patch_pattern(new_content)
     total_replacements += patch_replacements
 
     # Replace instructor.from_* patterns for each provider
     for provider in PROVIDER_MAPPING.keys():
-        new_content, from_replacements = replace_from_pattern(
-            new_content, provider, dry_run
-        )
+        new_content, from_replacements = replace_from_pattern(new_content, provider)
         total_replacements += from_replacements
 
     return new_content, total_replacements
@@ -211,7 +201,7 @@ def process_file(file_path: Path, dry_run: bool = False) -> int:
     """Process a single file and return number of replacements."""
     try:
         content = file_path.read_text(encoding="utf-8")
-        new_content, replacements = replace_old_patterns(content, dry_run)
+        new_content, replacements = replace_old_patterns(content)
 
         if replacements > 0:
             if dry_run:

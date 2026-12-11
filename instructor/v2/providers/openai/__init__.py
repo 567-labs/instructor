@@ -1,8 +1,7 @@
-"""v2 OpenAI provider."""
+from instructor.v2.providers import TYPE_CHECKING, _exports
 
-try:
-    from instructor.v2.providers.openai.client import from_openai
-except ImportError:
-    from_openai = None
+if TYPE_CHECKING:
+    from .client import from_openai
 
 __all__ = ["from_openai"]
+__getattr__ = _exports(globals())

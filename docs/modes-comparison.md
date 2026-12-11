@@ -5,153 +5,60 @@ description: Compare tool calling, JSON Schema, Markdown JSON, and decision mode
 
 # Choose a mode for structured outputs in Python {#instructor-mode-comparison-guide}
 
-Instructor uses **core modes** that work across providers. Provider-specific
-modes still work, but they are deprecated and will show warnings.
-
-Mode handling now lives in provider handlers. The DSL no longer stores
-mode-specific streaming logic.
+Start with `instructor.from_provider("provider/model")` and leave `mode`
+unset. Instructor applies the [provider and model defaults](integrations/model-selection.md).
+Use an explicit mode when your endpoint requires a particular wire format.
 
 ## Core Modes
 
-- `TOOLS`: Tool or function calling for structured extraction.
-- `JSON_SCHEMA`: Native schema support when a provider has it.
-- `MD_JSON`: JSON from text or code blocks for simple or fallback cases.
-- `PARALLEL_TOOLS`: Multiple tool calls in one response.
-- `RESPONSES_TOOLS`: OpenAI Responses API tools.
-- Use [`DECISIONS`](concepts/decisions.md) in Instructor 1.18 to classify or score an input with the OpenAI Decisions API or Jev.
+| Mode | When to use it |
+| --- | --- |
+| `TOOLS` | Ask the model to fill one tool schema and validate its arguments. |
+| `JSON_SCHEMA` | Send the schema in the provider’s native structured-output format. |
+| `JSON` | Ask for JSON. On Google GenAI this uses its response schema. |
+| `MD_JSON` | Prompt for JSON and extract it from the returned text or code block. |
+| `PARALLEL_TOOLS` | Accept [several typed tool calls](concepts/parallel.md) in one response. |
+| `RESPONSES_TOOLS` | Explicitly extract OpenAI Responses function arguments. |
+| `DECISIONS` | [Classify or score an input](concepts/decisions.md) through a separate endpoint. |
 
-## Legacy Modes (Deprecated)
-
-These legacy modes map to core modes:
-
-- `FUNCTIONS` -> `TOOLS`
-- `TOOLS_STRICT` -> `TOOLS`
-- `ANTHROPIC_TOOLS` -> `TOOLS`
-- `ANTHROPIC_JSON` -> `MD_JSON`
-- `GENAI_TOOLS` -> `TOOLS`
-- `GENAI_JSON` -> `JSON`
-- `MISTRAL_TOOLS` -> `TOOLS`
-- `MISTRAL_STRUCTURED_OUTPUTS` -> `JSON_SCHEMA`
-- `BEDROCK_TOOLS` -> `TOOLS`
-- `BEDROCK_JSON` -> `MD_JSON`
-- `FIREWORKS_TOOLS` -> `TOOLS`
-- `FIREWORKS_JSON` -> `MD_JSON`
-- `CEREBRAS_TOOLS` -> `TOOLS`
-- `CEREBRAS_JSON` -> `MD_JSON`
-- `WRITER_TOOLS` -> `TOOLS`
-- `WRITER_JSON` -> `MD_JSON`
-- `PERPLEXITY_JSON` -> `MD_JSON`
-- `VERTEXAI_TOOLS` -> `TOOLS`
-- `VERTEXAI_JSON` -> `MD_JSON`
-- `VERTEXAI_PARALLEL_TOOLS` -> `PARALLEL_TOOLS`
-
-## Mode Selection Tips
-
-- Use `TOOLS` for most structured output cases.
-- Use `JSON_SCHEMA` when the provider supports native schema enforcement.
-- Use `MD_JSON` if tools are not supported or outputs are simple.
-- Use `PARALLEL_TOOLS` for multiple tasks in one response.
-
-## Examples
-
-### TOOLS Mode (Recommended)
-
-```python
-import instructor
-from instructor import Mode
-
-client = instructor.from_provider(
-    "openai/gpt-6-luna",
-    mode=Mode.TOOLS,
-)
-```
-
-### MD_JSON Mode (Fallback)
-
-```python
-import instructor
-from instructor import Mode
-
-client = instructor.from_provider(
-    "bedrock/global.anthropic.claude-haiku-5-5",
-    mode=Mode.MD_JSON,
-)
-```
-
-### JSON_SCHEMA Mode (Native Schema)
-
-```python
-import instructor
-from instructor import Mode
-
-client = instructor.from_provider(
-    "openai/gpt-6-luna",
-    mode=Mode.JSON_SCHEMA,
-)
-```
-
-See the [Mode Migration Guide](concepts/mode-migration.md) for more details.
-
-### Google/Gemini
-
-For complex structures:
-
-```python
-import instructor
-
-client = instructor.from_provider(
-    "google/gemini-2.5-flash",
-    mode=instructor.Mode.TOOLS,
-)
-```
-
-For structured outputs with JSON:
-
-```python
-import instructor
-
-client = instructor.from_provider(
-    "google/gemini-2.5-flash",
-    mode=instructor.Mode.JSON,
-)
-```
+For native OpenAI structured text, use [`client.responses.create()`](integrations/openai-responses.md).
+Default structured Chat calls also switch to Responses for supported
+Responses-only models on OpenAI hosts. The return type stays the same.
 
 ## Mode Compatibility List
 
-Legacy modes are shown for compatibility only. Prefer core modes in new code.
+These are the modes registered by each built-in adapter. Model capabilities
+and account access can narrow the choice. `DECISIONS` uses its own clients
+and is outside this table.
 
-- OpenAI: TOOLS, TOOLS_STRICT, PARALLEL_TOOLS, FUNCTIONS; JSON, MD_JSON, JSON_O1.
-- Anthropic: ANTHROPIC_TOOLS, ANTHROPIC_PARALLEL_TOOLS; ANTHROPIC_JSON.
-- Gemini: TOOLS; JSON.
-- Vertex AI: VERTEXAI_TOOLS; VERTEXAI_JSON.
-- Cohere: COHERE_TOOLS; JSON, MD_JSON.
-- Mistral: MISTRAL_TOOLS; MISTRAL_STRUCTURED_OUTPUTS.
-- Anyscale: (none); JSON, MD_JSON, JSON_SCHEMA.
-- Databricks: TOOLS; JSON, MD_JSON.
-- Together: (none); JSON, MD_JSON.
-- Fireworks: FIREWORKS_TOOLS; FIREWORKS_JSON.
-- Cerebras: (none); CEREBRAS_JSON.
-- Writer: WRITER_TOOLS; JSON.
-- Perplexity: (none); PERPLEXITY_JSON.
-- GenAI: TOOLS; JSON.
-- LiteLLM: depends on provider for both tool-based and JSON-based modes.
+<!-- BEGIN generated modes -->
 
-## Best Practices
+| Provider prefixes | Registered modes |
+| --- | --- |
+| `anthropic` | `JSON`, `JSON_SCHEMA`, `PARALLEL_TOOLS`, `TOOLS` |
+| `anyscale`, `cerebras`, `databricks`, `deepseek`, `openrouter`, `together`, `zai`, `zhipuai` | `JSON`, `JSON_SCHEMA`, `MD_JSON`, `PARALLEL_TOOLS`, `TOOLS` |
+| `atlascloud`, `hubris`, `orcarouter`, `requesty`, `xai` | `JSON_SCHEMA`, `MD_JSON`, `PARALLEL_TOOLS`, `TOOLS` |
+| `azure`, `azure_openai`, `openai` | `JSON`, `JSON_SCHEMA`, `MD_JSON`, `PARALLEL_TOOLS`, `RESPONSES_TOOLS`, `TOOLS` |
+| `bedrock` | `JSON_SCHEMA`, `MD_JSON`, `TOOLS`, `TOOLS_STRICT` |
+| `cohere`, `mistral`, `writer` | `JSON_SCHEMA`, `MD_JSON`, `TOOLS` |
+| `fireworks`, `groq`, `sarvam` | `JSON`, `JSON_SCHEMA`, `MD_JSON`, `TOOLS` |
+| `gemini`, `minimax` | `MD_JSON`, `TOOLS` |
+| `google` | `JSON`, `TOOLS` |
+| `manifest` | `JSON`, `MD_JSON`, `TOOLS` |
+| `perplexity` | `MD_JSON` |
+| `vertexai` | `MD_JSON`, `PARALLEL_TOOLS`, `TOOLS` |
 
-1. **Start with the recommended mode for your provider**
-    - For OpenAI: `TOOLS`
-    - For Anthropic: `ANTHROPIC_TOOLS` (Claude 3+) or `ANTHROPIC_JSON`
-    - For Gemini: `TOOLS` or `JSON`
+<!-- END generated modes -->
 
-2. **Try JSON modes for simple structures or if you encounter issues**
-   - JSON modes often work with simpler schemas
-   - They may be more token-efficient
-   - They work with more models
+- `ollama` uses the OpenAI adapter and selects tools or JSON by model.
+- `litellm` routes through the wrapped completion function.
+- `generative-ai` is an older alias for `google`. To call Vertex AI with
+  the current SDK, pass `vertexai=True` with a `google/` model ID.
+- For Azure, the part after the slash is your deployment name.
 
-3. **Use provider-specific modes when available**
-   - Provider-specific modes are optimized for that provider
-   - They handle special cases and requirements
+## Legacy Modes (Deprecated)
 
-4. **Test and validate**
-   - Different modes may perform differently for your specific use case
-   - Always test with your actual data and models
+The [migration table](concepts/mode-migration.md#quick-mapping) lists
+older names and the Bedrock strict-tool exception. The
+[deprecation guide](integrations/deprecations.md) distinguishes retired
+provider APIs from Instructor compatibility features.

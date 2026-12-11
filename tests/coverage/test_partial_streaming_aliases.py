@@ -37,7 +37,7 @@ class AliasedEnvelope(BaseModel):
 class AliasedListEnvelope(BaseModel):
     title: str
     tags: list[Tag] = Field(alias="t")
-    meta: Optional[Tag] = Field(default=None, alias="m")  # noqa: UP007, UP045
+    meta: Optional[Tag] = Field(default=None, alias="m")
 
 
 class ChoicesEnvelope(BaseModel):
@@ -59,14 +59,9 @@ def _last(model: type[BaseModel], chunk: str):
 # nested value itself is complete while the enclosing object is not.
 ALIAS_CHUNK = '{"answer": "hi", "loc": {"city": "NYC", "lat": 1.5}, "tail": '
 PLAIN_CHUNK = '{"answer": "hi", "location": {"city": "NYC", "lat": 1.5}, "tail": '
-LIST_CHUNK = (
-    '{"title": "x", "t": [{"name": "a", "score": 1.0}], '
-    '"m": {"name": "b", "score": 2.0}, "z": '
-)
+LIST_CHUNK = '{"title": "x", "t": [{"name": "a", "score": 1.0}], "m": {"name": "b", "score": 2.0}, "z": '
 CHOICES_CHUNK = '{"answer": "hi", "loc": {"city": "NYC", "lat": 1.5}, "tail": '
-CHOICES_ALTERNATE_CHUNK = (
-    '{"answer": "hi", "location": {"city": "NYC", "lat": 1.5}, "tail": '
-)
+CHOICES_ALTERNATE_CHUNK = '{"answer": "hi", "location": {"city": "NYC", "lat": 1.5}, "tail": '
 PATH_CHUNK = '{"answer": "hi", "other": 1, "tail": '
 
 
@@ -106,9 +101,7 @@ def test_missing_alias_path_stays_unset() -> None:
 def test_shared_alias_paths_and_choice_order() -> None:
     class Shared(BaseModel):
         first: Tag = Field(validation_alias=AliasPath("items", 0))
-        last: Tag = Field(
-            validation_alias=AliasChoices(AliasPath("items", -1), "fallback")
-        )
+        last: Tag = Field(validation_alias=AliasChoices(AliasPath("items", -1), "fallback"))
 
     chunk = '{"fallback":{"name":"unused","score":3},"items":[{"name":"a","score":1},{"name":"b","score":2}]'
     partial = _last(Shared, chunk)

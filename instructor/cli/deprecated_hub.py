@@ -1,4 +1,4 @@
-from typer import Exit, echo, Typer
+from typer import Exit, Typer, echo
 
 app: Typer = Typer(help="Instructor Hub CLI (Deprecated)")
 

@@ -7,7 +7,8 @@ This directory contains unified tests that run across **all core providers**: Op
 [ProviderSpec](../../../instructor/v2/core/provider_specs.py) declares normalized
 modes, aliases and explicit rejections. The [shared configuration](../shared_config.py)
 selects models and modes for this suite; [capability policy](capabilities.py)
-controls feature skips. Neither a registry entry nor a green job certifies a
+limits enum, union and streamed union checks to OpenAI and Anthropic.
+Raw response checks additionally run on Google GenAI, Cohere and xAI. Neither a registry entry nor a green job certifies a
 provider/API/mode combination that was not exercised.
 
 The [Test workflow](../../../.github/workflows/test.yml) uses the shared
@@ -63,19 +64,17 @@ Located in `tests/llm/shared_config.py`, this file:
 
 ### Usage in Tests
 
-Tests use the `provider_config` fixture which is automatically parametrized:
+The `core_client` fixture opens an async client for each configured model and mode.
+Use `provider_config` directly when a test needs to customize client construction.
+Collection checks SDK availability without constructing clients.
 
 ```python
-def test_something(provider_config):
-    model, mode = provider_config
-    client = instructor.from_provider(model, mode=mode)
+from tests._models import User, turn
 
-    result = client.create(
-        response_model=MyModel,
-        messages=[{"role": "user", "content": "..."}],
-    )
 
-    assert isinstance(result, MyModel)
+async def test_identity(core_client):
+    user = await core_client.messages.create(User, turn("Avery is 28"))
+    assert (user.name, user.age) == ("Avery", 28)
 ```
 
 The test will automatically run for each available provider:
@@ -130,7 +129,7 @@ Required API keys (set only what you have):
 - `OPENAI_API_KEY` - for OpenAI
 - `ANTHROPIC_API_KEY` - for Anthropic
 - `GOOGLE_API_KEY` - for Google (Gemini)
-- `GOOGLE_GENAI_MODEL` - model string for Google GenAI tests (e.g., `google/gemini-3-flash`)
+- `GOOGLE_GENAI_MODEL` - model string for Google GenAI tests (e.g., `google/gemini-3.8-flash`)
 - `COHERE_API_KEY` - for Cohere
 - `XAI_API_KEY` - for xAI (Grok)
 - `MISTRAL_API_KEY` - for Mistral

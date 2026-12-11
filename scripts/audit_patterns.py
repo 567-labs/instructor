@@ -12,15 +12,14 @@ import argparse
 import re
 from collections import defaultdict
 from pathlib import Path
-from typing import Dict, List
 
 
-def find_markdown_files(docs_dir: Path) -> List[Path]:
+def find_markdown_files(docs_dir: Path) -> list[Path]:
     """Find all markdown files in the docs directory."""
     return list(docs_dir.rglob("*.md")) + list(docs_dir.rglob("*.ipynb"))
 
 
-def audit_api_calls(content: str, file_path: Path) -> Dict[str, List[int]]:
+def audit_api_calls(content: str) -> dict[str, list[int]]:
     """Find old API call patterns."""
     issues = defaultdict(list)
 
@@ -39,7 +38,7 @@ def audit_api_calls(content: str, file_path: Path) -> Dict[str, List[int]]:
     return issues
 
 
-def audit_old_init_patterns(content: str, file_path: Path) -> Dict[str, List[int]]:
+def audit_old_init_patterns(content: str) -> dict[str, list[int]]:
     """Find old initialization patterns."""
     issues = defaultdict(list)
 
@@ -59,7 +58,7 @@ def audit_old_init_patterns(content: str, file_path: Path) -> Dict[str, List[int
     return issues
 
 
-def audit_unused_imports(content: str, file_path: Path) -> Dict[str, List[int]]:
+def audit_unused_imports(content: str) -> dict[str, list[int]]:
     """Find potentially unused imports when from_provider is used."""
     issues = defaultdict(list)
 
@@ -91,15 +90,15 @@ def audit_unused_imports(content: str, file_path: Path) -> Dict[str, List[int]]:
     return issues
 
 
-def process_file(file_path: Path) -> Dict[str, Dict[str, List[int]]]:
+def process_file(file_path: Path) -> dict[str, dict[str, list[int]]]:
     """Process a single file and return all issues."""
     try:
         content = file_path.read_text(encoding="utf-8")
 
         return {
-            "api_calls": audit_api_calls(content, file_path),
-            "old_init": audit_old_init_patterns(content, file_path),
-            "unused_imports": audit_unused_imports(content, file_path),
+            "api_calls": audit_api_calls(content),
+            "old_init": audit_old_init_patterns(content),
+            "unused_imports": audit_unused_imports(content),
         }
     except Exception as e:
         print(f"Error processing {file_path}: {e}")

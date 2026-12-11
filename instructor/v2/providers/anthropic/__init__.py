@@ -1,8 +1,7 @@
-"""v2 Anthropic provider."""
+from instructor.v2.providers import TYPE_CHECKING, _exports
 
-try:
-    from instructor.v2.providers.anthropic.client import from_anthropic
-except ImportError:
-    from_anthropic = None
+if TYPE_CHECKING:
+    from .client import from_anthropic
 
 __all__ = ["from_anthropic"]
+__getattr__ = _exports(globals())
