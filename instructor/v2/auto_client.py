@@ -276,10 +276,12 @@ def _build_native(config: _BuilderOptions) -> InstructorType:
     else:
         symbol = ("Async" if config["async_client"] else "") + ("ClientV2" if name == "cohere" else name.capitalize())
     sdk = __import__(module, fromlist=[symbol])
-    factory = _factory(name)
+    client_type = getattr(sdk, symbol, None)
+    if client_type is None:
+        raise ConfigurationError(f"Upgrade the {name} SDK. {module} does not expose {symbol}.")
     options = _native_options(name, config["kwargs"])
     default = Mode.TOOLS if name in ("cohere", "anthropic", "xai") else None
-    return _bind(factory, getattr(sdk, symbol)(api_key=config["api_key"], **options), config, default)
+    return _bind(_factory(name), client_type(api_key=config["api_key"], **options), config, default)
 
 
 @_builder("genai", "generative-ai", "gemini", "vertexai")

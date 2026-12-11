@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import builtins
 import sys
-from types import ModuleType, SimpleNamespace
+from types import ModuleType
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -173,13 +173,12 @@ def test_ollama_keys_and_tagged_model_families(family, key, asynchronous):
         close_provider_client(client.client, async_client=asynchronous)
 
 
-def test_legacy_fireworks_offers_the_constructor_in_its_client_module(monkeypatch):
-    module = ModuleType("fireworks")
-    module.__dict__["client"] = SimpleNamespace(Fireworks=lambda **kwargs: kwargs)
-    monkeypatch.setitem(sys.modules, "fireworks", module)
-    monkeypatch.setattr(auto_client, "_factory", lambda _: lambda sdk, **kw: (sdk, kw))
-    result = auto_client.from_provider("fireworks/model", api_key="test")
-    assert result == ({"api_key": "test"}, {"model": "model"})
+@pytest.mark.parametrize("provider", ["cohere", "fireworks"])
+def test_obsolete_sdk_reports_missing_client_type(monkeypatch, provider, asynchronous):
+    monkeypatch.setitem(sys.modules, provider, ModuleType(provider))
+    symbol = ("Async" if asynchronous else "") + ("ClientV2" if provider == "cohere" else "Fireworks")
+    with pytest.raises(ConfigurationError, match=rf"Upgrade the {provider} SDK.*{symbol}"):
+        auto_client.from_provider(f"{provider}/model", async_client=asynchronous)
 
 
 def test_ollama_credentials_and_headers_stay_out_of_requests():
