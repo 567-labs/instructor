@@ -274,16 +274,18 @@ def test_partial_processing_isolated_between_threads(workers, optional):
     """d9aa592a. Compiling the same child in sibling threads must not look like recursion."""
     models = [create_model(f"Parent{i}", items=(list[Item], ...)) for i in range(workers)]
     barrier = Barrier(workers)
-    wrap = partial_module._make_partial_type
+    build = partial_module._PartialFields.build
 
-    def simultaneous(model, *, make_fields_optional=False):
+    def simultaneous(self, model):
         if model is Item:
             barrier.wait(timeout=5)
-        return wrap(model, make_fields_optional=make_fields_optional)
+        return build(self, model)
 
     with pytest.MonkeyPatch.context() as patch, ThreadPoolExecutor(max_workers=workers) as pool:
-        patch.setattr(partial_module, "_make_partial_type", simultaneous)
-        jobs = [pool.submit(wrap, model, make_fields_optional=optional) for model in models]
+        patch.setattr(partial_module._PartialFields, "build", simultaneous)
+        jobs = [
+            pool.submit(partial_module._make_partial_type, model, make_fields_optional=optional) for model in models
+        ]
         for job in jobs:
             child = job.result().model_json_schema()["$defs"]["PartialItem"]
             assert ("required" not in child) == optional

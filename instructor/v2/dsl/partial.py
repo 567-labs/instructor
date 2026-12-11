@@ -12,7 +12,6 @@ import re
 import types
 from collections.abc import AsyncGenerator, AsyncIterable, Callable, Generator, Iterable, Mapping
 from contextlib import suppress
-from contextvars import ContextVar
 from copy import deepcopy
 from functools import lru_cache, partial, reduce
 from inspect import Parameter, signature
@@ -250,9 +249,6 @@ def _value(value: Any, annotation: Any, options: Payload, complete: bool | None)
     return value
 
 
-_compiler: ContextVar[_PartialFields | None] = ContextVar("partial_compiler", default=None)
-
-
 class _PartialFields:
     """Compile each child once. Back-edges to an active child retain the original model."""
 
@@ -271,12 +267,20 @@ class _PartialFields:
             return hint
         if hint not in self.models:
             self.models[hint] = hint
-            token = _compiler.set(self)
-            try:
-                self.models[hint] = _make_partial_type(hint, make_fields_optional=self.optional)
-            finally:
-                _compiler.reset(token)
+            self.models[hint] = self.build(hint)
         return self.models[hint]
+
+    def build(self, annotation: type[T_Model]) -> type[T_Model]:
+        fields: Payload = {key: self.field(info) for key, info in annotation.model_fields.items()}
+        name = annotation.__name__
+        model: Any = create_model(
+            name if name.startswith("Partial") else f"Partial{name}",
+            __base__=annotation if issubclass(annotation, PartialBase) else (annotation, PartialBase),
+            __module__=annotation.__module__,
+            **fields,
+        )
+        model._original_model = getattr(annotation, "_original_model", annotation)
+        return model
 
     def field(self, field: FieldInfo) -> tuple[Any, FieldInfo]:
         info = deepcopy(field)
@@ -454,8 +458,8 @@ class _PartialFactory(type):
     ) -> type[T_Model]:
         if isinstance(wrapped_class, tuple):
             model, _ = wrapped_class
-            return _make_partial_type(model, make_fields_optional=True)
-        return _make_partial_type(wrapped_class)
+            return cast(type[T_Model], _optional_models.resolve(model))
+        return cast(type[T_Model], _partials.resolve(wrapped_class))
 
 
 class Partial(metaclass=_PartialFactory):
@@ -471,19 +475,7 @@ class Partial(metaclass=_PartialFactory):
 
 
 def _make_partial_type(annotation: type[T_Model], *, make_fields_optional: bool = False) -> type[T_Model]:
-    compiler = _compiler.get()
-    if compiler is None or compiler.optional != make_fields_optional:
-        compiler = _PartialFields(make_fields_optional)
-    fields: Payload = {key: compiler.field(info) for key, info in annotation.model_fields.items()}
-    name = annotation.__name__
-    model: Any = create_model(
-        name if name.startswith("Partial") else f"Partial{name}",
-        __base__=annotation if issubclass(annotation, PartialBase) else (annotation, PartialBase),
-        __module__=annotation.__module__,
-        **fields,
-    )
-    model._original_model = getattr(annotation, "_original_model", annotation)
-    return model
+    return _PartialFields(make_fields_optional).build(annotation)
 
 
 _partials = _ModelCache(_make_partial_type)

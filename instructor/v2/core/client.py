@@ -18,7 +18,7 @@ from instructor.v2.core.protocols import AsyncRetry, Context, Payload, SyncRetry
 from instructor.v2.core.providers import Mode, Provider
 from instructor.v2.core.utils import is_async, is_model, reject_async_validators
 from instructor.v2.dsl._stream import _ownership
-from instructor.v2.dsl.partial import Partial, _partials, _snapshot_interval
+from instructor.v2.dsl.partial import Partial, _make_partial_type, _snapshot_interval
 
 _Messages = Sequence[Message]
 _Input = str | _Messages | None
@@ -55,12 +55,10 @@ def _response_options(options: Payload, context: Context, strict: _Strict, budge
 
 
 def _stream_model(model: Any, stream: Any, interval: int) -> Any:
-    if stream is not Partial:
+    if stream is not Partial or _snapshot_interval(interval) == 1:
         return stream[model]
-    if _snapshot_interval(interval) == 1:
-        return _partials.resolve(model)
     # Custom cadence belongs to this invocation, never the shared class.
-    target = stream[model]
+    target: Any = _make_partial_type(model)
     target.__instructor_snapshot_interval__ = interval
     return target
 
