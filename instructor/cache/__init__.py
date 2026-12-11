@@ -13,7 +13,7 @@ from enum import Enum
 from functools import partial
 from threading import Lock
 from types import FunctionType
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel
 
@@ -199,6 +199,9 @@ def _sdk_settings(obj: Any) -> Payload:
                 value = str(value)
             elif name == "_headers" and callable(items := getattr(value, "multi_items", None)):
                 value = items()
+            elif name == "_http_options" and isinstance(value, BaseModel):
+                # Google HTTP settings are fields. Keep secret values opaque.
+                value = dict(value)
             result[name] = value
     return result
 
@@ -241,23 +244,23 @@ def client_cache_identity(func: Any) -> Payload:
         seen.clear()
 
 
-def _request_value(value: Any, policy: bool = False) -> Any:
+def _request_value(value: Any, scope: Literal["request", "client", "context"] = "request") -> Any:
     # Validation sees Python objects; the provider sees serialized JSON.
     kind = type(value)
     if value is None or kind in (str, int, bool, float):
         return value
-    if policy and kind not in (dict, list, tuple):
-        raise TypeError("Opaque validation policy")
+    if scope != "request" and kind not in (dict, list, tuple):
+        raise TypeError(f"Opaque {scope} identity")
     if isinstance(value, dict):
         result = {}
         for k, v in value.items():
             if type(k) is not str:
                 raise TypeError("Cache identity mappings require string keys")
-            result[k] = _request_value(v, policy)
+            result[k] = _request_value(v, scope)
         return result
     if isinstance(value, (list, tuple)):
-        items = [_request_value(v, policy) for v in value]
-        return [kind.__name__, items] if policy else items
+        items = [_request_value(v, scope) for v in value]
+        return [kind.__name__, items] if scope == "context" else items
     if BaseModel in kind.__mro__:
         return _request_value(value.model_dump(mode="json"))
     if is_model(value):
@@ -287,20 +290,22 @@ def make_request_cache_key(
     try:
         payload = {
             "version": 3 if context is not None else 2,
-            "client": _request_value(client_identity),
+            "client": _request_value(client_identity, "client"),
             "request": _request_value(request),
             "args": _request_value(args),
             "schema": _derived_schema(response_model, _key_schema),
             "provider": provider,
             "mode": mode,
             "namespace": namespace,
-            "context": _request_value(context, policy=True),
+            "context": _request_value(context, "context"),
             "strict": strict,
         }
         if AdapterBase in response_model.__mro__:
             payload["version"] = 4  # Older keys could contain unwrapped records.
-        # UTF-8 rejects literal surrogate pairs that ASCII JSON would alias with real codepoints.
         data = json.dumps(payload, sort_keys=True, allow_nan=False, ensure_ascii=context is None).encode()
+        if context is None and b"\\ud" in data:
+            # Preserve ASCII keys for valid Unicode, rejecting literal UTF-16 surrogates.
+            json.dumps(payload, ensure_ascii=False).encode()
     except (TypeError, ValueError, AttributeError, RecursionError):
         return None
     return hashlib.sha256(data).hexdigest()

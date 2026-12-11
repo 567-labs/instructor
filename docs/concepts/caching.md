@@ -32,8 +32,9 @@ Change the namespace when switching endpoints, accounts, or validation policy.
 Provider and SDK client identity, the complete prepared request, positional
 arguments, validation context, and strictness contribute to cache keys.
 Cached models are revalidated using the current call's context and strictness.
-If request objects cannot be serialized reliably, the built-in cache is bypassed
-for that call instead of reusing an ambiguous key.
+Instructor skips caching when credentials are opaque or a request contains
+malformed Unicode. It never uses the masked display value of an SDK credential
+as an account identifier.
 
 Instructor supports caching for every client. Pass a cache adapter when you create the client. The cache parameter flows through to all provider implementations via **kwargs:
 

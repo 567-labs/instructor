@@ -10,14 +10,16 @@ from typing import Any
 
 import pytest
 from hypothesis import given, strategies as st
+from pydantic import BaseModel, SecretStr
 
 from instructor.cache import AutoCache, client_cache_identity, make_request_cache_key
 from tests._models import Answer
 
 
-def key(context: dict[str, Any]) -> str | None:
+def key(context: dict[str, Any] | None = None, *, model: str = "local", client=None) -> str | None:
     return make_request_cache_key(
-        request={"model": "local"},
+        request={"model": model},
+        client_identity=client,
         args=(),
         response_model=Answer,
         provider="openai",
@@ -47,6 +49,36 @@ def test_policy_identity_preserves_sequence_types_but_ignores_mapping_order(item
 @pytest.mark.parametrize("value", [object(), Answer(value=1), float("nan"), float("inf"), "\ud83d\ude00"])
 def test_opaque_and_lossy_context_bypasses_cache(value):
     assert key({"policy": value}) is None
+
+
+@given(st.integers(0x10000, 0x10FFFF))
+def test_wire_codepoint_cannot_collide_with_literal_surrogates(point):
+    symbol = chr(point)
+    high, low = divmod(point - 0x10000, 1024)
+    invalid = chr(0xD800 + high) + chr(0xDC00 + low)
+    assert json.dumps(symbol) == json.dumps(invalid)
+    assert key(model=symbol) is not None
+    assert key(model=invalid) is None
+
+
+class Credentials(BaseModel):
+    token: SecretStr
+
+
+@given(st.text(min_size=1))
+def test_masked_sdk_credentials_bypass_the_cache(token):
+    sdk = SimpleNamespace(_credentials=Credentials(token=SecretStr(token)))
+    assert key(client=client_cache_identity(sdk)) is None
+
+
+def test_native_http_options_track_header_changes():
+    types = pytest.importorskip("google.genai.types")
+    options = types.HttpOptions(headers={"X-Tenant": "one"})
+    sdk = SimpleNamespace(_http_options=options)
+    first = key(client=client_cache_identity(sdk))
+    assert first is not None
+    options.headers["X-Tenant"] = "two"
+    assert key(client=client_cache_identity(sdk)) not in (first, None)
 
 
 def test_cyclic_context_bypasses_cache() -> None:
