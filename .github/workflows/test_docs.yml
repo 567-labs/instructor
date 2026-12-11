@@ -2,22 +2,12 @@ name: Test Docs
 on:
   pull_request:
     paths:
-      - "docs/**/*.md"
+      - "docs/**"
       - "examples/**"
-      - "docs/llms.txt"
+      - "instructor/**"
       - "README*.md"
       - "CONTRIBUTING.md"
-      - "instructor/models.py"
       - "scripts/provider_reference.py"
-      - "instructor/_types/factories.pyi"
-      - "instructor/v2/providers/openai/client.py"
-      - "instructor/v2/core/providers.py"
-      - "instructor/v2/core/mode.py"
-      - "instructor/v2/core/provider_specs.py"
-      - "instructor/cli/**"
-      - "docs/**/*.ipynb"
-      - "instructor/v2/core/openai_endpoints.py"
-      - "instructor/v2/providers/claude.py"
       - "tests/docs/**"
       - "tests/conftest.py"
       - "mkdocs.yml"
@@ -49,5 +39,7 @@ jobs:
           enable-cache: true
           python-version: "3.11"
           cache-suffix: docs-examples-py311
+      - run: uv sync --locked --extra dev --extra sqlmodel --extra docs
+      - run: uv run --no-sync mkdocs build --strict
       - name: Run documentation examples
-        run: uv run --frozen --extra dev --extra sqlmodel pytest -Werror::DeprecationWarning -Werror::PendingDeprecationWarning -Werror::FutureWarning tests/docs
+        run: uv run --no-sync pytest -Werror::DeprecationWarning -Werror::PendingDeprecationWarning -Werror::FutureWarning tests/docs

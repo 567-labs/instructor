@@ -5,6 +5,9 @@ repo_name: instructor
 repo_url: https://github.com/567-labs/instructor/
 site_url: https://python.useinstructor.com/
 edit_uri: edit/main/docs/
+validation:
+  links:
+    anchors: warn
 exclude_docs: |
   /AGENT.md
   /jobs.md
