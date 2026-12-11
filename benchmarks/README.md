@@ -19,13 +19,15 @@ interpreter and exclude process startup. Client construction loads the SDK.
 The chat and messages cases replay one fresh, validated SDK object per call.
 They include request preparation, usage accounting, and response validation.
 The HTTP case additionally runs the real SDK through a local mock transport.
-The runner collects cycles before priming each warm workload and keeps garbage
-collection enabled throughout the measurement. None of the cases measures
+The runner collects cycles before priming each warm client and stream workload
+and keeps garbage collection enabled throughout those measurements. The 14
+history and option microbenchmarks use Python’s `timeit`. Combination indices
+mean plain text (0), native blocks (1) or an absent prompt (2). None of the cases measures
 network or model latency.
 
 The partial stream cases keep every snapshot of a two-field object sent one
 character at a time, with plain and escaped JSON strings. The iterable case
-parses 60 objects from a single chunk. The compilation stress test uses
+parses 60 objects from a single chunk and from eight- and one-character chunks. The compilation stress test uses
 seven layers of distinct parents that reference the same child model.
 The batch case writes 200 JSONL requests to memory. Run on an idle machine
 and check the returned values before comparing speedups.

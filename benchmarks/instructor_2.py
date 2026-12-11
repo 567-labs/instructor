@@ -32,6 +32,41 @@ def cold(name):
     return {name: elapsed / 1_000}
 
 
+def dictionary_timings(n):
+    from timeit import timeit
+
+    from instructor.core.retry import extract_messages
+    from instructor.utils import (
+        combine_system_messages,
+        extract_system_messages,
+        update_genai_kwargs,
+    )
+
+    system = "You are a helpful assistant."
+    blocks = [{"type": "text", "text": system}]
+    messages = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": "hi"},
+    ]
+    config = dict(max_tokens=2000, temperature=0.5, n=1, top_p=0.9, stop=["###"])
+    timings = {}
+
+    def record(label, fn, *args):
+        fn(*args)
+        timings[label] = timeit(lambda: fn(*args), number=n) * 1e6 / n
+
+    for key in ("messages", "contents", "chat_history"):
+        record(f"select_{key}", extract_messages, {key: messages})
+    record("select_empty", extract_messages, {})
+    for i, existing in enumerate((system, blocks, None)):
+        for j, new in enumerate((system, blocks)):
+            record(f"combine_{i}_{j}", combine_system_messages, existing, new)
+        record(f"extract_system_{i}", extract_system_messages, messages[i:])
+    request = {"messages": messages, "generation_config": config}
+    record("genai_options", update_genai_kwargs, request, {})
+    return timings
+
+
 def warm(iterations):
     import gc
     import io
@@ -198,7 +233,7 @@ def warm(iterations):
     with redirect_stdout(io.StringIO()):
         result = measure("batch_200", lambda: batch.create_batch_from_messages(rows), 2)
     assert len(result.getvalue().splitlines()) == 200
-    return timings
+    return timings | dictionary_timings(10 * iterations)
 
 
 def worker(tree, workload, iterations):

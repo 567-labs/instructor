@@ -15,6 +15,7 @@ from instructor.utils import (
     get_message_content,
     merge_consecutive_messages,
     transform_to_gemini_prompt,
+    update_genai_kwargs,
 )
 
 roles = st.sampled_from(["user", "assistant", "system"])
@@ -111,3 +112,21 @@ histories = ["messages", "contents", "chat_history"]
 @given(st.dictionaries(st.sampled_from(histories), st.lists(text, max_size=4)))
 def test_retry_history_prefers_the_first_present_key_even_when_empty(request):
     assert extract_messages(request) == next((request[key] for key in histories if key in request), [])
+
+
+@given(st.lists(roles, max_size=100))
+def test_only_system_extraction_needs_to_scan_history(turns):
+    class History(list):
+        scans = 0
+
+        def __iter__(self):
+            self.scans += 1
+            return super().__iter__()
+
+    history = History({"role": role, "content": "x"} for role in turns)
+    for key in histories:
+        assert extract_messages({key: history}) is history
+    assert update_genai_kwargs({"messages": history, "max_tokens": 1}, {}) == {"max_output_tokens": 1}
+    assert history.scans == 0
+    assert extract_system_messages(history) == [block("x")] * turns.count("system")
+    assert history.scans == 1
