@@ -58,6 +58,13 @@ def test_exactly_one_requested_tool(provider, values, pos):
         parse()
 
 
+def test_absent_optional_fields_on_compatible_clients_are_not_refusals():
+    handler = mode_registry.get_handlers(Provider.OPENAI, Mode.JSON)
+    missing = object()
+    reply = SimpleNamespace(content='{"cents":12}', refusal=missing)
+    assert handler.response_parser(SimpleNamespace(choices=[SimpleNamespace(message=reply)]), Amount).cents == 12
+
+
 def test_dynamic_name_is_bound_to_the_actual_request():
     name = "First"
 

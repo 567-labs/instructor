@@ -91,7 +91,12 @@ class _Refusal(IncompleteOutputException, AssertionError):
 
 
 def check_refusal(response: Any, reason: str | None, refusal: str | None = None) -> None:
-    if refusal or reason in ("refusal", "content_filter", "guardrail_intervened", "content_filtered"):
+    if (isinstance(refusal, str) and refusal) or reason in (
+        "refusal",
+        "content_filter",
+        "guardrail_intervened",
+        "content_filtered",
+    ):
         raise _Refusal(last_completion=response, message=f"Unable to generate a response due to {refusal or reason}")
 
 
