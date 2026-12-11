@@ -113,8 +113,8 @@ def test_explicit_tool_choice_wins_over_model_defaults(mode, model, config, thin
     assert tools["tools"][0]["toolSpec"]["name"] == "Answer"
 
 
-@given(st.integers(1, 1000), st.integers(0, 99))
-def test_native_options_win_without_mutating_inputs(max_tokens, top_k):
+@given(st.integers(1, 1000), st.integers(0, 1000), st.sampled_from(["top_k", "topK"]))
+def test_native_options_win_without_mutating_inputs(max_tokens, top_k, alias):
     """adbb5f5f, 754e4fb8. Repeated aliases must not escape as invalid SDK parameters."""
     config = {"maxTokens": max_tokens}
     extra = {"thinking": {"type": "enabled"}}
@@ -123,7 +123,7 @@ def test_native_options_win_without_mutating_inputs(max_tokens, top_k):
         Answer,
         model="unused",
         modelId="native",
-        top_k=top_k,
+        **{alias: top_k},
         temperature=0.2,
         maxTokens=1,
         max_tokens=2,
@@ -131,7 +131,7 @@ def test_native_options_win_without_mutating_inputs(max_tokens, top_k):
         additionalModelRequestFields=extra,
     )
     assert options["modelId"] == "native"
-    assert not {"maxTokens", "max_tokens", "model"}.intersection(options)
+    assert not {"maxTokens", "max_tokens", "top_k", "topK", "model"}.intersection(options)
     assert options["inferenceConfig"] == dict(config, temperature=0.2)
     assert options["additionalModelRequestFields"] == dict(extra, top_k=top_k)
     assert options["toolConfig"]["toolChoice"] == {"auto": {}}

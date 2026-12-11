@@ -84,7 +84,7 @@ def reask_bedrock_tools(kwargs: Payload, response: Any, exception: Exception) ->
     return with_messages(kwargs, message, {"role": "user", "content": feedback})
 
 
-def _normalize_bedrock_image_format(mime_or_ext: str) -> str:
+def _normalize_bedrock_image_format(mime_or_ext: str | None) -> str:
     fmt = (mime_or_ext or "").strip().lower().split("/", 1)[-1].removeprefix("x-")
     return fmt if fmt in {"png", "gif", "webp"} else "jpeg"
 

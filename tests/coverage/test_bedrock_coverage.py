@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 from threading import get_ident
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from botocore.client import BaseClient
@@ -13,10 +14,12 @@ from hypothesis import given, strategies as st
 from instructor import Provider
 from instructor.v2.core.client import AsyncInstructor, Instructor
 from instructor.v2.core.errors import ResponseParsingError
+from instructor.v2.core.remote import MAX_IMAGE_BYTES, RemoteContent
 from instructor.v2.providers.bedrock import client as bedrock_client
 from instructor.v2.providers.bedrock.handlers import (
     _extract_bedrock_text,
     _extract_bedrock_tool_input,
+    _normalize_bedrock_image_format,
     _openai_image_part_to_bedrock,
     _prepare_bedrock_converse_kwargs_internal,
     _to_bedrock_content_items,
@@ -96,10 +99,41 @@ def test_bedrock_image_data_is_lossless_with_or_without_a_filename(data, named):
     assert part == {"image": {"format": "png" if named else "jpeg", "source": {"bytes": data}}}
 
 
+@pytest.mark.parametrize("kind", ["png", "gif", "webp", "jpg", "jpeg", "pjpeg", "unknown", ""])
+def test_bedrock_image_formats(kind):
+    expected = kind if kind in {"png", "gif", "webp"} else "jpeg"
+    for mime in (kind or None, kind, f"image/{kind}", f" IMAGE/X-{kind.upper()} "):
+        assert _normalize_bedrock_image_format(mime) == expected
+
+
+def test_only_explicit_image_conversion_fetches_remote_content(monkeypatch):
+    url = "https://images.example.com/sample.png"
+    data = b"\x89PNG\r\n\x1a\n"
+    fetch = Mock(return_value=RemoteContent(data, "image/png", url))
+    monkeypatch.setattr("instructor.v2.providers.bedrock.handlers.fetch_remote_content", fetch)
+    image = {"url": url}
+    content = [{"type": "input_text", "text": "Describe."}, {"type": "image_url", "image_url": image}]
+    messages = [{"role": "user", "content": content}]
+    expected = [{"text": "Describe."}, {"image": {"format": "png", "source": {"bytes": data}}}]
+    with pytest.raises(ValueError, match="Unsupported image_url scheme"):
+        _prepare_bedrock_converse_kwargs_internal({"messages": messages})
+    fetch.assert_not_called()
+    assert _to_bedrock_content_items(content) == expected
+    fetch.assert_called_once_with(url, max_bytes=MAX_IMAGE_BYTES, timeout=30)
+    image["url"] = "data:image/png;base64," + base64.b64encode(data).decode()
+    content[0]["type"] = "text"
+    prepared = _prepare_bedrock_converse_kwargs_internal({"messages": messages, "max_tokens": 256, "top_p": 0.9})
+    assert prepared["messages"] == [{"role": "user", "content": expected}]
+    assert prepared["inferenceConfig"] == {"maxTokens": 256, "topP": 0.9}
+    assert fetch.call_count == 1
+
+
 @given(st.text(max_size=40), st.binary(max_size=40))
 def test_native_blocks_keep_cache_and_reasoning_signatures(text, signature):
     native = [
         {"cachePoint": {"type": "default"}},
+        {"image": {"format": "png", "source": {"bytes": signature}}},
+        {"document": {"format": "pdf", "source": {"bytes": signature}}},
         {"reasoningContent": {"redactedContent": signature}},
         {"reasoningContent": {"reasoningText": {"text": text}}},
         {"text": text},
