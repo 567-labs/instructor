@@ -126,10 +126,12 @@ class BatchJob:
                         return None
                     message = choices[0].get("message", {})
 
-                    # JSON schema response
+                    # JSON schema response. An empty or whitespace-only string
+                    # carries no payload, so fall through to the tool calls
+                    # instead of failing to parse it as JSON.
                     if "content" in message:
                         content = message["content"]
-                        if isinstance(content, str):
+                        if isinstance(content, str) and content.strip():
                             return json.loads(content)
 
                     # Tool calls (legacy)
