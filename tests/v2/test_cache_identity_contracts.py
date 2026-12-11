@@ -12,7 +12,7 @@ import pytest
 from hypothesis import given, strategies as st
 from pydantic import BaseModel, SecretStr
 
-from instructor.cache import AutoCache, client_cache_identity, make_request_cache_key
+from instructor.cache import AutoCache, client_cache_identity, make_cache_key, make_request_cache_key
 from tests._models import Answer
 
 
@@ -59,6 +59,9 @@ def test_wire_codepoint_cannot_collide_with_literal_surrogates(point):
     assert json.dumps(symbol) == json.dumps(invalid)
     assert key(model=symbol) is not None
     assert key(model=invalid) is None
+    assert make_cache_key(messages=[symbol], model=None, response_model=None)
+    with pytest.raises(UnicodeError):
+        make_cache_key(messages=[invalid], model=None, response_model=None)
 
 
 class Credentials(BaseModel):

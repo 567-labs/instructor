@@ -193,10 +193,20 @@ a tuple. Applying the same argument to every child gives a unique
 representation up to dictionary order, before hashing. Non-finite numbers,
 opaque policy objects, cycles and invalid Unicode bypass caching.
 
-Version 2 remains in use for requests without context. Requests supplying
-context refill their cache entries once on upgrade. Stored envelopes and
-the legacy `make_cache_key` API remain readable. This partition assumes
-a validation policy depends on values, not object identity or key order.
+Plain record requests retain version 2 without context. Adapters use version
+4 so an older, unwrapped result cannot silently become an envelope. The
+partition assumes that validators depend on values and ignore object identity
+and mapping order.
+
+ASCII JSON encodes an emoji and the corresponding pair of literal surrogate
+characters identically. Z3 checks the range and inverse of the UTF-16
+conversion for every supplementary Unicode scalar. Both escapes start with
+`\ud`. When this prefix occurs, strict UTF-8 encoding of the original text
+rejects the literal surrogates. Valid requests retain the same hashes.
+`tests/v2/test_cache_identity_contracts.py` reproduces the collision before
+hashing. It also checks that masked credentials bypass caching and mutable
+HTTP headers partition entries. This does not prove that the hashing algorithm
+is collision-free.
 
 ## Generated model lifetime
 

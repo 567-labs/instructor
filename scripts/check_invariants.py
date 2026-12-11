@@ -189,6 +189,26 @@ def retry_budget():
     )
 
 
+def unicode_cache_keys():
+    """ASCII JSON writes supplementary code points as two UTF-16 escapes."""
+    (point,) = Ints("unicode_scalar")
+    offset = point - 0x10000
+    high, low = 0xD800 + offset / 1024, 0xDC00 + offset % 1024
+    prove(
+        "surrogate collisions require a d-prefixed escape and identify a unique scalar",
+        [0x10000 <= point, point <= 0x10FFFF],
+        And(
+            high / 4096 == 13,
+            low / 4096 == 13,
+            0xD800 <= high,
+            high <= 0xDBFF,
+            0xDC00 <= low,
+            low <= 0xDFFF,
+            (high - 0xD800) * 1024 + low - 0xDC00 == offset,
+        ),
+    )
+
+
 def tool_slots():
     """One transition of ToolSlots.accept, starting from a consistent slot count."""
     known, selected, named, match, single, found = Bools(
@@ -228,4 +248,5 @@ if __name__ == "__main__":
     decisions()
     download()
     retry_budget()
+    unicode_cache_keys()
     tool_slots()

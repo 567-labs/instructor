@@ -148,6 +148,14 @@ _GENERATION_FIELDS = (
 ).split()
 
 
+def _digest(payload: object, *, ascii_json: bool = True) -> str:
+    data = json.dumps(payload, sort_keys=True, allow_nan=False, ensure_ascii=ascii_json).encode()
+    if ascii_json and b"\\ud" in data:
+        # Keep existing keys for valid Unicode, rejecting literal UTF-16 surrogates.
+        json.dumps(payload, ensure_ascii=False).encode()
+    return hashlib.sha256(data).hexdigest()
+
+
 def make_cache_key(
     *,
     messages: Any,
@@ -177,8 +185,7 @@ def make_cache_key(
         payload["generation"] = generation
     if response_model is not None:
         payload["schema"] = wire_schema(response_model)
-    data = json.dumps(_canonical_cache_value(payload), allow_nan=False)
-    return hashlib.sha256(data.encode()).hexdigest()
+    return _digest(_canonical_cache_value(payload))
 
 
 # Re-read these on every call. Rotating credentials and endpoint changes must
@@ -302,10 +309,6 @@ def make_request_cache_key(
         }
         if AdapterBase in response_model.__mro__:
             payload["version"] = 4  # Older keys could contain unwrapped records.
-        data = json.dumps(payload, sort_keys=True, allow_nan=False, ensure_ascii=context is None).encode()
-        if context is None and b"\\ud" in data:
-            # Preserve ASCII keys for valid Unicode, rejecting literal UTF-16 surrogates.
-            json.dumps(payload, ensure_ascii=False).encode()
+        return _digest(payload, ascii_json=context is None)
     except (TypeError, ValueError, AttributeError, RecursionError):
         return None
-    return hashlib.sha256(data).hexdigest()
