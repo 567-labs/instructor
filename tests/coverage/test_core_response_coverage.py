@@ -202,12 +202,16 @@ def test_iterable_without_custom_from_response_uses_registry(monkeypatch):
 
 @given(st.sampled_from(["keyword", "positional", "opaque"]), st.text(), st.booleans())
 def test_legacy_reask_invokes_an_extension_exactly_once(style, value, fail):
-    """01469b69. Isolate retry messages even when a custom correction raises."""
+    """01469b69, 1c1c48b2. Pass the original history and isolate request edits even if a correction raises."""
+    from instructor.v2.core.errors import FailedAttempt
+
+    attempts = [FailedAttempt(1, ValueError("first"), value)]
     seen = []
     original = {"messages": [{"content": value}]}
 
     def positional(request, result, error, /):
-        seen.append((result, str(error)))
+        assert error.failed_attempts is attempts
+        seen.append((result, error.args[0]))
         request["messages"][0]["content"] += "!"
         if fail:
             raise TypeError("inside handler")
@@ -227,7 +231,7 @@ def test_legacy_reask_invokes_an_extension_exactly_once(style, value, fail):
     handlers = response_module.mode_registry.get_handlers(Provider.OPENAI, Mode.JSON)
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(handlers, "reask_handler", handler)
-        args = (original, Mode.JSON, value, ValueError("error"))
+        args = (original, Mode.JSON, value, ValueError("error"), Provider.OPENAI, attempts)
         if fail:
             with pytest.raises(TypeError, match="inside handler"):
                 response_module.handle_reask_kwargs(*args)

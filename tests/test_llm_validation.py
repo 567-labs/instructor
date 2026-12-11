@@ -88,6 +88,7 @@ def test_missing_verdict_cannot_be_inferred_from_reason_or_replacement(reason, v
 
 @given(st.text(max_size=30), st.booleans(), st.booleans())
 def test_moderation_reports_only_flagged_categories(value, violence, harassment):
+    """622b9d28. The moderation validator returns the input or reports the flagged categories."""
     categories = dict(violence=violence, harassment=harassment)
     result = SimpleNamespace(
         flagged=any(categories.values()), categories=SimpleNamespace(model_dump=lambda: categories)

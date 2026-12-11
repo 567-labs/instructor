@@ -15,6 +15,7 @@ from tests.v2._answers import Value
 
 @given(n=st.integers(), retries=st.integers(0, 6), strict=st.booleans(), malformed=st.booleans())
 def test_retry_history_keeps_every_decode_or_validation_failure(n, retries, strict, malformed):
+    """df8be829. Each unsuccessful request keeps its own completion and failure."""
     text = json.dumps({"value": n})[:-1] if malformed else json.dumps({"wrong": n})
     reply = chat_completion(content=text)
     sdk = Mock()

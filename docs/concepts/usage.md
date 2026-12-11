@@ -26,7 +26,9 @@ client = instructor.from_provider("openai/gpt-6-luna")
 try:
     user, completion = client.create_with_completion(
         response_model=User,
-        messages=[{"role": "user", "content": "Extract the user. Jason is 25 years old."}],
+        messages=[
+            {"role": "user", "content": "Extract the user. Jason is 25 years old."}
+        ],
     )
 except IncompleteOutputException as exc:
     print(getattr(exc.last_completion, "usage", None))

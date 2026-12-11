@@ -110,7 +110,7 @@ def test_failed_attempts_keep_their_order_and_are_rendered_once(kinds):
 @pytest.mark.parametrize("cls", [public.InstructorError, public.ValidationError, public.ConfigurationError])
 @given(message=st.text())
 def test_chaining_preserves_the_cause_and_attached_history(cls, message):
-    """ff9d88f0, 64a156d3. Public aliases, error conversion and catch types survive wrapping."""
+    """ff9d88f0, 64a156d3, d14fc545. Public aliases, error conversion and catch types survive wrapping."""
     ordinary = cls.from_exception(RuntimeError(message))
     assert ordinary.failed_attempts is None and str(ordinary) == message
     with pytest.raises(public.InstructorError) as caught:

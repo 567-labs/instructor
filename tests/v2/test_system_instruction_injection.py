@@ -32,7 +32,7 @@ PAIRS = [(Provider.OPENAI, Mode.JSON)] + [
 @settings(max_examples=8)
 @given(policy=st.text(min_size=1, max_size=50))
 def test_one_prompt_preserves_existing_parts(provider, mode, shape, policy):
-    """6d72c788, 202f9cb2, 02fcfe3d, ed2a7025, 1e85ddf3. Inject one Unicode schema with nested definitions."""
+    """6d72c788, 202f9cb2, 02fcfe3d, ed2a7025, 1e85ddf3, 55887865, 94b7aed9. Include nested definitions without a persona."""
     content = {"string": policy, "empty": [], "image": [IMAGE], "mixed": [IMAGE, {"type": "text", "text": policy}]}.get(
         shape
     )
@@ -48,6 +48,7 @@ def test_one_prompt_preserves_existing_parts(provider, mode, shape, policy):
             assert system[0] == IMAGE
         system = "".join(p["text"] for p in system if p["type"] == "text")
     prefix = policy + "\n\n" if shape in ("string", "mixed") else ""
+    assert "genius" not in system[len(prefix) :].lower()
     assert system.startswith(prefix + "Return") and system.endswith(SCHEMA) and system.count(SCHEMA) == 1
     assert history == original
 

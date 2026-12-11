@@ -73,6 +73,7 @@ def test_mutation_affects_only_the_next_emission(actions):
 
 @given(st.lists(st.integers(0, 4)), st.lists(st.integers(0, 4)), st.integers(0, 4))
 def test_combining_and_copying_preserves_order_and_duplicate_callbacks(left, right, remove):
+    """7ce209d9. Combining request hooks does not alter either source."""
     seen = []
 
     def callback(n):

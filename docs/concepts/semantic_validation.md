@@ -29,7 +29,9 @@ check_summary = instructor.llm_validator(
 
 
 class Ticket(BaseModel):
-    summary: Annotated[str, Field(min_length=8, max_length=240), AfterValidator(check_summary)]
+    summary: Annotated[
+        str, Field(min_length=8, max_length=240), AfterValidator(check_summary)
+    ]
 
 
 ticket = Ticket(summary="The calendar view shows Tuesday's meetings on Monday.")
