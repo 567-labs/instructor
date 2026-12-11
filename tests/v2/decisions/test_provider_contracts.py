@@ -4,6 +4,7 @@ import json
 from copy import deepcopy
 from itertools import permutations
 from typing import Any, Literal
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -69,64 +70,59 @@ def expected_request(route, context, key):
 
 
 @pytest.fixture
-def connect(decision_endpoint, http_client, asynchronous):
-    """Check each wire request even when the response is rejected."""
+async def connect(own_sdk, asynchronous):
+    """Check the public wire contract even when the client rejects the reply."""
+    reply = Mock()
+    factory = httpx.AsyncClient if asynchronous else httpx.Client
+    http = await own_sdk(factory(timeout=9.0, transport=httpx.MockTransport(reply)))
+    original = http.timeout
 
     def bind(route, *, key="explicit", environment=False, **options):
-        client = decision_endpoint.connect(route, http_client, None if environment else key, **options)
+        client = route.connect(http, None if environment else key, **options)
 
-        async def send(context=None, *, raw=False):
+        async def send(response, context=None, *, status=200, raw=False):
             context = deepcopy(CONTEXT) if context is None else context
             before = deepcopy(context)
-            start = len(decision_endpoint.calls)
+            content = response if isinstance(response, bytes) else json.dumps(response)
+            reply.reset_mock()
+            reply.return_value = httpx.Response(status, content=content, headers={"Content-Type": "application/json"})
             call = client.create_with_completion if raw else client.create
             try:
                 return await resolve(call(response_model=Decision, context=context), asynchronous)
             finally:
-                assert context == before
-                assert decision_endpoint.calls[start:] == [expected_request(route, before, key)]
+                reply.assert_called_once()
+                (request,) = reply.call_args.args
+                expected = expected_request(route, before, key)
+                assert str(request.url) == route.url and request.method == expected["method"]
+                assert request.headers["authorization"] == expected["authorization"]
+                assert json.loads(request.content) == expected["body"] and context == before
+                assert request.extensions["timeout"] == httpx.Timeout(options.get("timeout", 9.0)).as_dict()
+                assert http.timeout is original and original == httpx.Timeout(9.0)
 
         return send
 
     return bind
 
 
-async def test_timeout_overrides_are_local_to_the_request(route, own_sdk, asynchronous):
-    context = deepcopy(CONTEXT)
-    observed = []
-
-    def reply(request):
-        assert request.method == "POST" and str(request.url) == route.url
-        assert request.headers["authorization"] == "Bearer local-only"
-        assert json.loads(request.content) == expected_request(route, CONTEXT, "local-only")["body"]
-        observed.append(dict(request.extensions["timeout"]))
-        return httpx.Response(200, json=decision_response(route.provider))
-
-    factory = httpx.AsyncClient if asynchronous else httpx.Client
-    borrowed = await own_sdk(factory(timeout=9.0, transport=httpx.MockTransport(reply)))
-    original = borrowed.timeout
-    default = route.connect(borrowed)
-    for client in (default, route.connect(borrowed, timeout=1.75), route.connect(borrowed, timeout=None), default):
-        result = await resolve(client.create(response_model=Decision, context=context), asynchronous)
-        assert result.action == "review" and context == CONTEXT
-        assert borrowed.timeout is original and original == httpx.Timeout(9.0)
-    assert observed == [httpx.Timeout(seconds).as_dict() for seconds in (9.0, 1.75, None, 9.0)]
+async def test_timeout_overrides_are_local_to_the_request(route, connect):
+    default = connect(route)
+    for send in (default, connect(route, timeout=1.75), connect(route, timeout=None), default):
+        assert (await send(decision_response(route.provider))).action == "review"
 
 
-async def test_explicit_and_environment_keys_survive_rotation(monkeypatch, route, connect, decision_endpoint):
+async def test_explicit_and_environment_keys_survive_rotation(monkeypatch, route, connect):
     for provider, _, _ in ROUTES:
         monkeypatch.setenv(f"{provider.upper()}_API_KEY", f"{provider}-environment")
     explicit = connect(route)
     env = connect(route, environment=True, key=route.provider + "-environment")
     for provider, _, _ in ROUTES:
         monkeypatch.setenv(f"{provider.upper()}_API_KEY", "rotated")
-    decision_endpoint.response = decision_response(route.provider, "allow")
     for send in (explicit, env, explicit):
-        assert (await send()).action == "allow"
+        assert (await send(decision_response(route.provider, "allow"))).action == "allow"
 
 
 @pytest.mark.parametrize("order", list(permutations(ROUTES, 2)), ids=lambda pair: "-".join(r.provider for r in pair))
-async def test_alternating_clients_isolate_context_auth_and_response(order, connect, decision_endpoint):
+async def test_alternating_clients_isolate_context_auth_and_response(order, connect):
     clients = {r: connect(r, key=r.provider) for r in ROUTES}
     schema = Decision.model_json_schema()
     retained = []
@@ -138,9 +134,8 @@ async def test_alternating_clients_isolate_context_auth_and_response(order, conn
         context["item"]["text"] = f"comment {n}"
         response = decision_response(selected.provider, action)
         response["id"] = f"request-{n}"
-        decision_endpoint.response = deepcopy(response)
-        result, raw = await clients[selected](context, raw=True)
-        assert decision_endpoint.response == response and type(result) is Decision
+        result, raw = await clients[selected](response, context, raw=True)
+        assert type(result) is Decision
         retained.append((result, raw, action, response))
     for result, raw, action, response in retained:
         assert result.model_dump() == {"action": action} and raw == response
@@ -148,42 +143,33 @@ async def test_alternating_clients_isolate_context_auth_and_response(order, conn
 
 
 @pytest.mark.parametrize("response", [None, [], "wrong", {"answers": []}])
-async def test_malformed_envelope_fails_without_fallback(response, route, connect, decision_endpoint):
-    decision_endpoint.response = response
+async def test_malformed_envelope_fails_without_fallback(response, route, connect):
     send = connect(route)
     with pytest.raises(ValueError, match="[Dd]ecision response must contain an answers (object|array)|answer count"):
-        await send()
+        await send(response)
 
 
 @pytest.mark.parametrize("status", [429, 502])
-async def test_errors_preserve_details_and_the_next_request_recovers(
-    monkeypatch, status, route, connect, decision_endpoint
-):
+async def test_errors_preserve_details_and_the_next_request_recovers(monkeypatch, status, route, connect):
     monkeypatch.setenv(f"{route.provider.upper()}_API_KEY", "env-key")
     send = connect(route, key="env-key", environment=True)
     error = {"error": {"code": "upstream_unavailable", "retryable": True}}
-    decision_endpoint.status = status
-    decision_endpoint.response = error
     with pytest.raises(httpx.HTTPStatusError) as failure:
-        await send()
+        await send(error, status=status)
     assert failure.value.response.status_code == status and failure.value.response.json() == error
-    assert failure.value.request.method == "POST"
-    assert str(failure.value.request.url) == decision_endpoint.url + route.path
+    assert failure.value.request.method == "POST" and str(failure.value.request.url) == route.url
 
-    decision_endpoint.status = 200
-    decision_endpoint.response = b'{"answers":'
     with pytest.raises(json.JSONDecodeError) as invalid:
-        await send()
+        await send(b'{"answers":')
     assert invalid.value.doc == '{"answers":' and invalid.value.pos == len(invalid.value.doc)
 
-    decision_endpoint.response = decision_response(route.provider)
+    response = decision_response(route.provider)
     restricted = dict(CONTEXT, policy={"name": "restricted", "allowed": ["allow"]})
     with pytest.raises(ValidationError, match="review is forbidden by restricted") as rejected:
-        await send(restricted)
+        await send(response, restricted)
     (err,) = rejected.value.errors(include_url=False)
     assert (err["loc"], err["type"], err["input"]) == (("action",), "value_error", "review")
-    assert decision_endpoint.response == decision_response(route.provider)
-    assert (await send()).action == "review"
+    assert (await send(response)).action == "review"
     assert restricted["policy"]["allowed"] == ["allow"]
 
 

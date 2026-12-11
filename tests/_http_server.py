@@ -9,6 +9,9 @@ from typing import Any
 
 
 class QuietHandler(BaseHTTPRequestHandler):
+    # Bound teardown if a client disconnects before sending the request.
+    timeout = 30
+
     def log_message(self, format: str, *args: Any) -> None:
         pass
 

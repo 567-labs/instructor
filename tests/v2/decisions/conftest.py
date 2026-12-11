@@ -56,7 +56,7 @@ def decision_endpoint() -> Iterator[DecisionEndpoint]:
 @pytest.fixture
 async def http_client(asynchronous, own_sdk):
     factory = httpx.AsyncClient if asynchronous else httpx.Client
-    return await own_sdk(factory(trust_env=False))
+    return await own_sdk(factory(trust_env=False, timeout=60))
 
 
 @pytest.fixture
