@@ -1,6 +1,9 @@
 ---
+title: Generate diverse worked examples
 description: "Automate few-shot chain of thought to choose diverse examples"
 ---
+
+# Generate diverse worked examples
 
 How can we improve the performance of few-shot CoT?
 
@@ -144,7 +147,7 @@ if __name__ == "__main__":
     #> 2
 ```
 
-### References
+## References
 
 <sup id="ref-1">1</sup>: [Automatic Chain of Thought Prompting in Large Language Models](https://arxiv.org/abs/2210.03493)
 

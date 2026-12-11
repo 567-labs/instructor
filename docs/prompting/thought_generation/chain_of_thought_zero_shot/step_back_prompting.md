@@ -1,6 +1,9 @@
 ---
+title: Identify the principles behind a problem
 description: "Step-back prompting is a two-step prompting technique that asks the LLM a step-back question to gather context for the query"
 ---
+
+# Identify the principles behind a problem
 
 How can we encourage an LLM to think through any high-level context required to answer a query? Step-back prompting encourages this in two steps:
 
@@ -142,7 +145,7 @@ if __name__ == "__main__":
     #> school='Yale University'
 ```
 
-### References
+## References
 
 <sup id="ref-1">1</sup>: [Take a Step Back: Evoking Reasoning via Abstraction in Large Language Models](https://arxiv.org/abs/2310.06117)
 

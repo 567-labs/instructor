@@ -1,4 +1,6 @@
 ---
+slug: announcing-unified-provider-interface
+title: Use one interface across providers
 authors:
   - jxnl
   - ivanleomk
@@ -12,6 +14,8 @@ tags:
   - LLMs
   - Instructor
 ---
+
+# Use one interface across providers
 
 We are pleased to introduce a significant enhancement to Instructor: the **`from_provider()`** function. While Instructor has always focused on providing robust structured outputs, we've observed that many users work with multiple LLM providers. This often involves repetitive setup for each client.
 

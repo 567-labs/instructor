@@ -3,6 +3,8 @@ description: Use an LLM to generate labeled reviews, then include them in a few-
 title: "Generate In-Context Examples"
 ---
 
+# Generate examples for a prompt
+
 How can we generate examples for our prompt?
 
 Self-Generated In-Context Learning (SG-ICL) is a technique which uses an LLM to generate examples to be used during the task. This allows for in-context learning, where examples of the task are provided in the prompt.
@@ -128,7 +130,7 @@ if __name__ == "__main__":
     #> positive
 ```
 
-### References
+## References
 
 <sup id="ref-1">1</sup>: [Self-Generated In-Context Learning: Leveraging Auto-regressive Language Models as a Demonstration Generator](https://arxiv.org/abs/2206.08082)
 

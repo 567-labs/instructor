@@ -1,6 +1,9 @@
 ---
+title: Compare correct and incorrect examples
 description: "We can improve model performance by deliberating including incorrect examples of reasoning for our model to see"
 ---
+
+# Compare correct and incorrect examples
 
 We can get better performance from our model when using chain-of-thought by including examples of incorrect reasoning. This helps our language model to learn what mistakes to avoid when generating a response. This is known as Contrastive Chain Of Thought<sup><a href="https://arxiv.org/pdf/2311.09277">1</a></sup> and can be done using the following template.
 
@@ -139,6 +142,6 @@ if __name__ == "__main__":
     """
 ```
 
-### References
+## References
 
 <sup id="ref-1">1</sup>: [Contrastive Chain-of-Thought Prompting](https://arxiv.org/pdf/2311.09277)

@@ -23,7 +23,7 @@ pip install "instructor[bedrock]"
 - [Provider Examples](../index.md#provider-examples) - Quick examples for all providers
 - [Examples](../examples/index.md) - Browse extraction examples
 
-# AWS Bedrock
+## AWS Bedrock
 
 AWS Bedrock is a fully managed service that offers a choice of high-performing foundation models (FMs) from leading AI companies like AI21 Labs, Anthropic, Cohere, Meta, Stability AI, and Amazon through a single API.
 
@@ -43,11 +43,8 @@ client = instructor.from_provider("bedrock/global.anthropic.claude-haiku-5-5")
 # - Mode selection based on model (Claude models use TOOLS)
 ```
 
-## Deprecation Notice
-
-> **Deprecation Notice:**
->
-> The `_async` argument to `instructor.from_bedrock` is deprecated. Please use `async_client=True` for async clients instead. Support for `_async` may be removed in a future release. All new code and examples should use `async_client`.
+For asynchronous calls, pass `async_client=True` to `from_provider` or
+`from_bedrock`. Instructor runs boto3's blocking `converse` call in a worker thread.
 
 ### Environment Configuration
 

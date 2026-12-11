@@ -187,7 +187,7 @@ def captured(wrap: Mock) -> tuple[Any, Mapping[str, Any]]:
 @pytest.mark.parametrize(
     "provider,url",
     [
-        ("together", "https://api.together.xyz/v1"),
+        ("together", "https://api.together.ai/v1"),
         ("deepseek", "https://api.deepseek.com"),
         ("openrouter", "https://openrouter.ai/api/v1"),
         ("perplexity", "https://api.perplexity.ai"),

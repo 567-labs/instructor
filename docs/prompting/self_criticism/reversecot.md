@@ -1,6 +1,9 @@
 ---
+title: Reconstruct the original question
 description: "Reverse Chain Of Thought is a method to help identify logical inconsistencies in the reasoning steps of a large language model's response"
 ---
+
+# Reconstruct the original question
 
 We can use a method called Reverse Chain Of Thought<sup><a href="https://arxiv.org/pdf/2305.11499">1</a></sup> to reverse engineer a problem given a solution. This helps us to find specific inconsistencies in the reasoning steps taken by our model and to give targeted feedback which can improve the quality of the solution.
 
@@ -257,6 +260,6 @@ if __name__ == "__main__":
     """
 ```
 
-### References
+## References
 
 <sup id="ref-1">1</sup>: [RCoT: Detecting And Rectifying Factual Inconsistency In Reasoning By Reversing Chain-Ofthought](https://arxiv.org/pdf/2305.11499)

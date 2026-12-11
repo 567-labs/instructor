@@ -1,6 +1,9 @@
 ---
+title: Request more examples when answers disagree
 description: "Uncertainty Routed Chain Of Thought is a technique used in the Gemini Paper to improve upon the conventional Chain Of Thought approach"
 ---
+
+# Request more examples when answers disagree
 
 Uncertainty-Routed Chain Of Thought<sup><a href="https://storage.googleapis.com/deepmind-media/gemini/gemini_1_report.pdf">1</a></sup> prompting generates multiple chain of thought reasoning chains ( This is either 8 or 32 in the original paper ).
 
@@ -97,6 +100,6 @@ if __name__ == "__main__":
     #> A
 ```
 
-### References
+## References
 
 <sup id="ref-1">1</sup>: [Gemini: A Family of Highly Capable Multimodal Models](https://storage.googleapis.com/deepmind-media/gemini/gemini_1_report.pdf)

@@ -1,6 +1,9 @@
 ---
+title: Choose a consistent answer
 description: "Self Consistency aims to help maximise llm performance by sampling multiple potential calls. We then take a majority vote on the final response to derive the answer"
 ---
+
+# Choose a consistent answer
 
 By generating multiple candidate responses in parallel and choosing the most common answer among them, we can get a more accurate answer. This is known as Self-Consistency <sup><a href="https://arxiv.org/pdf/2203.11171">1</a></sup>
 
@@ -66,7 +69,7 @@ if __name__ == "__main__":
     #> 18
 ```
 
-### References
+## References
 
 <sup id="ref-1">1</sup>: [Self-Consistency Improves Chain Of Thought
 Reasoning In Language Models](https://arxiv.org/pdf/2210.03350)

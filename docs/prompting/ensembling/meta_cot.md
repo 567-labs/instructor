@@ -1,6 +1,9 @@
 ---
+title: Compare several approaches to a problem
 description: "Meta Chain Of Thought involves decomposing an initial query into multiple sub questions. We then aggregate the response from each of these chains as context before prompting another LLM to generate a response"
 ---
+
+# Compare several approaches to a problem
 
 Meta Chain Of Thought (Meta COT) <sup><a href="https://arxiv.org/pdf/2304.13007">1</a></sup>. involves the use of multiple reasoning chains to generate a response to a given query. This helps our model evaluate multiple potential reasoning paths and from there, determine a more accurate answer.
 
@@ -182,6 +185,6 @@ if __name__ == "__main__":
     """
 ```
 
-### References
+## References
 
 <sup id="ref-1">1</sup>: [Answering Questions by Meta-Reasoning over Multiple Chains of Thought](https://arxiv.org/pdf/2304.13007)

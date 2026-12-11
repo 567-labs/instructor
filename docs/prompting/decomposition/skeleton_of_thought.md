@@ -3,6 +3,8 @@ title: "Generate in Parallel"
 description: "Skelelton-of-Thought is a technique which prompts an LLM to generate a skeleton outline of the response, then completes each point in the skeleton in parallel."
 ---
 
+# Expand an outline in parallel
+
 How do we decrease the latency of an LLM pipeline?
 
 Skelelton-of-Thought is a technique which prompts an LLM to generate a skeleton outline of the response, then completes each point in the skeleton in parallel. The parallelism can be achieved by parallel API calls or batched decoding.
@@ -146,7 +148,7 @@ if __name__ == "__main__":
 ```
 
 
-### References
+## References
 
 <sup id="ref-1">1</sup>: [Skeleton-of-Thought: Prompting LLMs for Efficient Parallel Generation](https://arxiv.org/abs/2307.15337)
 

@@ -3,6 +3,8 @@ title: "Select Effective Examples"
 description: "KNN can be leveraged to choose the most effective examples to use for a given query."
 ---
 
+# Retrieve similar examples
+
 We can select effective in-context examples by choosing those that are semantically closer to the query using `KNN`.
 
 In the below implementation using `instructor`, we follow these steps:
@@ -134,7 +136,7 @@ if __name__ == "__main__":
     #> Rome
 ```
 
-### References
+## References
 
 <sup id="ref-1">1</sup>: [What Makes Good In-Context Examples for GPT-3?](https://arxiv.org/abs/2101.06804)
 

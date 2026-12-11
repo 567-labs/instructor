@@ -19,12 +19,12 @@ pass the model ID after the first slash. Editors suggest the examples and curren
 | Mistral | `mistral/mistral-small-latest` | [Vision example](https://docs.mistral.ai/studio/conversations/vision) |
 | Fireworks | `fireworks/accounts/fireworks/models/kimi-k2p5` | [Model example](https://docs.fireworks.ai/guides/querying-vision-language-models) |
 | Cerebras | `cerebras/gpt-oss-120b` | [Models](https://inference-docs.cerebras.ai/api-reference/models/public-models) |
-| Writer | `writer/palmyra-x5` | [Models](https://dev.writer.com/home/models) |
+| Writer | `writer/palmyra-x6` | [Models](https://dev.writer.com/home/models) |
 | xAI | `xai/grok-4.20-reasoning` | [Model](https://docs.x.ai/developers/models/grok-4.20-reasoning) |
 | Perplexity | `perplexity/sonar` | [Model](https://docs.perplexity.ai/docs/sonar/models/sonar) |
 | DeepSeek | `deepseek/deepseek-v4-flash` | [Migration](https://api-docs.deepseek.com/updates) |
 | OpenRouter | `openrouter/google/gemini-3.8-flash` | [Model](https://openrouter.ai/google/gemini-3.8-flash) |
-| Together | `together/meta-llama/Llama-3.3-70B-Instruct-Turbo` | [Models](https://docs.together.ai/docs/serverless/models) |
+| Together | `together/Qwen/Qwen3.8-Flash` | [Models](https://docs.together.ai/docs/serverless/models) |
 | Bedrock | `bedrock/global.anthropic.claude-haiku-5-5` | [Model and regions](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-haiku-5-5.html) |
 | [Vertex AI](vertex.md) | `google/gemini-3.8-flash` with `vertexai=True` | [Model guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/guides/gemini-3-8-flash) |
 

@@ -67,7 +67,7 @@ A valid format does not guarantee that a model is available from the provider.
 
 "anthropic/claude-haiku-5-5"
 "google/gemini-3.8-flash"
-"together/meta-llama/Llama-3.3-70B-Instruct-Turbo"
+"together/Qwen/Qwen3.8-Flash"
 "openrouter/google/gemini-3.8-flash"
 
 # Incorrect formats (will raise errors)

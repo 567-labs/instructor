@@ -96,3 +96,52 @@ def test_registration_tables_and_type_exports_are_current():
     from scripts.provider_reference import changes
 
     assert not list(changes()), "Run python -m scripts.provider_reference --write"
+
+
+@pytest.mark.parametrize(
+    "page,host,model,payload",
+    [
+        ("integrations/together", "api.together.ai", "Qwen/Qwen3.8-Flash", dict(name="Jason", age=25)),
+        ("integrations/ollama", "localhost", "llama3.2", dict(name="Mina", age=32)),
+        ("integrations/perplexity", "api.perplexity.ai", "sonar", dict(name="Jason", age=25)),
+        ("integrations/writer", "api.writer.com", "palmyra-x6", dict(name="John", age=30)),
+        ("concepts/alias", "api.openai.com", "gpt-6-luna", dict(invoiceId="INV-204")),
+        ("concepts/typeadapter", "api.openai.com", "gpt-6-luna", dict(content=12)),
+    ],
+)
+def test_guide_uses_the_default_host_and_declared_schema(monkeypatch, page, host, model, payload):
+    import instructor
+    from tests import openai_http
+    from tests.coverage._openai import chat_completion, tool_call
+
+    writer = page.endswith("/writer")
+    if writer:
+        pytest.importorskip("writerai")
+    http = pytest.importorskip("httpx") if writer else openai_http
+    for variable in ("WRITER_BASE_URL", "OPENAI_BASE_URL"):
+        monkeypatch.delenv(variable, raising=False)
+
+    def send(request):
+        body = json.loads(request.content)
+        assert request.url.host == host and body["model"] == model
+        if model == "sonar":
+            schema = body["response_format"]["json_schema"]["schema"]
+            completion = chat_completion(content=json.dumps(payload))
+        else:
+            tool = body["tools"][0]["function"]
+            schema = tool["parameters"]
+            completion = chat_completion(tool_calls=[tool_call(tool["name"], payload)])
+        assert payload.keys() == schema["properties"].keys()
+        return http.Response(200, json=completion.model_dump(exclude_none=True))
+
+    path = f"docs/{page}.md"
+    source = next(iter(find_examples(path))).source
+    scope = {}
+    with http.Client(transport=http.MockTransport(send), trust_env=False) as transport:
+        local = partial(instructor.from_provider, api_key="local-only", http_client=transport)
+        monkeypatch.setattr(instructor, "from_provider", local)
+        exec(compile(source, path, "exec"), scope)
+    if "quantity" in scope:
+        assert scope["quantity"] == payload["content"]
+    else:
+        assert any(isinstance(v, BaseModel) and v.model_dump(by_alias=True) == payload for v in scope.values())

@@ -3,6 +3,8 @@ title: "Role Prompting"
 description: "Role prompting, or persona prompting, assigns a role to the model."
 ---
 
+# Assign the model a role
+
 How can we increase a model's performance on open-ended tasks?
 
 Role prompting, or persona prompting, assigns a role to the model. Roles can be:

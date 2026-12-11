@@ -111,6 +111,15 @@ later. Update Pydantic in the environment that uses LiteLLM.
 
 ## Other providers
 
+- [Writer](https://dev.writer.com/home/models) deprecates Palmyra X4 and
+  X5 on December 14, 2026. For text and tools, use `writer/palmyra-x6`.
+  Check the provider's feature and pricing tables before migrating.
+- Together now documents `https://api.together.ai/v1` for its
+  [OpenAI-compatible endpoint](https://docs.together.ai/docs/openai-api-compatibility).
+  Instructor uses that host by default. Explicit `base_url` values
+  still take precedence. Choose a model with function calling from the
+  [current catalog](https://docs.together.ai/docs/serverless/models).
+
 - [Private Anyscale services](anyscale.md) require a deployment `base_url`.
   Instructor no longer supplies the old shared endpoint or falls back to OpenAI.
 - Use Cohere 5.14 or later. Earlier releases may lack V2 clients or warn about

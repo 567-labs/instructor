@@ -8,6 +8,7 @@ on:
       - "README*.md"
       - "CONTRIBUTING.md"
       - "scripts/provider_reference.py"
+      - "scripts/check_docs.py"
       - "tests/docs/**"
       - "tests/conftest.py"
       - "mkdocs.yml"
@@ -39,7 +40,7 @@ jobs:
           enable-cache: true
           python-version: "3.11"
           cache-suffix: docs-examples-py311
-      - run: uv sync --locked --extra dev --extra sqlmodel --extra docs
+      - run: uv sync --locked --extra dev --extra sqlmodel --extra docs --extra writer
       - run: uv run --no-sync mkdocs build --strict
       - name: Run documentation examples
         run: uv run --no-sync pytest -Werror::DeprecationWarning -Werror::PendingDeprecationWarning -Werror::FutureWarning tests/docs

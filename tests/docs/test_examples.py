@@ -84,8 +84,10 @@ def check_example_api(node: ast.AST, path: Path) -> None:
             "gemini-2.5-flash",
             "command-r-plus",
             "grok-beta",
+            "palmyra-x4",
+            "palmyra-x5",
         }:
-            pytest.fail(f"{path} uses a retired model ID {value}")
+            pytest.fail(f"{path} recommends an obsolete model ID {value}")
         case ast.Attribute(value=ast.Name(id="asyncio"), attr="iscoroutinefunction"):
             pytest.fail(f"{path} should use inspect.iscoroutinefunction")
         case ast.Attribute(value=ast.Name(id="YouTubeTranscriptApi"), attr="get_transcript" | "list_transcripts"):

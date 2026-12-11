@@ -11,7 +11,9 @@ bash scripts/check_types.sh
 uv run --no-sync python -m scripts.provider_reference
 uv run --no-sync pytest tests/docs
 python scripts/check_blog_excerpts.py
-python scripts/check_links.py --summary
+python -m scripts.check_docs links --strict
+python -m scripts.check_docs headings --strict
+uv run --extra docs python -m scripts.check_docs metadata --strict
 python scripts/make_clean.py --dry-run
 ```
 
@@ -24,6 +26,13 @@ To regenerate provider references, run
 The Markdown cleaner changes whitespace and punctuation if you omit
 `--dry-run`. The link check scans local paths. Build the site with
 `uv run --locked --extra docs mkdocs build --strict` to check rendered guides.
+
+Source checks ignore fenced examples and report the original line numbers.
+Use `--file` for one page. Metadata validation uses PyYAML from the docs
+extra and can also report `--check-duplicates` or suggested `--lengths`.
+The older script names still invoke the same checks. For links,
+`--find-orphans` lists pages without incoming Markdown links. Pages
+reachable from the site navigation can appear in that advisory list.
 
 ## Local page index
 

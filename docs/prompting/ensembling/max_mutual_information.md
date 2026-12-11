@@ -1,6 +1,9 @@
 ---
+title: Select prompts with mutual information
 description: "Max Mutual Information creates multiple prompt templates and then selects the optimal template as the one which maximises mutual information between the prompt and the LLM's outputs"
 ---
+
+# Select prompts with mutual information
 
 ## What's Max Mutual Information?
 

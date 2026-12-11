@@ -1,6 +1,9 @@
 ---
+title: Select uncertain examples for annotation
 description: "Active prompting is a method used to identify the most effective examples for human annotation. "
 ---
+
+# Select uncertain examples for annotation
 
 When we have a large pool of unlabeled examples that could be used in a prompt, how should we decide which examples to manually label?
 

@@ -78,6 +78,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 - Chat and Messages validate the requested tool even when another tool has the same fields. Duplicate matching calls are ambiguous for a single record. Explicit refusals, Google prompt blocks, provider interruptions and content filters stop extraction. Streamed fragments retain their original tool identity.
 - Deprecated aliases report the calling line. The [migration guide](docs/integrations/deprecations.md) lists the replacements.
+- Together now defaults to `https://api.together.ai/v1`. Explicit URLs, including the previous `.xyz` endpoint, still work. Model suggestions and examples use `together/Qwen/Qwen3.8-Flash` and `writer/palmyra-x6`. Explicit model IDs pass through unchanged.
 - The migration guide documents the client factories and patch API that remain available. Runnable examples share their source with the guides, use supported model IDs and avoid retired pandas and Logfire APIs. The SQL example accepts only typed filters and uses bound values.
 - The [example index](examples/README.md) maps retired demo scripts to current guides. The batch demo prepares requests offline. Use the batch CLI for remote operations. Code-generation demos print their output without writing files.
 - Cohere partial streams accept Markdown fences split across events and preserve backticks inside field values.

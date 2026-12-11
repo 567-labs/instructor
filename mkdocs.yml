@@ -10,13 +10,7 @@ validation:
     anchors: warn
 exclude_docs: |
   /AGENT.md
-  /jobs.md
   /templates/
-draft_docs: |
-  /prompting/few_shot/exemplar_selection/vote_k.md
-  /prompting/thought_generation/chain_of_thought_few_shot/memory_of_thought.md
-  /prompting/decomposition/recurs_of_thought.md
-  /prompting/decomposition/tree-of-thought.md
 copyright: Copyright &copy; 2024 Jason Liu
 theme:
   name: material
@@ -289,7 +283,6 @@ nav:
     - Prompt Caching: 'concepts/prompt_caching.md'
     - Logging: 'concepts/logging.md'
     - Dictionary Operations: 'concepts/dictionary_operations.md'
-    - Union: 'concepts/union.md'
     - Unions: 'concepts/unions.md'
     - Validation: 'concepts/validation.md'
     - Semantic Validation: 'concepts/semantic_validation.md'
@@ -350,8 +343,8 @@ nav:
       - Break Down Complex Tasks: 'prompting/decomposition/decomp.md'
       - Leverage Task Specific Systems: 'prompting/decomposition/faithful_cot.md'
       - Solve simpler subproblems: 'prompting/decomposition/least_to_most.md'
-      - Ditch Vanilla Chain Of Thought: 'prompting/decomposition/plan_and_solve.md'
-      - Generate Python for Intermediate Steps: 'prompting/decomposition/program_of_thought.md'
+      - Plan and solve a task: 'prompting/decomposition/plan_and_solve.md'
+      - Calculate intermediate results: 'prompting/decomposition/program_of_thought.md'
       - Generate in Parallel: 'prompting/decomposition/skeleton_of_thought.md'
   - CLI Reference:
       - "CLI Reference": "cli/index.md"
@@ -386,6 +379,7 @@ plugins:
           - cli/*.md
   - redirects:
       redirect_maps:
+         concepts/union.md: concepts/unions.md
          # Keep links to unfinished guides pointed at their technique summaries.
          prompting/few_shot/exemplar_selection/vote_k.md: 'prompting/index.md#few-shot'
          prompting/thought_generation/chain_of_thought_few_shot/memory_of_thought.md: 'prompting/index.md#thought-generation'

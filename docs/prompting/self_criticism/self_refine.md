@@ -3,6 +3,8 @@ title: "Improve With Feedback"
 description: "Self-refine is an approach that uses an LLM to generate an output, provide feedback on the output, and improve the output based on the provided feedback."
 ---
 
+# Revise answers with feedback
+
 How can we provide feedback for an LLM to improve its responses?
 
 Self-refine is an approach that uses an LLM to generate an output, provide feedback on the output, and improve the output based on the provided feedback. This processes repeats until a stopping condition is achieved. The same LLM is used for all three steps.

@@ -1,6 +1,9 @@
 ---
+title: Rephrase an ambiguous question
 description: "To help the model better infer human intention from ambiguous prompts, we can ask the model to rephrase and respond (RaR)."
 ---
+
+# Rephrase an ambiguous question
 
 How can we identify and clarify ambiguous information in the prompt?
 

@@ -196,7 +196,7 @@ import instructor
 import openai
 
 client = openai.OpenAI(
-    base_url="https://api.together.xyz/v1",
+    base_url="https://api.together.ai/v1",
     api_key=os.environ["TOGETHER_API_KEY"],
 )
 
@@ -209,7 +209,7 @@ class UserExtract(BaseModel):
 
 
 user: UserExtract = client.create(
-    model="mistralai/Mixtral-8x7B-Instruct-v0.1",
+    model="Qwen/Qwen3.8-Flash",
     response_model=UserExtract,
     messages=[
         {"role": "user", "content": "Extract jason is 25 years old"},

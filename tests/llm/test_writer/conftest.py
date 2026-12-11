@@ -1,22 +1,19 @@
 """One managed SDK call per combination of Writer model, mode and evaluation."""
 
 import os
-from itertools import product
 
 import pytest
 
 import instructor
+from instructor.models import _EXAMPLES
 
 
-@pytest.fixture(
-    params=list(product(["palmyra-x4", "palmyra-x5"], [instructor.Mode.TOOLS, instructor.Mode.MD_JSON])),
-    ids=lambda spec: f"{spec[0]}-{spec[1].name}",
-)
+@pytest.fixture(params=[instructor.Mode.TOOLS, instructor.Mode.MD_JSON], ids=lambda mode: mode.name)
 def writer(request):
     if not os.getenv("WRITER_API_KEY"):
         pytest.skip("WRITER_API_KEY is required")
     sdk = pytest.importorskip("writerai")
-    model, mode = request.param
+    model, mode = _EXAMPLES["writer"].partition("/")[2], request.param
 
     async def extract(schema, text, *, asynchronous=False, system=None, **options):
         messages = [{"role": "system", "content": system}] if system else []

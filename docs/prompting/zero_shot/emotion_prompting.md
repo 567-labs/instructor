@@ -3,6 +3,8 @@ title: "Emotion Prompting"
 description: "Adding phrases with emotional significance to humans can help enhance the performance of a language model."
 ---
 
+# Assess emotional language in prompts
+
 Do language models respond to emotional stimuli?
 
 Adding phrases with emotional significance to humans can help enhance the performance of a language model. This includes phrases such as:

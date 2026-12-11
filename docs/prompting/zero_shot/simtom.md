@@ -3,6 +3,8 @@ title: "SimToM (Simulated Theory of Mind)"
 description: "SimToM (Simulated Theory of Mind) is a two-step prompting technique that encourages a model to consider a specific perspective."
 ---
 
+# Answer from a specific perspective
+
 How can we encourage the model to focus on relevant information?
 
 SimToM (Simulated Theory of Mind) is a two-step prompting technique that encourages a model to consider a specific perspective.

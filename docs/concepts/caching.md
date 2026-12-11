@@ -3,6 +3,8 @@ title: Response caching
 description: Reuse validated responses in memory, on disk, or in Redis. Configure cache namespaces to control which Instructor clients share results.
 ---
 
+# Cache validated responses
+
 ## See Also
 
 - [Prompt Caching](./prompt_caching.md) - Cache prompts for cost optimization

@@ -1,6 +1,9 @@
 ---
+title: Compare free-text answers
 description: "Universal Self Consistency aims to extend Self-Consistency by using Large Language Models themselves to select the most consistent answer among multiple candidates"
 ---
+
+# Compare free-text answers
 
 Universal Self Consistency<sup><a href="https://arxiv.org/pdf/2311.17311">1</a></sup> aims to extend self-consistency by using a second LLM model to judge the quality of individual responses. Therefore instead of choosing the final answer based on the most frequently occurring value among each reasoning chain, we instead prompt the model to choose the most consistent answer for us relative to the prompt.
 
@@ -172,6 +175,6 @@ if __name__ == "__main__":
     """
 ```
 
-### References
+## References
 
 <sup id="ref-1">1</sup>: [Universal Self-Consistency For Large Language Model Generation](https://arxiv.org/pdf/2311.17311)

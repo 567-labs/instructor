@@ -3,6 +3,8 @@ title: Multi-Label Classification - Support Ticket Categorization
 description: Implement multi-label classification with Instructor for support tickets. Assign multiple categories like ACCOUNT, BILLING, and GENERAL_QUERY simultaneously.
 ---
 
+# Classify text with several labels
+
 For multi-label classification, we introduce a new enum class and a different Pydantic model to handle multiple labels.
 
 ```python

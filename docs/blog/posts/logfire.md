@@ -1,4 +1,5 @@
 ---
+title: Observe Instructor requests with Logfire
 authors:
 - ivanleomk
 - jxnl
@@ -17,6 +18,8 @@ tags:
 - Instructor
 - LLM Observability
 ---
+
+# Observe Instructor requests with Logfire
 
 ## Introduction
 

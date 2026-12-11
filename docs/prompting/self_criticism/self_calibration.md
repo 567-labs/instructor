@@ -1,6 +1,9 @@
 ---
+title: Estimate confidence in an answer
 description: "Self Calibration aims to get language models to determine what they know and do not know"
 ---
+
+# Estimate confidence in an answer
 
 We want our language models to be able to output the extent of their confidence in predictions. To do so, we can get language models to evaluate their responses to a given prompt using a technique called Self Calibration <sup><a href="https://arxiv.org/pdf/2207.05221">1</a></sup>
 
@@ -85,6 +88,6 @@ if __name__ == "__main__":
     """
 ```
 
-### References
+## References
 
 <sup id="ref-1">1</sup>: [Language Models (Mostly) Know What They Know](https://arxiv.org/pdf/2207.05221)

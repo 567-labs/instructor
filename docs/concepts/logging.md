@@ -3,6 +3,8 @@ title: Logging and Monitoring with Instructor - Debug Guide
 description: Implement comprehensive logging for Instructor LLM calls. Track API usage, debug issues, and monitor performance with DEBUG level logging.
 ---
 
+# Inspect requests with logging
+
 Enable DEBUG on the Instructor logger to inspect request preparation and response processing. The request helper logs the mode and response model. Provider SDKs and HTTP clients have their own loggers. Enabling DEBUG on the root logger can also capture their HTTP headers and payloads.
 
 ```python

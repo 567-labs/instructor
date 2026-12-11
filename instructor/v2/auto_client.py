@@ -177,7 +177,7 @@ _CHAT_URLS = {
     "openai": None,
     "databricks": None,
     "anyscale": None,
-    "together": "https://api.together.xyz/v1",
+    "together": "https://api.together.ai/v1",
     "deepseek": "https://api.deepseek.com",
     "openrouter": "https://openrouter.ai/api/v1",
     "perplexity": "https://api.perplexity.ai",

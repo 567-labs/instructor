@@ -1,6 +1,9 @@
 ---
+title: Compare variations of a prompt
 description: "Use Large Language Models to perform back translation in order to improve prompt performance"
 ---
+
+# Compare variations of a prompt
 
 Large Language Models are sensitive to the way that they are prompted. When prompted incorrectly, they might perform much worse despite having the information or capability to respond to the prompt. We can help find semantically similar prompts by performing back translation - where we translate our prompts to another language and back to encourage more diversity in the rephrased prompts.
 
@@ -120,6 +123,6 @@ if __name__ == "__main__":
         """
 ```
 
-### References
+## References
 
 <sup id="ref-1">1</sup>: [How Can We Know What Language Models Know? ](https://direct.mit.edu/tacl/article/doi/10.1162/tacl_a_00324/96460/How-Can-We-Know-What-Language-Models-Know)

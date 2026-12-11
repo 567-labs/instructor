@@ -1,6 +1,9 @@
 ---
+title: Work through a long source in sections
 description: "Thread of Thought helps models ignore irrelevant context in their prompt, improving overall response quality and relevance"
 ---
+
+# Work through a long source in sections
 
 By encouraging our model to examine each source in the provided context, we can help mitigate the impact of irrelevant context. This improves reasoning performance and the final output. This is known as Thread Of Thought <sup><a href="https://arxiv.org/pdf/2311.08734">1</a></sup>.
 

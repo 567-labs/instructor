@@ -1,6 +1,9 @@
 ---
+title: Score answers from diverse prompts
 description: "Diverse creates multiple prompts for a given problem before performing self-consistency for each. It then generates multiple reaosning paths before choosing the best final response"
 ---
+
+# Score answers from diverse prompts
 
 Diverse Verifier On Reasoning Step (DiVeRSe)<sup><a href="https://aclanthology.org/2023.acl-long.291/">1</a></sup> is a prompting technique which provides two main improvements
 
@@ -177,6 +180,6 @@ if __name__ == "__main__":
     #> 5
 ```
 
-### References
+## References
 
 <sup id="ref-1">1</sup>: [Making Language Models Better Reasoners with Step-Aware Verifier](https://aclanthology.org/2023.acl-long.291/)
