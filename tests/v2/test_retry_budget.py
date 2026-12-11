@@ -153,6 +153,27 @@ async def test_invalid_configuration_is_rejected_before_io(asynchronous, limit, 
     send.assert_not_called()
 
 
+@given(st.booleans(), st.integers(1, 1000))
+async def test_the_prepared_request_and_its_parser_stay_together(asynchronous, stream, limit):
+    """An extension can change the wire format but cannot bypass a spending limit."""
+    from dataclasses import replace
+
+    send = (AsyncMock if asynchronous else Mock)(return_value=value_reply(1, tokens=1))
+    handlers = replace(
+        retry.mode_registry.get_handlers(Provider.OPENAI, Mode.JSON),
+        request_handler=lambda response_model, kwargs: (response_model, dict(kwargs, stream=stream)),
+        response_parser=lambda **_: Value(value=2),
+    )
+    create = patch_v2(send, Provider.OPENAI, Mode.JSON)
+    with patch.object(retry.mode_registry, "get_handlers", side_effect=[handlers]):
+        if stream:
+            with pytest.raises(ValueError, match="streaming"):
+                await resolve(create(Value, token_budget=limit), asynchronous)
+            send.assert_not_called()
+        else:
+            assert (await resolve(create(Value, token_budget=limit), asynchronous)).value == 2
+
+
 async def test_both_client_surfaces_forward_budgets(asynchronous):
     send = (AsyncMock if asynchronous else Mock)(return_value=Value(value=1))
     for limit, api in enumerate(surfaces(send, asynchronous), start=10):

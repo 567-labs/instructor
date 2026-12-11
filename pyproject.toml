@@ -142,7 +142,6 @@ pytest_add_cli_args_test_selection = [
     "tests/coverage/test_core_patch_retry_coverage.py",
 ]
 pytest_add_cli_args = ["--tb=short"]
-max_stack_depth = 12
 
 [tool.hatch.build]
 exclude = ["/instructor/.ruff.toml"]
