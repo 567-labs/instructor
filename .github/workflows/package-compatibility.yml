@@ -26,6 +26,9 @@ jobs:
             extras: profiles
           - python: "3.14"
             sdk: latest
+          - python: "3.15"
+            sdk: latest
+            extras: typing
           - python: "3.11"
             sdk: latest
             extras: legacy,google-genai

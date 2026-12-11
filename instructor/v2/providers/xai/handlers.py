@@ -100,12 +100,19 @@ def _response_text(response: Any) -> str:
     return str(content[0]) if isinstance(content, list) and content else ""
 
 
+def _outputs(event: Any) -> Generator[Any]:
+    # xAI renamed protobuf field 2 to outputs. SDK wrappers expose choices or a single response.
+    for output in getattr(event, "outputs", None) or getattr(event, "choices", None) or (event,):
+        part = getattr(output, "delta", getattr(output, "message", None))
+        if getattr(part, "role", None) in (None, 0, 2, "assistant"):  # unset or ROLE_ASSISTANT
+            yield output
+
+
 def _truncated(event: Any) -> bool:
     # Native samples and stream pairs expose a name. Protobuf chunks use the wire enum value.
     response = event[0] if isinstance(event, tuple) and event else event
-    choices = getattr(response, "choices", None)
-    reason = getattr(choices[0] if choices else response, "finish_reason", None)
-    return reason in ("REASON_MAX_LEN", "REASON_MAX_CONTEXT", "length", 1, 2)
+    limits = ("REASON_MAX_LEN", "REASON_MAX_CONTEXT", "length", 1, 2)
+    return any(getattr(output, "finish_reason", None) in limits for output in _outputs(response))
 
 
 class _Snapshots(_ChatStream):
@@ -124,7 +131,7 @@ class _Snapshots(_ChatStream):
             response, delta = chunk
             parts = (response if self.mode is Mode.TOOLS else delta,)
         else:
-            parts = (getattr(choice, "delta", None) for choice in getattr(chunk, "choices", None) or (chunk,))
+            parts = (getattr(output, "delta", output) for output in _outputs(chunk))
         for part in parts:
             if self.mode in (Mode.JSON_SCHEMA, Mode.MD_JSON):
                 if text := getattr(part, "content", None):

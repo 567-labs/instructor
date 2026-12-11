@@ -13,6 +13,7 @@ from instructor.v2.core.registry import mode_registry
 from instructor.v2.dsl.iterable import IterableModel
 from tests.coverage._openai import chat_chunk, response_deltas
 from tests.coverage._streams import async_items, collect_items
+from tests.coverage._xai import xai_event
 
 
 class Item(BaseModel):
@@ -107,17 +108,11 @@ def mistral(mode, limit):
 
 
 def xai(mode, limit):
-    chat = pytest.importorskip("xai_sdk.chat")
     finish = "REASON_MAX_LEN" if limit else "REASON_STOP"
-    call = dict(id="c", function=dict(name="Item", arguments=PREFIX))
     if mode is Mode.TOOLS:
-        native = chat.chat_pb2.GetChatCompletionResponse(choices=[{"message": {"tool_calls": [call]}}])
-        final = chat.chat_pb2.GetChatCompletionResponse(choices=[{"finish_reason": finish}])
-        return [(chat.Response(reply, 0), None) for reply in (native, final)]
-    return [
-        chat.chat_pb2.GetChatCompletionChunk(choices=[event])
-        for event in ({"delta": {"content": PREFIX}}, {"finish_reason": finish})
-    ]
+        call = dict(id="c", function=dict(name="Item", arguments=PREFIX))
+        return [(xai_event(tool_calls=[call]), None), (xai_event(finish=finish), None)]
+    return [xai_event(chunk=True, content=PREFIX), xai_event(chunk=True, wire=True, finish=finish)]
 
 
 stream_cases = pytest.mark.parametrize(

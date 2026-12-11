@@ -23,6 +23,7 @@ from instructor.v2.providers.xai.handlers import XAIHandlerBase
 from tests.coverage._anthropic import message, tool
 from tests.coverage._openai import chat_chunk, chat_completion, response_deltas, tool_call, tool_chunks
 from tests.coverage._streams import async_items
+from tests.coverage._xai import xai_event
 
 
 class Person(BaseModel):
@@ -71,16 +72,9 @@ def payloads(handler: Any, name: str = "Ada") -> tuple[Any, Any]:
         )
         return message(content), RawContentBlockDeltaEvent(type="content_block_delta", index=0, delta=delta)
     if isinstance(handler, XAIHandlerBase):
-        pytest.importorskip("xai_sdk")
-        from xai_sdk.chat import Response as XAIResponse
-        from xai_sdk.proto import chat_pb2
-
         native_tool = dict(id="call_local", function=dict(name="PartialPerson", arguments=text))
-        part = dict(tool_calls=[native_tool]) if using_tool else dict(content=text)
-        return (
-            XAIResponse(chat_pb2.GetChatCompletionResponse(choices=[dict(index=0, message=part)]), 0),
-            chat_pb2.GetChatCompletionChunk(choices=[dict(index=0, delta=part)]),
-        )
+        part: dict[str, Any] = dict(tool_calls=[native_tool]) if using_tool else dict(content=text)
+        return xai_event(**part), xai_event(chunk=True, wire=True, **part)
     if using_tool:
         completion = chat_completion(tool_calls=[tool_call("PartialPerson", text)], usage=True)
         chunk = tool_chunks(text, name="PartialPerson")[0]

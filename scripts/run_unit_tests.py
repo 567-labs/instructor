@@ -62,7 +62,7 @@ def pytest_arguments(name: str) -> list[str]:
         ]
     for category in categories:
         args.extend(["-W", f"error::{category}"])
-    if name == "focused" and sys.version_info[:2] == (3, 14):
+    if name == "focused" and sys.version_info[:2] in ((3, 14), (3, 15)):
         # Show Cohere 7.3.2's two constructor warnings. All other deprecations still fail.
         args.extend(
             [

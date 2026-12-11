@@ -177,7 +177,7 @@ uv run --locked --extra docs mkdocs build --strict
 ```
 
 `scripts/check_types.sh` runs `uv run --no-sync ty check --error-on-warning`
-for the installed Python version and the supported range boundaries.
+for the installed Python version and for Python 3.10, 3.14 and 3.15 on all platforms.
 The [runtime test map](https://github.com/567-labs/instructor/blob/main/tests/v2/README.md)
 lists focused checks for individual changes.
 
@@ -224,7 +224,8 @@ selected extra. These checks do not make provider requests.
 
 The default profile is `legacy`. Set `PACKAGE_PYTHON` to a version or
 interpreter path. CI runs all seven profiles on Python 3.11, the minimum
-versions on 3.10 and fresh legacy resolutions on 3.10 and 3.14. See the
+versions on 3.10, fresh legacy resolutions on 3.10 and 3.14, and the three
+typing profiles on 3.15. Wheel tests fail on unexpected deprecations. See the
 [workflow](.github/workflows/package-compatibility.yml) for the exact matrix.
 A fresh resolution depends on the configured index and Python version.
 

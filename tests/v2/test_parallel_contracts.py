@@ -20,6 +20,7 @@ from instructor.v2.dsl.parallel import VertexAIParallelModel
 from tests._http_server import QuietHandler, serve
 from tests.coverage._openai import chat_completion, tool_call
 from tests.coverage._streams import resolve
+from tests.coverage._xai import xai_event
 
 
 class Contract(BaseModel):
@@ -70,18 +71,7 @@ def sdk_response(provider: Provider, calls: list[tuple[str, Any]], *, wire: bool
         return result.model_dump(mode="json") if wire else result
     tools = [tool_call(name, {"value": v}, f"call_{i}") for i, (name, v) in enumerate(calls)]
     if provider is Provider.XAI:
-        pb = pytest.importorskip("xai_sdk.proto").chat_pb2
-        raw = pb.GetChatCompletionResponse(
-            id="local_parallel",
-            model="local-model",
-            choices=[
-                {
-                    "index": 0,
-                    "message": {"tool_calls": [{"id": t.id, "function": t.function.model_dump()} for t in tools]},
-                }
-            ],
-        )
-        return raw if wire else pytest.importorskip("xai_sdk.chat").Response(raw, 0)
+        return xai_event(wire=wire, tool_calls=[{"id": t.id, "function": t.function.model_dump()} for t in tools])
     response = chat_completion(tool_calls=tools, usage=True)
     if wire:
         return response.model_dump(mode="json")
@@ -237,7 +227,7 @@ async def test_parallel_retries_through_real_sdks(provider, mode, asynchronous, 
             (item,) = await call()
             assert item.model_dump() == {"value": False}
             if provider is Provider.XAI:
-                assert item._raw_response.id == "local_parallel"
+                assert item._raw_response.id == "local"
                 assert [c.function.name for c in item._raw_response.tool_calls] == ["extract_contract"]
     first, second = requests
     assert not replies

@@ -30,6 +30,7 @@ case "${profiles[0]}" in
     typing) profiles=("" openai anthropic) ;;
 esac
 
+check=(.venv/bin/python -I -Werror::DeprecationWarning -Werror::PendingDeprecationWarning -Werror::FutureWarning)
 for extras in "${profiles[@]}"; do
     uv venv --clear --python "$python" .venv
     uv pip install --python .venv/bin/python "${wheels[0]}${extras:+[$extras]}" "${constraints[@]}"
@@ -46,13 +47,13 @@ for extras in "${profiles[@]}"; do
         UV_PROJECT_ENVIRONMENT="$tmp_dir/checker" uv run --project "$repo_root" --frozen --only-group types \
             ty check --python "$tmp_dir/.venv/bin/python" --error-on-warning "$consumer.py"
     fi
-    .venv/bin/python -I -W error::DeprecationWarning "$repo_root/tests/packaging/cold.py"
-    .venv/bin/python -I contract.py core "$extras"
+    "${check[@]}" "$repo_root/tests/packaging/cold.py"
+    "${check[@]}" contract.py core "$extras"
     if [[ $extras == *openai* || $extras == *legacy* ]]; then
-        .venv/bin/python -I contract.py openai
+        "${check[@]}" contract.py openai
     fi
     if [[ $extras == *anthropic* ]]; then
-        .venv/bin/python -I contract.py anthropic
+        "${check[@]}" contract.py anthropic
     fi
     if [[ $extras == *cli* || $extras == *legacy* ]]; then
         for command in "" files batch usage docs; do

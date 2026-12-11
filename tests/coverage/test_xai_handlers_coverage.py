@@ -267,3 +267,25 @@ def test_first_xai_item_needs_no_lookahead_and_closes_the_source():
     assert next(items).name == "Ada"
     items.close()
     assert closed == [True]
+
+
+@given(text=st.text(), reason=st.sampled_from((0, 1, 2, 3)))
+def test_xai_stream_wire_rename_preserves_content_and_stop_reason(text: str, reason: int):
+    from instructor.v2.core.errors import IncompleteOutputException
+
+    handler = handlers.XAIJSONSchemaHandler()
+    outputs = [
+        SimpleNamespace(delta=SimpleNamespace(role=5, content="tool result"), finish_reason=1),
+        SimpleNamespace(delta=SimpleNamespace(role=2, content=text), finish_reason=reason),
+    ]
+    for field in ("choices", "outputs"):
+        chunk = SimpleNamespace(**{field: outputs})
+        events = handler.extract_streaming_json([chunk])
+        if text:
+            assert next(events) == text
+        if reason in (1, 2):
+            with pytest.raises(IncompleteOutputException) as exc:
+                next(events)
+            assert exc.value.last_completion is chunk
+        else:
+            assert list(events) == []

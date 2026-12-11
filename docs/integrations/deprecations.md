@@ -68,7 +68,7 @@ On Python 3.14, `google-genai` 2.8.0 uses the deprecated private
 `typing._UnionGenericAlias`. The locked SDK uses 3.7.0 on Python 3.11+
 and 2.33.0 on Python 3.10. Cohere 7.3.2 still calls
 `asyncio.iscoroutinefunction()` when constructing clients. Instructor
-itself uses `inspect.iscoroutinefunction()`. Python 3.14 CI reports that
+itself uses `inspect.iscoroutinefunction()`. Python 3.14 and 3.15 CI report that
 specific warning in `cohere.client` and treats all other unexpected
 deprecations as errors.
 
@@ -95,6 +95,8 @@ later. Update Pydantic in the environment that uses LiteLLM.
   Instructor no longer supplies the old shared endpoint or falls back to OpenAI.
 - Fireworks 1.x exports `Fireworks` and `AsyncFireworks` at the package root.
   Instructor tries the older `fireworks.client` layout only for SDKs without those exports.
+- xAI SDK 1.21 uses `outputs` where older protobufs used `choices`. Instructor
+  reads both shapes, including finish reasons. No request changes are needed.
 - Check [Claude](https://platform.claude.com/docs/en/about-claude/model-deprecations)
   and [Cohere](https://docs.cohere.com/docs/deprecations) for model retirements.
 - [Azure](azure.md) deployment names remain unchanged. The dated factory uses
