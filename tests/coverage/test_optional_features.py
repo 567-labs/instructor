@@ -92,23 +92,6 @@ def test_native_factories_resolve_public_annotations(name: str):
         assert len(hints["client"].__args__) >= 2
 
 
-async def test_fireworks_legacy_layout_and_stream_defaults(monkeypatch):
-    from types import SimpleNamespace
-
-    from instructor.v2.providers.fireworks import client
-
-    class Async:
-        chat = SimpleNamespace(completions=SimpleNamespace(acreate=lambda **kw: kw))
-
-    monkeypatch.setitem(sys.modules, "fireworks", SimpleNamespace())
-    monkeypatch.setitem(sys.modules, "fireworks.client", SimpleNamespace(Fireworks=object, AsyncFireworks=Async))
-    assert client._sdk() == (object, Async, "acreate")
-    monkeypatch.setitem(vars(client), "AsyncFireworks", Async)
-    send = client._create(Async())
-    assert await send() == {"stream": False}
-    assert await send(stream=True) == {"stream": True}
-
-
 @pytest.mark.parametrize("name", ["anthropic", "xai", "fireworks", "mistral", "client", "handlers"])
 def test_missing_sdk_transport_is_not_a_missing_provider(monkeypatch, name):
     import builtins
@@ -124,7 +107,7 @@ def test_missing_sdk_transport_is_not_a_missing_provider(monkeypatch, name):
         "handlers": ("handlers", lambda: openrouter.__getattr__("OpenRouterJSONSchemaHandler")),
         "mistral": ("mistralai.client", _mistral_sdk.load_mistral_client_type),
         "xai": ("xai_sdk.sync.client", xai._sdk),
-        "fireworks": ("fireworks", fireworks._sdk),
+        "fireworks": ("fireworks", lambda: fireworks.__getattr__("Fireworks")),
         "client": ("client", lambda: openrouter.__getattr__("from_openrouter")),
     }[name]
     owner, attribute = (importlib, "import_module") if name == "mistral" else (builtins, "__import__")

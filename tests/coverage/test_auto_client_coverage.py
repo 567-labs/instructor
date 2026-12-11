@@ -8,7 +8,7 @@ import re
 import sys
 from collections.abc import Iterator, Mapping
 from contextlib import AbstractContextManager, nullcontext
-from functools import partial, partialmethod
+from functools import partial
 from importlib.metadata import metadata
 from typing import Any
 from unittest.mock import AsyncMock, Mock
@@ -31,13 +31,7 @@ def expected_provider_deprecation(provider: str) -> AbstractContextManager[Any]:
 
 
 @pytest.fixture(autouse=True)
-def isolated_provider_environment(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> Iterator[None]:
-    if "provider" in request.fixturenames and request.getfixturevalue("provider") == "cerebras":
-        from cerebras.cloud.sdk import AsyncCerebras, Cerebras
-
-        for sdk in (Cerebras, AsyncCerebras):
-            monkeypatch.setattr(sdk, "__init__", partialmethod(sdk.__init__, warm_tcp_connection=False))
-
+def isolated_provider_environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     for name in list(os.environ):
         if name.endswith("_API_KEY") or name.startswith(("AZURE_OPENAI_", "DATABRICKS_")):
             monkeypatch.delenv(name)
@@ -222,7 +216,7 @@ def test_cloud_sdk_credentials_and_defaults(provider, module, connect, asynchron
     sdk = importlib.import_module(module)
     client, wrapper = connect(provider, api_key="key", mode=Mode.JSON_SCHEMA, max_tokens=17)
     assert isinstance(client, getattr(sdk, ("Async" if asynchronous else "") + provider.capitalize()))
-    assert getattr(client, "_client_v1", client).api_key == "key"
+    assert client.api_key == "key"
     assert wrapper.mode is Mode.JSON_SCHEMA
     assert wrapper.default_model == "local"
     assert wrapper.kwargs["max_tokens"] == 17

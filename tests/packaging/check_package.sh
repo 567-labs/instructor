@@ -20,10 +20,14 @@ cp "$repo_root/tests/packaging/contract.py" "$tmp_dir/contract.py"
 cd "$tmp_dir"
 unset PYTHONPATH OPENAI_API_KEY OPENAI_ADMIN_KEY OPENAI_ORG_ID OPENAI_PROJECT_ID ANTHROPIC_API_KEY
 
-constraints=()
-if [ "${PACKAGE_SDK:-latest}" = minimum ]; then
-    constraints=("openai==2.0.0" "pydantic==2.8.0")
-fi
+install() {
+    local extras="$1"
+    shift
+    uv venv --clear --python "$python" .venv
+    uv pip install --python .venv/bin/python "${wheels[0]}${extras:+[$extras]}" "$@"
+    uv pip check --python .venv/bin/python
+}
+
 profiles=("${PACKAGE_EXTRAS:-legacy}")
 case "${profiles[0]}" in
     profiles) profiles=("" openai anthropic openai,anthropic vertexai cli legacy) ;;
@@ -31,10 +35,21 @@ case "${profiles[0]}" in
 esac
 
 check=(.venv/bin/python -I -Werror::DeprecationWarning -Werror::PendingDeprecationWarning -Werror::FutureWarning)
+constraints=()
+if [[ ${PACKAGE_SDK:-latest} == minimum ]]; then
+    # Resolve each SDK as a direct dependency at the oldest version allowed by the wheel.
+    for sdk in cohere groq cerebras-cloud-sdk fireworks-ai writer-sdk xai-sdk; do
+        extra="$sdk"
+        case "$sdk" in writer-sdk|xai-sdk) extra="${sdk%-sdk}" ;; esac
+        install "$extra" --resolution lowest-direct "$sdk>=0"
+        env -i PATH="$PATH" HOME="$tmp_dir" "${check[@]}" contract.py native "${sdk%%-*}"
+    done
+    install anthropic --resolution lowest-direct 'anthropic>=0'
+    "${check[@]}" contract.py anthropic
+    constraints=(--resolution lowest-direct 'openai>=0' 'pydantic>=0' 'typer>=0' 'click>=0' 'httpx>=0')
+fi
 for extras in "${profiles[@]}"; do
-    uv venv --clear --python "$python" .venv
-    uv pip install --python .venv/bin/python "${wheels[0]}${extras:+[$extras]}" "${constraints[@]}"
-    uv pip check --python .venv/bin/python
+    install "$extras" "${constraints[@]}"
     case "$extras" in
         "") consumer=lean_core ;;
         openai) consumer=test_installed_package ;;
@@ -57,7 +72,7 @@ for extras in "${profiles[@]}"; do
     fi
     if [[ $extras == *cli* || $extras == *legacy* ]]; then
         for command in "" files batch usage docs; do
-            .venv/bin/instructor ${command:+"$command"} --help >/dev/null
+            "${check[@]}" .venv/bin/instructor ${command:+"$command"} --help >/dev/null
         done
     elif .venv/bin/instructor --help >cli.log 2>&1; then
         echo 'Missing CLI dependencies should give an install hint' >&2

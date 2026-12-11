@@ -244,6 +244,26 @@ def _build_openai_compatible(config: _BuilderOptions) -> InstructorType:
     return _bind(factory, cls(api_key=key, base_url=url, **sdk), config, default_mode)
 
 
+def _native_options(name: str, kwargs: Payload) -> Payload:
+    if name == "cohere":
+        return _take(
+            kwargs, "base_url", "environment", "client_name", "timeout", "httpx_client", "thread_pool_executor"
+        )
+    if name == "xai":
+        return _take(kwargs, "api_host", "channel_options", "metadata", "timeout", "use_insecure_channel")
+    options = _http(kwargs, "base_url")
+    if name == "cerebras":
+        options["warm_tcp_connection"] = kwargs.pop("warm_tcp_connection", False)
+    elif name == "fireworks":
+        options.update(_take(kwargs, "account_id"))
+    elif name == "anthropic":
+        options.update(_take(kwargs, "auth_token", "credentials", "webhook_key", "profile"))
+        headers = options.get("default_headers") or {}
+        options["default_headers"] = {"User-Agent": f"instructor/{__version__}", **headers}
+        kwargs.setdefault("max_tokens", 4096)
+    return options
+
+
 @_builder("anthropic", "cohere", "groq", "writer", "cerebras", "fireworks", "xai")
 def _build_native(config: _BuilderOptions) -> InstructorType:
     provider = ALIAS_TO_PROVIDER[config["provider"]]
@@ -256,19 +276,10 @@ def _build_native(config: _BuilderOptions) -> InstructorType:
     else:
         symbol = ("Async" if config["async_client"] else "") + ("ClientV2" if name == "cohere" else name.capitalize())
     sdk = __import__(module, fromlist=[symbol])
-    if name == "fireworks" and not hasattr(sdk, symbol):
-        # Fireworks 0.x exposes the SDK in a submodule.
-        from fireworks import client as sdk
     factory = _factory(name)
-    options: Payload = {"api_key": config["api_key"]}
-    if name == "anthropic":
-        kwargs = config["kwargs"]
-        options.update(_http(kwargs, "base_url", "auth_token", "credentials", "webhook_key", "profile"))
-        headers = options.get("default_headers") or {}
-        options["default_headers"] = {"User-Agent": f"instructor/{__version__}", **headers}
-        kwargs.setdefault("max_tokens", 4096)
+    options = _native_options(name, config["kwargs"])
     default = Mode.TOOLS if name in ("cohere", "anthropic", "xai") else None
-    return _bind(factory, getattr(sdk, symbol)(**options), config, default)
+    return _bind(factory, getattr(sdk, symbol)(api_key=config["api_key"], **options), config, default)
 
 
 @_builder("genai", "generative-ai", "gemini", "vertexai")

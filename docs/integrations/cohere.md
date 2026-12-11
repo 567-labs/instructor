@@ -35,7 +35,7 @@ pip install "instructor[cohere]"
 
 ```
 
-This installs `cohere>=5.1.8`, which includes both V1 and V2 client support.
+The extra includes both V1 and V2 clients. See the [supported SDK versions](deprecations.md#other-providers).
 
 Export your key:
 

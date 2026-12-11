@@ -23,10 +23,6 @@ def close_idle_event_loop() -> None:
 
 
 def _close(client: Any, asynchronous: bool) -> Any:
-    if type(client).__module__.startswith("fireworks.client"):
-        client._client_v1.close()
-        client._image_client_v1.close()
-        return client.aclose() if asynchronous else None
     for name in ("aclose", "close", "__aexit__") if asynchronous else ("close", "__exit__"):
         if callable(method := getattr(client, name, None)):
             return method(None, None, None) if name.endswith("exit__") else method()

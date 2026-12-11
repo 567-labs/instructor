@@ -220,7 +220,7 @@ selected extra. These checks do not make provider requests.
 | `PACKAGE_EXTRAS=profiles` | Seven isolated installs of core, OpenAI, Anthropic, both SDKs, Vertex AI, CLI and legacy |
 | `PACKAGE_EXTRAS=typing` | Core, OpenAI and Anthropic, each with a downstream ty check |
 | `PACKAGE_EXTRAS=legacy,google-genai` | Previous baseline plus Google GenAI |
-| `PACKAGE_SDK=minimum` | OpenAI 2.0.0 and Pydantic 2.8.0 in the legacy profile |
+| `PACKAGE_SDK=minimum` | Oldest compatible OpenAI, Pydantic, HTTPX, Typer and Click together, plus isolated Anthropic, Cohere, Groq, Cerebras, Fireworks, Writer and xAI installs |
 
 The default profile is `legacy`. Set `PACKAGE_PYTHON` to a version or
 interpreter path. CI runs all seven profiles on Python 3.11, the minimum

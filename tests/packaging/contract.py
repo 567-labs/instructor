@@ -6,6 +6,7 @@ import asyncio
 import importlib
 import importlib.metadata
 import importlib.util
+import inspect
 import json
 import sys
 from pathlib import Path
@@ -324,12 +325,34 @@ def check_anthropic() -> None:
     assert "openai" not in sys.modules
 
 
+async def check_native(provider: str) -> None:
+    from instructor.v2.core.registry import mode_registry
+
+    endpoint: instructor.RequestOptions = (
+        {"api_host": "127.0.0.1:0"} if provider == "xai" else {"base_url": "https://offline.invalid"}
+    )
+    for asynchronous in (False, True):
+        client = instructor.from_provider(
+            f"{provider}/offline", api_key="test-key", async_client=asynchronous, **endpoint
+        )
+        assert isinstance(client, instructor.AsyncInstructor if asynchronous else instructor.Instructor)
+        handlers = mode_registry.get_handlers(client.provider, client.mode)
+        model, request = handlers.prepare(Result, {"messages": [{"role": "user", "content": "test"}]}, False)
+        assert model and request
+        close = getattr(client.client, "close", None) or getattr(client.client, "aclose", None)
+        if close and inspect.isawaitable(closing := close()):
+            await closing
+    assert not {"openai", "anthropic"}.intersection(sys.modules)
+
+
 if __name__ == "__main__":
     # Run in separate processes, including when both SDKs are installed.
     if sys.argv[1] == "core":
         core(sys.argv[2].split(","))
     elif sys.argv[1] == "openai":
         check_openai()
+    elif sys.argv[1] == "native":
+        asyncio.run(check_native(sys.argv[2]))
     elif sys.argv[1] == "anthropic":
         check_anthropic()
     else:

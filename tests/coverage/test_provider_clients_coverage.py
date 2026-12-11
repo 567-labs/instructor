@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import importlib
-import inspect
 import json
 from types import SimpleNamespace
 
@@ -10,6 +9,7 @@ import pytest
 from hypothesis import example, given, settings, strategies as st
 from openai.types.chat import ChatCompletion
 
+from instructor import from_provider
 from instructor.v2.core.client import AsyncInstructor, Instructor
 from instructor.v2.core.errors import ClientError, IncompleteOutputException, ModeError, ResponseParsingError
 from instructor.v2.core.mode import Mode
@@ -45,26 +45,6 @@ def response_payload(provider, model, name, age):
     return payload
 
 
-async def sdk_client(provider, module, transport, asynchronous):
-    namespace = module.groq if provider == "groq" else module
-    cls = getattr(namespace, ("Async" if asynchronous else "") + provider.capitalize())
-    options = {"api_key": "test-key", "base_url": f"https://{provider}.invalid"}
-    if provider == "fireworks" and "http_client" not in inspect.signature(cls).parameters:
-        # Fireworks 0.x hard-wires its transport and requires the /v1 suffix.
-        client = cls(**dict(options, base_url=options["base_url"] + "/v1"))
-        if asynchronous:
-            await client._client_v1._async_client.aclose()
-            client._client_v1._async_client = transport
-        else:
-            client._client_v1._client.close()
-            client._client_v1._client = transport
-        return client
-    extra = {"warm_tcp_connection": False} if provider == "cerebras" else {}
-    if provider != "fireworks":
-        extra["_strict_response_validation"] = True
-    return cls(**options, **extra, http_client=transport)
-
-
 @pytest.mark.parametrize("provider", PROVIDERS)
 @settings(max_examples=6)
 @given(name=st.text(max_size=35), age=st.integers(-1, 105))
@@ -95,7 +75,17 @@ async def test_native_chat_over_http(provider, asynchronous, name, age):
 
     http = httpx.AsyncClient if asynchronous else httpx.Client
     transport = http(transport=httpx.MockTransport(handle), trust_env=False)
-    native = await sdk_client(provider, module, transport, asynchronous)
+    client = from_provider(
+        f"{provider}/{model}",
+        api_key="test-key",
+        async_client=asynchronous,
+        mode=Mode.TOOLS,
+        base_url=f"https://{provider}.invalid",
+        http_client=transport,
+        _strict_response_validation=provider != "fireworks",
+    )
+    native = client.client
+    assert not seen
     try:
         with pytest.raises(ClientError, match="Client must be an instance.*Got: object"):
             factory(object())
@@ -105,9 +95,8 @@ async def test_native_chat_over_http(provider, asynchronous, name, age):
         assert exc.value.mode == Mode.RESPONSES_TOOLS.value
         assert Mode.TOOLS.value in exc.value.valid_modes
 
-        client = factory(native, mode=Mode.TOOLS, model=model)
         assert type(client) is (AsyncInstructor if asynchronous else Instructor)
-        assert client.client is native and client.provider is owner and client.mode is Mode.TOOLS
+        assert client.provider is owner and client.mode is Mode.TOOLS
         parsed = await resolve(client.create(User, MESSAGES, max_retries=0), asynchronous)
         assert isinstance(parsed, User) and (parsed.name, parsed.age) == (name, age)
         (body,) = seen
