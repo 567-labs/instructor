@@ -68,12 +68,15 @@ Usage: instructor jobs create-from-file [OPTIONS] FILE
 #### Usage
 
 ```sh
-$ instructor jobs create-from-file transformed_data.jsonl --validation_file validation_data.jsonl --n_epochs 3 --batch_size 16 --learning_rate_multiplier 0.5
+instructor jobs create-from-file transformed_data.jsonl \
+  --validation-file validation_data.jsonl \
+  --n-epochs 3 --batch-size 16 --learning-rate-multiplier 0.5
 ```
 
 ### Create from ID
 
-The create-from-id command uses an uploaded file and trains a model
+The create-from-id command uses an uploaded training file. Set `TRAINING_FILE_ID`
+and `VALIDATION_FILE_ID` to the IDs shown after the uploads below.
 
 ```sh
 ❯ instructor jobs create-from-id --help
@@ -104,7 +107,9 @@ $ instructor files upload transformed_data.jsonl
 $ instructor files upload validation_data.jsonl
 $ instructor files list
 ...
-$ instructor jobs create_from_id <file_id> --validation_file <validation_file_id> --n_epochs 3 --batch_size 16 --learning_rate_multiplier 0.5
+$ instructor jobs create-from-id "$TRAINING_FILE_ID" \
+    --validation-file-id "$VALIDATION_FILE_ID" \
+    --n-epochs 3 --batch-size 16 --learning-rate-multiplier 0.5
 ```
 
 ### Viewing Files and Jobs
