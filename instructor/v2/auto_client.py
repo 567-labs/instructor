@@ -54,7 +54,7 @@ def _missing_sdk(name: str, missing: str) -> str | None:
     if not (missing == sdk or sdk.startswith(missing + ".") or missing.startswith(sdk + ".")):
         return None
     label = _LABELS.get(name, name.capitalize())
-    return f"Cannot initialize {label}. {spec.sdk_hint(sdk)}"
+    return f"Cannot initialize the {label} provider. {spec.sdk_hint(sdk)}"
 
 
 _Create = Callable[[_BuilderOptions], InstructorType]
@@ -70,6 +70,7 @@ def _builder(*providers: str) -> Callable[[_Create], _Builder]:
 
             name, info = config["provider"], config["provider_info"]
             spec = PROVIDER_SPECS[ALIAS_TO_PROVIDER[name]]
+            config["model_name"] = config["kwargs"].pop("model", config["model_name"])
             mode = config["mode"] or config.get("default_mode") or spec.default_mode(config["model_name"])
             config["mode"] = require_mode(spec.provider, mode)
             try:
@@ -235,7 +236,8 @@ def _build_openai_compatible(config: _BuilderOptions) -> InstructorType:
         env_var = config.get("env_var", endpoint.key_variables if endpoint else ())
         names = (env_var,) if isinstance(env_var, str) else env_var
         key = _key(key, *(names or (f"{name.upper()}_API_KEY",)))
-    factory = api.from_openai if name in ("openai", "ollama") else _factory(name, config.get("factory_name"))
+    adapter = PROVIDER_SPECS[provider].client_provider.value
+    factory = api.from_openai if name == "openai" else _factory(adapter, config.get("factory_name"))
     cls = openai.AsyncOpenAI if config["async_client"] else openai.OpenAI
     client = cls(api_key=key, base_url=url, **sdk)
     if name != "openai":

@@ -45,7 +45,7 @@ class ProviderSpec:
 
     def sdk_hint(self, module: str | None = None) -> str:
         sdk = (module or self.sdk_module or self.provider.value).replace(".", "-").replace("_", "-")
-        reason = self.missing_sdk_message or f"{sdk} is not installed"
+        reason = self.missing_sdk_message or (f"The {sdk} package is required" if module else f"{sdk} is not installed")
         return f'{reason}. Install it with `uv pip install "instructor[{self.extra}]"`.'
 
     def default_mode(self, model: str | None = None) -> Mode:
@@ -85,7 +85,7 @@ def _spec(
     client: str | None = None,
     handler: str | None = None,
     basic: tuple[Mode, ...] = (),
-    missing_sdk_message: str | None = None,
+    missing: str | None = None,
 ) -> ProviderSpec:
     name = "azure" if provider is Provider.AZURE_OPENAI else provider.value
     factory = client or (name if supported and canonical is not Provider.GENAI else None)
@@ -114,7 +114,7 @@ def _spec(
         provider_string=_EXAMPLES[prefix] if basic else None,
         basic_modes=basic,
         async_modes=basic,
-        missing_sdk_message=missing_sdk_message,
+        missing_sdk_message=missing,
     )
 
 
@@ -140,7 +140,7 @@ _BUILTINS = (
     _spec(Provider.GEMINI, "google.genai", _GENAI, handler="genai", canonical=Provider.GENAI),
     _spec(Provider.COHERE, "cohere", basic=_BASIC),
     _spec(Provider.PERPLEXITY, "openai", (Mode.MD_JSON,), checked=(Mode.JSON, *STRUCTURED_CHAT, Mode.RESPONSES_TOOLS)),
-    _spec(Provider.XAI, "xai_sdk", STRUCTURED_CHAT, basic=_BASIC),
+    _spec(Provider.XAI, "xai_sdk", STRUCTURED_CHAT, basic=_BASIC, missing="Missing optional dependency `xai-sdk`"),
     _spec(Provider.GROQ, "groq", CHAT, basic=_BASIC, handler="openai"),
     _spec(Provider.MISTRAL, "mistralai", basic=_BASIC),
     _spec(Provider.FIREWORKS, "fireworks", CHAT, basic=_BASIC, handler="openai"),
@@ -150,9 +150,9 @@ _BUILTINS = (
         PARALLEL_CHAT,
         basic=_BASIC,
         handler="openai",
-        missing_sdk_message="cerebras is not installed",
+        missing="cerebras is not installed",
     ),
-    _spec(Provider.WRITER, "writerai", basic=_BASIC, missing_sdk_message="writer-sdk is not installed"),
+    _spec(Provider.WRITER, "writerai", basic=_BASIC, missing="writer-sdk is not installed"),
     _spec(Provider.BEDROCK, "botocore", _BEDROCK, basic=_BEDROCK),
     _spec(Provider.VERTEXAI, "google.genai", _GENAI, handler="genai", canonical=Provider.GENAI),
     _spec(Provider.AZURE_OPENAI, "openai", _OPENAI, basic=_BASIC, canonical=Provider.OPENAI, handler="openai"),

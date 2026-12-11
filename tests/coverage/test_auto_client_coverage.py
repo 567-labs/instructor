@@ -154,10 +154,13 @@ def test_import_failures_report_valid_installs_and_keep_private_payloads_out_of_
     with expected_provider_deprecation(provider), pytest.raises(ConfigurationError) as err:
         auto_client.from_provider(provider + "/model", api_key="key")
     message = str(err.value).lower()
-    label = {"azure_openai": "azure openai", "generative-ai": "google genai", "bedrock": "aws bedrock"}.get(
-        provider, provider
-    )
-    assert label in message and "pip install" in message
+    label = {
+        "azure": "azure openai",
+        "azure_openai": "azure openai",
+        "generative-ai": "google genai",
+        "bedrock": "aws bedrock",
+    }.get(provider, provider)
+    assert f"{label} provider" in message and "pip install" in message
     extra = re.search(r"instructor\[([\w-]+)\]", message)
     assert extra and extra[1] == spec.extra and spec.extra in EXTRAS
 

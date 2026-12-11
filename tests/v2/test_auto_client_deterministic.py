@@ -52,6 +52,21 @@ def test_provider_dispatch_splits_only_once(provider: str, model: str, asynchron
         assert builder.call_count == 1
 
 
+@given(model=st.text(alphabet="aB3.:/-", min_size=1), asynchronous=st.booleans())
+def test_google_builder_preserves_explicit_model(model, asynchronous):
+    with patch("google.genai.Client") as sdk, patch("instructor.from_genai") as wrap:
+        auto_client._build_google(
+            provider="google",
+            model_name="fallback",
+            async_client=asynchronous,
+            mode=None,
+            api_key="local",
+            kwargs={"model": model},
+            provider_info={},
+        )
+    wrap.assert_called_once_with(sdk.return_value, model=model, mode=Mode.TOOLS, use_async=asynchronous)
+
+
 def test_from_provider_rejects_unknown_provider() -> None:
     with pytest.raises(ConfigurationError, match="Unsupported provider: mystery"):
         auto_client.from_provider("mystery/model")
