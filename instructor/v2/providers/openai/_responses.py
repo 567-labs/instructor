@@ -78,31 +78,36 @@ def _arguments(calls: list[Any], tool: str | None) -> str | None:
     return None
 
 
-def _answer(response: Any, item: Any) -> str | None:
-    """None marks commentary, disqualifying the SDK's mixed-phase output_text."""
-    parts = _get(item, "content") or ()
-    if any(_get(part, "type") == "refusal" for part in parts):
-        raise IncompleteOutputException(last_completion=response, message="The model refused the Responses request.")
-    if _get(item, "phase") == "commentary":
-        return None
-    return "".join(_get(p, "text") or "" for p in parts if _get(p, "type") == "output_text")
-
-
-def response_json(response: Any, tool: str | None = None) -> str | None:
-    """Select the requested call or last final message. A refusal invalidates the whole result."""
+def checked_output(response: Any) -> list[Any]:
+    """The terminal envelope can refuse or fail even after parseable deltas."""
     status = _get(response, "status")
     if isinstance(status, str) and status != "completed":
         reason = incomplete_message(response) if status == "incomplete" else f"Responses status is {status}."
         raise IncompleteOutputException(last_completion=response, message=reason)
+    output = _get(response, "output") or []
+    for item in output:
+        if _get(item, "type") == "message" and any(
+            _get(part, "type") == "refusal" for part in _get(item, "content") or ()
+        ):
+            raise IncompleteOutputException(
+                last_completion=response, message="The model refused the Responses request."
+            )
+    return output
+
+
+def response_json(response: Any, tool: str | None = None) -> str | None:
+    """Select the requested call or last final message."""
     text = None
     calls = []
     caller_tool = commentary = False
-    for item in _get(response, "output") or ():
+    for item in checked_output(response):
         kind = _get(item, "type")
         if kind == "message":
-            answer = _answer(response, item)
-            commentary |= answer is None
-            text = answer or text
+            if _get(item, "phase") == "commentary":
+                commentary = True
+                continue
+            parts = _get(item, "content") or ()
+            text = "".join(_get(p, "text") or "" for p in parts if _get(p, "type") == "output_text") or text
         elif kind in ("function_call", "tool_call", "custom_tool_call"):
             caller_tool = True
             if kind != "custom_tool_call":

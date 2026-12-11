@@ -174,6 +174,23 @@ async def test_empty_or_interrupted_text_stream_is_never_a_success(asynchronous,
         await collect_chunks(_ResponsesSchema(), events, asynchronous)
 
 
+@given(st.integers(), st.booleans())
+async def test_terminal_failure_invalidates_valid_text_deltas(asynchronous, value, refused):
+    answer = json.dumps({"value": value})
+    final = output(message(answer))
+    if refused:
+        final["output"][0]["content"].append(dict(type="refusal", refusal="declined"))
+    else:
+        final["status"] = "failed"
+    events = [
+        SimpleNamespace(type="response.output_text.delta", output_index=0, delta=answer),
+        SimpleNamespace(type="response.completed", response=final),
+    ]
+    with pytest.raises(IncompleteOutputException) as error:
+        await collect_chunks(_ResponsesSchema(), events, asynchronous)
+    assert error.value.last_completion is final
+
+
 @pytest.mark.parametrize("many", [False, True])
 async def test_sdk_sse_extraction_and_stream_cleanup(asynchronous, many):
     document = '{"tasks":[{"value":42}]}' if many else '{"value":42}'

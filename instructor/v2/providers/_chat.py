@@ -17,7 +17,7 @@ from instructor.v2.core.tools import ToolSlots
 from instructor.v2.core.wire_schema import schema_title
 from instructor.v2.dsl.iterable import _ToolCallStart
 from instructor.v2.dsl.partial import PartialBase
-from instructor.v2.providers.openai._responses import incomplete_message
+from instructor.v2.providers.openai._responses import checked_output, incomplete_message
 
 
 @dataclass(slots=True)
@@ -40,6 +40,7 @@ class _ResponsesStreamResult:
         if kind == "response.incomplete":
             self.incomplete_response = event.response
         elif kind == "response.completed":
+            checked_output(getattr(event, "response", None))
             self.completed = True
         elif kind == "response.output_item.added":
             item = event.item
