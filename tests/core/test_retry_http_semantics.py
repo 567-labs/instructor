@@ -107,7 +107,7 @@ def make_client(endpoint: Endpoint, asynchronous: bool, sdk_retries: int) -> tup
 
 
 async def extract(
-    endpoint: Endpoint, asynchronous: bool, sdk_retries: int, retries: Any, timeout: Any = 10.0
+    endpoint: Endpoint, asynchronous: bool, sdk_retries: int, retries: Any, timeout: Any = None
 ) -> tuple[Any, dict[str, list[Any]]]:
     sdk, client = make_client(endpoint, asynchronous, sdk_retries)
     events = observe(client)
@@ -118,7 +118,8 @@ async def extract(
             response_model=Answer,
             messages=turn("Extract seven"),
             max_retries=retries,
-            timeout=timeout,
+            # Bound socket waits. A numeric timeout also limits the time available for retries.
+            timeout=import_module(endpoint.provider).Timeout(10.0) if timeout is None else timeout,
         )
         return await resolve(request, asynchronous), events
     except InstructorRetryException as exc:
