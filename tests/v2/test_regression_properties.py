@@ -18,7 +18,6 @@ from instructor.v2.core.json import (
     extract_json_from_stream,
     extract_json_from_stream_async,
 )
-from instructor.v2.core.messages import merge_consecutive_messages
 from instructor.v2.core.mode import Mode
 from instructor.v2.core.multimodal import Image, ImageWithCacheControl
 from instructor.v2.core.providers import Provider
@@ -187,18 +186,6 @@ def test_cache_keys_separate_policy_and_system(prompt: str, number: int) -> None
     assert key(prompt, {number: True}) is None
     safe = key(prompt, {str(number): True})
     assert safe and safe != key(prompt + "!", {str(number): True})
-
-
-@given(st.lists(text, min_size=1, max_size=12), text)
-def test_message_runs_stop_at_tool_boundaries(run: list[str], tool_id: str) -> None:
-    """4af8aa45, f6781717, e8239301. Preserve protocol metadata, order, and empty strings."""
-    messages = [{"role": "assistant", "content": part} for part in run]
-    boundary = {"role": "assistant", "content": "", "tool_call_id": tool_id}
-    request = [*messages, boundary, *messages]
-    original = deepcopy(request)
-    merged = {"role": "assistant", "content": "\n\n".join(run)}
-    assert merge_consecutive_messages(request) == [merged, boundary, merged]
-    assert request == original
 
 
 class Details(BaseModel):

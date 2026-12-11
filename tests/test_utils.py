@@ -1,6 +1,4 @@
 import json
-from copy import deepcopy
-from typing import Any
 
 import pytest
 from hypothesis import example, given, strategies as st
@@ -11,11 +9,9 @@ from instructor import ResponseSchema
 from instructor.auto_client import supported_providers
 from instructor.utils import (
     Provider,
-    combine_system_messages,
     extract_json_from_codeblock,
     extract_json_from_stream,
     extract_json_from_stream_async,
-    extract_system_messages,
     get_provider,
     update_total_usage,
 )
@@ -50,42 +46,6 @@ def test_classproperty_follows_the_actual_owner(depth):
         owner = type(f"Child{index}", (owner,), {})
     assert owner.openai_schema["name"] == owner(item=2).anthropic_schema["name"] == owner.__name__
     assert Root.openai_schema["name"] == "Root" and list(owner.model_fields) == ["item"]
-
-
-text = st.text(min_size=1, max_size=16)
-block = st.fixed_dictionaries(
-    {"type": st.just("text"), "text": text}, optional={"cache_control": st.just({"type": "ephemeral"})}
-)
-system = text | st.lists(block, max_size=4)
-
-
-@given(existing=st.none() | system, new=system)
-def test_system_message_composition_preserves_cache_control_and_ignores_other_turns(existing, new):
-    """da537a6d. Merge explicit and inline instructions without losing a cache marker."""
-
-    def blocks(value):
-        return [{"type": "text", "text": value}] if isinstance(value, str) else value or []
-
-    before = deepcopy((existing, new))
-    parts = blocks(existing) + blocks(new)
-    if existing is None:
-        expected = new
-    elif isinstance(existing, str) and isinstance(new, str):
-        expected = existing + "\n\n" + new
-    else:
-        expected = parts
-    assert combine_system_messages(existing, new) == expected
-    unrelated = [{"role": "user", "content": "request"}, {"role": "assistant", "content": "ok"}]
-    assert not extract_system_messages(unrelated)
-    turns = [{"role": "system", "content": existing}, *unrelated, {"role": "system", "content": new}]
-    assert extract_system_messages(turns) == parts
-    assert (existing, new) == before
-
-
-def test_invalid_system_message_is_rejected():
-    invalid: Any = 123
-    with pytest.raises(ValueError):
-        combine_system_messages(invalid, "new")
 
 
 class GatewayUsage(CompletionUsage):

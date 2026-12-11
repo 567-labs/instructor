@@ -41,16 +41,18 @@ def test_merge_preserves_the_order_of_plain_and_mixed_runs(turns):
     assert messages == before
 
 
-def test_long_run_ends_at_a_named_turn():
-    contents = [str(i) for i in range(2000)]
-    run = [{"role": "user", "content": s} for s in contents]
-    named = dict(run[0], name="helper")
-    assert merge_consecutive_messages([*run, named, run[0]]) == [
-        {"role": "user", "content": "\n\n".join(contents)},
-        named,
-        run[0],
-    ]
-    assert [m["content"] for m in run] == contents
+@example(["x"] * 2000, "name", "helper")
+@given(st.lists(text, min_size=1, max_size=12), st.sampled_from(["name", "tool_call_id"]), text)
+def test_message_runs_stop_at_metadata(run, field, value):
+    """4af8aa45, f6781717, e8239301. Preserve protocol metadata, order, and empty strings."""
+    role = "user" if field == "name" else "assistant"
+    messages = [{"role": role, "content": part} for part in run]
+    boundary = {"role": role, "content": "", field: value}
+    request = [*messages, boundary, *messages]
+    original = deepcopy(request)
+    merged = {"role": role, "content": "\n\n".join(run)}
+    assert merge_consecutive_messages(request) == [merged, boundary, merged]
+    assert request == original
 
 
 @given(st.lists(text, min_size=1, max_size=8))
@@ -89,21 +91,39 @@ def test_gemini_hoists_system_text_and_preserves_turns(turns):
     assert [(m["role"], m["content"]) for m in messages] == turns
 
 
-@given(text, text)
-def test_combining_system_prompts_preserves_native_blocks(a, b):
-    left, right = [block(a)], [block(b)]
-    assert combine_system_messages(None, b) == b
-    assert combine_system_messages(None, right) == right
-    assert combine_system_messages(a, b) == a + "\n\n" + b
-    assert combine_system_messages(left, right) == combine_system_messages(a, right) == left + right
-    assert combine_system_messages(left, b) == left + right
-    assert extract_system_messages([]) == extract_system_messages([{"role": "user", "content": b}]) == []
-    systems = [
-        {"role": "system", "content": a},
-        {"role": "user", "content": "omit"},
-        {"role": "system", "content": right},
-    ]
-    assert extract_system_messages(systems) == (left if a else []) + right
+native = st.fixed_dictionaries(
+    {"type": st.just("text"), "text": text}, optional={"cache_control": st.just({"type": "ephemeral"})}
+)
+system = text | st.lists(native, max_size=4)
+
+
+@given(existing=st.none() | system, new=system)
+def test_system_message_composition_preserves_cache_control_and_ignores_other_turns(existing, new):
+    """da537a6d. Merge explicit and inline instructions without losing a cache marker."""
+
+    def blocks(value):
+        return [block(value)] if isinstance(value, str) else value or []
+
+    before = deepcopy((existing, new))
+    parts = blocks(existing) + blocks(new)
+    if existing is None:
+        expected = new
+    elif isinstance(existing, str) and isinstance(new, str):
+        expected = existing + "\n\n" + new
+    else:
+        expected = parts
+    assert combine_system_messages(existing, new) == expected
+    unrelated = [{"role": "user", "content": "request"}, {"role": "assistant", "content": "ok"}]
+    assert extract_system_messages([]) == extract_system_messages(unrelated) == []
+    turns = [{"role": "system", "content": existing}, *unrelated, {"role": "system", "content": new}]
+    assert extract_system_messages(turns) == (blocks(existing) if existing else []) + (blocks(new) if new else [])
+    assert (existing, new) == before
+
+
+def test_invalid_system_message_is_rejected():
+    invalid: Any = 123
+    with pytest.raises(ValueError):
+        combine_system_messages(invalid, "new")
 
 
 histories = ["messages", "contents", "chat_history"]
