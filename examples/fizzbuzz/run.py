@@ -16,7 +16,7 @@ def fizzbuzz_gpt(n) -> list[int | str]:
                 "content": f"Return the first {n} numbers in fizzbuzz",
             },
         ],
-    )  # type: ignore
+    )
 
 
 if __name__ == "__main__":

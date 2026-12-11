@@ -8,7 +8,6 @@ repos:
         language: system
         types_or: [python, pyi, jupyter]
         require_serial: true
-        files: ^(instructor|tests|examples)/
       - id: ruff-format
         name: Run Formatter (Ruff)
         entry: uv run --frozen --isolated --only-group lint ruff format --force-exclude

@@ -86,6 +86,10 @@ def select_tests(paths: list[str]) -> TestPlan:
             or ("/" not in path and path.endswith(".md"))
         ):
             continue
+        if path.startswith("examples/"):
+            # Example regression tests live in core and the separate documentation job.
+            plan.shards.add("core")
+            continue
         provider = next(
             (p for p in PROVIDERS if path.startswith(p.test_path + "/")), None
         )

@@ -329,7 +329,12 @@ user = client.create(response_model=User, messages=[...])  # Type: User
 **Async support:**
 ```python
 client = instructor.from_provider("openai/gpt-6-luna", async_client=True)
-user = await client.create(...)  # Type: User
+
+
+async def extract(text: str) -> User:
+    return await client.create(
+        response_model=User, messages=[{"role": "user", "content": text}]
+    )
 ```
 
 **Access original completion:**

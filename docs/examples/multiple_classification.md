@@ -42,7 +42,7 @@ def multi_classify(data: str) -> MultiClassPrediction:
         messages=[
             {
                 "role": "system",
-                "content": f"You are a support agent at a tech company. Only select the labels that apply to the support ticket.",
+                "content": "You are a support agent at a tech company. Only select the labels that apply to the support ticket.",
             },
             {
                 "role": "user",

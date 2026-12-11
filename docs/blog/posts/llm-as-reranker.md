@@ -68,7 +68,7 @@ class RerankedResults(BaseModel):
 
     @field_validator("labels")
     @classmethod
-    def model_validate(cls, v: list[Label]) -> list[Label]:
+    def sort_labels(cls, v: list[Label]) -> list[Label]:
         return sorted(v, key=lambda x: x.relevancy, reverse=True)
 ```
 

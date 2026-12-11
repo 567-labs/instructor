@@ -23,4 +23,4 @@ user = client.chat.completions.create(
     messages=[
         {"role": "user", "content": "Extract Jason is 25 years old"},
     ],
-)  # type: ignore
+)

@@ -3,8 +3,7 @@ on:
   pull_request:
     paths:
       - "docs/**/*.md"
-      - "examples/**/*.py"
-      - "examples/**/*.md"
+      - "examples/**"
       - "docs/llms.txt"
       - "README*.md"
       - "CONTRIBUTING.md"

@@ -1,60 +1,8 @@
-# Exclude a variety of commonly ignored directories.
-exclude = [
-    ".bzr",
-    ".direnv",
-    ".eggs",
-    ".git",
-    ".git-rewrite",
-    ".hg",
-    ".mypy_cache",
-    ".nox",
-    ".pants.d",
-    ".pytype",
-    ".ruff_cache",
-    ".svn",
-    ".tox",
-    ".venv",
-    "__pypackages__",
-    "_build",
-    "buck-out",
-    "build",
-    "dist",
-    "node_modules",
-    "venv",
-]
-
-# Same as Black.
-line-length = 88
+target-version = "py310"
+# pytest-examples checks Python in Markdown, including MkDocs snippet directives.
+extend-exclude = ["*.md", "build", ".pyenv", ".ipynb_checkpoints"]
 output-format = "grouped"
 
-target-version = "py39"
-
 [lint]
-select = [
-  # bugbear rules
-  "B",
-  # remove unused imports
-  "F401",
-  # bare except statements
-  "E722",
-  # unused arguments
-  "ARG",
-  # pyupgrade
-  "UP",
-]
-ignore = [
-  # mutable defaults
-  "B006",
-  "B018",
-]
-
-unfixable = [
-  # disable auto fix for print statements
-  "T201",
-  "T203",
-]
-
-[lint.extend-per-file-ignores]
-"tests/test_patch.py" = ["ARG001"]
-"examples/task_planner/task_planner_topological_sort.py" = ["ARG002"]
-"examples/citation_with_extraction/main.py" = ["ARG001"]
+select = ["ARG", "B", "E722", "F", "UP"]
+unfixable = ["T201", "T203"]

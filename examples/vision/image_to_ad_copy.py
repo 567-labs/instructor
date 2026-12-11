@@ -2,7 +2,6 @@ import json
 import logging
 import os
 import sys
-from typing import Optional
 
 from dotenv import find_dotenv, load_dotenv
 from openai import OpenAI
@@ -32,13 +31,13 @@ class Product(BaseModel):
     name: str = Field(
         description="A generic name for the product.", examples=["Headphones"]
     )
-    key_features: Optional[list[str]] = Field(
+    key_features: list[str] | None = Field(
         description="A list of key features of the product that stand out.",
         examples=[["Wireless", "Noise Cancellation"]],
         default=None,
     )
 
-    description: Optional[str] = Field(
+    description: str | None = Field(
         description="A description of the product.",
         examples=["Wireless headphones with noise cancellation."],
         default=None,
@@ -58,14 +57,14 @@ class IdentifiedProduct(BaseModel):
     Represents a list of products identified in the images.
     """
 
-    products: Optional[list[Product]] = Field(
+    products: list[Product] | None = Field(
         description="A list of products identified by the AI.",
         examples=[[{"name": "Headphones", "key_features": ["Wireless"]}]],
         default=None,
     )
 
     error: bool = Field(default=False)
-    message: Optional[str] = Field(default=None)
+    message: str | None = Field(default=None)
 
     def __bool__(self):
         return self.products is not None and len(self.products) > 0
@@ -161,11 +160,11 @@ def run(images: list[str]) -> tuple[list[Product], list[AdCopy]]:
 
     if identified_products.error:
         rprint(f"[red]Error: {identified_products.message}[/red]")
-        return []
+        return [], []
 
-    if not identified_products:
+    if not identified_products.products:
         rprint("[yellow]No products identified.[/yellow]")
-        return []
+        return [], []
 
     for product in identified_products.products:
         ad_copy: AdCopy = generate_ad_copy(product)
@@ -196,7 +195,7 @@ if __name__ == "__main__":
     products, ad_copies = run(image_list)
 
     rprint(f"[green]{len(products)} products identified:[/green]")
-    for product, ad_copy in zip(products, ad_copies):
+    for product, ad_copy in zip(products, ad_copies, strict=True):
         rprint(f"[green]{product}[/green]")
         rprint(f"[blue]Ad Copy: {ad_copy.ad_copy}[/blue]")
 

@@ -2,9 +2,12 @@
 
 import ast
 import json
+import re
 import shlex
+from collections.abc import Iterator
 from itertools import chain, groupby
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 from pytest_examples import CodeExample, EvalExample, find_examples
@@ -79,17 +82,34 @@ def check_example_api(node: ast.AST, path: Path) -> None:
             pytest.fail(f"{path} should use inspect.iscoroutinefunction")
         case ast.Attribute(value=ast.Name(id="YouTubeTranscriptApi"), attr="get_transcript" | "list_transcripts"):
             pytest.fail(f"{path} should use YouTubeTranscriptApi().fetch() or .list()")
-        case ast.FunctionDef(decorator_list=decorators):
-            for d in decorators:
-                if (
-                    isinstance(d, ast.Call)
-                    and ast.unparse(d.func) == "model_validator"
-                    and any(
-                        k.arg == "mode" and isinstance(k.value, ast.Constant) and k.value.value == "after"
-                        for k in d.keywords
-                    )
-                ):
-                    assert node.args.args[0].arg != "cls", (path, node.name)
+        case ast.Call(func=ast.Name(id="eval" | "exec")):
+            pytest.fail(f"{path} must not execute generated code")
+        case ast.FunctionDef():
+            check_validators(node, path)
+
+
+def check_validators(node: ast.FunctionDef, path: Path) -> None:
+    for call in node.decorator_list:
+        if not isinstance(call, ast.Call):
+            continue
+        name = ast.unparse(call.func).rsplit(".", 1)[-1]
+        if name in {"field_validator", "model_validator"}:
+            assert node.name != "model_validate", (path, node.name)
+        if name == "model_validator" and any(
+            k.arg == "mode" and isinstance(k.value, ast.Constant) and k.value.value == "after" for k in call.keywords
+        ):
+            assert node.args.args[0].arg != "cls", (path, node.name)
+
+
+def notebook_examples() -> Iterator[tuple[Path, str]]:
+    for path in Path("docs/tutorials").glob("*.ipynb"):
+        for cell in json.loads(path.read_text(encoding="utf-8"))["cells"]:
+            text = "".join(cell["source"])
+            if cell["cell_type"] == "code":
+                yield path, "\n".join(line for line in text.splitlines() if not line.startswith(("!", "%")))
+            elif cell["cell_type"] == "markdown":
+                for code in re.findall(r"^[ \t]*```(?:python|py)\b[^\n]*\n(.*?)^[ \t]*```", text, re.M | re.S):
+                    yield path, dedent(code)
 
 
 def test_current_examples_avoid_retired_apis():
@@ -115,13 +135,7 @@ def test_current_examples_avoid_retired_apis():
         if "blog" not in b.path.parts and b.path.stem != "migration"
     )
     scripts = ((p, p.read_text(encoding="utf-8")) for p in Path("examples").rglob("*.py"))
-    notebooks = (
-        (path, "".join(line for line in cell["source"] if not line.startswith(("!", "%"))))
-        for path in Path("docs/tutorials").glob("*.ipynb")
-        for cell in json.loads(path.read_text(encoding="utf-8"))["cells"]
-        if cell["cell_type"] == "code"
-    )
-    for path, source in chain(guides, scripts, notebooks):
+    for path, source in chain(guides, scripts, notebook_examples()):
         for node in ast.walk(ast.parse(source, filename=str(path), feature_version=(3, 10))):
             check_example_api(node, path)
             if isinstance(node, ast.Attribute):
@@ -158,10 +172,13 @@ def test_generated_endpoint_matches_the_checked_example():
 
 @pytest.mark.parametrize("example", EXAMPLES, ids=str)
 def test_documented_python(example: CodeExample, eval_example: EvalExample, pytestconfig: pytest.Config) -> None:
-    # Preserve the syntax of dated posts while checking the active guides against our minimum version.
-    if "blog" not in example.path.parts:
-        eval_example.set_config(target_version="py310")
-    if (expanded := resolve_snippet(example)) is not example:
+    expanded = resolve_snippet(example)
+    # Fragments can share imports across a page. An included script must stand alone.
+    eval_example.set_config(
+        target_version="py38" if "blog" in example.path.parts else "py310",
+        ruff_ignore=["F821"] if expanded is example else [],
+    )
+    if expanded is not example:
         # A guide update must never replace a snippet directive with a copy of the file.
         eval_example.lint(expanded)
         return

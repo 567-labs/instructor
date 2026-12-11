@@ -313,7 +313,7 @@ prompts = [
     "Create a water-based superhero",
     "Create an earth-based superhero",
 ]
-heroes = await create_heroes_batch(prompts)
+heroes = asyncio.run(create_heroes_batch(prompts))
 ```
 
 # Testing Strategies

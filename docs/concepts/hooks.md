@@ -280,6 +280,7 @@ class TestMyApp(unittest.TestCase):
             response_model=str,
         )
 
+        self.assertIsInstance(result, str)
         mock_handler.assert_called_once()
         response = mock_handler.call_args[0][0]
         self.assertEqual(response.model, "gpt-6-luna")

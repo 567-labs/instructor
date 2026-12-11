@@ -52,7 +52,10 @@ def extract_table(url: str):
             },
         ],
     )
-    return MultiSearchQuery.model_validate_json(completion.choices[0].message.content)
+    content = completion.choices[0].message.content
+    if content is None:
+        raise ValueError("No table returned")
+    return MultiSearchQuery.model_validate_json(content)
 
 
 if __name__ == "__main__":

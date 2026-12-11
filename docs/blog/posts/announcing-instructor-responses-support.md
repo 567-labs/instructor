@@ -92,7 +92,7 @@ async def get_user_profile():
         "openai/gpt-4.1-mini", mode=instructor.Mode.RESPONSES_TOOLS, async_client=True
     )
 
-    profile = await async_client.responses.create(
+    return await async_client.responses.create(
         input="Extract: Maria lives in Spain.", response_model=UserProfile
     )
 ```

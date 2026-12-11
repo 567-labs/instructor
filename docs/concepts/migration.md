@@ -82,7 +82,11 @@ import instructor
 openai_client = openai.AsyncOpenAI()
 client = instructor.apatch(openai_client)
 
-user = await client.chat.completions.create(...)
+
+async def extract(name: str):
+    return await client.chat.completions.create(
+        response_model=User, messages=[{"role": "user", "content": name}]
+    )
 ```
 
 **After:**
@@ -92,7 +96,11 @@ import instructor
 
 client = instructor.from_provider("openai/gpt-6-luna", async_client=True)
 
-user = await client.create(...)
+
+async def extract(name: str):
+    return await client.create(
+        response_model=User, messages=[{"role": "user", "content": name}]
+    )
 ```
 
 ## Provider-Specific Migrations

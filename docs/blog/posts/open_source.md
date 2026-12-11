@@ -253,7 +253,7 @@ resp = patched_chat.create(
     messages=[
         {
             "role": "user",
-            "content": f'Extract the following entities: "Jason is 20"',
+            "content": 'Extract the following entities: "Jason is 20"',
         },
     ],
 )

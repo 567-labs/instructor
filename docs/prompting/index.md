@@ -194,7 +194,7 @@ Techniques for breaking down complex problems:
 | [Faithful CoT](decomposition/faithful_cot.md) | Use natural and symbolic language | Mathematical reasoning |
 | [Least-to-Most](decomposition/least_to_most.md) | Solve increasingly complex subproblems | Educational applications |
 | [Plan and Solve](decomposition/plan_and_solve.md) | Generate a structured plan | Project planning |
-| [Program of Thought](decomposition/program_of_thought.md) | Use code for reasoning | Algorithmic problems |
+| [Program of Thought](decomposition/program_of_thought.md) | Compute a bounded sequence of operations | Arithmetic problems |
 | Recursive Thought | Recursively solve subproblems | Hierarchical problems |
 | [Skeleton of Thought](decomposition/skeleton_of_thought.md) | Generate outline structure | Writing, planning |
 | Tree of Thought | Search through possible paths | Decision trees, exploration |

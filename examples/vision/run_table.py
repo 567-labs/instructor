@@ -16,7 +16,7 @@ client = instructor.from_openai(OpenAI(), mode=instructor.Mode.MD_JSON)
 
 
 def to_markdown(df: pd.DataFrame) -> str:
-    return df.to_markdown()
+    return df.to_markdown() or ""
 
 
 def md_to_df(data: Any) -> Any:
@@ -30,7 +30,7 @@ def md_to_df(data: Any) -> Any:
             .dropna(axis=1, how="all")
             .iloc[1:]
             .map(lambda x: x.strip())
-        )  # type: ignore
+        )
     return data
 
 

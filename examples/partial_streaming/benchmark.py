@@ -4,10 +4,12 @@ import time
 import instructor
 from instructor.v2.providers.openai.schema import make_strict_schema
 from openai import OpenAI
+from openai.types.chat import ChatCompletionUserMessageParam
+from openai.types.shared_params import ResponseFormatJSONSchema
 from pydantic import BaseModel
 
 MODEL = "gpt-6-luna"
-MESSAGES = [
+MESSAGES: list[ChatCompletionUserMessageParam] = [
     {
         "role": "user",
         "content": "Describe a Harry Potter character with their name, role, and age.",
@@ -26,7 +28,7 @@ class User(BaseModel):
 def benchmark_raw_stream() -> float:
     # Use the same structured output schema as create_partial.
     response_model = instructor.Partial[User]
-    response_format = {
+    response_format: ResponseFormatJSONSchema = {
         "type": "json_schema",
         "json_schema": {
             "name": response_model.__name__,

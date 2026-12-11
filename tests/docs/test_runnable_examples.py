@@ -1,6 +1,7 @@
 """Exercise the examples without credentials, network requests or persistent databases."""
 
 import json
+import re
 import sys
 from contextlib import nullcontext
 from pathlib import Path
@@ -9,6 +10,8 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from examples.task_planner.task_planner_topological_sort import Task, TaskPlan
+from hypothesis import example, given, strategies as st
 from pydantic import ValidationError
 from pytest_examples import find_examples
 
@@ -51,6 +54,117 @@ async def test_citation_example_keeps_source_text_and_treats_patterns_literally(
         assert ask(question, source).model_dump()["answer"] == [
             {"statement": "at Waterloo", "substring_quotes": ["Waterloo"]}
         ]
+
+
+async def test_language_comparison_sends_the_same_ten_passages(monkeypatch):
+    monkeypatch.setitem(sys.modules, "langdetect", SimpleNamespace(detect=lambda _: "test"))
+    demo = run_path("examples/match_language/run.py")
+    baseline = demo["Summary"](summary="Example")
+    extended = demo["MultilingualSummary"](summary="Example", detected_language="test")
+    inputs = []
+    for result in (baseline, extended):
+        calls = []
+        async with connected("https://example.invalid", True, chat_reply(calls, result)) as sdk:
+            monkeypatch.setitem(demo["main"].__globals__, "AsyncOpenAI", lambda sdk=sdk: nullcontext(sdk))
+            await demo["main"](result is baseline)
+        inputs.append([c["messages"][-1]["content"] for c in calls])
+    assert inputs[0] == inputs[1]
+    assert len(inputs[0]) == len(set(inputs[0])) == 10
+    assert all(p.strip() for p in inputs[0])
+
+
+@given(st.text(), st.integers(-2, 20), st.integers(-2, 20))
+def test_passages_cover_the_document_without_a_redundant_final_request(text, size, overlap):
+    from examples.situate_context.run import chunking_function
+
+    if not 0 <= overlap < size:
+        with pytest.raises(ValueError):
+            chunking_function(text, size, overlap)
+        return
+    parts = chunking_function(text, size, overlap)
+    if not text:
+        assert not parts
+        return
+    assert len(parts) == max(1, (len(text) - overlap - 1) // (size - overlap) + 1)
+    assert all(len(p) == size for p in parts[:-1])
+    assert len(parts) == 1 or len(parts[-1]) > overlap
+    assert parts[0] + "".join(p[overlap:] for p in parts[1:]) == text
+
+
+@given(st.lists(st.integers(0, 10), min_size=1, max_size=12))
+def test_reranker_requires_original_ids_and_preserves_input_order_for_ties(scores):
+    from examples.reranker.run import RerankedResults
+
+    labels = [dict(chunk_id=str(i), relevancy=v, reason="sample") for i, v in enumerate(scores)]
+    context = {"chunks": [{"id": str(i)} for i in range(len(scores))]}
+    results = RerankedResults.model_validate({"labels": labels[::-1]}, context=context)
+    assert [int(item.chunk_id) for item in results.labels] == sorted(range(len(scores)), key=lambda i: -scores[i])
+    for wrong in (labels[:-1], [*labels, labels[0]], [*labels[:-1], {**labels[-1], "chunk_id": "extra"}]):
+        with pytest.raises(ValidationError, match="exactly once"):
+            RerankedResults.model_validate({"labels": wrong}, context=context)
+
+
+@given(st.lists(st.integers(0, 255), min_size=1, max_size=8))
+@example([0, 1, 1, 6])
+async def test_planner_executes_shared_prerequisites_once(masks):
+    tasks = tuple(
+        Task(id=i, task=str(i), subtasks=tuple(j for j in range(i) if mask & (1 << j))) for i, mask in enumerate(masks)
+    )
+    plan = TaskPlan(task_graph=tasks[::-1])
+    seen: set[int] = set()
+
+    async def solve(task: Task, deps: dict[int, int]) -> int:
+        assert task.id not in seen and seen.issuperset(deps)
+        assert deps == {i: i for i in task.subtasks}
+        seen.add(task.id)
+        return task.id
+
+    assert await plan.execute(solve) == {task.id: task.id for task in tasks}
+
+
+@pytest.mark.parametrize("edges", [[], [(0, []), (0, [])], [(0, [1])], [(0, [1]), (1, [0])]])
+def test_planner_rejects_invalid_dependencies_during_validation(edges):
+    with pytest.raises(ValidationError):
+        TaskPlan.model_validate({"task_graph": [dict(id=i, task=str(i), subtasks=deps) for i, deps in edges]})
+
+
+async def test_planner_reads_the_validated_schedule(monkeypatch):
+    from examples.task_planner import task_planner_topological_sort as planner
+
+    tasks = (Task(id=2, task="Combine", subtasks=(1,)), Task(id=1, task="Look up"))
+    async with connected("https://example.invalid", False, chat_reply([], TaskPlan(task_graph=tasks))) as sdk:
+        monkeypatch.setattr(planner, "OpenAI", lambda: nullcontext(sdk))
+        assert list(planner.task_planner("Compare").stages()) == [(tasks[1],), (tasks[0],)]
+
+
+@given(st.integers(-(10**6), 10**6), st.integers(-(10**6), 10**6), st.integers(1, 10**6))
+def test_arithmetic_operations_have_exact_inverses(start, offset, divisor):
+    from examples.calculation.run import Calculation
+
+    steps = [("add", offset), ("divide", divisor), ("multiply", divisor), ("subtract", offset)]
+    data = {"start": start, "steps": [dict(op=op, value=n) for op, n in steps]}
+    assert Calculation.model_validate(data).evaluate() == start
+
+
+@pytest.mark.parametrize(("page", "answer"), [("program_of_thought", 300), ("faithful_cot", 7)])
+async def test_arithmetic_examples_accept_only_bounded_operations(page, answer, monkeypatch):
+    from examples.calculation import run
+
+    source = Path("docs/prompting/decomposition", page + ".md").read_text()
+    (data,) = re.findall(r"```json\n(.*?)\n```", source, re.S)
+    plan = run.Calculation.model_validate_json(data)
+    async with connected("https://example.invalid", False, chat_reply([], plan)) as sdk:
+        monkeypatch.setattr(run, "OpenAI", lambda: nullcontext(sdk))
+        assert run.translate("Calculate").evaluate() == answer
+    for steps in (
+        [{"op": "divide", "value": 0}],
+        [{"op": "exec", "value": 1}],
+        [{"op": "add", "value": "1"}],
+        [{"op": "add", "value": 10**6 + 1}],
+        [{"op": "add", "value": 1}] * 17,
+    ):
+        with pytest.raises(ValidationError):
+            run.Calculation.model_validate({"start": 1, "steps": steps})
 
 
 def test_sql_example_keeps_database_id_out_of_the_prompt():

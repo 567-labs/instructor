@@ -74,8 +74,7 @@ response = client.create(
     ],
 )
 
-# Example response:
-{
+expected = {
     "query": "Show me customer support tickets opened in the past week.",
     "time_filter": {
         "start_date": "2024-02-10T00:00:00",

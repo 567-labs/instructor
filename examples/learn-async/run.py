@@ -1,4 +1,5 @@
-import time
+from time import perf_counter
+from contextlib import contextmanager
 import asyncio
 
 import instructor
@@ -9,18 +10,11 @@ from openai import AsyncOpenAI
 client = instructor.from_openai(AsyncOpenAI())
 
 
-class Timer:
-    def __init__(self, name):
-        self.name = name
-        self.start = None
-        self.end = None
-
-    async def __aenter__(self):
-        self.start = time.time()
-
-    async def __aexit__(self, *args, **kwargs):
-        self.end = time.time()
-        print(f"{self.name} took {(self.end - self.start):.2f} seconds")
+@contextmanager
+def timed(name: str):
+    start = perf_counter()
+    yield
+    print(f"{name} took {perf_counter() - start:.2f} seconds")
 
 
 class Person(BaseModel):
@@ -60,7 +54,7 @@ async def main():
     This is the simplest way to run multiple async functions in series.
     It will wait for each function to complete before continuing.
     """
-    async with Timer("for loop"):
+    with timed("for loop"):
         persons = []
         for text in dataset:
             person = await extract_person(text)
@@ -71,7 +65,7 @@ async def main():
     This is the simplest way to run multiple async functions in parallel.
     It will wait for all of the functions to complete before continuing.
     """
-    async with Timer("asyncio.gather"):
+    with timed("asyncio.gather"):
         tasks_get_persons = [extract_person(text) for text in dataset]
         all_person = await asyncio.gather(*tasks_get_persons)
         print("asyncio.gather:", all_person)
@@ -82,7 +76,7 @@ async def main():
     large dataset and want to start processing the results as soon
     as they are ready.
     """
-    async with Timer("asyncio.as_completed"):
+    with timed("asyncio.as_completed"):
         all_persons = []
         tasks_get_persons = [extract_person(text) for text in dataset]
         for person in asyncio.as_completed(tasks_get_persons):
@@ -101,12 +95,12 @@ async def main():
         async with sem:
             return await extract_person(text)
 
-    async with Timer("asyncio.gather (rate limited)"):
+    with timed("asyncio.gather (rate limited)"):
         tasks_get_persons = [rate_limited_extract_person(text) for text in dataset]
         resp = await asyncio.gather(*tasks_get_persons)
         print("asyncio.gather (rate limited):", resp)
 
-    async with Timer("asyncio.as_completed (rate limited)"):
+    with timed("asyncio.as_completed (rate limited)"):
         all_persons = []
         tasks_get_persons = [rate_limited_extract_person(text) for text in dataset]
         for person in asyncio.as_completed(tasks_get_persons):

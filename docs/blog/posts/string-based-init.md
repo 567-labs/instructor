@@ -78,15 +78,18 @@ client = instructor.from_provider("openai/gpt-5.4-mini")
 async_client = instructor.from_provider("anthropic/claude-3-sonnet", async_client=True)
 
 # Use like any other async client
-response = await async_client.create(
-    response_model=UserInfo,
-    messages=[
-        {
-            "role": "user",
-            "content": "Extract information about John who is 30 years old",
-        }
-    ],
-)
+
+
+async def extract_user():
+    return await async_client.create(
+        response_model=UserInfo,
+        messages=[
+            {
+                "role": "user",
+                "content": "Extract information about John who is 30 years old",
+            }
+        ],
+    )
 ```
 
 ## Mode Selection
@@ -130,7 +133,7 @@ The `from_provider` function includes robust error handling to help you quickly 
 # Missing dependency
 try:
     client = instructor.from_provider("anthropic/claude-3-sonnet")
-except ImportError as e:
+except ImportError:
     print("Error: Install the anthropic package first")
     # pip install anthropic
 

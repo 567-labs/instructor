@@ -1,15 +1,16 @@
 ---
 title: Citation Extraction with CitationMixin
-description: Learn how to extract and validate citations from source text using CitationMixin to prevent hallucinations.
+description: Match quotes against the supplied source and recover their original text.
 ---
 
 # Citation Extraction with CitationMixin
 
-CitationMixin is a Pydantic mixin that helps extract and validate citations from source text. It ensures that quotes used in your extracted data actually exist in the source context, preventing hallucinations.
-
 ## What is CitationMixin?
 
-CitationMixin adds citation validation to your Pydantic models. When you use it, your model gets a `substring_quotes` field that contains quotes from the source text. The mixin automatically validates that these quotes exist in the source and corrects them to match exact spans.
+`CitationMixin` adds a `substring_quotes` field to a Pydantic model. When
+you pass the source as validation context, the mixin keeps matching
+passages in their original wording. A matching quote shows where the words
+came from. Check separately that they support the extracted claim.
 
 Exact matches work with the core package. Install `instructor[citations]` to
 correct near matches, or combine it with your provider, for example
@@ -178,7 +179,7 @@ Use CitationMixin when:
 
 - You need to verify that extracted information comes from source text
 - You're building RAG (Retrieval Augmented Generation) systems
-- You want to prevent hallucinations by validating citations
+- You want to omit quotes the matcher cannot find
 - You need exact quote spans for highlighting or display
 
 ## Limitations

@@ -15,6 +15,9 @@ Live examples send data to a service and may incur charges.
   Both print untrusted model output for review. Neither writes or executes it.
 - [Build a FastAPI endpoint](codegen-from-schema/readme.md) from an OpenAPI document.
 - [Check source quotes](citation_with_extraction/README.md) or stream them from a local FastAPI app.
+- [Trace a FastAPI app](logfire-fastapi/Readme.md) with one shared async client.
+- [Calculate with validated arithmetic](calculation/run.py) without executing generated code.
+- [Rank search results](reranker/run.py) and [generate context for overlapping passages](situate_context/run.py).
 
 ## Where earlier examples moved
 
@@ -25,7 +28,11 @@ fixtures, images and example results.
 
 | Earlier example | Maintained example |
 | --- | --- |
+| `query_planner_execution` and planner diagram scripts | [Validate a task plan](../docs/examples/planning-tasks.md) and [execute shared prerequisites once](task_planner/task_planner_topological_sort.py). |
 | Citation deployment and diagram scripts | [Quote validation](../docs/examples/exact_citations.md) and [local app](citation_with_extraction/README.md) |
+| `fastapi_app/script.py`, `logfire-fastapi/test.py` | Run [main.py](fastapi_app/main.py) to print the schema. Use the [local HTTP example](logfire-fastapi/Readme.md) for streaming. |
+| `match_language/run_v1.py`, `match_language/run_v2.py` | Install `instructor[openai]` and `langdetect`. Run [run.py](match_language/run.py) with or without `--baseline` against the same passages. |
+| `evals/streamlit.py` | Run `streamlit run examples/evals/dashboard.py` to explore the [bundled data](evals/dashboard.py). |
 | `simple-extraction`, `automodel`, `patching` | [First extraction](../docs/getting-started.md), [client setup](../docs/concepts/from_provider.md), [parallel tools](../docs/concepts/parallel.md) |
 | `batch_api/run_batch_test.py` | [Batch CLI](../docs/cli/batch.md) and [processing results](../docs/concepts/batch.md) |
 | `caching_prototype`, `caching/lru.py` | [Caching and isolation](../docs/concepts/caching.md) |

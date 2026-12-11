@@ -246,7 +246,7 @@ users = client.create_iterable(
         },
         {
             "role": "user",
-            "content": (f"Extract `Jason is 10 and John is 10`"),
+            "content": ("Extract `Jason is 10 and John is 10`"),
         },
     ],
 )

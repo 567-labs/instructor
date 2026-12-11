@@ -1,8 +1,22 @@
 [src]
-include = ["instructor", "tests", "scripts", "benchmarks"]
+include = ["instructor", "tests", "scripts", "benchmarks", "examples"]
+
+[rules]
+deprecated = "error"
 
 [[overrides]]
 include = ["scripts/*.py"]
 [overrides.analysis]
 # The front-matter utility and Python 3.10 release scripts use these optional imports.
 allowed-unresolved-imports = ["frontmatter", "tomli"]
+
+[[overrides]]
+include = ["examples/**/*.py"]
+[overrides.analysis]
+# Check integrations against installed types when available. They are optional in CI.
+allowed-unresolved-imports = [
+    "PIL", "burr.core", "dakera", "datamodel_code_generator", "erdantic",
+    "fastapi", "fastapi.responses", "langdetect", "logfire", "nltk", "numpy",
+    "pandas", "redis", "spacy", "sqlmodel", "starlette.responses", "streamlit",
+    "youtube_transcript_api",
+]

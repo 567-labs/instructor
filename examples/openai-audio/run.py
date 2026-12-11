@@ -29,7 +29,7 @@ resp = client.chat.completions.create(
             ],
         },
     ],
-)  # type: ignore
+)
 
 print(resp)
 # > Person(name='Jason', age=20)

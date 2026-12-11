@@ -4,7 +4,7 @@ import asyncio
 
 from pydantic import BaseModel
 
-from instructor import from_provider
+from instructor import Message, from_provider
 from instructor.cache import DiskCache
 
 
@@ -17,7 +17,9 @@ async def main() -> None:
     cache = DiskCache("./my_cache_directory")
     client = from_provider("openai/gpt-6-luna", cache=cache)
     async_client = from_provider("openai/gpt-6-luna", async_client=True, cache=cache)
-    messages = [{"role": "user", "content": "Extract Jason is 25 years old."}]
+    messages: list[Message] = [
+        {"role": "user", "content": "Extract Jason is 25 years old."}
+    ]
 
     namespace = "example-account:api.openai.com"
     first = client.create(

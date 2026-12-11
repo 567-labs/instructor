@@ -84,7 +84,7 @@ import instructor
 client = instructor.from_provider("cohere/command-r-plus")
 
 
-system_prompt = f"""\
+system_prompt = """\
 You are a world class educator working on organizing your lecture notes.
 Read the document below and extract a StructuredDocument object from it where each section of the document is centered around a single concept/topic that can be taught in one lesson.
 Each line of the document is marked with its line number in square brackets (e.g. [1], [2], [3], etc). Use the line numbers to indicate section start and end.
@@ -153,7 +153,7 @@ def doc_with_lines(document):
 client = instructor.from_provider("cohere/command-r-plus")
 
 
-system_prompt = f"""\
+system_prompt = """\
 You are a world class educator working on organizing your lecture notes.
 Read the document below and extract a StructuredDocument object from it where each section of the document is centered around a single concept/topic that can be taught in one lesson.
 Each line of the document is marked with its line number in square brackets (e.g. [1], [2], [3], etc). Use the line numbers to indicate section start and end.

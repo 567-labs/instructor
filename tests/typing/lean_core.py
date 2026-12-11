@@ -103,8 +103,8 @@ def check_results() -> None:
     from instructor.v2.dsl.maybe import MaybeBase
 
     assert_type(dsl.Maybe(Item), type[MaybeBase[Item]])
-    dsl.Partail  # ty: ignore[unresolved-attribute]
-    validation.llm_validtor  # ty: ignore[unresolved-attribute]
+    _ = dsl.Partail  # ty: ignore[unresolved-attribute]
+    _ = validation.llm_validtor  # ty: ignore[unresolved-attribute]
 
     rows = ListResponse([Item(key=1)])
     assert_type(rows[0], Item)

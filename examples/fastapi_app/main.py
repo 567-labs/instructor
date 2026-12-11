@@ -45,3 +45,9 @@ async def search(request: SearchRequest) -> SearchResponse:
         ],
         response_model=SearchResponse,
     )
+
+
+if __name__ == "__main__":
+    import json
+
+    print(json.dumps(SearchResponse.model_json_schema(), indent=2))

@@ -32,7 +32,7 @@ resp = client.messages.create(
         }
     ],
     response_model=User,
-)  # type: ignore
+)
 
 assert isinstance(resp, User)
 assert resp.name == "JOHN"  # due to validation

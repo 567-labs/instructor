@@ -1,7 +1,6 @@
 import json
 import logging
 import sys
-from typing import Optional
 
 from dotenv import find_dotenv, load_dotenv
 from openai import OpenAI
@@ -22,7 +21,7 @@ logger.setLevel("INFO")
 
 class Competitor(BaseModel):
     name: str
-    features: Optional[list[str]]
+    features: list[str] | None
 
 
 # Define models

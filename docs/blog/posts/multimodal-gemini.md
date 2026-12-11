@@ -189,6 +189,9 @@ To address these limitations and expand the capabilities of our video analysis s
 1. **Timestamp Extraction**: Enhance the model to provide timestamps for each recommendation or point of interest mentioned in the video. This could be achieved by:
 
    ```python
+   from typing import Literal
+
+
    class TimestampedRecommendation(BaseModel):
        timestamp: str
        timestamp_format: Literal["HH:MM", "HH:MM:SS"]  # Helps with parsing

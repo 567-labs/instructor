@@ -64,33 +64,30 @@ def judge_relevance(question: str, text: str) -> Judgment:
 
 
 if __name__ == "__main__":
-    test_pairs = [
-        {
-            "question": "What are the main causes of climate change?",
-            "text": "Global warming is primarily caused by human activities, such as burning fossil fuels, deforestation, and industrial processes. These activities release greenhouse gases into the atmosphere, trapping heat and leading to a rise in global temperatures.",
-            "is_similar": True,
-        },
-        {
-            "question": "How does photosynthesis work?",
-            "text": "Photosynthesis is the process by which plants use sunlight, water, and carbon dioxide to produce oxygen and energy in the form of sugar. It occurs in the chloroplasts of plant cells and is essential for life on Earth.",
-            "is_similar": True,
-        },
-        {
-            "question": "What are the benefits of regular exercise?",
-            "text": "The Eiffel Tower, located in Paris, France, was completed in 1889. It stands 324 meters tall and was originally built as the entrance arch for the 1889 World's Fair.",
-            "is_similar": False,
-        },
-        {
-            "question": "How do vaccines work?",
-            "text": "The process of baking bread involves mixing flour, water, yeast, and salt to form a dough. The dough is then kneaded, left to rise, shaped, and finally baked in an oven.",
-            "is_similar": False,
-        },
+    cases = [
+        (
+            "What are the main causes of climate change?",
+            "Global warming is primarily caused by human activities, such as burning fossil fuels, deforestation, and industrial processes. These activities release greenhouse gases into the atmosphere, trapping heat and leading to a rise in global temperatures.",
+            True,
+        ),
+        (
+            "How does photosynthesis work?",
+            "Photosynthesis is the process by which plants use sunlight, water, and carbon dioxide to produce oxygen and energy in the form of sugar. It occurs in the chloroplasts of plant cells and is essential for life on Earth.",
+            True,
+        ),
+        (
+            "What are the benefits of regular exercise?",
+            "The Eiffel Tower, located in Paris, France, was completed in 1889. It stands 324 meters tall and was originally built as the entrance arch for the 1889 World's Fair.",
+            False,
+        ),
+        (
+            "How do vaccines work?",
+            "The process of baking bread involves mixing flour, water, yeast, and salt to form a dough. The dough is then kneaded, left to rise, shaped, and finally baked in an oven.",
+            False,
+        ),
     ]
-
-    score = 0
-    for pair in test_pairs:
-        result = judge_relevance(pair["question"], pair["text"])
-        if result.similarity == pair["is_similar"]:
-            score += 1
-
-    print(f"Score: {score}/{len(test_pairs)}")
+    score = sum(
+        judge_relevance(question, text).similarity == expected
+        for question, text, expected in cases
+    )
+    print(f"Score: {score}/{len(cases)}")

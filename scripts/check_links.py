@@ -4,7 +4,6 @@ Check for broken internal links in documentation files.
 
 Finds:
 - Broken internal links (missing target files)
-- Broken anchor links
 - Orphaned pages (no incoming links)
 """
 
@@ -29,12 +28,11 @@ def extract_links(content: str, file_path: Path) -> list[tuple[str, int]]:  # no
 
     # Match markdown links: [text](url)
     for match in re.finditer(r"\[([^\]]+)\]\(([^)]+)\)", content):
-        link_text = match.group(1)
         link_url = match.group(2)
         line_num = content[: match.start()].count("\n") + 1
 
         # Skip external links
-        if link_url.startswith(("http://", "https://", "mailto:", "#")):
+        if link_url.startswith(("http://", "https://", "mailto:", "//", "#")):
             continue
 
         links.append((link_url, line_num))
@@ -42,28 +40,11 @@ def extract_links(content: str, file_path: Path) -> list[tuple[str, int]]:  # no
     return links
 
 
-def resolve_link(link_url: str, source_file: Path, docs_dir: Path) -> tuple[bool, str]:  # noqa: ARG001
-    """
-    Resolve a relative link and check if target exists.
-
-    Returns:
-        (exists, resolved_path)
-    """
-    # Split anchor if present
-    if "#" in link_url:
-        link_path, anchor = link_url.split("#", 1)
-    else:
-        link_path = link_url
-        anchor = None
-
-    # Resolve relative path
-    source_dir = source_file.parent
-    target_path = (source_dir / link_path).resolve()
-
-    # Check if file exists
-    exists = target_path.exists()
-
-    return exists, str(target_path)
+def resolve_link(link_url: str, source_file: Path, docs_dir: Path) -> tuple[bool, str]:
+    path = link_url.partition("#")[0].partition("?")[0]
+    root = docs_dir if path.startswith("/") else source_file.parent
+    target = (root / path.lstrip("/")).resolve()
+    return target.exists(), str(target)
 
 
 def check_file(file_path: Path, docs_dir: Path) -> dict[str, list[tuple[str, int]]]:
@@ -90,7 +71,7 @@ def check_file(file_path: Path, docs_dir: Path) -> dict[str, list[tuple[str, int
 
 def find_orphaned_pages(files: list[Path], docs_dir: Path) -> set[Path]:
     """Find pages with no incoming links."""
-    all_files = set(files)
+    all_files = {file.resolve() for file in files}
     referenced_files = set()
 
     for file_path in files:

@@ -330,12 +330,6 @@ from pydantic import BaseModel
 import instructor
 
 
-class Action(BaseModel):
-    """Base action class."""
-
-    type: str
-
-
 class SendMessage(BaseModel):
     type: Literal["send_message"]
     message: str

@@ -17,6 +17,10 @@ class PlanCase(NamedTuple):
 
 CASES = {
     "docs": PlanCase(("docs/guide.md", "README.md", "tests/docs/test_guide.py")),
+    "examples": PlanCase(("examples/claim-extraction/run.py", "docs/guide.md"), ("core",)),
+    "example-and-live": PlanCase(
+        ("examples/demo.py", "tests/llm/test_writer/test_tools.py"), ("core",), providers=("Writer",)
+    ),
     "core-unit": PlanCase(("tests/test_hooks.py",), ("core",)),
     "two-unit-groups": PlanCase(("tests/v2/test_parser.py", "tests/coverage/test_batch.py"), ("v2", "focused")),
     "mixed-provider-modes": PlanCase(

@@ -1,11 +1,8 @@
 import instructor
 import enum
 
-from typing import Optional
 from pydantic import BaseModel, Field
 from openai import OpenAI
-
-client = instructor.from_openai(OpenAI())
 
 
 class Action(enum.Enum):
@@ -35,30 +32,30 @@ class TaskAction(BaseModel):
     method: Action = Field(
         description="Method of creating and closing a task: to close a task, only an ID is required"
     )
-    waiting_on: Optional[list[int]] = Field(
+    waiting_on: list[int] | None = Field(
         None, description="IDs of tasks that this task is waiting on"
     )
-    name: Optional[str] = Field(None, description="Name of the task")
-    notes: Optional[str] = Field(None, description="Notes about the task")
-    bucket: Optional[Buckets] = Field(
+    name: str | None = Field(None, description="Name of the task")
+    notes: str | None = Field(None, description="Notes about the task")
+    bucket: Buckets | None = Field(
         None, description="Bucket of the task, to set, or update"
     )
-    project: Optional[Projects] = Field(
+    project: Projects | None = Field(
         None, description="Project of the task, to set, or update"
     )
 
 
 class Response(BaseModel):
     text: str = Field(description="The text of the response")
-    task_action: Optional[list[TaskAction]] = Field(
+    task_action: list[TaskAction] | None = Field(
         description="The action to take on the task"
     )
 
 
-initial_messages = [
+initial_messages: list[instructor.Message] = [
     {
         "role": "system",
-        "content": "You are an AI assistant. have the ability to create, update, and close tasks.",
+        "content": "Propose updates to the task list based on the request. Existing tasks have IDs.",
     },
     {
         "role": "assistant",
@@ -86,33 +83,9 @@ initial_messages = [
     },
 ]
 
-response: Response = client.chat.completions.create(
-    messages=initial_messages,
-    response_model=Response,
-    model="gpt-6-luna",
-)  # type: ignore
-
-print(response.model_dump_json(indent=2))
-{
-    "text": "Updating task to create 20 GIFs and creating a new task to create an additional 20 animated GIFs after the initial task is done.",
-    "task_action": [
-        {
-            "id": 23,
-            "method": "update_task",
-            "waiting_on": None,
-            "name": "Create 20 new GIFs",
-            "notes": "The user increased the number of GIFs from 10 to 20. They plan to create these as they work through their daily tasks, creating about one to two GIFs per day. If this plan doesn't work, they will reconsider their strategy.",
-            "bucket": "taskbot",
-            "project": "personal_site",
-        },
-        {
-            "id": 24,
-            "method": "create_task",
-            "waiting_on": [23],
-            "name": "Create 20 new animated GIFs",
-            "notes": "The task will be initiated once the task with id 23 is completed.",
-            "bucket": "taskbot",
-            "project": "personal_site",
-        },
-    ],
-}
+if __name__ == "__main__":
+    with OpenAI() as sdk:
+        response = instructor.from_openai(sdk).create(
+            messages=initial_messages, response_model=Response, model="gpt-6-luna"
+        )
+        print(response.model_dump_json(indent=2))

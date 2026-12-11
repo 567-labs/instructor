@@ -17,7 +17,8 @@ import subprocess
 import sys
 import time
 import tracemalloc
-from typing import Any, Callable, cast
+from typing import Any, cast
+from collections.abc import Callable
 from types import GenericAlias
 
 ROOT = Path(__file__).resolve().parents[1]

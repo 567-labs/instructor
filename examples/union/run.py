@@ -1,5 +1,4 @@
 from pydantic import BaseModel, Field
-from typing import Union
 import instructor
 from openai import OpenAI
 
@@ -36,7 +35,7 @@ class Finish(BaseModel):
 
 # Union of Search, Lookup, and Finish
 class TakeAction(BaseModel):
-    action: Union[Search, Lookup, Finish]
+    action: Search | Lookup | Finish
 
     def process(self):
         """Process the action."""

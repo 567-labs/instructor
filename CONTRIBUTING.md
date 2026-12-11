@@ -49,7 +49,10 @@ Keep the default install SDK-free. After changing dependencies, run
 only the locked core dependencies for pip users. Review both files before
 staging them. Pre-commit and CI compare the export without modifying it.
 Pre-commit checks the public types in an isolated core install. CI checks
-the full source with the optional SDKs installed.
+the SDK, tests, scripts, benchmarks and examples. Changes confined to
+examples run offline checks without starting live provider tests.
+`ty` reports statically marked deprecations as errors. Optional integrations listed
+in `ty.toml` get additional type checks when those packages are installed.
 
 ### Working with optional dependencies
 
@@ -121,6 +124,11 @@ Use plain language and runnable examples with complete imports. Add new
 pages to `mkdocs.yml`. Document the extra, model ID and any explicit option
 the example requires. Check the actual request body with a local transport.
 
+Material for MkDocs announces end of support on May 5, 2027. Before
+changing the site generator, check redirects, blog URLs, rendered API
+references, embedded examples and the `llms.txt` index. See the
+[theme migration guide](https://zensical.org/docs/compatibility/mkdocs/migration/).
+
 ### Contributing to evals
 
 Follow the shared tests in [tests/llm](https://github.com/567-labs/instructor/tree/main/tests/llm).
@@ -173,7 +181,8 @@ for the installed Python version and the supported range boundaries.
 The [runtime test map](https://github.com/567-labs/instructor/blob/main/tests/v2/README.md)
 lists focused checks for individual changes.
 
-Python blocks in the guides and example READMEs are discovered automatically.
+The offline checks inspect Python in guides, example READMEs and both code
+and Markdown cells of tutorial notebooks.
 To share a runnable example, put `--8<-- "examples/path/sample.py"` by
 itself inside a Python code fence in the guide. MkDocs and the offline
 tests both read that file. Format the file with Ruff. See the

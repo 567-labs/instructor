@@ -113,6 +113,13 @@ may still show the APIs available at the time.
 | `Field(example=...)`, `min_items` or `max_items` | `examples=[...]`, `min_length` or `max_length` |
 | `pydantic.BaseSettings` | Install `pydantic-settings` and import `BaseSettings` from `pydantic_settings`. |
 | `datetime.utcnow()` | `datetime.now(timezone.utc)` returns a timezone-aware value. |
+| A field validator named `model_validate` | Give the validator its own name so Pydantic's public method stays callable. |
+
+The [source quote example](../examples/exact_citations.md) uses the library
+matcher. Its old public deployment and `modal.Stub` example were retired.
+The [local Streamlit dashboard](https://github.com/567-labs/instructor/blob/main/examples/evals/dashboard.py)
+uses Streamlit's default chart width and no longer shadows the installed
+`streamlit` package.
 
 ## Instructor compatibility helpers
 

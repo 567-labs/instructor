@@ -3,8 +3,8 @@ import zipfile
 from pathlib import Path
 
 import pytest
-
 from packaging.requirements import Requirement
+
 from scripts.verify_release_artifacts import (
     expected_requirements,
     package_files,

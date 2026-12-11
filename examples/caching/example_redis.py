@@ -5,7 +5,7 @@ from typing import Any
 from pydantic import BaseModel
 from redis import Redis
 
-from instructor import from_provider
+from instructor import Message, from_provider
 from instructor.cache import BaseCache
 
 
@@ -28,7 +28,9 @@ class UserDetail(BaseModel):
 if __name__ == "__main__":
     with Redis(host="localhost", decode_responses=True) as store:
         client = from_provider("openai/gpt-6-luna", cache=RedisCache(store))
-        messages = [{"role": "user", "content": "Extract Jason is 25 years old."}]
+        messages: list[Message] = [
+            {"role": "user", "content": "Extract Jason is 25 years old."}
+        ]
         first = client.create(
             response_model=UserDetail, messages=messages, cache_ttl=3600
         )

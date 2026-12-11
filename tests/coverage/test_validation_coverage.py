@@ -174,7 +174,7 @@ def test_async_validation_context_preserves_context_object():
 
 def test_v2_rejects_an_unknown_public_attribute():
     with pytest.raises(AttributeError) as exc_info:
-        instructor_v2.not_an_instructor_export  # ty: ignore[unresolved-attribute]
+        _ = instructor_v2.not_an_instructor_export  # ty: ignore[unresolved-attribute]
 
     assert str(exc_info.value) == ("module 'instructor.v2' has no attribute 'not_an_instructor_export'")
 

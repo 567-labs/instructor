@@ -51,7 +51,7 @@ def generate_stepback_question():
         messages=[
             {
                 "role": "user",
-                "content": f"""
+                "content": """
                 You are an expert at world knowledge. Your task is to step back
                 and paraphrase a question to a more generic step-back question,
                 which is easier to answer.

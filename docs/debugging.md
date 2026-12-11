@@ -122,11 +122,7 @@ create_kwargs = {
     # paste from InstructorRetryException.create_kwargs
 }
 
-try:
-    client.create(response_model=MyModel, **create_kwargs)
-except Exception as err:
-    # Inspect and iterate
-    raise
+client.create(response_model=MyModel, **create_kwargs)
 ```
 
 This pattern captures the exact inputs that triggered a failure.
