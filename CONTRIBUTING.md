@@ -27,8 +27,12 @@ uv run --no-sync ruff check instructor tests
 
 The development extra includes the legacy dependencies, the Anthropic SDK,
 pytest, Hypothesis and ty. The lint group supplies Ruff. Use
-`uv sync --locked --all-extras --group lint` for the full provider and
-typing checks. `uv run --no-sync` keeps the selected environment intact.
+`uv sync --locked --group sdk-tests --group lint` for the full provider and
+typing checks. For an isolated provider environment, use
+`uv sync --locked --group live-tests --extra anthropic` or select another SDK.
+This command only installs dependencies. Running the live tests requires
+credentials and can incur charges. `uv run --no-sync` keeps the selected
+environment intact.
 
 To run the repository's pre-commit hooks locally, install the pinned tool.
 
@@ -150,9 +154,9 @@ For the full offline checks on Python 3.11, use the same three disjoint
 groups as CI. These commands run from the repository root on a POSIX shell.
 
 ```bash
-uv sync --locked --python 3.11 --all-extras --group lint
+uv sync --locked --python 3.11 --group sdk-tests --group lint
 uv run --no-sync ruff check .
-uv run --no-sync ruff format --check instructor tests
+uv run --no-sync ruff format --check .
 scripts/check_types.sh
 for group in focused core v2; do
     COVERAGE_FILE=".coverage.$group" uv run --no-sync python -m scripts.run_unit_tests "$group" || exit 1
@@ -160,7 +164,7 @@ done
 uv run --no-sync coverage combine .coverage.focused .coverage.core .coverage.v2
 uv run --no-sync coverage report
 uv run --no-sync pytest tests/docs
-uv run --no-sync mkdocs build
+uv run --locked --extra docs mkdocs build --strict
 ```
 
 `scripts/check_types.sh` runs `uv run --no-sync ty check --error-on-warning`

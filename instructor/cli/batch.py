@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import time
-import warnings
 from collections.abc import Callable
 from datetime import datetime
 from importlib import import_module
@@ -15,6 +14,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from instructor._deprecations import warn_deprecated
 from instructor._factory import split_model
 from instructor.models import _EXAMPLES
 
@@ -41,7 +41,7 @@ _COLORS = {"pending": "yellow", "processing": "blue", "completed": "green"}
 
 def _select(value: str, legacy: bool | None) -> str:
     if legacy is not None:
-        warnings.warn("--use-anthropic is deprecated. Specify the provider directly.", DeprecationWarning, stacklevel=3)
+        warn_deprecated("--use-anthropic is deprecated. Specify the provider directly.")
     if legacy:
         return PROVIDER_MODEL_MAP["anthropic"] if "/" in value else "anthropic"
     return value

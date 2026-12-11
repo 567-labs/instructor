@@ -1,7 +1,6 @@
 """Responses methods preserve the same typed contract in both SDKs."""
 
 from collections.abc import Iterable
-from itertools import product
 
 import pytest
 from openai.types.responses import Response
@@ -18,14 +17,12 @@ class UserProfile(BaseModel):
     bio: str
 
 
-MODES = [instructor.Mode.RESPONSES_TOOLS, instructor.Mode.RESPONSES_TOOLS_WITH_INBUILT_TOOLS]
 PROMPT = "Generate a profile for a user named John who is 30 years old"
 
 
-@pytest.fixture(params=list(product(models, MODES)))
+@pytest.fixture(params=models)
 def responses(sdk, request):
-    model, mode = request.param
-    return instructor.from_openai(sdk, model=model, mode=mode).responses
+    return instructor.from_openai(sdk, model=request.param, mode=instructor.Mode.RESPONSES_TOOLS).responses
 
 
 @pytest.mark.parametrize("raw", [False, True])

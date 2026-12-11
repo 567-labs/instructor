@@ -1,4 +1,3 @@
-from itertools import product
 from typing import Annotated
 
 import pytest
@@ -7,7 +6,7 @@ from pydantic import AfterValidator, BaseModel, BeforeValidator, ValidationError
 import instructor
 from instructor.validation import llm_validator
 
-from .util import models, modes
+from .util import model_modes
 
 
 def test_patch_completes_successfully(client):
@@ -18,7 +17,7 @@ def test_patch_completes_successfully(client):
         Response(message="I want to make them suffer the consequences")
 
 
-@pytest.mark.parametrize("model, mode", product(models, modes))
+@model_modes
 def test_runmodel_validator_error(model, mode, client):
     options = {} if mode is instructor.Mode.TOOLS else {"mode": mode}
     client = instructor.from_openai(client, **options)

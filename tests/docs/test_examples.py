@@ -1,6 +1,7 @@
 """Discover Python blocks once. Formatting never calls a provider."""
 
 import ast
+import json
 from itertools import chain, groupby
 from pathlib import Path
 
@@ -47,6 +48,8 @@ def check_example_api(node: ast.AST, path: Path) -> None:
             attr="parse_obj" | "parse_raw" | "schema_json" | "__fields__" | "utcnow" | "utcfromtimestamp"
         ):
             pytest.fail(f"{path} uses {node.attr}")
+        case ast.Attribute(value=ast.Name(id="asyncio"), attr="iscoroutinefunction"):
+            pytest.fail(f"{path} should use inspect.iscoroutinefunction")
         case ast.FunctionDef(decorator_list=decorators):
             for d in decorators:
                 if isinstance(d, ast.Call) and ast.unparse(d.func) == "model_validator":
@@ -70,8 +73,14 @@ def test_current_examples_avoid_retired_apis():
     imports = {"instructor.exceptions", "instructor.hooks", "vertexai.generative_models", "google.generativeai"}
     guides = ((b.path, b.source) for b in EXAMPLES if "blog" not in b.path.parts and b.path.stem != "migration")
     scripts = ((p, p.read_text(encoding="utf-8")) for p in Path("examples").rglob("*.py"))
-    for path, source in chain(guides, scripts):
-        for node in ast.walk(ast.parse(source)):
+    notebooks = (
+        (path, "".join(line for line in cell["source"] if not line.startswith(("!", "%"))))
+        for path in Path("docs/tutorials").glob("*.ipynb")
+        for cell in json.loads(path.read_text(encoding="utf-8"))["cells"]
+        if cell["cell_type"] == "code"
+    )
+    for path, source in chain(guides, scripts, notebooks):
+        for node in ast.walk(ast.parse(source, filename=str(path), feature_version=(3, 10))):
             check_example_api(node, path)
             if isinstance(node, ast.Attribute):
                 owner = ast.unparse(node.value)

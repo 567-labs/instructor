@@ -11,7 +11,9 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ### Instructor 2.0 development
 
-- The dated Azure factory now uses `2024-10-21` by default. Pass `api_version` or set `OPENAI_API_VERSION` to override it. An explicit Entra token provider no longer sends an ambient Azure API key.
+- Deprecated aliases report the calling line. The [migration guide](docs/integrations/deprecations.md) lists the replacements.
+- Anthropic `Mode.JSON_SCHEMA` always uses `output_config.format` on supported SDKs. An old `output_format` keyword warns and is replaced by the response schema. Use `Mode.JSON` to request prompt-based JSON. An obsolete SDK without a schema transformer now raises an import error.
+- The dated Azure factory now uses `2024-10-21` by default. Pass `api_version` or set `OPENAI_API_VERSION` to override it. An explicit credential takes precedence over both Azure credential variables. Passing conflicting credentials now raises an error.
 - `llm_validator` now inherits the bound model and sampling options. An unbound OpenAI client still uses `gpt-6-luna`. For other unbound clients, specify a model. Pass `temperature=0` for the previous sampling setting if your model accepts it.
 - Chat-compatible and Anthropic tool modes now preserve an explicit `tool_choice`, including for parallel calls. Omitting it keeps the model default.
 - Cohere, xAI and Vertex AI parallel tools raise `IncompleteOutputException` on token limits even if a partial response has valid JSON. An xAI iterable yields completed items before raising. Partial streams retain their latest snapshot.

@@ -129,4 +129,4 @@ for query in confidential_queries:
 
 `instructor` provides a robust solution for organizations needing to handle confidential document queries locally. By processing these queries on your own hardware, you can leverage advanced AI capabilities while maintaining the highest standards of data privacy and security.
 
-But this goes far beyond just simple confidential documents, using local models unlocks a whole new world of interesting use-cases, fine-tuned specialist models and more!
+You can also classify documents with a local model that specializes in your domain.

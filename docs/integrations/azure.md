@@ -51,7 +51,7 @@ client = instructor.from_azure(sdk, model="my-deployment")
 
 ## Authenticate with Microsoft Entra ID
 
-Install `azure-identity` and assign the identity an appropriate role on the Azure resource. For the dated Azure API, supply a token provider for the Cognitive Services scope. Choose one credential source. Instructor keeps an ambient API key out of token-provider requests. Older SDKs can still prefer an ambient `AZURE_OPENAI_AD_TOKEN` over a different explicit credential.
+Install `azure-identity` and assign the identity an appropriate role on the Azure resource. For the dated Azure API, supply a token provider for the Cognitive Services scope. The `azure/` and `azure_openai/` factories accept one explicit credential. It takes precedence over both Azure credential variables. If you supply none, the SDK chooses the environment token before the environment API key. Wrapping an existing SDK client with `from_azure` leaves its authentication settings unchanged.
 
 ```python
 import instructor

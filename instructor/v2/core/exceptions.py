@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import warnings
 from typing import TYPE_CHECKING
 
+from instructor._deprecations import warn_deprecated
 from instructor._types import Context
 from instructor.v2.core.errors import ConfigurationError
 
@@ -41,5 +41,5 @@ class RegistryValidationMixin:
             raise ValidationContextError(
                 "Cannot provide both 'context' and 'validation_context'. Use 'context' instead."
             )
-        warnings.warn("'validation_context' is deprecated. Use 'context' instead.", DeprecationWarning, stacklevel=3)
+        warn_deprecated("'validation_context' is deprecated. Use 'context' instead.")
         return validation_context

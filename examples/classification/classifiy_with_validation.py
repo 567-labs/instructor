@@ -1,4 +1,4 @@
-# pip install openai instructor
+# uv pip install "instructor[openai]" tqdm
 from pydantic import BaseModel, field_validator, Field
 import openai
 import instructor

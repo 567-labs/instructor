@@ -1,13 +1,11 @@
 """Historical exception imports. Prefer instructor.core."""
 
-import warnings
+from instructor._deprecations import warn_deprecated
 
-warnings.warn(
+warn_deprecated(
     "Importing from 'instructor.exceptions' is deprecated and will be removed in a future version. "
     "Please import from 'instructor.core' instead. "
-    "For example: 'from instructor.core import InstructorRetryException'",
-    DeprecationWarning,
-    stacklevel=2,
+    "Use 'from instructor.core import InstructorRetryException'."
 )
 
 from .core.exceptions import *  # noqa: F403

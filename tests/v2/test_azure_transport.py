@@ -45,7 +45,8 @@ async def test_azure_routing_and_credentials(asynchronous, foundry):
 
 
 @pytest.mark.parametrize("prefix", ["azure", "azure_openai"])
-async def test_azure_aliases_and_entra_credentials(prefix, monkeypatch, asynchronous):
+@pytest.mark.parametrize("credential", ["key", "token", "provider", "environment"])
+async def test_azure_aliases_and_entra_credentials(prefix, monkeypatch, asynchronous, credential):
     for key in ("AZURE_OPENAI_API_KEY", "AZURE_OPENAI_AD_TOKEN"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("OPENAI_API_KEY", "unit-unrelated-key")
@@ -54,13 +55,19 @@ async def test_azure_aliases_and_entra_credentials(prefix, monkeypatch, asynchro
         instructor.from_provider(f"{prefix}/contact-deployment")
 
     monkeypatch.setenv("AZURE_OPENAI_API_KEY", "unit-another-principal")
+    monkeypatch.setenv("AZURE_OPENAI_AD_TOKEN", "unit-ambient-token")
     monkeypatch.setenv("OPENAI_API_VERSION", "unit-api-version")
 
     def handler(request: Request) -> Response:
         assert request.url.path == "/openai/responses"
         assert request.url.params["api-version"] == "unit-api-version"
-        assert request.headers["Authorization"] == "Bearer unit-entra-token"
-        assert "api-key" not in request.headers
+        if credential == "key":
+            assert request.headers["api-key"] == "unit-key"
+            assert "Authorization" not in request.headers
+        else:
+            token = "unit-ambient-token" if credential == "environment" else "unit-entra-token"
+            assert request.headers["Authorization"] == f"Bearer {token}"
+            assert "api-key" not in request.headers
         assert request.headers["X-Tenant"] == "private"
         assert request.url.params["trace"] == "test"
         assert b"private" not in request.content
@@ -76,7 +83,10 @@ async def test_azure_aliases_and_entra_credentials(prefix, monkeypatch, asynchro
         )
         client = instructor.from_provider(
             f"{prefix}/contact-deployment",
-            azure_ad_token_provider=lambda: "unit-entra-token",
+            max_retries=0,
+            api_key="unit-key" if credential == "key" else None,
+            azure_ad_token="unit-entra-token" if credential == "token" else None,
+            azure_ad_token_provider=(lambda: "unit-entra-token") if credential == "provider" else None,
             organization="org",
             default_headers={"X-Tenant": "private"},
             default_query={"trace": "test"},
@@ -88,7 +98,7 @@ async def test_azure_aliases_and_entra_credentials(prefix, monkeypatch, asynchro
         assert isinstance(client.client, openai.AsyncAzureOpenAI if asynchronous else openai.AzureOpenAI)
         assert client.client.organization == "org"
         assert not {"organization", "default_headers", "default_query"}.intersection(client.kwargs)
-        result = client.create(response_model=Contact, messages=[{"role": "user", "content": "Avery"}])
+        result = client.create(response_model=Contact, messages=[{"role": "user", "content": "Avery"}], max_retries=0)
         assert (await resolve(result, asynchronous)).name == "Avery"
 
 
@@ -118,3 +128,8 @@ def test_public_azure_factory_imports_are_identical() -> None:
     from instructor.v2.providers.azure.client import from_azure as canonical
 
     assert legacy is legacy_client is from_azure is canonical
+
+
+def test_ambiguous_explicit_azure_credentials_fail_before_a_request():
+    with pytest.raises(ConfigurationError, match="only one of api_key"):
+        instructor.from_provider("azure/example", api_key="dummy", azure_ad_token_provider=lambda: "dummy")

@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import re
 import types
-import warnings
 from collections.abc import AsyncGenerator, AsyncIterable, Callable, Generator, Iterable, Mapping
 from contextlib import suppress
 from contextvars import ContextVar
@@ -27,6 +26,7 @@ from pydantic import AliasChoices, AliasPath, BaseModel, ValidationError, create
 from pydantic.fields import FieldInfo
 from pydantic_core import SchemaValidator, core_schema
 
+from instructor._deprecations import warn_deprecated
 from instructor.v2.core.errors import IncompleteOutputException
 from instructor.v2.core.function_calls import _ModelCache
 from instructor.v2.core.protocols import Model, Payload
@@ -65,12 +65,10 @@ class PartialLiteralMixin:
         super().__init_subclass__(**kwargs)
         if PartialLiteralMixin not in cls.__bases__:
             return  # Building derived Pydantic models does not introduce another use of the mixin.
-        warnings.warn(
+        warn_deprecated(
             "PartialLiteralMixin is deprecated and no longer necessary. "
             "Completeness-based validation now handles Literal and Enum types "
-            "automatically during streaming. You can safely remove this mixin.",
-            DeprecationWarning,
-            stacklevel=2,
+            "automatically during streaming. You can safely remove this mixin."
         )
 
 

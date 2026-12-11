@@ -144,7 +144,7 @@ for user in client.create_iterable(
 | Mode | What Instructor requests |
 | --- | --- |
 | `Mode.TOOLS` | Tool input matching the response type |
-| `Mode.JSON_SCHEMA` | Native JSON in `output_config.format` on supported SDKs |
+| `Mode.JSON_SCHEMA` | Native JSON in `output_config.format` on standard or beta Messages |
 | `Mode.JSON` | JSON in a text reply |
 
 ### Mode Auto-Detection

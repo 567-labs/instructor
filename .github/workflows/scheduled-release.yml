@@ -74,7 +74,7 @@ jobs:
         run: uv python install 3.11
       - name: Install source-check dependencies
         if: github.event_name != 'pull_request'
-        run: uv sync --locked --all-extras
+        run: uv sync --locked --group sdk-tests --group lint
 
       - name: Validate release metadata
         id: metadata

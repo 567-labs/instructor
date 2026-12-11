@@ -36,6 +36,7 @@ documentation = "https://python.useinstructor.com/"
 changelog = "https://github.com/567-labs/instructor/blob/main/CHANGELOG.md"
 
 [tool.pytest.ini_options]
+filterwarnings = ["error::pytest.PytestDeprecationWarning"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 markers = [
@@ -110,6 +111,13 @@ pydub = ["pydub<1.0.0,>=0.25.1"]
 datasets = ["datasets>=3.0.1,<6.0.0"]
 
 [dependency-groups]
+sdk-tests = [
+    "instructor[dev,bedrock,cerebras-cloud-sdk,cohere,diskcache,fireworks-ai,google-genai,groq,litellm,mistral,writer,xai]",
+]
+live-tests = [
+    "instructor[citations,media,templates]",
+    "hypothesis", "pytest", "pytest-asyncio", "pytest-xdist", "python-dotenv",
+]
 coverage = ["coverage"]
 lint = ["ruff"]
 types = ["ty"]

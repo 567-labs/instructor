@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
-import inspect
 import json
 import sys
-import warnings
-from collections.abc import Callable
-from functools import cached_property, lru_cache
+from functools import cached_property
 from typing import TYPE_CHECKING, Annotated, Any
 
 from pydantic import Field, TypeAdapter
@@ -18,6 +15,8 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from anthropic.types import Message
     from anthropic.types.beta import BetaMessage
 
+from instructor._deprecations import warn_deprecated
+from instructor._optional import sdk_attribute
 from instructor.v2.core.decorators import _publish
 from instructor.v2.core.errors import ConfigurationError, malformed
 from instructor.v2.core.json import extract_json_from_codeblock
@@ -69,28 +68,6 @@ def serialize_message_content(content: Any) -> Any:
     if hasattr(content, "model_dump"):
         return content.model_dump()
     return content
-
-
-@lru_cache(maxsize=4)
-def _params(create: Any, signature: Callable[..., inspect.Signature]) -> frozenset[str]:
-    return frozenset(signature(create).parameters)
-
-
-def _anthropic_messages_create_params() -> frozenset[str]:
-    try:
-        from anthropic.resources.messages import Messages
-
-        return _params(Messages.create, inspect.signature)
-    except (ImportError, AttributeError, TypeError, ValueError):
-        return frozenset()
-
-
-def _anthropic_supports_output_config() -> bool:
-    return "output_config" in _anthropic_messages_create_params()
-
-
-def _anthropic_supports_output_format() -> bool:
-    return "output_format" in _anthropic_messages_create_params()
 
 
 def _is_anthropic_message(response: object) -> TypeIs[Message | BetaMessage]:
@@ -259,7 +236,7 @@ class AnthropicJSONHandler(AnthropicHandlerBase):
 
 
 class AnthropicStructuredOutputsHandler(AnthropicHandlerBase):
-    """Prefer GA output_config, then beta output_format, then a JSON prompt."""
+    """Constrain the output with the model's schema on standard and beta Messages."""
 
     mode = Mode.JSON_SCHEMA
 
@@ -267,37 +244,19 @@ class AnthropicStructuredOutputsHandler(AnthropicHandlerBase):
         if response_model is None:
             raise ConfigurationError("Anthropic structured output requires a `response_model`.")
         self._register_streaming_from_kwargs(response_model, kwargs)
-        stable = _anthropic_supports_output_config()
-        if not stable and not _anthropic_supports_output_format():
-            warnings.warn(
-                "Anthropic client does not support `output_config` or `output_format`, falling back to JSON mode instructions.",
-                stacklevel=2,
-            )
-            return response_model, _prepare(kwargs, schema_instruction(response_model))
-
-        import anthropic
-
-        transform = getattr(anthropic, "transform_schema", None)
-        if transform is None:
-            warnings.warn(
-                "For structured outputs use anthropic>=0.71.0. Falling back to response_model.model_json_schema().",
-                stacklevel=2,
-            )
-        schema = wire_schema(response_model, transform) if transform else wire_schema(response_model)
-        output = {"type": "json_schema", "schema": schema}
+        transform = sdk_attribute(
+            "anthropic:transform_schema", required="Install 'instructor[anthropic]' for native schema output."
+        )
+        output = {"type": "json_schema", "schema": wire_schema(response_model, transform)}
         options = _prepare(kwargs)
         options.pop("tools", None)
         options.pop("tool_choice", None)
-        if stable:
-            existing = options.get("output_config")
-            # An SDK Omit sentinel has no fields to preserve.
-            options["output_config"] = dict(existing if isinstance(existing, dict) else {}, format=output)
-        else:
-            options["output_format"] = output
-            beta = "structured-outputs-2025-11-13"
-            value = options.get("betas")
-            betas = [value] if isinstance(value, str) else list(value or ())
-            options["betas"] = betas if beta in betas else [*betas, beta]
+        if "output_format" in options:
+            warn_deprecated("Remove output_format. Mode.JSON_SCHEMA builds output_config.format from response_model.")
+            del options["output_format"]
+        existing = options.get("output_config")
+        # An SDK Omit sentinel has no fields to preserve.
+        options["output_config"] = dict(existing if isinstance(existing, dict) else {}, format=output)
         return response_model, options
 
 

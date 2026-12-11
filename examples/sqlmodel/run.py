@@ -1,19 +1,12 @@
 #!/usr/bin/env python3
-"""
-SQLModel with Instructor - Comprehensive Example
+"""Extract SQLModel records using OpenAI.
 
-This example demonstrates AI-powered database operations with advanced patterns.
-
-Requirements:
-    pip install instructor sqlmodel openai
-
-Usage:
-    python run.py
-
-Note: Make sure to set your OPENAI_API_KEY environment variable.
+Install with `uv pip install "instructor[openai,sqlmodel]"`, set
+OPENAI_API_KEY and run `python run.py`.
 """
 
 import asyncio
+import inspect
 import logging
 import time
 from datetime import datetime, timezone
@@ -57,7 +50,7 @@ def monitor_ai_calls(func):
         logger.info(f"AI call took {duration:.2f} seconds")
         return result
 
-    return async_wrapper if asyncio.iscoroutinefunction(func) else sync_wrapper
+    return async_wrapper if inspect.iscoroutinefunction(func) else sync_wrapper
 
 
 # Models with relationships and advanced patterns

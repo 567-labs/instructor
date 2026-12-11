@@ -60,7 +60,7 @@ class Trial:
     async def async_send(self, *args: Any, **kw: Any) -> Any:
         return self.send(*args, **kw)
 
-    def run(self, retries: Any = 1, *, model: type[Answer] | None = Answer, **options: Any) -> Any:
+    async def run(self, retries: Any = 1, *, model: type[Answer] | None = Answer, **options: Any) -> Any:
         request = {"messages": self.messages, **options}
         parsers = Mock(response_parser=self.parse, reask_handler=self.reask)
         args = (model, Provider.OPENAI, Mode.JSON, {"language": "en"}, retries, ("prefix",), request, False, self.hooks)
@@ -70,7 +70,7 @@ class Trial:
             patch.object(retry, "update_total_usage", self.update),
         ):
             if self.asynchronous:
-                return asyncio.run(retry.retry_async_v2(self.async_send, *args))
+                return await retry.retry_async_v2(self.async_send, *args)
             return retry.retry_sync_v2(self.send, *args)
 
 
@@ -92,21 +92,21 @@ def test_initialization_and_list_result() -> None:
     assert result._raw_response is raw
 
 
-def test_unstructured_calls_skip_the_parser(trial: Trial) -> None:
+async def test_unstructured_calls_skip_the_parser(trial: Trial) -> None:
     raw = object()
     trial.send.return_value = raw
-    assert trial.run(model=None, extra=1) is raw
+    assert await trial.run(model=None, extra=1) is raw
     trial.send.assert_called_once_with("prefix", messages=trial.messages, extra=1)
     trial.parse.assert_not_called()
 
 
 @pytest.mark.parametrize("stream", [None, False, True])
-def test_parser_receives_context_flags_and_original_response(
+async def test_parser_receives_context_flags_and_original_response(
     trial: Trial, stream: bool | None, caplog: pytest.LogCaptureFixture
 ) -> None:
     raw = object()
     trial.send.return_value = raw
-    result = trial.run() if stream is None else trial.run(stream=stream)
+    result = await trial.run() if stream is None else await trial.run(stream=stream)
     assert result.value == 42 and result._raw_response is raw
     assert getattr(result, "_total_usage", None) is None
     trial.parse.assert_called_once_with(
@@ -123,11 +123,11 @@ def test_parser_receives_context_flags_and_original_response(
 
 
 @pytest.mark.parametrize("error", [invalid(), json.JSONDecodeError("bad", "", 0), ResponseParsingError("missing")])
-def test_parse_errors_trigger_one_correction(trial: Trial, error: Exception) -> None:
+async def test_parse_errors_trigger_one_correction(trial: Trial, error: Exception) -> None:
     raw = [object(), object()]
     trial.send.side_effect = raw
     trial.parse.side_effect = [error, Answer(value=7)]
-    assert trial.run().value == 7
+    assert (await trial.run()).value == 7
     trial.reask.assert_called_once_with(kwargs={"messages": [turn("first")]}, response=raw[0], exception=error)
     assert trial.messages == [turn("first")]
     assert trial.send.call_args.kwargs["messages"] == [turn("first"), turn("retry-1")]
@@ -139,13 +139,13 @@ def test_parse_errors_trigger_one_correction(trial: Trial, error: Exception) -> 
 
 
 @pytest.mark.parametrize("retries,timeout", [(0, None), (3, 0), (-1, None)])
-def test_expired_policy_still_makes_the_first_attempt(
+async def test_expired_policy_still_makes_the_first_attempt(
     trial: Trial, retries: int, timeout: int | None, caplog: pytest.LogCaptureFixture
 ) -> None:
     trial.parse.side_effect = invalid()
     trial.send.return_value = object()
     with pytest.raises(InstructorRetryException) as exc:
-        trial.run(retries, timeout=timeout)
+        await trial.run(retries, timeout=timeout)
     assert trial.send.call_count == exc.value.n_attempts == 1
     assert exc.value.last_completion is trial.send.return_value
     assert "Validation error on attempt 1" in caplog.text
@@ -153,7 +153,7 @@ def test_expired_policy_still_makes_the_first_attempt(
 
 
 @given(st.booleans(), st.integers(0, 3), st.sampled_from(["plain", "reraise", "wrap", "callback"]))
-def test_transport_exhaustion_keeps_the_cause_and_emits_one_final_hook(asynchronous, previous, policy):
+async def test_transport_exhaustion_keeps_the_cause_and_emits_one_final_hook(asynchronous, previous, policy):
     """3b0c2227, 3d8d4495, 59be5f7b, babd8e9f. A policy can stop before any completion, even by callback."""
     trial = Trial(asynchronous)
     failure = OSError("connection failed")
@@ -168,7 +168,7 @@ def test_transport_exhaustion_keeps_the_cause_and_emits_one_final_hook(asynchron
     )
     limit = n + 2 if policy == "plain" else None
     with pytest.raises(InstructorRetryException) as caught:
-        trial.run(n + 1 if limit else custom)
+        await trial.run(n + 1 if limit else custom)
     error = caught.value
     assert trial.send.call_count == error.n_attempts == n
     assert error.last_completion is (raw[-1] if raw else None)
@@ -182,11 +182,11 @@ def test_transport_exhaustion_keeps_the_cause_and_emits_one_final_hook(asynchron
     trial.events[HookName.COMPLETION_LAST_ATTEMPT].assert_called_once_with(cause, **metadata(n, limit, True))
 
 
-def test_sdk_validation_failures_have_no_completion(trial: Trial, caplog: pytest.LogCaptureFixture) -> None:
+async def test_sdk_validation_failures_have_no_completion(trial: Trial, caplog: pytest.LogCaptureFixture) -> None:
     errors = [invalid(1), invalid(2)]
     trial.send.side_effect = errors
     with pytest.raises(InstructorRetryException) as caught:
-        trial.run()
+        await trial.run()
     assert caught.value.n_attempts == 2 and caught.value.failed_attempts == []
     hooks = trial.events
     calls = [call(exc, **metadata(i, 2, i == 2)) for i, exc in enumerate(errors, 1)]
@@ -200,7 +200,7 @@ def test_sdk_validation_failures_have_no_completion(trial: Trial, caplog: pytest
 @given(st.booleans(), st.integers(1, 5), st.booleans())
 @example(False, 1, False)
 @example(True, 3, True)
-def test_exhaustion_retains_every_attempt(asynchronous: bool, n: int, callback: bool) -> None:
+async def test_exhaustion_retains_every_attempt(asynchronous: bool, n: int, callback: bool) -> None:
     """71765b13, 9eebba28, 3c01abce, e8731bc6, 9c0c867c, dc786a9c. Retain attempts and log failures safely."""
     trial = Trial(asynchronous)
     responses = [object() for _ in range(n)]
@@ -209,7 +209,7 @@ def test_exhaustion_retains_every_attempt(asynchronous: bool, n: int, callback: 
     trial.parse.side_effect = errors
     policy = trial.policy(stop=stop_after_attempt(n), retry_error_callback=lambda _: None) if callback else n - 1
     with TestCase().assertLogs(retry.logger, logging.DEBUG) as logs, pytest.raises(InstructorRetryException) as caught:
-        trial.run(policy)
+        await trial.run(policy)
     [failure] = (r for r in logs.records if r.levelno == logging.ERROR)
     assert f"Total attempts: {n} " in failure.getMessage()
     assert all("bad-" not in line for line in logs.output)
@@ -243,12 +243,12 @@ def test_exhaustion_retains_every_attempt(asynchronous: bool, n: int, callback: 
 @pytest.mark.parametrize("stage", ["send", "parse"])
 @pytest.mark.parametrize("custom", [True, False])
 @pytest.mark.parametrize("fault", [IncompleteOutputException, asyncio.CancelledError])
-def test_truncation_and_cancellation_are_terminal(trial: Trial, stage: str, custom: bool, fault):
+async def test_truncation_and_cancellation_are_terminal(trial: Trial, stage: str, custom: bool, fault):
     error = fault()
     getattr(trial, stage).side_effect = error
     policy = trial.policy(stop=stop_after_attempt(3), retry=retry_if_exception_type(BaseException))
     with pytest.raises(fault) as caught:
-        trial.run(policy if custom else 3)
+        await trial.run(policy if custom else 3)
     assert caught.value is error
     assert trial.send.call_count == 1
     trial.reask.assert_not_called()
@@ -265,9 +265,9 @@ class EmptyAsyncPolicy(AsyncRetrying):
         raise StopAsyncIteration
 
 
-def test_empty_policy_preserves_request(trial: Trial, caplog: pytest.LogCaptureFixture) -> None:
+async def test_empty_policy_preserves_request(trial: Trial, caplog: pytest.LogCaptureFixture) -> None:
     with pytest.raises(InstructorRetryException) as caught:
-        trial.run(EmptyAsyncPolicy() if trial.asynchronous else EmptyPolicy())
+        await trial.run(EmptyAsyncPolicy() if trial.asynchronous else EmptyPolicy())
     error = caught.value
     assert error.n_attempts == 0 and error.last_completion is None
     assert error.failed_attempts == [] and error.total_usage is trial.usage
@@ -278,17 +278,17 @@ def test_empty_policy_preserves_request(trial: Trial, caplog: pytest.LogCaptureF
 
 
 @given(st.integers(-3, 8), st.integers(0, 10), st.booleans(), st.booleans())
-def test_default_attempts_stop_at_success_limit_or_deadline(retries, failures, expired, asynchronous):
+async def test_default_attempts_stop_at_success_limit_or_deadline(retries, failures, expired, asynchronous):
     trial = Trial(asynchronous)
     trial.parse.side_effect = [invalid()] * failures + [Answer(value=42)]
     limit = max(retries, 0) + 1
     attempts = min(failures + 1, 1 if expired else limit)
     timeout = 0 if expired else None
     if attempts > failures:
-        assert trial.run(retries, timeout=timeout).value == 42
+        assert (await trial.run(retries, timeout=timeout)).value == 42
     else:
         with pytest.raises(InstructorRetryException) as caught:
-            trial.run(retries, timeout=timeout)
+            await trial.run(retries, timeout=timeout)
         assert caught.value.n_attempts == attempts
         assert trial.events[HookName.PARSE_ERROR].call_args.kwargs == metadata(attempts, limit, True)
     assert trial.send.call_count == attempts

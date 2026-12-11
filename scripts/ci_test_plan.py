@@ -21,13 +21,26 @@ class Provider(NamedTuple):
     env_key: str
     test_path: str
     family: str
+    extra: str
 
 
 PROVIDERS = (
-    Provider("OpenAI", "OPENAI_API_KEY", "tests/llm/test_openai", "openai"),
-    Provider("Anthropic", "ANTHROPIC_API_KEY", "tests/llm/test_anthropic", "anthropic"),
-    Provider("Google GenAI", "GOOGLE_API_KEY", "tests/llm/test_genai", "google"),
-    Provider("Writer", "WRITER_API_KEY", "tests/llm/test_writer", "other"),
+    Provider("OpenAI", "OPENAI_API_KEY", "tests/llm/test_openai", "openai", "openai"),
+    Provider(
+        "Anthropic",
+        "ANTHROPIC_API_KEY",
+        "tests/llm/test_anthropic",
+        "anthropic",
+        "anthropic",
+    ),
+    Provider(
+        "Google GenAI",
+        "GOOGLE_API_KEY",
+        "tests/llm/test_genai",
+        "google",
+        "google-genai",
+    ),
+    Provider("Writer", "WRITER_API_KEY", "tests/llm/test_writer", "other", "writer"),
 )
 SHARDS = set(UNIT_GROUPS)
 LIVE_JOBS = {
@@ -37,7 +50,7 @@ LIVE_JOBS = {
     "core-other",
     "auto-client-test",
 }
-VERSIONS = ["3.10", "3.11", "3.12", "3.13"]
+VERSIONS = ["3.10", "3.11", "3.12", "3.13", "3.14"]
 PROVIDER_FAMILY = {
     "anthropic": "anthropic",
     "gemini": "google",

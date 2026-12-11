@@ -110,12 +110,13 @@ class Status(str, Enum):
     ],
 )
 def test_optional_validation_keeps_literal_enum_and_union_constraints(annotation, values):
-    with pytest.warns(DeprecationWarning, match="PartialLiteralMixin"):
+    with pytest.warns(DeprecationWarning, match="PartialLiteralMixin") as seen:
 
         class Legacy(BaseModel, PartialLiteralMixin):
             pass
 
         model = create_model("Choice", __base__=Legacy, value=(annotation, ...))
+    assert [w.filename for w in seen] == [__file__]
     partial = partial_api(model).get_partial_model()
 
     def read(data):

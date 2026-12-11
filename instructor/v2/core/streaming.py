@@ -43,7 +43,9 @@ class StreamingModelState:
 
     @staticmethod
     def _parallel(model: object) -> bool:
-        return get_origin(model) is Iterable
+        # Plain classes have no typing origin. On Python 3.10, isinstance(alias, type)
+        # also matches Iterable[T], so inspect its actual metaclass here.
+        return not issubclass(type(model), type) and get_origin(model) is Iterable
 
     def _prepare_tool_model(self, model: Any, kwargs: Payload, explicit: bool = False) -> tuple[Any, bool]:
         stream = bool(kwargs.get("stream"))

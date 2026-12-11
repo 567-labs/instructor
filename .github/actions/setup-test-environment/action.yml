@@ -4,6 +4,9 @@ inputs:
   python-version:
     description: Python version used for this test job.
     default: "3.11"
+  provider-extra:
+    description: Optional SDK extra for a single-provider test job.
+    default: ""
   baseline-run:
     description: Verified main run that produced this unchanged unit group's coverage.
     default: ""
@@ -38,7 +41,7 @@ runs:
           echo "Reused $COVERAGE_SHARD coverage from verified main run $BASELINE_RUN." >> "$GITHUB_STEP_SUMMARY"
         fi
     - if: steps.verify.outputs.reused != 'true'
-      uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+      uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
       with:
         version: latest-known
         enable-cache: true
@@ -48,6 +51,11 @@ runs:
       shell: bash
       env:
         PYTHON_VERSION: ${{ inputs.python-version }}
+        SDK_EXTRA: ${{ inputs.provider-extra }}
       run: |
         uv python install "$PYTHON_VERSION"
-        uv sync --frozen --all-extras
+        if [[ -n "$SDK_EXTRA" ]]; then
+          uv sync --frozen --group live-tests --extra "$SDK_EXTRA"
+        else
+          uv sync --frozen --group sdk-tests
+        fi

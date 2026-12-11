@@ -127,6 +127,8 @@ jobs:
       - id: install
         if: ${{ env.HAS_OPENAI_API_KEY == 'true' }}
         uses: ./.github/actions/setup-test-environment
+        with:
+          provider-extra: openai
       - name: Run core provider tests (OpenAI)
         id: live
         if: steps.install.outcome == 'success'
@@ -159,6 +161,8 @@ jobs:
       - id: install
         if: ${{ env.HAS_ANTHROPIC_API_KEY == 'true' }}
         uses: ./.github/actions/setup-test-environment
+        with:
+          provider-extra: anthropic
       - name: Run core provider tests (Anthropic)
         id: live
         if: steps.install.outcome == 'success'
@@ -186,6 +190,8 @@ jobs:
       - id: install
         if: ${{ env.HAS_GOOGLE_API_KEY == 'true' && env.HAS_GOOGLE_GENAI_MODEL == 'true' }}
         uses: ./.github/actions/setup-test-environment
+        with:
+          provider-extra: google-genai
       - name: Run core provider tests (Google)
         id: live
         if: steps.install.outcome == 'success'
@@ -238,7 +244,7 @@ jobs:
       - *skip-unconfigured
 
       - name: Check current documented model IDs
-        run: uv run --frozen pytest tests/llm/test_current_doc_models.py -v -rs --junitxml="${RUNNER_TEMP}/provider-evidence-documented-models.xml"
+        run: uv run --no-sync pytest tests/llm/test_current_doc_models.py -v -rs --junitxml="${RUNNER_TEMP}/provider-evidence-documented-models.xml"
         env:
           INSTRUCTOR_ENV: CI
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
@@ -277,6 +283,8 @@ jobs:
           env.HAS_PROVIDER_API_KEY == 'true' &&
           (matrix.provider.env_key != 'GOOGLE_API_KEY' || env.HAS_GOOGLE_GENAI_MODEL == 'true')
         uses: ./.github/actions/setup-test-environment
+        with:
+          provider-extra: ${{ matrix.provider.extra }}
       - name: Run ${{ matrix.provider.name }} tests
         id: live
         if: steps.install.outcome == 'success'

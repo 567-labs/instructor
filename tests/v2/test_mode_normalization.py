@@ -50,6 +50,7 @@ def test_route_and_deprecation(mode: Mode, monkeypatch):
         assert canonical is DEPRECATED_TO_CORE[mode] and canonical in GENERIC
         assert mode_registry.is_registered(provider, mode)
         assert [w.category for w in seen] == [DeprecationWarning]
+        assert seen[0].filename == __file__
         assert f"Use Mode.{canonical.name}" in str(seen[0].message)
         assert f"Mode.{mode.name} is deprecated" in str(seen[0].message)
         reset_deprecated_mode_warnings()

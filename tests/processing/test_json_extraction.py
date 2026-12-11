@@ -101,7 +101,8 @@ def test_bedrock_takes_first_text_after_reasoning(name, fenced, reasoning_count,
 
 def test_bedrock_rejects_reasoning_without_text():
     with (
-        pytest.warns(DeprecationWarning, match="parse_bedrock_json"),
+        pytest.warns(DeprecationWarning, match="parse_bedrock_json") as seen,
         pytest.raises(ValueError, match="No text content found"),
     ):
         Person.parse_bedrock_json(bedrock({"reasoningText": "thought"}, {"otherContent": "data"}))
+    assert seen[0].filename == __file__

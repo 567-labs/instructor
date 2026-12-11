@@ -35,5 +35,5 @@ jobs:
       - name: Check source and test types
         if: steps.scope.outputs.changed == 'true'
         run: |
-          uv sync --locked --all-extras
+          uv sync --locked --group sdk-tests
           scripts/check_types.sh --output-format github

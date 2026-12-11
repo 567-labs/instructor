@@ -8,7 +8,7 @@ from typing_extensions import TypedDict
 import instructor
 from tests.coverage._streams import resolve
 
-from .util import models, modes
+from .util import model_modes
 
 
 class UserExtract(BaseModel):
@@ -30,13 +30,11 @@ class UppercaseUser(UserExtract):
         return value
 
 
-@pytest.mark.parametrize("model, mode", product(models, modes))
+@model_modes
 @pytest.mark.parametrize(
     "schema,asynchronous", [*product([UserExtract, UppercaseUser], [False, True]), (UserExtractTypedDict, False)]
 )
 async def test_patch_validates_fields_and_retains_raw_completion(sdk, asynchronous, schema, model, mode):
-    if mode in {instructor.Mode.RESPONSES_TOOLS, instructor.Mode.RESPONSES_TOOLS_WITH_INBUILT_TOOLS}:
-        pytest.skip("Chat completion contract")
     client = instructor.patch(sdk, mode=mode)
     reply = client.chat.completions.create(
         model=model,

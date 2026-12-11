@@ -4,8 +4,8 @@ Run the checks from the root of this checkout.
 
 ```sh
 uv run --script scripts/check_invariants.py
-uv run --frozen --all-extras pytest tests/v2/test_regression_properties.py
-PYTHONPATH=. uv run --frozen python benchmarks/citations_and_models.py
+uv run --frozen --group sdk-tests pytest tests/v2/test_regression_properties.py
+uv run --frozen --extra citations python benchmarks/citations_and_models.py
 ```
 
 The first command uses an isolated Z3 dependency. Each query asks for a state

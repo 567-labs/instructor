@@ -20,7 +20,7 @@ In this blog post, we'll explore how to effectively utilize the Instructor libra
 
 Instructor offers several key benefits:
 
-- :material-code-tags: **Simple API with Full Prompt Control**: Instructor provides a straightforward API that gives you complete ownership and control over your prompts. This allows for fine-tuned customization and optimization of your LLM interactions. [:octicons-arrow-right-16: Explore Concepts](../concepts/models.md)
+- :material-code-tags: **Simple API with Full Prompt Control**: You write the prompt and choose the response model. Instructor validates the result. [:octicons-arrow-right-16: Explore Concepts](../concepts/models.md)
 
 - :material-refresh: **Reasking and Validation**: Automatically reask the model when validation fails, ensuring high-quality outputs. Leverage Pydantic's validation for robust error handling. [:octicons-arrow-right-16: Learn about Reasking](../concepts/reask_validation.md)
 

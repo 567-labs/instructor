@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import inspect
-import sys
 from collections.abc import Iterable
 from copy import deepcopy
 from types import SimpleNamespace
@@ -113,20 +112,6 @@ def test_serialization_keeps_native_blocks_and_encodes_local_media():
     assert first["content"] == ["hello", user]
 
 
-def test_output_detection_tracks_the_installed_signature(monkeypatch):
-    from anthropic.resources.messages import Messages
-
-    monkeypatch.setattr(Messages, "create", lambda _self, *, output_config=None: output_config)
-    assert handlers._anthropic_supports_output_config() and not handlers._anthropic_supports_output_format()
-    monkeypatch.setattr(Messages, "create", lambda _self, *, output_format=None: output_format)
-    assert handlers._anthropic_supports_output_format() and not handlers._anthropic_supports_output_config()
-    with monkeypatch.context() as unavailable:
-        unavailable.setattr(Messages, "create", object())
-        assert not handlers._anthropic_supports_output_format()
-    monkeypatch.setitem(sys.modules, "anthropic.resources.messages", None)
-    assert not handlers._anthropic_supports_output_format()
-
-
 @pytest.mark.parametrize("kind", _HANDLERS)
 @given(parts=st.lists(st.text(min_size=1, max_size=12), max_size=7))
 @settings(max_examples=12)
@@ -191,8 +176,7 @@ def test_extension_receives_an_anthropic_stream_extractor() -> None:
 
 
 @pytest.mark.parametrize("kind", [AnthropicToolsHandler, AnthropicJSONHandler, AnthropicStructuredOutputsHandler])
-def test_all_modes_hoist_system_and_serialize_model_blocks_without_mutation(kind, monkeypatch):
-    monkeypatch.setattr(handlers, "_anthropic_supports_output_config", lambda: True)
+def test_all_modes_hoist_system_and_serialize_model_blocks_without_mutation(kind):
     handler = kind()
     source = dict(
         system="existing",
@@ -398,47 +382,24 @@ def test_legacy_chat_shaped_json_replies():
         handler.parse_response(SimpleNamespace(choices=[]), User)
 
 
-@pytest.fixture
-def beta(monkeypatch):
-    monkeypatch.setattr(handlers, "_anthropic_supports_output_format", lambda: True)
-    monkeypatch.setattr(handlers, "_anthropic_supports_output_config", lambda: False)
-    return AnthropicStructuredOutputsHandler()
-
-
-def test_unsupported_sdk_falls_back_to_prompt(beta, monkeypatch):
+def test_native_schema_cannot_silently_fall_back_to_a_prompt(monkeypatch):
+    handler = AnthropicStructuredOutputsHandler()
     with pytest.raises(ConfigurationError, match="requires a `response_model`"):
-        beta.prepare_request(None, {})
-    monkeypatch.setattr(handlers, "_anthropic_supports_output_format", lambda: False)
-    with pytest.warns(UserWarning, match="falling back to JSON mode instructions"):
-        model, row = beta.prepare_request(User, {})
-    assert model is User and "json_schema" in row["system"][0]["text"]
-    assert not {"output_format", "output_config"}.intersection(row)
-    reply = message(TextBlock(type="text", text=' ```json\n{"name":"Ada"}\n```'))
-    assert beta.parse_response(reply, User, strict=True) == User(name="Ada")
+        handler.prepare_request(None, {})
+    monkeypatch.delattr(anthropic, "transform_schema")
+    with pytest.raises(ImportError, match=r"instructor\[anthropic\]"):
+        handler.prepare_request(User, {})
 
 
-_BETA = "structured-outputs-2025-11-13"
-
-
-@pytest.mark.parametrize("tags", [None, "other", ("other",), [_BETA]])
-def test_beta_format_preserves_tags_and_replaces_tools(beta, tags, monkeypatch):
-    schema = dict(title="User", type="object", additionalProperties=False)
-    monkeypatch.setattr(anthropic, "transform_schema", lambda _model: schema, raising=False)
-    options = dict(system="existing", tools=[{"name": "legacy"}], tool_choice={"type": "auto"}, betas=tags)
-    options["messages"] = [dict(role="system", content="extract"), dict(role="user", content=User(name="a"))]
-    original = deepcopy(options)
-    model, row = beta.prepare_request(User, options)
-    assert model is User and options == original
-    assert row["system"] == [block("existing"), block("extract")]
-    assert row["messages"] == [dict(role="user", content={"name": "a"})]
-    assert row["output_format"] == dict(type="json_schema", schema=schema)
-    assert row["betas"] == (["other", _BETA] if tags in ("other", ("other",)) else [_BETA])
-    assert not {"tools", "tool_choice"}.intersection(row)
-
-
-def test_beta_uses_pydantic_without_transform(beta, monkeypatch):
-    monkeypatch.delattr(anthropic, "transform_schema", raising=False)
-    with pytest.warns(UserWarning, match="Falling back to response_model.model_json_schema"):
-        model, row = beta.prepare_request(User, {})
-    assert model is User and row["betas"] == [_BETA]
-    assert row["output_format"]["schema"] == User.model_json_schema()
+def test_native_schema_replaces_legacy_keyword_without_mutating_options():
+    options = dict(betas=["other"], output_format={"type": "json_schema"}, output_config={"effort": "low"})
+    before = deepcopy(options)
+    with pytest.warns(DeprecationWarning, match=r"output_config\.format") as seen:
+        _, row = AnthropicStructuredOutputsHandler().prepare_request(User, options)
+    assert seen[0].filename == __file__
+    assert options == before and row["betas"] == ["other"]
+    assert "output_format" not in row
+    assert row["output_config"] == {
+        "effort": "low",
+        "format": {"type": "json_schema", "schema": anthropic.transform_schema(User)},
+    }

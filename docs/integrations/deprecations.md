@@ -29,6 +29,19 @@ an old SDK may be rejected by a current model. Check OpenAI's
 [Responses migration guide](https://developers.openai.com/api/docs/guides/migrate-to-responses)
 and [Files reference](https://developers.openai.com/api/reference/resources/files/methods/retrieve).
 
+## Anthropic
+
+The supported SDKs accept [structured outputs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs)
+as `output_config.format` on standard and beta Messages. In
+`Mode.JSON_SCHEMA`, Instructor builds that field from `response_model`
+and preserves other options such as `effort`. Remove the old
+`output_format` keyword and the `structured-outputs-2025-11-13` beta tag.
+For prompt-based JSON, select `Mode.JSON` explicitly.
+
+Some Claude models warn or reject manual thinking budgets. Instructor keeps
+explicit thinking settings. Check the [model guide](model-selection.md)
+before choosing [adaptive thinking](https://platform.claude.com/docs/en/build-with-claude/adaptive-thinking).
+
 ## Google
 
 Google [ended support for `google-generativeai` on November 30, 2025](https://github.com/google-gemini/deprecated-generative-ai-python).
@@ -48,6 +61,14 @@ For examples, see the [Gemini API](google.md) and [Vertex AI](vertex.md).
 The older `generative-ai/` spelling still warns and selects the Gemini API.
 
 ## Warnings from optional dependencies
+
+On Python 3.14, `google-genai` 2.8.0 uses the deprecated private
+`typing._UnionGenericAlias`. The locked SDK uses 3.7.0 on Python 3.11+
+and 2.33.0 on Python 3.10. Cohere 7.3.2 still calls
+`asyncio.iscoroutinefunction()` when constructing clients. Instructor
+itself uses `inspect.iscoroutinefunction()`. Python 3.14 CI reports that
+specific warning in `cohere.client` and treats all other unexpected
+deprecations as errors.
 
 With `aiohttp` 3.14.5 installed, `google-genai` 2.8.0 and 3.7.0 can warn
 that inheriting from `ClientSession` is discouraged on the first async call.
@@ -86,6 +107,10 @@ may still show the APIs available at the time.
 | `datetime.utcnow()` | `datetime.now(timezone.utc)` returns a timezone-aware value. |
 
 ## Instructor compatibility helpers
+
+To find deprecated calls in an application, run its tests with
+`uv run pytest -W default::DeprecationWarning`. Instructor points warnings
+at the calling code and warns once per deprecated mode per process.
 
 | Existing code | Preferred API |
 | --- | --- |

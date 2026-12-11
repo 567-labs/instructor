@@ -1,7 +1,4 @@
 import enum
-import warnings
-
-# Track if deprecation warnings have been shown
 
 
 class Mode(enum.Enum):
@@ -100,12 +97,12 @@ class Mode(enum.Enum):
         """Warn about provider-specific mode deprecation."""
         if mode not in DEPRECATED_TO_CORE or mode in _deprecated_modes_warned:
             return
+        from instructor._deprecations import warn_deprecated
+
         replacement = DEPRECATED_TO_CORE[mode]
-        warnings.warn(
+        warn_deprecated(
             f"Mode.{mode.name} is deprecated and will be removed in v3.0. "
-            f"Use Mode.{replacement.name} instead. The provider is determined by the client.",
-            DeprecationWarning,
-            stacklevel=3,
+            f"Use Mode.{replacement.name} instead. The provider is determined by the client."
         )
         _deprecated_modes_warned.add(mode)
 

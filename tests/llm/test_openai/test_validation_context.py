@@ -1,4 +1,4 @@
-from itertools import product
+from contextlib import nullcontext
 
 import pytest
 from pydantic import BaseModel, Field, ValidationInfo, field_validator
@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field, ValidationInfo, field_validator
 import instructor
 from instructor.core.exceptions import InstructorRetryException
 
-from .util import models, modes
+from .util import model_modes
 
 
 class Message(BaseModel):
@@ -25,7 +25,7 @@ class Message(BaseModel):
         return content
 
 
-@pytest.mark.parametrize("model,mode", product(models, modes))
+@model_modes
 @pytest.mark.parametrize("alias,word", [("context", "love"), ("context", "hate"), ("validation_context", "hate")])
 def test_current_and_legacy_context_enforce_banned_words(client, model, mode, alias, word):
     create = instructor.from_openai(client, mode=mode).chat.completions.create
@@ -37,13 +37,14 @@ def test_current_and_legacy_context_enforce_banned_words(client, model, mode, al
         "messages": [{"role": "user", "content": f"Say the word `{word}`."}],
     }
     if word == "hate":
-        with pytest.raises(InstructorRetryException, match="Banned word in content: hate"):
+        warning = pytest.warns(DeprecationWarning, match="validation_context") if alias != "context" else nullcontext()
+        with warning, pytest.raises(InstructorRetryException, match="Banned word in content: hate"):
             create(response_model=Message, **options)
     else:
         assert create(response_model=Message, **options).content == word
 
 
-@pytest.mark.parametrize("model,mode", product(models, modes))
+@model_modes
 def test_context_templates_and_validators_share_the_same_words(model, mode, client):
     words = ["love", "peace", "joy"]
     prompt = "Make a sentence containing {% for word in must_contain_words %}`{{ word }}` {% endfor %}"

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import logging
 import re
-import warnings
 from collections.abc import Callable
 from functools import partial
 from os import environ
@@ -12,6 +11,7 @@ from typing_extensions import NotRequired, TypedDict, Unpack
 
 import instructor as api
 from instructor import __version__
+from instructor._deprecations import warn_deprecated
 from instructor._factory import from_provider as from_provider
 from instructor._types import Payload
 from instructor.models import KnownModelName as KnownModelName
@@ -148,13 +148,16 @@ def _build_azure_openai(config: _BuilderOptions) -> InstructorType:
     kwargs = config["kwargs"]
     key = config["api_key"]
     sdk = _http(kwargs, *_OPENAI_KEYS, "azure_deployment", "azure_ad_token", "azure_ad_token_provider")
-    token = sdk.get("azure_ad_token") or sdk.get("azure_ad_token_provider") or environ.get("AZURE_OPENAI_AD_TOKEN")
-    if not key and not token and not environ.get("AZURE_OPENAI_API_KEY"):
+    token_provider = sdk.get("azure_ad_token_provider")
+    credentials = (key, sdk.get("azure_ad_token"), token_provider)
+    if sum(value is not None for value in credentials) > 1:
+        raise ConfigurationError("Pass only one of api_key, azure_ad_token and azure_ad_token_provider.")
+    if not any(credentials) and not (environ.get("AZURE_OPENAI_AD_TOKEN") or environ.get("AZURE_OPENAI_API_KEY")):
         raise ConfigurationError("AZURE_OPENAI_API_KEY is not set. Supply a key or an Azure AD token.")
     endpoint = kwargs.pop("azure_endpoint", environ.get("AZURE_OPENAI_ENDPOINT"))
     if not endpoint:
         raise ConfigurationError("AZURE_OPENAI_ENDPOINT is not set. Pass azure_endpoint.")
-    if key is None and sdk.get("azure_ad_token_provider") and environ.get("AZURE_OPENAI_API_KEY"):
+    if token_provider and environ.get("AZURE_OPENAI_API_KEY"):
         # Older SDKs otherwise send the ambient key alongside the token provider's bearer token.
         from openai.lib.azure import API_KEY_SENTINEL
 
@@ -162,6 +165,10 @@ def _build_azure_openai(config: _BuilderOptions) -> InstructorType:
     cls = AsyncAzureOpenAI if config["async_client"] else AzureOpenAI
     version = kwargs.pop("api_version", None) or environ.get("OPENAI_API_VERSION") or "2024-10-21"
     client = cls(api_key=key, azure_endpoint=endpoint, api_version=version, **sdk)
+    if (key or token_provider) and environ.get("AZURE_OPENAI_AD_TOKEN"):
+        # OpenAI 2.x also reads this variable when another principal was selected.
+        # Clear only the new client's ambient token. Never patch the process environment.
+        client._azure_ad_token = None
     return _bind(_factory(config["provider"]), client, config)
 
 
@@ -268,9 +275,7 @@ def _build_native(config: _BuilderOptions) -> InstructorType:
 def _build_google(config: _BuilderOptions) -> InstructorType:
     name, kwargs = config["provider"], config["kwargs"]
     if name == "generative-ai":
-        warnings.warn(
-            "The 'generative-ai' provider is deprecated. Use 'google' instead.", DeprecationWarning, stacklevel=3
-        )
+        warn_deprecated("The 'generative-ai' provider is deprecated. Use 'google' instead.")
     import google.genai as genai
 
     vertex = kwargs.pop("vertexai", name == "vertexai")

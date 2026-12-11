@@ -242,7 +242,7 @@ If you use Instructor in your research or project, please cite it using:
 
 - :material-code-tags: **Simple API with Full Prompt Control**
 
-    Instructor provides a straightforward API that gives you complete ownership and control over your prompts. This allows for fine-tuned customization and optimization of your LLM interactions.
+    You write the prompt and choose the response model. Instructor validates the result.
 
     [:octicons-arrow-right-16: Explore Concepts](./concepts/models.md)
 

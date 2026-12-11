@@ -36,7 +36,7 @@ jobs:
         env:
           UNIT_GROUP: ${{ inputs.shard }}
           COVERAGE_FILE: ${{ runner.temp }}/coverage.${{ inputs.shard }}
-        run: uv run --frozen python -m scripts.run_unit_tests "$UNIT_GROUP"
+        run: uv run --no-sync python -m scripts.run_unit_tests "$UNIT_GROUP"
       - name: Upload shard coverage
         if: inputs.python-version == '3.11'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

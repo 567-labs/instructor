@@ -81,6 +81,6 @@ for older spellings.
 Databricks provides access to various models depending on your setup, including:
 
 - Foundation models hosted on Databricks
-- Custom fine-tuned models
+- Custom model deployments
 - Open source models deployed on Databricks
 

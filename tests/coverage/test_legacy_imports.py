@@ -39,12 +39,10 @@ def test_legacy_exceptions_and_hooks_warn_and_keep_their_exports() -> None:
     with warnings.catch_warnings():
         warnings.simplefilter("error", DeprecationWarning)
         assert not hasattr(hooks, "__path__")
+        assert not hasattr(hooks, "missing_hook")
     with pytest.warns(DeprecationWarning, match="instructor.core.hooks.Hooks"):
         hook_type = hooks.__getattr__("Hooks")
     assert hook_type is importlib.import_module("instructor.core.hooks").Hooks
-
-    with pytest.warns(DeprecationWarning), pytest.raises(AttributeError, match="has no attribute 'missing_hook'"):
-        hooks.__getattr__("missing_hook")
 
 
 def test_legacy_provider_and_utility_lazy_exports_have_clear_missing_errors() -> None:

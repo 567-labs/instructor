@@ -1,5 +1,4 @@
 from collections.abc import Iterable
-from itertools import product
 
 import pytest
 
@@ -7,23 +6,15 @@ import instructor
 from tests._models import User
 from tests.coverage._streams import collect_items, resolve
 
-from .util import models, modes
+from .util import model_modes
 
 
-@pytest.mark.parametrize("model, mode", product(models, modes))
+@model_modes
 @pytest.mark.parametrize("stream", [False, True])
 async def test_multi_user(sdk, asynchronous, stream, model, mode):
     if asynchronous and not stream:
         # Exercise the patched SDK directly. AsyncInstructor treats Iterable as a stream.
-        async def responses(messages, **kwargs):
-            return await sdk.responses.create(input=messages, **kwargs)
-
-        create = (
-            responses
-            if mode in {instructor.Mode.RESPONSES_TOOLS, instructor.Mode.RESPONSES_TOOLS_WITH_INBUILT_TOOLS}
-            else sdk.chat.completions.create
-        )
-        client = instructor.patch(sdk, create=create, mode=mode)
+        client = instructor.patch(sdk, mode=mode)
     else:
         client = instructor.from_openai(sdk, mode=mode)
 

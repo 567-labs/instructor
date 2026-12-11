@@ -10,7 +10,7 @@ fi
 run_tests() {
   local report="$1"
   shift
-  uv run --frozen pytest "$@" -n auto -rs \
+  uv run --no-sync pytest "$@" -n auto -rs \
     --junitxml="$RUNNER_TEMP/provider-evidence-$report.xml"
 }
 

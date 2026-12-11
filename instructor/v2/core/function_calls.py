@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import logging
-import warnings
 import weakref
 from collections.abc import Callable
 from dataclasses import is_dataclass
@@ -14,6 +13,7 @@ from typing import Any, Literal, TypeVar, cast, get_args, get_origin
 from pydantic import BaseModel, ConfigDict, TypeAdapter, create_model
 from typing_extensions import NotRequired, ReadOnly, Required, Self
 
+from instructor._deprecations import warn_deprecated
 from instructor.v2.core.errors import IncompleteOutputException
 from instructor.v2.core.messages import text_from_content_blocks
 from instructor.v2.core.protocols import Context, Payload
@@ -140,7 +140,7 @@ class ResponseSchema(BaseModel):
         warning: str | None = None,
     ) -> Self:
         if warning:
-            warnings.warn(warning, DeprecationWarning, stacklevel=2)
+            warn_deprecated(warning)
         return cls.from_response(
             completion, validation_context=validation_context, strict=strict, mode=mode, provider=provider
         )

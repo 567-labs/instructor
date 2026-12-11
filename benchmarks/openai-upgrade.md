@@ -12,7 +12,7 @@ No live endpoints, customer records or credentials are needed for these tests.
 |---|---|---|
 | 1. SDK compatibility | Locked OpenAI 3.66.0 with LiteLLM 1.112.1. The OpenAI extra continues to accept 2.x. | Installed wheel checks cover isolated provider profiles, the minimum SDK and both HTTP transports. |
 | 2. Online extraction | Retained the public modes and existing extraction call patterns. Selected native structured text or function calls from the model ID and the requested endpoint. | On OpenAI 2.x, all 5,851 applicable offline tests from main passed with the same 49 skips. The 19 retired cases cover removed functionality. The V2 suite also runs with 3.66.0. |
-| 3. Other OpenAI endpoints | Matched batch uploads and job endpoints. Forwarded Decisions cache and safety options. Added organization usage and retained project reports. Corrected the CLI, model and installation guides. | Mock HTTP tests cover both SDKs. The eight main quick starts execute with mock transport. Examples are checked against the CLI parser, published extras and model rules. |
+| 3. Other OpenAI endpoints | Matched batch uploads and job endpoints. Forwarded Decisions cache and safety options. Switched usage and costs to admin-key reporting with an optional project filter. Corrected the CLI, model and installation guides. | Mock HTTP tests cover both SDKs. The eight main quick starts execute with mock transport. Examples are checked against the CLI parser, published extras and model rules. |
 
 Caller-supplied model IDs stay intact.
 The [model guide](../docs/integrations/model-selection.md) documents request and example defaults.

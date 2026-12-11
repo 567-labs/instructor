@@ -23,14 +23,17 @@ def _partition(text: str, chunk_size: int) -> list[str]:
 
 
 @pytest.mark.parametrize("root", ["array", "object"])
-def test_codeblock_wraps_real_decoder_recursion_error(root: str) -> None:
-    # CPython's C JSON decoder has a separate recursion limit on newer versions.
+def test_extreme_nesting_raises_a_bounded_error(root: str) -> None:
+    # CPython can reject this in its decoder or return the complete tree for our depth check.
     depth = max(10_000, 2 * sys.getrecursionlimit())
     opener, closer = ("[", "]") if root == "array" else ('{"a":', "}")
     payload = opener * depth + "0" + closer * depth
-    with pytest.raises(ValueError, match="JSON extraction nesting limit exceeded") as failure:
+    with pytest.raises(ValueError, match="JSON extraction nesting") as failure:
         extract_json_from_codeblock("```json\n" + payload + "\n```")
-    assert isinstance(failure.value.__cause__, RecursionError)
+    assert (str(failure.value), type(failure.value.__cause__)) in {
+        ("JSON extraction nesting limit exceeded", RecursionError),
+        (f"JSON extraction nesting exceeds the {MAX_JSON_DEPTH} level limit", type(None)),
+    }
 
 
 @pytest.mark.parametrize("chunk_size", [MAX_JSON_EXTRACTION_CHARS + 1, 4096])
