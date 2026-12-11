@@ -101,12 +101,10 @@ file.md:
 
 ## Pre-commit Integration
 
-These scripts are integrated into the project's pre-commit hooks to ensure code quality:
-
-- **`make_clean.py`**: Runs on commits with markdown files in `docs/`
-- **`check_blog_excerpts.py`**: Runs on commits with blog post files
-
-The hooks are configured in `.pre-commit-config.yaml` and run automatically during the commit process.
+The [hooks](../.pre-commit-config.yaml) check Ruff formatting and lint,
+the core type contract, public package sources and the locked pip requirements.
+Run `bash scripts/core_requirements.sh --write` after updating core dependencies.
+Documentation maintenance scripts run separately.
 
 ## Running Scripts Manually
 
@@ -173,4 +171,4 @@ uv add openai typer rich tenacity pyyaml
 **Markdown cleaning issues**:
 - Use `--dry-run` to preview changes
 - Check file permissions in the docs directory
-- Verify UTF-8 encoding of markdown files 
+- Verify UTF-8 encoding of markdown files

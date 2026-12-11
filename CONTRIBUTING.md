@@ -44,11 +44,12 @@ pre-commit install
 
 ### Dependency management
 
-Keep the default install SDK-free. Run `uv lock` after changing
-`pyproject.toml`, then `uv lock --check` and
-`python scripts/check_public_lock.py uv.lock`. If you change the core
-requirements, refresh `requirements.txt` with
-`uv pip compile pyproject.toml -o requirements.txt`.
+Keep the default install SDK-free. After changing dependencies, run
+`uv lock` and `bash scripts/core_requirements.sh --write`. This exports
+only the locked core dependencies for pip users. Review both files before
+staging them. Pre-commit and CI compare the export without modifying it.
+Pre-commit checks the public types in an isolated core install. CI checks
+the full source with the optional SDKs installed.
 
 ### Working with optional dependencies
 

@@ -7,7 +7,7 @@ maintainers = [
     { name = "Jason Liu" },
     { email = "ivan@jxnl.co" },
 ]
-license = { text = "MIT" }
+license = "MIT"
 requires-python = "<4.0,>=3.10"
 dependencies = [
     "pydantic>=2.8,<3",

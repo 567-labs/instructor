@@ -44,6 +44,7 @@ def _installation(extras: list[str]) -> None:
     assert package.is_relative_to(Path(sys.prefix).resolve()), package
     assert (package / "py.typed").is_file()
     assert instructor.__version__ == importlib.metadata.version("instructor")
+    assert importlib.metadata.metadata("instructor")["License-Expression"] == "MIT"
 
     if not any(extras):
         missing_providers()
