@@ -465,7 +465,7 @@ import requests
 
 # Set up the client
 url = "https://raw.githubusercontent.com/instructor-ai/instructor/main/tests/assets/invoice.pdf"
-client = instructor.from_provider("google/gemini-2.5-flash")
+client = instructor.from_provider("google/gemini-3.8-flash")
 
 
 # Create a model for analyzing PDFs
@@ -511,7 +511,7 @@ import requests
 
 # Set up the client
 url = "https://raw.githubusercontent.com/instructor-ai/instructor/main/tests/assets/invoice.pdf"
-client = instructor.from_provider("google/gemini-2.5-flash")
+client = instructor.from_provider("google/gemini-3.8-flash")
 
 
 # Create a model for analyzing PDFs

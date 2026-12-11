@@ -222,74 +222,10 @@ print(resp)
 
 ### Pandas DataFrame
 
-This is a more complex example, where we use a custom type to convert markdown to a pandas DataFrame.
-
-```python
-from io import StringIO
-from typing import Annotated, Any
-from pydantic import BeforeValidator, PlainSerializer, InstanceOf, WithJsonSchema
-import pandas as pd
-import instructor
-
-
-def md_to_df(data: Any) -> Any:
-    # Convert markdown to DataFrame
-    if isinstance(data, str):
-        return (
-            pd.read_csv(
-                StringIO(data),  # Process data
-                sep="|",
-                index_col=1,
-            )
-            .dropna(axis=1, how="all")
-            .iloc[1:]
-            .applymap(lambda x: x.strip())
-        )
-    return data
-
-
-MarkdownDataFrame = Annotated[
-    # Validates final type
-    InstanceOf[pd.DataFrame],
-    # Converts markdown to DataFrame
-    BeforeValidator(md_to_df),
-    # Converts DataFrame to markdown on model_dump_json
-    PlainSerializer(lambda df: df.to_markdown()),
-    # Adds a description to the type
-    WithJsonSchema(
-        {
-            "type": "string",
-            "description": """
-            The markdown representation of the table,
-            each one should be tidy, do not try to join
-            tables that should be separate""",
-        }
-    ),
-]
-
-
-client = instructor.from_provider("openai/gpt-6-luna")
-
-resp = client.create(
-    response_model=MarkdownDataFrame,
-    messages=[
-        {
-            "role": "user",
-            "content": "Jason is 20, Sarah is 30, and John is 40",
-        },
-    ],
-)
-
-assert isinstance(resp, pd.DataFrame)
-print(resp)
-"""
-        Age
- Name
-Jason     20
-Sarah     30
-John      40
-"""
-```
+To convert model-generated Markdown, attach a validator and serializer to
+an [annotated DataFrame](../examples/pandas_df.md). For tables in images,
+[validate columns and rows](../examples/tables_from_vision.md) before
+constructing a DataFrame.
 
 ### Lists of Unions
 

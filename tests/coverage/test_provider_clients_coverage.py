@@ -10,6 +10,7 @@ from hypothesis import example, given, settings, strategies as st
 from openai.types.chat import ChatCompletion
 
 from instructor import from_provider
+from instructor.models import _EXAMPLES
 from instructor.v2.core.client import AsyncInstructor, Instructor
 from instructor.v2.core.errors import ClientError, IncompleteOutputException, ModeError, ResponseParsingError
 from instructor.v2.core.mode import Mode
@@ -54,7 +55,7 @@ async def test_native_chat_over_http(provider, asynchronous, name, age):
     module = importlib.import_module(f"instructor.v2.providers.{provider}.client")
     factory = getattr(module, f"from_{provider}")
     owner = Provider(provider)
-    model = "async-model" if asynchronous else "sync-model"
+    model = _EXAMPLES[provider].partition("/")[2]
     paths = {"groq": "/openai/v1/chat/completions", "writer": "/v1/chat"}
     seen = []
 

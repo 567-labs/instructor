@@ -213,11 +213,12 @@ def md_to_df(data: Any) -> Any:
             pd.read_csv(
                 StringIO(data),  # Process data
                 sep="|",
+                dtype=str,
                 index_col=1,
             )
             .dropna(axis=1, how="all")
             .iloc[1:]
-            .applymap(lambda x: x.strip())
+            .map(str.strip, na_action="ignore")
         )
     return data
 

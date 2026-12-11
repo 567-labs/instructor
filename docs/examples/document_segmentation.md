@@ -81,7 +81,7 @@ import instructor
 
 # Apply the patch to the cohere client
 # enables response_model keyword
-client = instructor.from_provider("cohere/command-r-plus")
+client = instructor.from_provider("cohere/command-a-03-2025")
 
 
 system_prompt = """\
@@ -150,7 +150,7 @@ def doc_with_lines(document):
     return document_with_line_numbers, line2text
 
 
-client = instructor.from_provider("cohere/command-r-plus")
+client = instructor.from_provider("cohere/command-a-03-2025")
 
 
 system_prompt = """\

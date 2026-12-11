@@ -5,7 +5,10 @@ description: Learn how to extract and convert Markdown tables directly into Pand
 
 # Extracting directly to a DataFrame
 
-In this example we'll show you how to extract directly to a `pandas.DataFrame`
+Install `instructor[openai]`, `pandas>=2.1` and `tabulate`. This simple
+converter expects pipe-delimited Markdown with a header and divider row.
+It takes the first column as the index. For cells with embedded delimiters
+or complex layouts, [extract structured rows](extracting_tables.md).
 
 ```python
 from io import StringIO
@@ -28,11 +31,12 @@ def md_to_df(data: Any) -> Any:
             pd.read_csv(
                 StringIO(data),  # Process data
                 sep="|",
+                dtype=str,
                 index_col=1,
             )
             .dropna(axis=1, how="all")
             .iloc[1:]
-            .applymap(lambda x: x.strip())
+            .map(str.strip, na_action="ignore")
         )
     return data
 

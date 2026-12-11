@@ -70,13 +70,13 @@ from instructor.cache import AutoCache, DiskCache
 openai_client = from_provider("openai/gpt-5-nano", cache=AutoCache())
 
 # Works with Anthropic
-anthropic_client = from_provider("anthropic/claude-3-haiku", cache=AutoCache())
+anthropic_client = from_provider("anthropic/claude-haiku-5-5", cache=AutoCache())
 
 # Works with Google
-google_client = from_provider("google/gemini-pro", cache=DiskCache())
+google_client = from_provider("google/gemini-3.8-flash", cache=DiskCache())
 
 # Works with any provider in the ecosystem
-groq_client = from_provider("groq/llama-3.1-8b", cache=AutoCache())
+groq_client = from_provider("groq/openai/gpt-oss-20b", cache=AutoCache())
 ```
 
 No provider-specific configuration needed. The cache parameter flows through `**kwargs` to all underlying implementations automatically.

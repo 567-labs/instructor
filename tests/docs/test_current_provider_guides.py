@@ -32,6 +32,7 @@ def test_guide_ids_and_routes_match_editor_suggestions():
         ("README.md", "John", 25),
         ("README.zh.md", "John", 25),
         ("docs/index.md", "John", 30),
+        ("docs/concepts/migration.md", "John", 30),
         ("docs/start-here.md", "John", 30),
         ("docs/getting-started.md", "John Doe", 30),
         ("docs/why.md", "Priya", 31),

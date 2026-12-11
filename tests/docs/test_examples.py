@@ -75,9 +75,17 @@ def check_example_api(node: ast.AST, path: Path) -> None:
             old = {"min_items", "max_items", "example", "allow_mutation", "regex"}
             assert not old.intersection(k.arg for k in keywords), path
         case ast.Attribute(
-            attr="parse_obj" | "parse_raw" | "schema_json" | "__fields__" | "utcnow" | "utcfromtimestamp"
+            attr="applymap" | "parse_obj" | "parse_raw" | "schema_json" | "__fields__" | "utcnow" | "utcfromtimestamp"
         ):
             pytest.fail(f"{path} uses {node.attr}")
+        case ast.Constant(value=str(value)) if value.rsplit("/", 1)[-1] in {
+            "mixtral-8x7b-32768",
+            "gemini-pro",
+            "gemini-2.5-flash",
+            "command-r-plus",
+            "grok-beta",
+        }:
+            pytest.fail(f"{path} uses a retired model ID {value}")
         case ast.Attribute(value=ast.Name(id="asyncio"), attr="iscoroutinefunction"):
             pytest.fail(f"{path} should use inspect.iscoroutinefunction")
         case ast.Attribute(value=ast.Name(id="YouTubeTranscriptApi"), attr="get_transcript" | "list_transcripts"):
@@ -129,11 +137,7 @@ def test_current_examples_avoid_retired_apis():
         "instructor.dsl": set(dsl.__all__),
     }
     imports = {"instructor.exceptions", "instructor.hooks", "vertexai.generative_models", "google.generativeai"}
-    guides = (
-        (b.path, resolve_snippet(b).source)
-        for b in EXAMPLES
-        if "blog" not in b.path.parts and b.path.stem != "migration"
-    )
+    guides = ((b.path, resolve_snippet(b).source) for b in EXAMPLES if "blog" not in b.path.parts)
     scripts = ((p, p.read_text(encoding="utf-8")) for p in Path("examples").rglob("*.py"))
     for path, source in chain(guides, scripts, notebook_examples()):
         for node in ast.walk(ast.parse(source, filename=str(path), feature_version=(3, 10))):

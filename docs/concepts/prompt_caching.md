@@ -240,7 +240,7 @@ print(completion)
 #             type='tool_use'
 #         )
 #     ],
-#     model='claude-3-5-sonnet-20240620',
+#     model='claude-haiku-5-5',
 #     role='assistant',
 #     stop_reason='tool_use',
 #     stop_sequence=None,

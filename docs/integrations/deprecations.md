@@ -151,6 +151,18 @@ The [local Streamlit dashboard](https://github.com/567-labs/instructor/blob/main
 uses Streamlit's default chart width and no longer shadows the installed
 `streamlit` package.
 
+### Examples and optional libraries
+
+- [Groq retired Mixtral 8x7B](https://console.groq.com/docs/deprecations).
+  The examples use GPT-OSS 20B on Groq. Llama 3.3 70B currently requires
+  [enterprise access](https://console.groq.com/docs/models).
+- [Gemini 2.5 Flash](https://ai.google.dev/gemini-api/docs/deprecations) and
+  [Cohere Command R+](https://docs.cohere.com/docs/deprecations) no longer
+  appear in current starter examples. See the [provider model IDs](model-selection.md).
+- For pandas 2.1 and later, use [DataFrame.map](https://pandas.pydata.org/docs/reference/api/pandas.DataFrame.map.html)
+  in place of `DataFrame.applymap`. The [table extraction example](../examples/extracting_tables.md)
+  works without pandas.
+
 ## Instructor compatibility helpers
 
 To find deprecated calls in an application, run its tests with

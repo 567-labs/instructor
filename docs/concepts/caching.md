@@ -42,7 +42,7 @@ from instructor.cache import AutoCache, DiskCache
 # Works with any provider - cache flows through **kwargs automatically
 client = from_provider("openai/gpt-6-luna", cache=AutoCache(maxsize=1000))
 client = from_provider("anthropic/claude-haiku-5-5", cache=AutoCache(maxsize=1000))
-client = from_provider("google/gemini-2.5-flash", cache=DiskCache(directory=".cache"))
+client = from_provider("google/gemini-3.8-flash", cache=DiskCache(directory=".cache"))
 
 # Your normal calls are now cached automatically
 from pydantic import BaseModel

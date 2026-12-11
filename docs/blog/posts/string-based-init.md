@@ -35,7 +35,7 @@ class UserInfo(BaseModel):
 # Initialize any provider with a single consistent interface
 client = instructor.from_provider("openai/gpt-5.4-mini")
 client = instructor.from_provider("anthropic/claude-3-sonnet")
-client = instructor.from_provider("google/gemini-pro")
+client = instructor.from_provider("google/gemini-3.8-flash")
 client = instructor.from_provider("mistral/mistral-large")
 ```
 
@@ -52,11 +52,11 @@ The string-based initialization currently supports all major providers in the ec
 
 - OpenAI: `"openai/gpt-5.4-mini"`, `"openai/gpt-4o"`, `"openai/gpt-5-nano"`
 - Anthropic: `"anthropic/claude-3-opus-20240229"`, `"anthropic/claude-3-sonnet-20240229"`, `"anthropic/claude-3-5-haiku-latest"`
-- Google Gemini: `"google/gemini-pro"`, `"google/gemini-pro-vision"`
+- Google Gemini: `"google/gemini-3.8-flash"`, `"google/gemini-pro-vision"`
 - Mistral: `"mistral/mistral-small-latest"`, `"mistral/mistral-medium-latest"`, `"mistral/mistral-large-latest"`
 - Cohere: `"cohere/command"`, `"cohere/command-r"`, `"cohere/command-light"`
 - Perplexity: `"perplexity/sonar-small-online"`, `"perplexity/sonar-medium-online"`
-- Groq: `"groq/llama2-70b-4096"`, `"groq/mixtral-8x7b-32768"`, `"groq/gemma-7b-it"`
+- Groq uses `"groq/openai/gpt-oss-20b"`.
 - Writer: `"writer/palmyra-instruct"`, `"writer/palmyra-instruct-v2"`
 - AWS Bedrock: `"bedrock/anthropic.claude-v2"`, `"bedrock/amazon.titan-text-express-v1"`
 - Cerebras: `"cerebras/cerebras-gpt"`, `"cerebras/cerebras-gpt-2.7b"`
@@ -118,7 +118,7 @@ If not specified, each provider will use its recommended default mode:
 - Mistral: `Mode.TOOLS`
 - Cohere: `Mode.TOOLS`
 - Perplexity: `Mode.JSON`
-- Groq: `Mode.GROQ_TOOLS`
+- Groq uses `"groq/openai/gpt-oss-20b"`.
 - Writer: `Mode.MD_JSON`
 - Bedrock: `Mode.TOOLS` (for Claude on Bedrock)
 - Vertex AI: `Mode.TOOLS`

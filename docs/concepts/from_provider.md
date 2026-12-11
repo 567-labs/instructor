@@ -38,7 +38,7 @@ class User(BaseModel):
 # Create a client for any provider
 client = instructor.from_provider("openai/gpt-6-luna")
 # Or: instructor.from_provider("anthropic/claude-haiku-5-5")
-# Or: instructor.from_provider("google/gemini-2.5-flash")
+# Or: instructor.from_provider("google/gemini-3.8-flash")
 
 # Use the client as usual
 user = client.create(
@@ -47,38 +47,12 @@ user = client.create(
 )
 ```
 
-## Supported Providers
+## Supported providers
 
-`from_provider` supports all major LLM providers:
-
-### Cloud Providers
-
-- OpenAI: `"openai/gpt-6-luna"`
-- Anthropic: `"anthropic/claude-haiku-5-5"`
-- Google: `"google/gemini-2.5-flash"`, `"google/gemini-pro"`
-- Azure OpenAI: `"azure_openai/gpt-4o"`
-- AWS Bedrock: `"bedrock/global.anthropic.claude-haiku-5-5"`
-- Vertex AI: `"vertexai/gemini-pro"` (or use `"google/gemini-pro"` with `vertexai=True`)
-
-### Fast Inference Providers
-
-- Groq: `"groq/llama-3.1-70b"`
-- Fireworks: `"fireworks/mixtral-8x7b"`
-- Together: `"together/meta-llama/Llama-3-70b"`
-- For [Anyscale](../integrations/anyscale.md), pass `"anyscale/<model>"` with your deployment’s `base_url`.
-
-### Other Providers
-
-- Mistral: `"mistral/mistral-large"`
-- Cohere: `"cohere/command-r-plus"`
-- Perplexity: `"perplexity/llama-3.1-sonar"`
-- DeepSeek: `"deepseek/deepseek-chat"`
-- xAI: `"xai/grok-beta"`
-- OpenRouter: `"openrouter/meta-llama/llama-3.1-70b"`
-- Ollama: `"ollama/llama3.2"` (local models)
-- LiteLLM: `"litellm/gpt-4o"` (meta-provider)
-
-See the [Integrations](../integrations/index.md) section for complete provider documentation.
+See the [model IDs](../integrations/model-selection.md) for current examples
+and [supported modes](../modes-comparison.md) for the full list of provider
+prefixes. For [Anyscale](../integrations/anyscale.md), supply the deployment's
+`base_url` with `anyscale/<model>`.
 
 ## Provider String Format
 
@@ -92,9 +66,9 @@ A valid format does not guarantee that a model is available from the provider.
 "openai/gpt-6-luna"
 
 "anthropic/claude-haiku-5-5"
-"google/gemini-2.5-flash"
-"together/meta-llama/Llama-3-70b"
-"openrouter/meta-llama/llama-3.1-70b"
+"google/gemini-3.8-flash"
+"together/meta-llama/Llama-3.3-70B-Instruct-Turbo"
+"openrouter/google/gemini-3.8-flash"
 
 # Incorrect formats (will raise errors)
 "gpt-6-luna"  # Missing provider prefix
@@ -179,7 +153,6 @@ client = instructor.from_provider("openai/gpt-6-luna", cache=cache)
 Pass provider-specific options through `**kwargs`:
 
 ```python
-import os
 import instructor
 
 # For OpenAI
@@ -199,17 +172,12 @@ client = instructor.from_provider(
 client = instructor.from_provider("anthropic/claude-haiku-5-5", max_tokens=4096)
 
 # For Google with Vertex AI
-google_api_key = os.environ.pop("GOOGLE_API_KEY", None)
-
 client = instructor.from_provider(
-    "google/gemini-pro",
+    "google/gemini-3.8-flash",
     vertexai=True,
     project="your-project-id",
     location="us-central1",
 )
-
-if google_api_key is not None:
-    os.environ["GOOGLE_API_KEY"] = google_api_key
 ```
 
 ## Default Modes
@@ -248,9 +216,6 @@ try:
     client = instructor.from_provider("unsupported/provider")
 except ConfigurationError as e:
     print(f"Unsupported provider: {e}")
-    """
-    Unsupported provider: Unsupported provider: unsupported. Supported providers are: ['openai', 'azure_openai', 'databricks', 'anthropic', 'google', 'generative-ai', 'vertexai', 'mistral', 'cohere', 'perplexity', 'groq', 'writer', 'bedrock', 'cerebras', 'deepseek', 'fireworks', 'ollama', 'openrouter', 'xai', 'litellm']
-    """
 
 try:
     # Missing required package
@@ -308,7 +273,7 @@ class User(BaseModel):
 # Easy to switch providers
 PROVIDER = "openai/gpt-6-luna"  # Change this to switch
 # PROVIDER = "anthropic/claude-haiku-5-5"
-# PROVIDER = "google/gemini-2.5-flash"
+# PROVIDER = "google/gemini-3.8-flash"
 
 client = instructor.from_provider(PROVIDER)
 

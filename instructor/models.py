@@ -26,7 +26,7 @@ _Examples = Literal[
     _Haiku,
     "google/gemini-3.8-flash",
     "cohere/command-a-03-2025",
-    "groq/llama-3.3-70b-versatile",
+    "groq/openai/gpt-oss-20b",
     "mistral/mistral-small-latest",
     "fireworks/accounts/fireworks/models/kimi-k2p5",
     "cerebras/gpt-oss-120b",
