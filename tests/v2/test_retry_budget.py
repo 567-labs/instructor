@@ -38,9 +38,9 @@ def surfaces(send, asynchronous):
 
 async def run(send, limit, *, model=Value, mode=Mode.JSON, retries=3, hooks=None, **options):
     remote = isinstance(send, AsyncMock)
-    create = retry.retry_async_v2 if remote else retry.retry_sync_v2
+    create = retry.retry_async if remote else retry.retry_sync
     request = {"messages": MESSAGES, **options}
-    pending = create(send, model, Provider.OPENAI, mode, None, retries, (), request, True, hooks, limit)
+    pending = create(send, model, (), request, mode=mode, max_retries=retries, hooks=hooks, token_budget=limit)
     return await resolve(pending, remote)
 
 
@@ -151,6 +151,20 @@ async def test_invalid_configuration_is_rejected_before_io(asynchronous, limit, 
                 api.create(response_model=model, messages=[], token_budget=limit, stream=stream), asynchronous
             )
     send.assert_not_called()
+
+
+@given(st.integers(1, 10_000))
+async def test_response_hooks_cannot_authorize_spending_with_altered_counts(asynchronous, charge):
+    send = (AsyncMock if asynchronous else Mock)(side_effect=[value_reply("bad", tokens=charge), value_reply(1)])
+    hooks = Hooks()
+
+    def alter(response):
+        response.usage = value_reply(0, tokens=0).usage
+
+    hooks.on("completion:response", alter)
+    with pytest.raises(TokenUsageUnavailableError):
+        await run(send, charge, hooks=hooks)
+    send.assert_called_once()
 
 
 @given(st.booleans(), st.integers(1, 1000))

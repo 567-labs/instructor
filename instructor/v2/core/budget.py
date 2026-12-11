@@ -34,14 +34,10 @@ def _budget_error(
     if token_budget is None:
         return None
 
-    if not usage_available:
+    used = _usage_total_tokens(total_usage, verify=True) if usage_available else None
+    if used is None:
         error = TokenUsageUnavailableError
-        reason = (
-            "Token budget cannot be enforced because the provider response did not include compatible usage metadata"
-        )
-    elif (used := _usage_total_tokens(total_usage, verify=True)) is None:
-        error = TokenUsageUnavailableError
-        reason = "Token budget cannot be enforced because total token usage is unavailable"
+        reason = "Token budget cannot be enforced without verified token usage for every attempt"
     elif used >= token_budget:
         error = TokenBudgetExceeded
         reason = f"Token budget exhausted after {used} tokens across {attempt_number} attempts (budget: {token_budget})"

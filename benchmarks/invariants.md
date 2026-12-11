@@ -238,7 +238,13 @@ above the budget. The model assumes accurate provider counters.
 A previous implementation accepted 12 input tokens and 4 output tokens
 with a reported total of 0. That could allow another attempt with a
 budget of 10. The generated Chat and Responses tests vary the limit and
-inconsistent totals. See `tests/v2/test_retry_budget.py`.
+inconsistent totals. A second counterexample is a response hook that
+replaces a one-token charge with zero. With a one-token budget and an
+invalid result, the old check would send another request. Instructor now
+requires a verified charge before and after the hook. Z3 checks that a
+hook cannot authorize a retry at the limit if the two charges must
+agree. This assumes the original provider charge was accurate. See
+`tests/v2/test_retry_budget.py`.
 
 ## Limits
 

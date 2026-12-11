@@ -176,6 +176,12 @@ def retry_budget():
         [*premises, trusted],
         And(billed + charge >= billed, billed + charge >= observed + components),
     )
+    (original,) = Ints("original_provider_charge")
+    prove(
+        "an observer cannot authorize another retry after the provider's charge reaches the limit",
+        [*premises, original >= 0, billed + original >= budget],
+        Not(And(authorized, charge == original)),
+    )
     prove(
         "a budgeted retry requires known usage below the limit",
         [*premises, authorized],

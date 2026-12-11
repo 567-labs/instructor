@@ -15,6 +15,7 @@ from pydantic import BaseModel, ValidationError
 from typing_extensions import Self
 
 from instructor import _optional as sdk
+from instructor import _public
 from instructor.v2.core.budget import _budget_error, _validate_token_budget
 from instructor.v2.core.errors import (
     AsyncValidationError,
@@ -170,10 +171,14 @@ class _RetryState(Generic[Policy]):
 
     def _record(self, response: Any) -> None:
         self.received = True
+        raw_usage = getattr(response, "usage", None)
+        charge = _usage_total_tokens(raw_usage, verify=True) if self.budget is not None else None
         if hooks := self._listeners(HookName.COMPLETION_RESPONSE):
             hooks.emit_completion_response(response)
-        raw_usage = getattr(response, "usage", None)
-        if self.budget is not None and _usage_total_tokens(raw_usage, verify=True) is None:
+            raw_usage = getattr(response, "usage", None)
+            if self.budget is not None and charge != _usage_total_tokens(raw_usage, verify=True):
+                charge = None
+        if self.budget is not None and charge is None:
             self.usage_complete = False
         elif (
             raw_usage is not None
@@ -361,8 +366,7 @@ async def retry_async_v2(
     state.exhausted("retry_async_v2")
 
 
-def __getattr__(name: str) -> Any:
-    """Keep legacy policy imports available without loading Tenacity on plain calls."""
-    if name in ("Retrying", "AsyncRetrying", "retry_if_exception_type", "stop_after_attempt", "stop_after_delay"):
-        return getattr(sdk.tenacity, name)
-    raise AttributeError(name)
+_, __getattr__ = _public(
+    globals(),
+    ("tenacity", "Retrying", "AsyncRetrying", "retry_if_exception_type", "stop_after_attempt", "stop_after_delay"),
+)

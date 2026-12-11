@@ -138,6 +138,10 @@ def record_attempt(response):
 client.on("completion:response", record_attempt)
 ```
 
+A response hook that changes the reported token charge makes that charge
+unverifiable. With a token budget, a failed extraction then raises
+`TokenUsageUnavailableError` before another request can be sent.
+
 This example applies to non-streaming responses with a `usage` attribute;
 Google responses use `usage_metadata`, and native xAI follows a separate path.
 A local response-cache hit can restore historical completion usage without a

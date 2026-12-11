@@ -144,7 +144,7 @@ async def test_expired_policy_still_makes_the_first_attempt(
 ) -> None:
     trial.parse.side_effect = invalid()
     trial.send.return_value = object()
-    with pytest.raises(InstructorRetryException) as exc:
+    with patch.object(retry, "monotonic", return_value=42), pytest.raises(InstructorRetryException) as exc:
         await trial.run(retries, timeout=timeout)
     assert trial.send.call_count == exc.value.n_attempts == 1
     assert exc.value.last_completion is trial.send.return_value
@@ -211,7 +211,7 @@ async def test_exhaustion_retains_every_attempt(asynchronous: bool, n: int, call
     with TestCase().assertLogs(retry.logger, logging.DEBUG) as logs, pytest.raises(InstructorRetryException) as caught:
         await trial.run(policy)
     [failure] = (r for r in logs.records if r.levelno == logging.ERROR)
-    assert f"Total attempts: {n} " in failure.getMessage()
+    assert failure.getMessage() == f"Max retries exceeded. Total attempts: {n} (ValidationError)"
     assert all("bad-" not in line for line in logs.output)
     assert [r.getMessage() for r in logs.records if r.levelno == logging.DEBUG] == [
         f"Validation error on attempt {i} (ValidationError)" for i in range(1, n + 1)
@@ -269,7 +269,7 @@ async def test_empty_policy_preserves_request(trial: Trial, caplog: pytest.LogCa
     with pytest.raises(InstructorRetryException) as caught:
         await trial.run(EmptyAsyncPolicy() if trial.asynchronous else EmptyPolicy())
     error = caught.value
-    assert error.n_attempts == 0 and error.last_completion is None
+    assert error.args[0] == "Unknown error" and error.n_attempts == 0 and error.last_completion is None
     assert error.failed_attempts == [] and error.total_usage is trial.usage
     assert error.messages == trial.messages and error.create_kwargs == {"messages": trial.messages}
     entry = "async" if trial.asynchronous else "sync"
