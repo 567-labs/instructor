@@ -95,16 +95,13 @@ jobs:
       - name: Download coverage from this run
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          pattern: offline-coverage-${{ github.run_id }}-*
+          pattern: coverage.*
+          merge-multiple: true
+          skip-decompress: true
           path: ${{ runner.temp }}/coverage-parts
       - name: Verify full offline coverage
         run: |
-          parts="$RUNNER_TEMP/coverage-parts"
-          prefix="offline-coverage-$GITHUB_RUN_ID"
-          uv run --frozen --only-group coverage coverage combine \
-            "$parts/$prefix-core/coverage.core" \
-            "$parts/$prefix-v2/coverage.v2" \
-            "$parts/$prefix-focused/coverage.focused"
+          uv run --frozen --only-group coverage coverage combine "$RUNNER_TEMP/coverage-parts"/coverage.{core,v2,focused}
           uv run --frozen --only-group coverage coverage report --show-missing --fail-under=99
           uv run --frozen --only-group coverage coverage json -o "$RUNNER_TEMP/coverage.json"
           uv run --frozen --only-group coverage python scripts/check_statement_coverage.py "$RUNNER_TEMP/coverage.json" 100
