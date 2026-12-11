@@ -72,3 +72,20 @@ def test_mutating_commands_fail_without_credentials(arguments: list[str]) -> Non
     result = run_without_credentials(arguments)
     assert result.returncode != 0, result.stdout
     assert "OpenAIError" in result.stderr
+
+
+def test_batch_create_reports_failure_for_missing_messages(tmp_path) -> None:
+    """A batch file generation failure must fail the invoking process."""
+    missing_file = tmp_path / "missing.jsonl"
+    result = run_without_credentials(
+        [
+            "batch",
+            "create",
+            "--messages-file",
+            str(missing_file),
+            "--response-model",
+            "pydantic.BaseModel",
+        ]
+    )
+    assert result.returncode == 1, result.stdout
+    assert "Error creating batch" in result.stdout
