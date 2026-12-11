@@ -18,11 +18,13 @@ def field(obj: Any, key: str) -> Any:
 def submitted_tool(request: dict[str, Any]) -> str | None:
     """Read the actual declaration after request hooks and before the SDK call."""
     tools = request.get("tools")
+    if not tools and (config := request.get("toolConfig")):
+        tools = config.get("tools")
     if not tools and (native := getattr(request.get("config"), "tools", None)):
         tools = getattr(native[0], "function_declarations", None)
     if isinstance(tools, list) and len(tools) == 1:
         tool = tools[0]
-        return field(field(tool, "function") or tool, "name")
+        return field(field(tool, "function") or field(tool, "toolSpec") or tool, "name")
     return None
 
 

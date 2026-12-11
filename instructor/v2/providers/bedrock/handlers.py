@@ -8,10 +8,11 @@ import mimetypes
 from typing import Any, TypeVar
 
 from pydantic import BaseModel
+from typing_extensions import override
 
 from instructor.v2.core.decorators import _publish
 from instructor.v2.core.errors import ConfigurationError, IncompleteOutputException, check_stop, malformed
-from instructor.v2.core.handler import Context, ModeHandler, Model, Payload, Request
+from instructor.v2.core.handler import CompletionHandler, Model, Payload, Request
 from instructor.v2.core.json import extract_json_from_codeblock
 from instructor.v2.core.media_http import MAX_IMAGE_BYTES, fetch_remote_content
 from instructor.v2.core.messages import tool_correction, with_messages
@@ -251,11 +252,11 @@ def _extract_bedrock_text(response: Any) -> str:
     return parts[0] if is_json_complete(candidate) else "".join(parts)
 
 
-def _extract_bedrock_tool_input(response: Any, response_model: Model) -> Payload:
+def _extract_bedrock_tool_input(response: Any, response_model: Model, name: str | None = None) -> Payload:
     reason = "Unexpected Bedrock response format: expected dict response."
     if isinstance(response, dict):
         reason = "No tool use found in Bedrock response."
-        name = response_model.__name__
+        name = name or response_model.__name__
         possible = [block["toolUse"] for block in _blocks(response) if "toolUse" in block]
         calls = [c for c in possible if c.get("name") == name]
         if len(calls) == 1:
@@ -267,7 +268,7 @@ def _extract_bedrock_tool_input(response: Any, response_model: Model) -> Payload
     raise malformed(response, "BEDROCK_TOOLS", reason)
 
 
-class _Bedrock(ModeHandler):
+class _Bedrock(CompletionHandler):
     mode: Mode
 
     def prepare_request(self, response_model: Model | None, kwargs: Payload) -> Request:
@@ -280,14 +281,9 @@ class _Bedrock(ModeHandler):
 
     handle_reask = staticmethod(reask_bedrock_json)
 
-    def parse_response(
-        self,
-        response: Any,
-        response_model: type[_Model],
-        validation_context: Context = None,
-        strict: bool | None = None,
-        stream: bool = False,
-        is_async: bool = False,  # noqa: ARG002
+    @override
+    def _decode(
+        self, response: Any, model: type[_Model], validate: Validation, stream: bool | None, *, direct: bool = False
     ) -> _Model:
         tools = self.mode in (Mode.TOOLS, Mode.TOOLS_STRICT)
         if stream:
@@ -297,12 +293,11 @@ class _Bedrock(ModeHandler):
         if check_stop(response, reason):
             raise IncompleteOutputException(last_completion=response)
         if tools:
-            payload = _extract_bedrock_tool_input(response, response_model)
-            return Validation(validation_context, strict).python(response_model, payload)
+            return validate.python(model, _extract_bedrock_tool_input(response, model, validate.tool_name))
         text = _extract_bedrock_text(response)
         if self.mode == Mode.MD_JSON:
             text = extract_json_from_codeblock(text)
-        return Validation(validation_context, strict).json(response_model, text)
+        return validate.json(model, text)
 
 
 class BedrockToolsHandler(_Bedrock):

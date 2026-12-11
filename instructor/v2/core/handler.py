@@ -12,7 +12,7 @@ from instructor.v2.dsl.parallel import ParallelBase
 from instructor.v2.dsl.response_list import ListResponse
 from instructor.v2.dsl.simple_type import AdapterBase, unwrap_adapter
 
-from .protocols import Context, Model, Payload, Request
+from .protocols import Context, Model, Payload, Request, Validation
 
 
 class ModeHandler(ABC):
@@ -49,6 +49,32 @@ class ModeHandler(ABC):
     @staticmethod
     def _finalize_parsed_result(response_model: Model | ParallelBase, response: Any, parsed: Any) -> Any:
         return _finish(parsed, response, wrapped=False, parallel=isinstance(response_model, ParallelBase))
+
+
+class CompletionHandler(ModeHandler):
+    """Use one validation policy for direct calls and retry attempts."""
+
+    @abstractmethod
+    def _decode(
+        self, response: Any, model: Any, validate: Validation, stream: bool | None, *, direct: bool = False
+    ) -> Any: ...
+
+    def parse_response(
+        self,
+        response: Any,
+        response_model: Model | ParallelBase | None,
+        validation_context: Context = None,
+        strict: bool | None = None,
+        stream: bool | None = None,
+        is_async: bool = False,  # noqa: ARG002 - Use the protocol of the source stream.
+        *,
+        tool_name: str | None = None,
+    ) -> Any:
+        if response_model is None:
+            return response
+        return self._decode(
+            response, response_model, Validation(validation_context, strict, tool_name), stream, direct=True
+        )
 
 
 def _finish(parsed: Any, raw: Any, usage: Any = None, *, wrapped: bool = True, parallel: bool = False) -> Any:

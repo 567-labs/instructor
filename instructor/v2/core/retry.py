@@ -26,13 +26,12 @@ from instructor.v2.core.errors import (
     TokenBudgetError,
 )
 from instructor.v2.core.exceptions import RegistryValidationMixin
-from instructor.v2.core.handler import _finish
+from instructor.v2.core.handler import CompletionHandler, _finish
 from instructor.v2.core.hooks import HookName, Hooks
 from instructor.v2.core.messages import extract_messages, isolate_retry_kwargs
 from instructor.v2.core.protocols import AsyncRetry, Context, Payload, SyncRetry, Validation, parse
 from instructor.v2.core.providers import Mode, Provider
 from instructor.v2.core.registry import ModeHandlers, mode_registry
-from instructor.v2.core.streaming import StreamingResponseHandler
 from instructor.v2.core.tools import submitted_tool
 from instructor.v2.core.usage import _EMPTY_CHAT, _first_usage, has_compatible_usage, update_total_usage
 from instructor.v2.core.usage import _usage_snapshot as _usage_snapshot
@@ -109,9 +108,9 @@ class _RetryState(Generic[Policy]):
             handlers = mode_registry.get_handlers(provider, mode)
         self.handlers = handlers
         parser = handlers.response_parser
-        self.decoder: StreamingResponseHandler | None = (
-            cast(StreamingResponseHandler, parser.__self__)
-            if isinstance(parser, MethodType) and parser.__func__ is StreamingResponseHandler.parse_response
+        self.decoder: CompletionHandler | None = (
+            cast(CompletionHandler, parser.__self__)
+            if isinstance(parser, MethodType) and parser.__func__ is CompletionHandler.parse_response
             else None
         )
         self.hooks = hooks

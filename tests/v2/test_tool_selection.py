@@ -81,23 +81,32 @@ def test_dynamic_name_is_bound_to_the_actual_request():
     assert create(response_model=Dynamic, messages=[]).cents == 10
 
 
-@given(st.text(alphabet="abc", min_size=1, max_size=12))
-def test_retry_selects_the_declaration_submitted_after_request_hooks(name):
+@pytest.mark.parametrize("provider", [Provider.OPENAI, Provider.BEDROCK])
+@given(name=st.text(alphabet="abc", min_size=1, max_size=12))
+def test_retry_selects_the_declaration_submitted_after_request_hooks(provider, name):
     """41c4636d. The default patched call allows a single correction."""
     from instructor.v2.core.hooks import Hooks
 
     hooks = Hooks()
     names = iter(("before", name))
 
-    def rename(tools, tool_choice):
-        tool_choice["function"]["name"] = tools[0]["function"]["name"] = next(names)
+    def rename(**request):
+        if provider is Provider.BEDROCK:
+            config = request["toolConfig"]
+            config["toolChoice"]["tool"]["name"] = config["tools"][0]["toolSpec"]["name"] = next(names)
+        else:
+            request["tool_choice"]["function"]["name"] = request["tools"][0]["function"]["name"] = next(names)
 
     def reply(**request):
+        if provider is Provider.BEDROCK:
+            declared = request["toolConfig"]["tools"][0]["toolSpec"]["name"]
+            block = {"toolUse": {"name": name, "toolUseId": "id", "input": {"cents": int(declared == name)}}}
+            return {"output": {"message": {"content": [block]}}}
         declared = request["tools"][0]["function"]["name"]
         return chat_completion(tool_calls=[tool_call(name, {"cents": int(declared == name)})])
 
     hooks.on("completion:kwargs", rename)
-    create: Any = patch(create=reply)
+    create: Any = patch(create=reply, provider=provider)
     assert create(response_model=Amount, messages=[], hooks=hooks).cents == 1
 
 

@@ -13,7 +13,7 @@ from weakref import WeakKeyDictionary
 from typing_extensions import TypeIs
 
 from instructor.v2.core.errors import ConfigurationError, IncompleteOutputException
-from instructor.v2.core.handler import Context, ModeHandler, Model, Payload, Request
+from instructor.v2.core.handler import CompletionHandler, Context, ModeHandler, Model, Payload, Request
 from instructor.v2.core.json import _FencedRecord, extract_json_from_stream, extract_json_from_stream_async
 from instructor.v2.core.messages import with_instruction
 from instructor.v2.core.mode import Mode
@@ -86,7 +86,7 @@ class StreamPlan(NamedTuple):
 _DSL_PARSERS = (Extract.from_streaming_response.__func__, Extract.from_streaming_response_async.__func__)
 
 
-class StreamingResponseHandler(StreamingModelState, ModeHandler):
+class StreamingResponseHandler(StreamingModelState, CompletionHandler):
     """Dispatch request-local streams and finalize provider-parsed completions."""
 
     _bare_streams = False
@@ -127,23 +127,6 @@ class StreamingResponseHandler(StreamingModelState, ModeHandler):
 
     @abstractmethod
     def _parse_completion(self, response: Any, model: Any, validate: Validation, /) -> Any: ...
-
-    def parse_response(
-        self,
-        response: Any,
-        response_model: Model | ParallelBase | None,
-        validation_context: Context = None,
-        strict: bool | None = None,
-        stream: bool | None = None,
-        is_async: bool = False,  # noqa: ARG002 - Use the protocol of the source stream.
-        *,
-        tool_name: str | None = None,
-    ) -> Any:
-        if response_model is None:
-            return response
-        return self._decode(
-            response, response_model, Validation(validation_context, strict, tool_name), stream, direct=True
-        )
 
     def _decode(
         self,
