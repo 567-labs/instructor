@@ -12,7 +12,7 @@ from instructor.v2.core.messages import first_message
 from instructor.v2.core.mode import Mode
 from instructor.v2.core.protocols import Validation
 from instructor.v2.core.utils import UNION_ORIGINS
-from instructor.v2.core.wire_schema import wire_schema
+from instructor.v2.core.wire_schema import schema_title
 
 T = TypeVar("T", bound=BaseModel)
 _ToolInput = tuple[str, str | bytes]
@@ -46,8 +46,7 @@ class ParallelBase(Generic[T]):
         return typehint if isinstance(typehint, cls) else cls(*get_types_array(typehint))
 
     def _get_model_name(self, model: type[T]) -> str:
-        # OpenAI and Anthropic tool declarations use the JSON schema title.
-        return wire_schema(model).get("title", model.__name__)
+        return schema_title(model)
 
     def _calls(self, response: Any, mode: Mode, /) -> Iterable[_ToolInput]:
         message = first_message(response, "OpenAI", mode)

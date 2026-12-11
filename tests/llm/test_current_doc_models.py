@@ -9,8 +9,18 @@ import instructor
 from instructor.models import _EXAMPLES
 
 
-class ExtractedNumber(BaseModel):
-    value: int
+class ReceiptRevision(BaseModel):
+    reference: str
+    amount_cents: int
+    currency: str
+    purchase_order: str | None
+
+
+PROMPT = (
+    "Extract only the corrected receipt. Use null for missing fields and report the total in cents. "
+    "Superseded receipt RF-004: USD 29.00, purchase order PO-77. "
+    "Corrected receipt RF-042: CAD 42.50. No purchase order was issued."
+)
 
 
 @pytest.mark.llm
@@ -32,9 +42,6 @@ async def test_current_documented_model(own_sdk, model: str, credential: str) ->
         {"max_completion_tokens": 2048} if model.startswith("openai/") else {"max_tokens": 2048}
     )
     result = client.create(
-        response_model=ExtractedNumber,
-        messages=[{"role": "user", "content": "Extract the integer 42."}],
-        max_retries=1,
-        **options,
+        response_model=ReceiptRevision, messages=[{"role": "user", "content": PROMPT}], max_retries=1, **options
     )
-    assert result.value == 42
+    assert result.model_dump() == dict(reference="RF-042", amount_cents=4250, currency="CAD", purchase_order=None)

@@ -1,0 +1,192 @@
+"""A valid schema alone does not identify which tool produced a result."""
+
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from hypothesis import given, strategies as st
+from pydantic import BaseModel, ConfigDict, ValidationError
+
+from instructor import Mode, Provider, patch
+from instructor.batch import BatchJob
+from instructor.v2.core.errors import IncompleteOutputException, ResponseParsingError
+from instructor.v2.core.registry import mode_registry
+from instructor.v2.dsl.partial import Partial
+from tests.coverage._anthropic import message, tool
+from tests.coverage._batch import blocks, chat
+from tests.coverage._openai import chat_chunk, chat_completion, tool_call
+from tests.coverage._streams import parse_stream
+
+
+class Amount(BaseModel):
+    model_config = ConfigDict(title="Total")
+    cents: int
+
+
+@pytest.mark.parametrize(
+    "provider", [Provider.OPENAI, Provider.MISTRAL, Provider.WRITER, Provider.ANTHROPIC, Provider.XAI]
+)
+@given(values=st.lists(st.integers(), min_size=1, max_size=6, unique=True), pos=st.integers(0, 7))
+def test_exactly_one_requested_tool(provider, values, pos):
+    handler = mode_registry.get_handlers(provider, Mode.TOOLS)
+    target = Amount.__name__ if provider is Provider.XAI else "Total"
+    pos %= len(values)
+    names = ["Unrelated"] * len(values)
+
+    def parse():
+        make = tool if provider is Provider.ANTHROPIC else tool_call
+        calls = [make(k, {"cents": v}) for k, v in zip(names, values, strict=True)]
+        if provider is Provider.ANTHROPIC:
+            raw = message(*calls)
+        elif provider is Provider.XAI:
+            raw = SimpleNamespace(tool_calls=calls)
+        else:
+            raw = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(tool_calls=calls))])
+        return handler.response_parser(raw, Amount)
+
+    error = ValidationError if provider is Provider.ANTHROPIC else ResponseParsingError
+    with pytest.raises(error):
+        parse()
+    names[pos] = target
+    assert parse().cents == values[pos]
+    names.append(target)
+    values = [*values, 0]
+    with pytest.raises(error):
+        parse()
+
+
+def test_dynamic_name_is_bound_to_the_actual_request():
+    name = "First"
+
+    class Dynamic(Amount):
+        model_config = ConfigDict(json_schema_extra=lambda s: s.update(title=name))
+
+    def reply(**request):
+        nonlocal name
+        declared = request["tools"][0]["function"]["name"]
+        name = "Second"
+        return chat_completion(tool_calls=[tool_call(declared, {"cents": 10})])
+
+    create: Any = patch(create=reply)
+    assert create(response_model=Dynamic, messages=[]).cents == 10
+
+
+def test_foreign_tool_is_retried_but_refusals_are_terminal():
+    requests = []
+    replies = iter(
+        [
+            chat_completion(tool_calls=[tool_call("Foreign", {"cents": 1})]),
+            chat_completion(tool_calls=[tool_call("Total", {"cents": 2})]),
+            chat_completion(content='{"cents":3}', finish_reason="content_filter"),
+        ]
+    )
+
+    def reply(**request):
+        requests.append(request)
+        return next(replies)
+
+    create: Any = patch(create=reply)
+    assert create(response_model=Amount, messages=[]).cents == 2
+    assert "Total" in requests[1]["messages"][-1]["content"]
+    with pytest.raises(IncompleteOutputException):
+        create(response_model=Amount, messages=[])
+    assert len(requests) == 3
+
+
+@given(value=st.integers(), cut=st.integers(0, 50))
+async def test_chat_stream_tracks_the_declaration_after_names_disappear(asynchronous, value, cut):
+    from instructor.v2.providers.openai.handlers import OpenAIToolsHandler
+
+    body = json.dumps({"cents": value})
+
+    def parts(name, data, index):
+        return dict(index=index, type="function", function=dict(name=name, arguments=data))
+
+    events = [
+        chat_chunk({"tool_calls": [parts("Other", None, 0), parts("Total", body[:cut], 1)]}),
+        chat_chunk({"tool_calls": [parts(None, body[cut:], 1), parts(None, '{"cents":77}', 0)]}),
+    ]
+    snapshots = await parse_stream(
+        OpenAIToolsHandler(), Partial[Amount], events, asynchronous, tool_name="Total", stream=True
+    )
+    assert snapshots[-1].cents == value
+
+
+@pytest.mark.parametrize("calls", [[(1, "Other")], [(0, "A"), (1, "A")], [(0, "A"), (0, "B")]])
+def test_ambiguous_stream_identity_is_an_error(calls):
+    from instructor.v2.providers.openai.handlers import OpenAIToolsHandler
+
+    events = [chat_chunk({"tool_calls": [dict(index=i, function={"name": name})]}) for i, name in calls]
+    with pytest.raises(IncompleteOutputException):
+        list(OpenAIToolsHandler().extract_streaming_json(events, "A", single_model=True))
+
+
+def test_anthropic_stream_tracks_block_type_and_index():
+    from instructor.v2.providers.anthropic.handlers import AnthropicToolsHandler
+
+    events = [
+        SimpleNamespace(type="content_block_start", index=n, content_block=block)
+        for n, block in enumerate([SimpleNamespace(type="thinking"), tool("Bad", {}), tool("Total", {})])
+    ]
+    events.extend(SimpleNamespace(index=i, delta=SimpleNamespace(partial_json=str(i))) for i in [2, 1])
+    parser = AnthropicToolsHandler().extract_streaming_json
+    assert list(parser(events, response_tool_name="Total")) == ["2"]
+    with pytest.raises(IncompleteOutputException):
+        list(parser([SimpleNamespace(delta=SimpleNamespace(stop_reason="refusal"))]))
+
+
+@given(cents=st.integers())
+def test_legacy_batch_uses_declared_tool_names(cents):
+    data = {"cents": cents}
+    foreign = dict(type="tool_use", name="Other", input={"cents": cents + 1})
+    called = dict(type="tool_use", name="Amount", input=data)
+    raw = [
+        blocks(foreign, called),
+        blocks(foreign, dict(called, name="extract_data")),
+        chat(tool_calls=[{"type": "custom"}, tool_call("Amount", data).model_dump()]),
+        blocks(foreign),
+        blocks(called, called),
+        chat(content=json.dumps(data), refusal="blocked"),
+    ]
+    good, bad = BatchJob.parse_from_string("\n".join(map(json.dumps, raw)), Amount)
+    assert good == [Amount(cents=cents)] * 3 and bad == raw[3:]
+
+
+def test_responses_does_not_confuse_unidentified_and_named_calls():
+    from instructor.v2.providers.openai.handlers import OpenAIResponsesToolsHandler
+
+    handler = OpenAIResponsesToolsHandler()
+    unnamed = SimpleNamespace(type="function_call", arguments='{"cents":7}')
+    call = SimpleNamespace(type="function_call", name="Amount", arguments='{"cents":9}')
+    assert handler.parse_response(SimpleNamespace(output=[unnamed, call]), Amount).cents == 9
+    events = [SimpleNamespace(type="response.output_item.added", output_index=0, item=call)]
+    with pytest.raises(IncompleteOutputException):
+        list(handler.extract_streaming_json(events, "Other"))
+
+
+def test_native_tools_reject_ambiguity():
+    from google.genai import types
+
+    from instructor.v2.core.streaming import bind_parser
+    from instructor.v2.providers.genai.handlers import GenAIToolsHandler
+    from tests.coverage.test_genai_coverage import completion_for
+
+    model = Partial[Amount]
+    correct = types.Part.from_function_call(name=model.__name__, args={"cents": 2})
+    foreign = types.Part.from_function_call(name="Other", args={"cents": 1})
+    google = GenAIToolsHandler()
+    assert google.parse_response(completion_for(foreign, correct), model).cents == 2
+    _, request = google.prepare_request(model, {"stream": True})
+    parse: Any = bind_parser(google.parse_response, request)
+    assert list(parse([completion_for(foreign, correct)], model, stream=True))[-1].cents == 2
+    with pytest.raises(ResponseParsingError):
+        list(parse([completion_for(correct, correct)], model, stream=True))
+    block = {"toolUse": {"name": "Amount", "input": {"cents": 2}}}
+    bedrock = mode_registry.get_handlers(Provider.BEDROCK, Mode.TOOLS)
+    with pytest.raises(ResponseParsingError, match="single call"):
+        bedrock.response_parser({"output": {"message": {"content": [block, block]}}}, Amount)
+    with pytest.raises(IncompleteOutputException, match="guardrail"):
+        bedrock.response_parser({"stopReason": "guardrail_intervened"}, Amount)

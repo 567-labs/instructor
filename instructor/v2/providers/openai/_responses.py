@@ -8,6 +8,8 @@ from typing import Any
 
 from instructor._types import Payload
 from instructor.v2.core.errors import IncompleteOutputException
+from instructor.v2.core.tools import field as _get
+from instructor.v2.core.tools import named
 
 
 def response_block(part: Payload) -> Payload:
@@ -59,24 +61,21 @@ def response_tool(tool: Any) -> Any:
     return tool
 
 
-def _get(obj: Any, key: str) -> Any:
-    return obj.get(key) if isinstance(obj, dict) else getattr(obj, key, None)
-
-
 def incomplete_message(response: Any) -> str:
     reason = _get(_get(response, "incomplete_details"), "reason")
     suffix = "" if reason is None else f" due to {reason}"
     return f"The Responses API output is incomplete{suffix}."
 
 
-def _arguments(item: Any, tool: str | None) -> str | None:
-    name = _get(item, "name")
-    if tool is None or name not in (None, tool):
-        return None
-    value = _get(item, "arguments")
-    if not value or isinstance(value, str) and value.strip() in ("", "{}"):
-        logging.getLogger("instructor").warning("Responses tool '%s' returned empty arguments.", name or "unknown")
-    return value
+def _arguments(calls: list[Any], tool: str | None) -> str | None:
+    if tool is not None:
+        for call in named(calls, tool):
+            value = _get(call, "arguments")
+            if not value or isinstance(value, str) and value.strip() in ("", "{}"):
+                logging.getLogger("instructor").warning("Responses tool '%s' returned empty arguments.", tool)
+            if value:
+                return value
+    return None
 
 
 def _answer(response: Any, item: Any) -> str | None:
@@ -95,7 +94,8 @@ def response_json(response: Any, tool: str | None = None) -> str | None:
     if isinstance(status, str) and status != "completed":
         reason = incomplete_message(response) if status == "incomplete" else f"Responses status is {status}."
         raise IncompleteOutputException(last_completion=response, message=reason)
-    arguments = text = None
+    text = None
+    calls = []
     caller_tool = commentary = False
     for item in _get(response, "output") or ():
         kind = _get(item, "type")
@@ -105,7 +105,9 @@ def response_json(response: Any, tool: str | None = None) -> str | None:
             text = answer or text
         elif kind in ("function_call", "tool_call", "custom_tool_call"):
             caller_tool = True
-            arguments = arguments or (None if kind == "custom_tool_call" else _arguments(item, tool))
+            if kind != "custom_tool_call":
+                calls.append(item)
+    arguments = _arguments(calls, tool)
     if arguments or _get(response, "choices"):
         return arguments
     # SDK output_text includes commentary. Only trust the aggregate when it cannot mix phases.

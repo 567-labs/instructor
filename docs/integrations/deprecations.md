@@ -9,6 +9,21 @@ This inventory covers Instructor's built-in adapters as of December 11, 2026.
 It describes requests made by library code. It cannot tell whether an
 application still depends on a particular option or model.
 
+## Matching a tool reply to the request
+
+For a single record, Chat Completions and Messages select the function declared
+for the response model. If the reply contains other tools, their arguments
+cannot supply the record. A missing or ambiguous match is a validation failure.
+An explicit refusal or content filter stops extraction even if the remaining
+JSON looks valid. These checks can turn a previously silent wrong answer into
+an error or a retry.
+
+Check the tool name in custom gateways and saved replies. Chat and Messages
+use the JSON schema title. Google, Bedrock and native xAI use the class name.
+Responses can also return structured text. In tool mode it reads the first
+matching call with arguments. Use a parallel mode when you expect multiple
+named results. A single unnamed call still works in older Chat recordings.
+
 ## OpenAI
 
 | Feature | What Instructor does | What to use |

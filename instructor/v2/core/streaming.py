@@ -7,7 +7,7 @@ from abc import abstractmethod
 from collections.abc import AsyncGenerator, AsyncIterable, Callable, Generator, Iterable
 from contextlib import contextmanager, suppress
 from functools import partial
-from typing import Any, NamedTuple, TypeGuard, get_origin
+from typing import Any, NamedTuple, TypeGuard, cast, get_origin
 from weakref import WeakKeyDictionary
 
 from typing_extensions import TypeIs
@@ -17,8 +17,9 @@ from instructor.v2.core.handler import Context, ModeHandler, Model, Payload, Req
 from instructor.v2.core.json import _FencedRecord, extract_json_from_stream, extract_json_from_stream_async
 from instructor.v2.core.messages import with_instruction
 from instructor.v2.core.mode import Mode
-from instructor.v2.core.protocols import Validation
+from instructor.v2.core.protocols import ResponseParser, Validation
 from instructor.v2.core.response_model import _ensure_schema
+from instructor.v2.core.tools import ToolSlots, field
 from instructor.v2.core.wire_schema import schema_instruction
 from instructor.v2.dsl._stream import AsyncExtractor, Extract, Extractor
 from instructor.v2.dsl.iterable import IterableBase
@@ -92,7 +93,9 @@ class StreamingResponseHandler(StreamingModelState, ModeHandler):
     _unwrap = True
 
     @abstractmethod
-    def _stream_plan(self, model: Model, many: bool, asynchronous: bool) -> StreamPlan: ...
+    def _stream_plan(
+        self, model: Model, many: bool, asynchronous: bool, tool_name: str | None = None
+    ) -> StreamPlan: ...
 
     def _parse_streaming_response(
         self,
@@ -102,11 +105,12 @@ class StreamingResponseHandler(StreamingModelState, ModeHandler):
         strict: bool | None,
         *,
         lazy_partial: bool = False,
+        tool_name: str | None = None,
     ) -> Any:
         model: Any = response_model
         many = issubclass(model, IterableBase)
         asynchronous = isinstance(response, AsyncIterable)
-        plan = self._stream_plan(model, many, asynchronous)
+        plan = self._stream_plan(model, many, asynchronous, tool_name)
         parse = model.from_streaming_response_async if asynchronous else model.from_streaming_response
         options: Payload = {k: v for k, v in (("context", validation_context), ("strict", strict)) if v is not None}
         if plan.mode is not None and getattr(parse, "__func__", None) not in _DSL_PARSERS:
@@ -132,6 +136,8 @@ class StreamingResponseHandler(StreamingModelState, ModeHandler):
         strict: bool | None = None,
         stream: bool | None = None,
         is_async: bool = False,  # noqa: ARG002 - Use the protocol of the source stream.
+        *,
+        tool_name: str | None = None,
     ) -> Any:
         if response_model is None:
             return response
@@ -139,11 +145,26 @@ class StreamingResponseHandler(StreamingModelState, ModeHandler):
         if not stream and self._bare_streams:
             stream = False if hasattr(response, "choices") else None
         if self._should_parse_streaming(response_model, stream):
-            return self._parse_streaming_response(response_model, response, validation_context, strict)
+            return self._parse_streaming_response(
+                response_model, response, validation_context, strict, tool_name=tool_name
+            )
         if self._truncated(response):
             raise IncompleteOutputException(last_completion=response)
-        parsed = self._parse_completion(response, response_model, Validation(validation_context, strict))
+        parsed = self._parse_completion(response, response_model, Validation(validation_context, strict, tool_name))
         return self._finalize_parsed_result(response_model, response, parsed) if self._unwrap else parsed
+
+
+def bind_parser(parser: ResponseParser, request: Payload) -> ResponseParser:
+    """Capture the submitted name once. Schema hooks can change it between requests."""
+    if getattr(parser, "__func__", None) is StreamingResponseHandler.parse_response:
+        tools = request.get("tools")
+        if not tools and (native := getattr(request.get("config"), "tools", None)):
+            tools = getattr(native[0], "function_declarations", None)
+        if isinstance(tools, list) and len(tools) == 1:
+            tool = tools[0]
+            if name := field(field(tool, "function") or tool, "name"):
+                return partial(cast(Callable[..., Any], parser), tool_name=name)
+    return parser
 
 
 class JSONPromptHandler(StreamingModelState):
@@ -172,24 +193,27 @@ class TextStream(StreamingResponseHandler):
     """Decode one text fragment per SDK event using per-stream limit state."""
 
     @abstractmethod
-    def _extract_chunk_json(self, chunk: Any) -> str | None: ...
+    def _extract_chunk_json(self, chunk: Any, slots: ToolSlots | None = None, /) -> str | None: ...
 
     @contextmanager
-    def _decoder(self, require_complete: bool) -> Generator[Callable[[Any], str | None]]:
+    def _decoder(self, require_complete: bool, name: str | None = None) -> Generator[Callable[[Any], str | None]]:
+        slots = ToolSlots(name, single=True) if name else None
         last = None
         record = _FencedRecord() if self._optional_fence and not require_complete else None
 
         def read(chunk: Any) -> str | None:
             nonlocal last
             try:
-                if require_complete and self._truncated(chunk):
+                if self._truncated(chunk) and require_complete:
                     last = chunk
-                text = self._extract_chunk_json(chunk)
+                text = self._extract_chunk_json(chunk, slots) if slots else self._extract_chunk_json(chunk)
                 return record.feed(text) if record is not None and text else text
             except (AttributeError, IndexError):
                 return None  # Empty candidates and metadata-only events.
 
         yield read
+        if slots:
+            slots.finish()
         if last is not None:
             raise IncompleteOutputException(last_completion=last)
 
@@ -197,25 +221,30 @@ class TextStream(StreamingResponseHandler):
     _markdown = False
     _optional_fence = False
 
-    def _stream_plan(self, model: Model, many: bool, asynchronous: bool) -> StreamPlan:  # noqa: ARG002
+    def _stream_plan(self, model: Model, many: bool, asynchronous: bool, tool_name: str | None = None) -> StreamPlan:  # noqa: ARG002
         sync, async_ = self.extract_streaming_json, self.extract_streaming_json_async
         if self._markdown and not many:
             if asynchronous:
                 return StreamPlan(lambda events: extract_json_from_stream_async(async_(events), single_model=True))
             return StreamPlan(lambda events: extract_json_from_stream(sync(events), single_model=True))
-        read = partial(async_ if asynchronous else sync, require_complete=many)
+        options: Payload = {"require_complete": many}
+        if tool_name:
+            options["response_tool_name"] = tool_name
+        read = partial(async_, **options) if asynchronous else partial(sync, **options)
         return StreamPlan(read, lazy=self._lazy)
 
-    def extract_streaming_json(self, completion: Iterable[Any], *, require_complete: bool = False) -> Generator[str]:
-        with self._decoder(require_complete) as read:
+    def extract_streaming_json(
+        self, completion: Iterable[Any], *, require_complete: bool = False, response_tool_name: str | None = None
+    ) -> Generator[str]:
+        with self._decoder(require_complete, response_tool_name) as read:
             for chunk in completion:
                 if (text := read(chunk)) is not None:
                     yield text
 
     async def extract_streaming_json_async(
-        self, completion: AsyncIterable[Any], *, require_complete: bool = False
+        self, completion: AsyncIterable[Any], *, require_complete: bool = False, response_tool_name: str | None = None
     ) -> AsyncGenerator[str]:
-        with self._decoder(require_complete) as read:
+        with self._decoder(require_complete, response_tool_name) as read:
             async for chunk in completion:
                 if (text := read(chunk)) is not None:
                     yield text

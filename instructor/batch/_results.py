@@ -9,7 +9,8 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from pydantic_core import from_json
 
 from instructor._types import Payload
-from instructor.v2.core.errors import IncompleteOutputException
+from instructor.v2.core.errors import IncompleteOutputException, check_refusal
+from instructor.v2.core.tools import function_json, named
 
 if TYPE_CHECKING:
     from pydantic import BaseModel, JsonValue
@@ -40,22 +41,28 @@ def _chat_result(data: Payload, provider: str | None, target: str | None) -> Jso
     if choice.get("finish_reason") == "length":
         raise IncompleteOutputException(last_completion=data)
     msg = choice["message"]
+    check_refusal(data, choice.get("finish_reason"), msg.get("refusal"))
     if provider is None and not isinstance(msg.get("content"), str):
-        return _decode(msg["tool_calls"][0]["function"]["arguments"])
+        return _decode(function_json(data, msg["tool_calls"], target))
     return _decode(msg["content"])
 
 
-def _message_result(data: Payload, legacy: bool) -> JsonValue:
+def _message_result(data: Payload, legacy: bool, target: str | None) -> JsonValue:
     result = data["result"]
     if result.get("type", "succeeded" if legacy else None) != "succeeded":
         return None
     msg = result["message"]
+    check_refusal(data, msg.get("stop_reason"))
     if msg.get("stop_reason") == "max_tokens":
         raise IncompleteOutputException(last_completion=data)
     blocks = msg["content"]
-    for block in blocks:
-        if block.get("type") == "tool_use":
-            return block.get("input")
+    tools = [block for block in blocks if block.get("type") == "tool_use"]
+    if tools:
+        # Typed batch requests declare extract_data. Old files may use the model name.
+        calls = named(tools, "extract_data")
+        if not calls and legacy:
+            calls = named(tools, target)
+        return calls[0].get("input") if len(calls) == 1 else None
     for block in blocks:
         if block.get("type") == "text":
             try:
@@ -75,7 +82,7 @@ def _extract(data: Payload, provider: str | None = None, target: str | None = No
         if family in ("openai", "mistral"):
             return _chat_result(data, provider, target)
         if family == "anthropic":
-            return _message_result(data, provider is None)
+            return _message_result(data, provider is None, target)
     except IncompleteOutputException:
         if provider is not None:
             raise

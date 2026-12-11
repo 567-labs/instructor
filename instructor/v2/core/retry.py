@@ -31,6 +31,7 @@ from instructor.v2.core.messages import extract_messages, isolate_retry_kwargs
 from instructor.v2.core.protocols import AsyncRetry, Context, Payload, SyncRetry, parse
 from instructor.v2.core.providers import Mode, Provider
 from instructor.v2.core.registry import ModeHandlers, mode_registry
+from instructor.v2.core.streaming import bind_parser
 from instructor.v2.core.usage import _EMPTY_CHAT, _first_usage, has_compatible_usage, update_total_usage
 from instructor.v2.core.usage import _usage_snapshot as _usage_snapshot
 from instructor.v2.core.usage import _usage_total_tokens as _usage_total_tokens
@@ -103,6 +104,7 @@ class _RetryState(Generic[Policy]):
             RegistryValidationMixin.validate_mode_registration(provider, mode)
             handlers = mode_registry.get_handlers(provider, mode)
         self.handlers = handlers
+        self.parser = bind_parser(handlers.response_parser, kwargs)
         self.hooks = hooks
         self.budget = budget
         self.policy: Policy | range = range(1, max(retries, 0) + 2) if isinstance(retries, int) else retries
@@ -183,7 +185,7 @@ class _RetryState(Generic[Policy]):
 
         try:
             stream = self.kwargs.get("stream", False)
-            parsed = parse(self.handlers.response_parser, response, model, context, strict, stream, is_async)
+            parsed = parse(self.parser, response, model, context, strict, stream, is_async)
             if stream and not is_async and isinstance(parsed, Generator):
                 # Retry only before the first snapshot reaches the caller.
                 if isinstance(model, type) and issubclass(model, PartialBase):

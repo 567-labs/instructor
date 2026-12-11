@@ -16,6 +16,7 @@ from instructor.v2.core.protocols import Model, Payload, Request, Validation
 from instructor.v2.core.providers import Mode
 from instructor.v2.core.response_model import _ensure_schema
 from instructor.v2.core.streaming import JSONPromptHandler
+from instructor.v2.core.tools import function_json
 from instructor.v2.core.wire_schema import wire_schema
 from instructor.v2.dsl.parallel import ParallelBase as ParallelBase
 from instructor.v2.dsl.parallel import function_arguments
@@ -141,18 +142,19 @@ class _Snapshots(_ChatStream):
 
     def _calls(self, part: Any, native: bool) -> Generator[str]:
         for position, call in enumerate(getattr(part, "tool_calls", None) or ()):
-            value = getattr(getattr(call, "function", None), "arguments", None)
-            if not value and not (native and isinstance(value, dict)):
-                continue
-            if isinstance(value, dict):
-                value = json.dumps(value)
             slot = getattr(call, "index", None)
             if slot is None:
                 slot = position
                 if identity := getattr(call, "id", None):
                     slot = self.slots.setdefault(identity, position)
-            if self.single_model and slot:
+            function = getattr(call, "function", None)
+            if function is None or not self._accepted(slot, function):
                 continue
+            value = getattr(function, "arguments", None)
+            if not value and not (native and isinstance(value, dict)):
+                continue
+            if isinstance(value, dict):
+                value = json.dumps(value)
             delta = value.removeprefix(self.previous.get(slot, ""))
             self.previous[slot] = value
             if delta:
@@ -170,16 +172,15 @@ class XAIHandlerBase(ChatHandler):
         if self.mode is Mode.JSON_SCHEMA and isinstance(response, tuple) and len(response) == 2:
             if isinstance(response[1], BaseModel):
                 return response[1]
-        text = _payload(response, self.mode)
+        text = _payload(response, self.mode, model.__name__)
         if validate.strict is None:
             return validate.json(model, text)
-        return _validate_model_from_json(model, text, *validate)
+        return _validate_model_from_json(model, text, validate.context, validate.strict)
 
 
-def _payload(response: Any, mode: Mode) -> str:
+def _payload(response: Any, mode: Mode, name: str) -> str:
     if mode == Mode.TOOLS and (calls := getattr(response, "tool_calls", None)):
-        args = calls[0].function.arguments
-        return json.dumps(args) if isinstance(args, dict) else args
+        return function_json(response, calls, name)
     if text := _response_text(response):
         return text if mode == Mode.JSON_SCHEMA else extract_json_from_codeblock(text)
     error = {
@@ -218,7 +219,9 @@ class XAIParallelToolsHandler(XAIToolsHandler):
 
     def _parse_completion(self, response: Any, model: Model, validate: Validation) -> Any:
         calls = function_arguments(getattr(response, "tool_calls", None) or ())
-        results = ParallelBase._resolve(model).validate_calls(calls, response, self.mode, *validate)
+        results = ParallelBase._resolve(model).validate_calls(
+            calls, response, self.mode, validate.context, validate.strict
+        )
         return iter([self._finalize_parsed_result(type(item), response, item) for item in results])
 
 

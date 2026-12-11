@@ -208,7 +208,8 @@ async def test_native_tools_prepare_validate_and_unwrap_each_response_shape(asyn
         (Answer | None, {"content": None}, None),
         (list[Answer], {"tasks": [a.model_dump() for a in answers]}, answers),
     ):
-        raw = SimpleNamespace(tool_calls=[tool_call("Answer", json.dumps(document))])
+        name = "Answer" if model is Answer else "IterableAnswer" if "tasks" in document else "Response"
+        raw = SimpleNamespace(tool_calls=[tool_call(name, json.dumps(document))])
         factory.sample.return_value = raw
         result, completion = await resolve(
             wrapped.create_with_completion(MESSAGES, model, model="grok", strict=False), asynchronous

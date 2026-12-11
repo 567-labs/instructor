@@ -174,7 +174,7 @@ def _submit(
     _configure(chat, xchat, mode, prepared)
     if stream and supports_stream(prepared):
         return handler._parse_streaming_response(
-            prepared, chat.stream(), context, strict is not False, lazy_partial=True
+            prepared, chat.stream(), context, strict is not False, lazy_partial=True, tool_name=prepared.__name__
         )
     if stream and mode is not Mode.MD_JSON:
         raise ValueError(f"Unsupported response model type for streaming: {_get_model_name(response_model)}")

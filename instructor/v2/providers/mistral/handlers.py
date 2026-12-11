@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 from instructor.v2.core.decorators import _publish
@@ -13,6 +12,8 @@ from instructor.v2.core.messages import reask_tools, tool_correction, with_messa
 from instructor.v2.core.protocols import Model, Payload, Request, Validation
 from instructor.v2.core.providers import Mode
 from instructor.v2.core.streaming import JSONPromptHandler
+from instructor.v2.core.tools import function_json
+from instructor.v2.core.wire_schema import schema_title
 from instructor.v2.dsl.parallel import ParallelBase as ParallelBase
 from instructor.v2.dsl.parallel import function_arguments
 from instructor.v2.dsl.simple_type import AdapterBase as AdapterBase
@@ -60,13 +61,12 @@ class MistralToolsHandler(MistralHandlerBase):
         calls = getattr(message, "tool_calls", None) or []
         if self._parallel(model):
             values = ParallelBase._resolve(model).validate_calls(
-                function_arguments(calls), response, self.mode, *validate
+                function_arguments(calls), response, self.mode, validate.context, validate.strict
             )
             return iter(values)
         if not calls:
             raise malformed(response, self.mode.name, "No tool calls found in Mistral response")
-        args = calls[0].function.arguments
-        return validate.json(model, json.dumps(args) if isinstance(args, dict) else args)
+        return validate.json(model, function_json(response, calls, validate.tool_name or schema_title(model)))
 
 
 class MistralJSONSchemaHandler(MistralHandlerBase):

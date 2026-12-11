@@ -6,7 +6,7 @@ import json
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
-from instructor.v2.core.errors import IncompleteOutputException, malformed
+from instructor.v2.core.errors import IncompleteOutputException, check_refusal, malformed
 from instructor.v2.core.mode import RESPONSES_MODES, Mode
 from instructor.v2.core.protocols import Payload
 
@@ -26,9 +26,12 @@ def first_message(response: Any, family: ChatFamily, mode: Mode) -> Any:
     """Never accept even a parseable object after a provider length limit."""
     if choices := getattr(response, "choices", None):
         choice = choices[0]
-        if getattr(choice, "finish_reason", None) == "length":
+        reason = getattr(choice, "finish_reason", None)
+        if reason == "length":
             raise IncompleteOutputException(last_completion=choice if family == "Anthropic" else response)
-        if (message := getattr(choice, "message", None)) is not None:
+        message = getattr(choice, "message", None)
+        check_refusal(response, reason, getattr(message, "refusal", None))
+        if message is not None:
             return message
     label = mode.name if family in ("Mistral", "Anthropic") else mode.value
     raise malformed(response, label, f"No {'message' if choices else 'choices'} in {family} response")

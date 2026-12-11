@@ -86,6 +86,15 @@ class IncompleteOutputException(InstructorError):
         super().__init__(message, *args, **kwargs)
 
 
+class _Refusal(IncompleteOutputException, AssertionError):
+    """Terminal, and still catchable by older Chat tool callers."""
+
+
+def check_refusal(response: Any, reason: str | None, refusal: str | None = None) -> None:
+    if refusal or reason in ("refusal", "content_filter", "guardrail_intervened", "content_filtered"):
+        raise _Refusal(last_completion=response, message=f"Unable to generate a response due to {refusal or reason}")
+
+
 class _AttemptDetails(TypedDict, total=False):
     last_completion: Any
     messages: list[Any] | None
@@ -196,5 +205,5 @@ class MultimodalError(InstructorError, ValueError):
 _EXCEPTIONS = tuple(
     name
     for name, cls in globals().items()
-    if isinstance(cls, type) and issubclass(cls, (InstructorError, FailedAttempt))
+    if not name.startswith("_") and isinstance(cls, type) and issubclass(cls, (InstructorError, FailedAttempt))
 )

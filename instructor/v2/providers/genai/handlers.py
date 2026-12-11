@@ -11,6 +11,7 @@ from instructor.v2.core.protocols import Context, Model, Payload, Request, Valid
 from instructor.v2.core.providers import Mode
 from instructor.v2.core.response_model import _ensure_schema
 from instructor.v2.core.streaming import TextStream
+from instructor.v2.core.tools import ToolSlots, named
 from instructor.v2.dsl.parallel import VertexAIParallelBase, google_calls
 from instructor.v2.providers.genai import utils
 from instructor.v2.providers.genai.utils import reask_genai_structured_outputs, reask_genai_tools
@@ -34,8 +35,8 @@ def parse_genai_tools(
 
     name = response_model.__name__
     if isinstance(completion, types.GenerateContentResponse) and len(completion.candidates or ()) == 1:
-        calls = list(google_calls(completion.candidates[0].content))
-        if len(calls) == 1 and calls[0].name == name:
+        calls = named(list(google_calls(completion.candidates[0].content)), name)
+        if len(calls) == 1:
             return Validation(validation_context, strict).python(response_model, calls[0].args)
     raise _InvalidTool(f"Expected one call to {name}", mode="GENAI_TOOLS", raw_response=completion)
 
@@ -57,17 +58,22 @@ class GenAIHandlerBase(TextStream):
 
     _truncated = staticmethod(utils.is_truncated_at_max_tokens)
 
-    def _extract_chunk_json(self, chunk: Any) -> str | None:
+    def _extract_chunk_json(self, chunk: Any, slots: ToolSlots | None = None) -> str | None:
         if self.mode is not Mode.TOOLS:
             return utils.extract_gemini_chunk_text(chunk) or None
-        call = next(google_calls(utils.candidate_content(chunk)), None)
-        return json.dumps(call.args) if call is not None and call.args is not None else None
+        calls = google_calls(utils.candidate_content(chunk))
+        matches = [call for call in calls if not slots or slots.accept(call.name, call.name)]
+        if slots and len(matches) > 1:
+            raise _InvalidTool(f"Expected one call to {slots.name}", mode="GENAI_TOOLS", raw_response=chunk)
+        return json.dumps(matches[0].args) if matches and matches[0].args is not None else None
 
     def _parse_completion(self, response: Any, model: Any, validate: Validation) -> Any:
         if self.mode is Mode.PARALLEL_TOOLS:
-            return VertexAIParallelBase._resolve(model).from_response(response, self.mode, *validate)
+            return VertexAIParallelBase._resolve(model).from_response(
+                response, self.mode, validate.context, validate.strict
+            )
         parse = parse_genai_tools if self.mode == Mode.TOOLS else parse_genai_structured_outputs
-        return parse(model, response, *validate)
+        return parse(model, response, validate.context, validate.strict)
 
     def handle_reask(self, kwargs: Payload, response: Any, exception: Exception) -> Payload:  # noqa: ARG002
         return kwargs.copy()

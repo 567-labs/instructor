@@ -7,12 +7,13 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import Any
 
-from instructor.v2.core.errors import IncompleteOutputException
+from instructor.v2.core.errors import IncompleteOutputException, check_refusal
 from instructor.v2.core.json import _JSONStream, extract_json_from_codeblock
 from instructor.v2.core.messages import ChatFamily, first_message, text_from_content_blocks
 from instructor.v2.core.mode import RESPONSES_MODES, Mode
 from instructor.v2.core.protocols import Model, Payload, Validation
 from instructor.v2.core.streaming import StreamingResponseHandler, StreamPlan
+from instructor.v2.core.tools import ToolSlots
 from instructor.v2.dsl.iterable import _ToolCallStart
 from instructor.v2.dsl.partial import PartialBase
 from instructor.v2.providers.openai._responses import incomplete_message
@@ -22,7 +23,7 @@ from instructor.v2.providers.openai._responses import incomplete_message
 class _ResponsesStreamResult:
     """Select one structured result. Native text extraction needs a successful terminal event."""
 
-    tool_name: str | None
+    target: ToolSlots | None
     text_only: bool = False
     ignored: set[int] = field(default_factory=set)
     index: int | None = None
@@ -42,9 +43,9 @@ class _ResponsesStreamResult:
         elif kind == "response.output_item.added":
             item = event.item
             foreign = (
-                self.tool_name
+                self.target
                 and getattr(item, "type", None) == "function_call"
-                and getattr(item, "name", None) != self.tool_name
+                and not self.target.accept(event.output_index, getattr(item, "name", None))
             )
             if foreign or getattr(item, "phase", None) == "commentary":
                 self.ignored.add(event.output_index)
@@ -64,6 +65,8 @@ class _ResponsesStreamResult:
             raise IncompleteOutputException(
                 last_completion=self.incomplete_response, message=incomplete_message(self.incomplete_response)
             )
+        if self.target and self.index is None:
+            self.target.finish()
         if self.text_only and (not self.completed or self.index is None):
             raise IncompleteOutputException(message="Responses stream ended without a completed text answer.")
 
@@ -81,7 +84,10 @@ class _ChatStream:
         self.mode = mode
         self.text = mode in _CHAT_TEXT_MODES
         self.markdown = _JSONStream(single_model, True, group) if mode == Mode.MD_JSON else None
-        self.result = _ResponsesStreamResult(name, handler._text_only) if mode in RESPONSES_MODES else None
+        responses = mode in RESPONSES_MODES
+        target = ToolSlots(name, single_model and not responses) if name else None
+        self.result = _ResponsesStreamResult(target, handler._text_only) if responses else None
+        self.target = target if mode in _CHAT_TOOL_MODES else None
         self.single_model = single_model
         self.deferred: dict[int, list[str]] = {}
         self.require_complete = require_complete or (self.wrapped and not single_model)
@@ -99,6 +105,10 @@ class _ChatStream:
         if self.require_complete and getattr(choice, "finish_reason", None) == "length":
             self.incomplete_chunk = chunk
         delta = getattr(choice, "delta", None)
+        check_refusal(chunk, getattr(choice, "finish_reason", None), getattr(delta, "refusal", None))
+        return self._delta(delta)
+
+    def _delta(self, delta: Any) -> Iterable[str]:
         if self.text:
             text = getattr(delta, "content", None)
             if isinstance(text, list):
@@ -108,29 +118,38 @@ class _ChatStream:
             if calls := getattr(delta, "tool_calls", None):
                 return self._tools(calls)
             # Old saved streams carry a single function_call even after mode normalization.
-            if text := getattr(getattr(delta, "function_call", None), "arguments", None):
-                return (text,)
+            if (function := getattr(delta, "function_call", None)) and self._accepted(0, function):
+                if text := getattr(function, "arguments", None):
+                    return (text,)
         return ()
+
+    def _accepted(self, index: int, function: Any) -> bool:
+        return self.target is None or self.target.accept(index, getattr(function, "name", None))
 
     def _tools(self, calls: Any) -> Generator[str]:
         for position, call in enumerate(calls or ()):
-            arguments = getattr(getattr(call, "function", None), "arguments", None)
-            if arguments is None or self.wrapped and not arguments:
+            slot = getattr(call, "index", None)
+            index = position if slot is None else slot
+            function = getattr(call, "function", None)
+            if function is None or not self._accepted(index, function):
                 continue
-            index = getattr(call, "index", None)
-            yield from self.fragment(position if index is None else index, arguments)
+            arguments = getattr(function, "arguments", None)
+            if arguments is not None and (arguments or not self.wrapped):
+                yield from self.fragment(index, arguments)
 
     def content(self, text: str) -> Iterable[str]:
         return self.markdown.feed(text) if self.markdown else (text,)
 
     def fragment(self, index: int, value: str) -> tuple[str, ...]:
-        if index == 0:
+        if index == 0 or self.single_model and self.target is not None:
             return (value,)
         if not self.single_model:
             self.deferred.setdefault(index, []).append(value)
         return ()
 
     def finish(self) -> Generator[str]:
+        if self.target:
+            self.target.finish()
         for index in sorted(self.deferred):
             fragments = iter(self.deferred[index])
             yield _ToolCallStart(next(fragments))
@@ -181,13 +200,15 @@ class ChatHandler(StreamingResponseHandler):
         for text in state.finish():
             yield text
 
-    def _stream_plan(self, model: Model, many: bool, asynchronous: bool) -> StreamPlan:
+    def _stream_plan(self, model: Model, many: bool, asynchronous: bool, tool_name: str | None = None) -> StreamPlan:
         options: Payload = {}
         openai = self._provider in ("OpenAI", "Writer")
         if self.mode is Mode.RESPONSES_TOOLS:
             options["response_tool_name"] = model.__name__
         elif not openai or self.mode is Mode.MD_JSON or self.mode in _CHAT_TOOL_MODES:
             options["single_model"] = not many
+        if tool_name and self.mode in _CHAT_TOOL_MODES:
+            options["response_tool_name"] = tool_name
         if many and openai:
             options["require_complete"] = True
         # A subclass that overrides its extractor needn't accept private keywords.

@@ -10,7 +10,7 @@ from typing import Any, TypeVar
 from pydantic import BaseModel
 
 from instructor.v2.core.decorators import _publish
-from instructor.v2.core.errors import ConfigurationError, IncompleteOutputException, malformed
+from instructor.v2.core.errors import ConfigurationError, IncompleteOutputException, check_refusal, malformed
 from instructor.v2.core.handler import Context, ModeHandler, Model, Payload, Request
 from instructor.v2.core.json import extract_json_from_codeblock
 from instructor.v2.core.media_http import MAX_IMAGE_BYTES, fetch_remote_content
@@ -255,12 +255,15 @@ def _extract_bedrock_tool_input(response: Any, response_model: Model) -> Payload
     reason = "Unexpected Bedrock response format: expected dict response."
     if isinstance(response, dict):
         reason = "No tool use found in Bedrock response."
-        for block in _blocks(response):
-            if "toolUse" in block:
-                call = block["toolUse"]
-                if call.get("name") == response_model.__name__:
-                    return call.get("input", {})
-                reason = f"Tool name mismatch: expected {response_model.__name__}, got {call.get('name')}"
+        name = response_model.__name__
+        possible = [block["toolUse"] for block in _blocks(response) if "toolUse" in block]
+        calls = [c for c in possible if c.get("name") == name]
+        if len(calls) == 1:
+            return calls[0].get("input", {})
+        if calls:
+            reason = f"Expected a single call to {name}"
+        elif possible:
+            reason = f"Tool name mismatch: expected {name}, got {possible[0].get('name')}"
     raise malformed(response, "BEDROCK_TOOLS", reason)
 
 
@@ -290,7 +293,9 @@ class _Bedrock(ModeHandler):
         if stream:
             mode = "TOOLS" if tools else self.mode.name
             raise ConfigurationError(f"Streaming is not supported for Bedrock in {mode} mode.")
-        if isinstance(response, dict) and response.get("stopReason") == "max_tokens":
+        reason = response.get("stopReason") if isinstance(response, dict) else None
+        check_refusal(response, reason)
+        if reason == "max_tokens":
             raise IncompleteOutputException(last_completion=response)
         if tools:
             payload = _extract_bedrock_tool_input(response, response_model)

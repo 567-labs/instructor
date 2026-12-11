@@ -76,6 +76,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ### Instructor 2.0 development
 
+- Chat and Messages validate the requested tool even when another tool has the same fields. Duplicate matching calls are ambiguous for a single record. Explicit refusals and content filters stop extraction. Streamed fragments retain their original tool identity.
 - Deprecated aliases report the calling line. The [migration guide](docs/integrations/deprecations.md) lists the replacements.
 - The [example index](examples/README.md) maps retired demo scripts to current guides. The batch demo prepares requests offline. Use the batch CLI for remote operations. Code-generation demos print their output without writing files.
 - Cohere partial streams accept Markdown fences split across events and preserve backticks inside field values.

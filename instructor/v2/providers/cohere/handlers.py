@@ -72,7 +72,7 @@ def _extract_text_from_response(response: Any) -> str:
     raise malformed(response, "COHERE", f"Could not extract text from Cohere response: {type(response)}")
 
 
-def _extract_text_from_stream_chunk(chunk: Any) -> str | None:
+def _extract_text_from_stream_chunk(chunk: Any, _slots: object = None) -> str | None:
     # Cohere V2 stream events
     chunk_type = getattr(chunk, "type", None)
     if chunk_type == "content-delta":

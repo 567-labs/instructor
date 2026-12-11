@@ -26,6 +26,7 @@ class Validation(NamedTuple):
 
     context: Context
     strict: bool | None
+    tool_name: str | None = None
 
     def json(self, model: type[T], value: str | bytes) -> T:
         return model.model_validate_json(value, context=self.context, strict=self.strict)

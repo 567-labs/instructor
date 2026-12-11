@@ -18,7 +18,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 from instructor._deprecations import warn_deprecated
 from instructor._optional import sdk_attribute
 from instructor.v2.core.decorators import _publish
-from instructor.v2.core.errors import ConfigurationError, malformed
+from instructor.v2.core.errors import ConfigurationError, check_refusal, malformed
 from instructor.v2.core.json import extract_json_from_codeblock
 from instructor.v2.core.media_http import is_http_url
 from instructor.v2.core.messages import convert_messages as convert_messages_v1
@@ -26,7 +26,8 @@ from instructor.v2.core.messages import first_message, json_correction, tool_cor
 from instructor.v2.core.protocols import Model, Payload, Request, Validation
 from instructor.v2.core.providers import Mode
 from instructor.v2.core.streaming import TextStream
-from instructor.v2.core.wire_schema import schema_instruction, wire_schema
+from instructor.v2.core.tools import ToolSlots, named
+from instructor.v2.core.wire_schema import schema_instruction, schema_title, wire_schema
 from instructor.v2.dsl.parallel import ParallelBase as ParallelBase
 from instructor.v2.dsl.simple_type import AdapterBase as AdapterBase
 from instructor.v2.providers.anthropic.parallel import AnthropicParallelBase
@@ -122,11 +123,19 @@ class AnthropicHandlerBase(TextStream):
 
     @staticmethod
     def _truncated(chunk: Any) -> bool:
-        return getattr(getattr(chunk, "delta", chunk), "stop_reason", None) == "max_tokens"
+        reason = getattr(getattr(chunk, "delta", chunk), "stop_reason", None)
+        check_refusal(chunk, reason)
+        return reason == "max_tokens"
 
-    def _extract_chunk_json(self, chunk: Any) -> str | None:
+    def _extract_chunk_json(self, chunk: Any, slots: ToolSlots | None = None) -> str | None:
         if self.mode in (Mode.TOOLS, Mode.PARALLEL_TOOLS):
-            return chunk.delta.partial_json
+            if slots and getattr(chunk, "type", None) == "content_block_start":
+                block = chunk.content_block
+                if block.type == "tool_use":
+                    slots.accept(chunk.index, block.name)
+                return None
+            value = chunk.delta.partial_json
+            return value if slots is None or slots.accept(getattr(chunk, "index", 0), None) else None
         if self.mode in (Mode.JSON, Mode.JSON_SCHEMA):
             return chunk.delta.text or None
         return None
@@ -212,13 +221,17 @@ class AnthropicToolsHandler(AnthropicHandlerBase):
 
     def _parse_completion(self, response: Any, model: Model, validate: Validation) -> Any:
         if self.mode == Mode.PARALLEL_TOOLS or self._parallel(model):
-            return AnthropicParallelBase._resolve(model).from_response(response, self.mode, *validate)
+            return AnthropicParallelBase._resolve(model).from_response(
+                response, self.mode, validate.context, validate.strict
+            )
 
-        calls = [c.input for c in getattr(response, "content", None) or () if getattr(c, "type", None) == "tool_use"]
+        name = validate.tool_name or schema_title(model)
+        blocks = [c for c in getattr(response, "content", None) or () if getattr(c, "type", None) == "tool_use"]
+        calls = named(blocks, name)
         if len(calls) != 1:
             # Preserve the original Pydantic error and its input on invalid cardinality.
-            self._single_call.validate_python([json.dumps(args) for args in calls])
-        return validate.json(model, to_json(calls[0]))
+            self._single_call.validate_python([json.dumps(c.input) for c in calls])
+        return validate.json(model, to_json(calls[0].input))
 
 
 class AnthropicParallelToolsHandler(AnthropicToolsHandler):

@@ -136,6 +136,14 @@ def schema_children(schema: Schema) -> Iterator[tuple[str, Schema]]:
                         yield f"{key}[{index}]", child
 
 
+def _title(model: Model) -> str:
+    return model.model_json_schema().get("title", model.__name__)
+
+
+def schema_title(model: Model) -> str:
+    return _derived_schema(model, _title)
+
+
 def default_description(model: Model) -> str:
     return f"Correctly extracted `{model.__name__}` with all the required parameters with correct types"
 
