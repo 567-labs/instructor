@@ -23,17 +23,16 @@ CASES = {
     ),
     "core-unit": PlanCase(("tests/test_hooks.py",), ("core",)),
     "two-unit-groups": PlanCase(("tests/v2/test_parser.py", "tests/coverage/test_batch.py"), ("v2", "focused")),
-    "mixed-provider-modes": PlanCase(
-        ("tests/v2/test_provider_modes.py",), ("v2",), tuple(ci.LIVE_JOBS - {"auto-client-test"})
-    ),
+    "mixed-provider-modes": PlanCase(("tests/v2/test_provider_modes.py",), ("v2",), tuple(ci.CORE_JOBS)),
     "mixed-auto-client": PlanCase(("tests/providers/test_auto_client.py",), ("core",), ("auto-client-test",)),
+    "paid-decisions": PlanCase(("tests/llm/test_decisions/test_live_decisions.py",), live=("decisions-live",)),
+    "offline-decisions": PlanCase(("tests/v2/decisions/test_decisions.py",), ("focused",)),
+    "decisions-runtime": PlanCase(("instructor/decisions/client.py",), tuple(ci.SHARDS), ("decisions-live",)),
     "documented-models": PlanCase(
         ("tests/llm/test_current_doc_models.py",), live=("core-openai", "core-anthropic", "core-other")
     ),
     "one-live-provider": PlanCase(("tests/llm/test_anthropic/test_tools.py",), providers=("Anthropic",)),
-    "shared-live-tests": PlanCase(
-        ("tests/llm/test_core_providers/test_client.py",), live=tuple(ci.LIVE_JOBS - {"auto-client-test"})
-    ),
+    "shared-live-tests": PlanCase(("tests/llm/test_core_providers/test_client.py",), live=tuple(ci.CORE_JOBS)),
     "google-runtime": PlanCase(
         ("instructor/v2/providers/genai/client.py",),
         tuple(ci.SHARDS),
@@ -48,6 +47,66 @@ def test_selects_affected_suites(config: PlanCase) -> None:
     assert ci.select_tests(list(config.paths)) == ci.TestPlan(
         set(config.shards), set(config.live), set(config.providers)
     )
+
+
+def test_shared_runners_select_only_configured_providers_and_their_sdks():
+    from instructor.v2.core.provider_specs import ALIAS_TO_PROVIDER, PROVIDER_SPECS
+
+    empty = {"core": "", "docs": "", "extras": ""}
+    for group in ("other", "auto"):
+        assert ci.live_selection(group, {"OPENAI_API_KEY": "secret", "HAS_OPENAI_API_KEY": "false"}) == empty
+        for prefix, provider in ALIAS_TO_PROVIDER.items():
+            result = ci.live_selection(group, {f"HAS_{prefix.upper()}_API_KEY": "true"})
+            if result != empty:
+                assert result["extras"] == PROVIDER_SPECS[provider].extra
+                assert result["core"] or result["docs"]
+    flags = {"HAS_OPENROUTER_API_KEY": "true", "HAS_DEEPSEEK_API_KEY": "true"}
+    assert ci.live_selection("decisions", flags) == {
+        "core": "llm(provider='openrouter')",
+        "docs": "",
+        "extras": "decisions",
+    }
+    key_only = ci.live_selection("other", flags)
+    assert key_only == {
+        "core": "",
+        "docs": "llm(provider='deepseek') or llm(provider='openrouter')",
+        "extras": "openai",
+    }
+    assert ci.live_selection("other", {**flags, "HAS_OPENROUTER_MODEL": "true"}) == {
+        **key_only,
+        "core": "llm(provider='openrouter')",
+    }
+
+
+def test_live_model_overrides_keep_the_owners_and_suffixes(monkeypatch):
+    from tests.llm.shared_config import model_for
+
+    monkeypatch.setenv("GOOGLE_GENAI_MODEL", "gemini/Gemini-X")
+    assert model_for("google") == "google/Gemini-X"
+    assert model_for("vertexai") == "vertexai/Gemini-X"
+    monkeypatch.setenv("AZURE_OPENAI_DEPLOYMENT", "MyDeployment")
+    assert model_for("azure") == "azure/MyDeployment"
+    for value in ("google/Gemini-X", "openrouter/google/Gemini-X"):
+        monkeypatch.setenv("OPENROUTER_MODEL", value)
+        assert model_for("openrouter") == "openrouter/google/Gemini-X"
+
+
+@pytest.mark.parametrize("key", ["", "invalid-but-present"])
+def test_nested_provider_is_gated_before_fixture_setup(monkeypatch, key):
+    from unittest.mock import Mock
+
+    from tests.live import mark_live
+
+    monkeypatch.setenv("INSTRUCTOR_ENV", "CI")
+    monkeypatch.setenv("OPENROUTER_API_KEY", key)
+    monkeypatch.setenv("OPENROUTER_MODEL", "google/Model")
+    monkeypatch.setenv("GOOGLE_API_KEY", "wrong-provider")
+    item = Mock(spec=pytest.Item, callspec=SimpleNamespace(params={"provider_config": ("openrouter/google/Model",)}))
+    item.iter_markers.return_value = []
+    mark_live(item, "core_providers")
+    marks = [call.args[0] for call in item.add_marker.call_args_list]
+    assert marks[0].kwargs == {"provider": "openrouter"}
+    assert [m.name for m in marks] == (["llm"] if key else ["llm", "skip"])
 
 
 @pytest.mark.parametrize(

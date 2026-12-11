@@ -1,17 +1,11 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import Any
 
 import pytest
 from pydantic import ValidationError
 
-from instructor.v2.core.json import (
-    MAX_JSON_EXTRACTION_CHARS,
-    extract_json_from_codeblock,
-    extract_json_from_stream,
-    extract_json_from_stream_async,
-)
+from instructor.v2.core.json import MAX_JSON_EXTRACTION_CHARS, extract_json_from_codeblock, extract_json_from_stream
 from instructor.v2.dsl.iterable import IterableModel
 from instructor.v2.dsl.partial import Partial
 from instructor.v2.providers.anthropic.handlers import AnthropicJSONHandler
@@ -19,7 +13,7 @@ from instructor.v2.providers.mistral.handlers import MistralMDJSONHandler
 from instructor.v2.providers.openai.handlers import OpenAIMDJSONHandler
 from instructor.v2.providers.xai.handlers import XAIMDJSONHandler
 from tests._models import Answer
-from tests.coverage._streams import async_items
+from tests.coverage._streams import collect_chunks, extract_json, parse_stream
 
 
 def event(content: str) -> SimpleNamespace:
@@ -30,7 +24,7 @@ def event(content: str) -> SimpleNamespace:
 
 
 @pytest.mark.parametrize("fenced", [False, True])
-async def test_md_json_grouping_preserves_public_chunks_and_final_selection(fenced: bool) -> None:
+async def test_md_json_grouping_preserves_public_chunks_and_final_selection(fenced, asynchronous):
     handler = OpenAIMDJSONHandler()
     candidates = ['{"value":1}', '{"tasks":[{"value":2}]}']
     payload = "".join(candidates)
@@ -42,74 +36,49 @@ async def test_md_json_grouping_preserves_public_chunks_and_final_selection(fenc
         (True, False, candidates),
         (True, True, [candidates[-1]]),
     ]:
-        stream = handler.extract_streaming_json(events, single_model=single, _group_candidates=group)
-        assert list(stream) == expected
-        async_stream = handler.extract_streaming_json_async(
-            async_items(events), single_model=single, _group_candidates=group
+        assert (
+            await collect_chunks(handler, events, asynchronous, single_model=single, _group_candidates=group)
+            == expected
         )
-        assert [part async for part in async_stream] == expected
 
 
 @pytest.mark.parametrize(
     "handler", [OpenAIMDJSONHandler(), MistralMDJSONHandler(), XAIMDJSONHandler(), AnthropicJSONHandler()]
 )
-async def test_single_model_waits_for_the_last_valid_object(handler: Any) -> None:
+async def test_single_model_waits_for_the_last_valid_object(handler, asynchronous):
     chunks = ['example {"wrong":true}\n```json\n{"value":1}\n```\n', 'final {"value":', '2} {"unfinished":']
     assert extract_json_from_codeblock("".join(chunks)) == '{"value":2}'
     events = [event(chunk) for chunk in chunks]
-    sync_results = list(handler.parse_response(iter(events), Partial[Answer], stream=True))
-    async_results = [item async for item in handler.parse_response(async_items(events), Partial[Answer], stream=True)]
-    assert [item.value for item in sync_results] == [2]
-    assert [item.value for item in async_results] == [2]
+    result = await parse_stream(handler, Partial[Answer], iter(events), asynchronous, stream=True)
+    assert [item.value for item in result] == [2]
 
 
-async def test_invalid_final_answer_triggers_validation_and_iterables_keep_all_items() -> None:
+async def test_invalid_final_answer_triggers_validation_and_iterables_keep_all_items(asynchronous):
     handler = OpenAIMDJSONHandler()
-    events = [event('{"value":1}{"wrong":true}')]
     with pytest.raises(ValidationError):
-        list(handler.parse_response(iter(events), Partial[Answer], stream=True))
-    with pytest.raises(ValidationError):
-        async for _ in handler.parse_response(async_items(events), Partial[Answer], stream=True):
-            pass
-
-    items = [event('[{"value":1}]'), event('[{"value":2}]')]
-    iterable = IterableModel(Answer)
-    assert list(handler.parse_response(iter(items), iterable, stream=True)) == [Answer(value=1), Answer(value=2)]
-    assert [item async for item in handler.parse_response(async_items(items), iterable, stream=True)] == [
-        Answer(value=1),
-        Answer(value=2),
-    ]
+        await parse_stream(handler, Partial[Answer], [event('{"value":1}{"wrong":true}')], asynchronous, stream=True)
+    events = [event('[{"value":1}]'), event('[{"value":2}]')]
+    items = await parse_stream(handler, IterableModel(Answer), events, asynchronous, stream=True)
+    assert items == [Answer(value=1), Answer(value=2)]
 
 
-async def test_single_model_size_limit_and_incomplete_fallback() -> None:
+async def test_single_model_size_limit_and_incomplete_fallback(asynchronous):
     chunks = ["example ```json\n", '{"value":12']
-    assert "".join(extract_json_from_stream(chunks, single_model=True)) == '{"value":12'
-    assert (
-        "".join([part async for part in extract_json_from_stream_async(async_items(chunks), single_model=True)])
-        == '{"value":12'
-    )
-    oversized = [" " * MAX_JSON_EXTRACTION_CHARS, "x"]
+
+    assert await extract_json(chunks, asynchronous, single_model=True) == '{"value":12'
     with pytest.raises(ValueError, match="1 MiB"):
-        list(extract_json_from_stream(oversized, single_model=True))
-    with pytest.raises(ValueError, match="1 MiB"):
-        async for _ in extract_json_from_stream_async(async_items(oversized), single_model=True):
-            pass
+        await extract_json([" " * MAX_JSON_EXTRACTION_CHARS, "x"], asynchronous, single_model=True)
 
 
 @pytest.mark.parametrize("prefix", ['user said {"value":99}', '{"value":99} before the answer'])
-async def test_iterable_prefers_fenced_items_over_prose(prefix):
+async def test_iterable_prefers_fenced_items_over_prose(prefix, asynchronous):
     fence = "```"
     text = prefix + "\n" + fence + 'json\n[{"value":1},{"value":2}]\n' + fence + ' after {"value":88}'
-    expected_text = '[{"value":1},{"value":2}]'
-    assert "".join(extract_json_from_stream(iter(text))) == expected_text
-    assert "".join([part async for part in extract_json_from_stream_async(async_items(list(text)))]) == expected_text
-
-    handler = OpenAIMDJSONHandler()
-    model = IterableModel(Answer)
-    events = [event(part) for part in text]
-    expected = [Answer(value=1), Answer(value=2)]
-    assert list(handler.parse_response(iter(events), model, stream=True)) == expected
-    assert [item async for item in handler.parse_response(async_items(events), model, stream=True)] == expected
+    assert await extract_json(text, asynchronous) == '[{"value":1},{"value":2}]'
+    result = await parse_stream(
+        OpenAIMDJSONHandler(), IterableModel(Answer), map(event, text), asynchronous, stream=True
+    )
+    assert result == [Answer(value=1), Answer(value=2)]
 
 
 def test_fenced_items_are_available_before_consuming_later_chunks():

@@ -14,7 +14,10 @@ from instructor.batch import BatchProcessor, BatchRequest
 from instructor.v2.core.errors import IncompleteOutputException
 from instructor.v2.core.remote import RemoteFetchError, _validate_public_url
 from instructor.v2.dsl.iterable import _ToolCallStart
+from instructor.v2.providers.anthropic.handlers import AnthropicJSONHandler
+from instructor.v2.providers.mistral.handlers import MistralJSONSchemaHandler
 from instructor.v2.providers.openai.handlers import OpenAIToolsHandler
+from instructor.v2.providers.xai.handlers import XAIJSONSchemaHandler
 from tests.coverage._streams import async_items, collect_chunks
 
 
@@ -236,3 +239,33 @@ async def test_google_streams_skip_empty_events_and_signal_limits(values, asynch
     with pytest.raises(IncompleteOutputException) as exc:
         await collect_chunks(handler, [*chunks, limit, empty], asynchronous, require_complete=True)
     assert exc.value.last_completion is limit
+
+
+@pytest.mark.parametrize(
+    "kind, strict", [(AnthropicJSONHandler, None), (MistralJSONSchemaHandler, True), (XAIJSONSchemaHandler, False)]
+)
+def test_extension_receives_provider_extractor_and_explicit_validation_options(kind, strict):
+    text = '{"answer": 2.5}'
+    if kind is MistralJSONSchemaHandler:
+        from tests.coverage._mistral import event
+
+        chunk = event(content=text)
+    elif kind is AnthropicJSONHandler:
+        chunk = SimpleNamespace(delta=SimpleNamespace(text=text))
+    else:
+        chunk = SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=text))])
+    events = [chunk]
+    context = None if strict is None else {"request_id": "custom"}
+
+    class Extension(BaseModel):
+        answer: float
+
+        @classmethod
+        def from_streaming_response(cls, response, stream_extractor, **options):
+            assert response is events
+            assert options == ({} if context is None else {"context": context, "strict": strict})
+            yield cls.model_validate_json("".join(stream_extractor(response)), **options)
+            yield cls(answer=3.0)
+
+    result = kind()._parse_streaming_response(Extension, events, context, strict)
+    assert result == [Extension(answer=2.5), Extension(answer=3.0)]

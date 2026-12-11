@@ -2,23 +2,17 @@ import os
 
 import pytest
 
-from instructor import from_anthropic
 from instructor.models import _EXAMPLES
 from tests._models import User, turn
 from tests.coverage._streams import resolve
 
-anthropic = pytest.importorskip("anthropic")
-
-
-@pytest.fixture(autouse=True)
-def bedrock_credentials():
-    boto3 = pytest.importorskip("boto3")
-    if boto3.Session(region_name=os.getenv("AWS_REGION_NAME")).get_credentials() is None:
-        pytest.skip("AWS Bedrock credentials are unavailable")
-
 
 @pytest.mark.llm
 async def test_client_anthropic_bedrock_response(own_sdk, asynchronous):
+    import anthropic
+
+    from instructor import from_anthropic
+
     sdk = anthropic.AsyncAnthropicBedrock if asynchronous else anthropic.AnthropicBedrock
     raw = sdk(
         aws_access_key=os.getenv("AWS_ACCESS_KEY_ID"),

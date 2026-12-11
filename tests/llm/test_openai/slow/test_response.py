@@ -3,7 +3,6 @@
 from collections.abc import Iterable
 
 import pytest
-from openai.types.responses import Response
 from pydantic import BaseModel
 
 import instructor
@@ -27,6 +26,8 @@ def responses(sdk, request):
 
 @pytest.mark.parametrize("raw", [False, True])
 async def test_profile_with_or_without_completion(responses, asynchronous, raw):
+    from openai.types.responses import Response
+
     method = responses.create_with_completion if raw else responses.create
     profile = await resolve(method(input=PROMPT, response_model=UserProfile), asynchronous)
     if raw:

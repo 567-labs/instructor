@@ -1,11 +1,4 @@
-"""Test for streaming reask bug fix.
-
-Bug: When using streaming mode with max_retries > 1, if validation fails,
-the reask handlers crash with "'Stream' object has no attribute 'choices'"
-because they expect a ChatCompletion but receive a Stream object.
-
-GitHub Issue: https://github.com/jxnl/instructor/issues/1991
-"""
+"""#1991. Streams lack .choices, even when validation fails and triggers a retry."""
 
 from collections.abc import Generator
 from typing import Any
@@ -47,6 +40,7 @@ def test_streaming_retry_exhaustion_preserves_validation_error():
     import instructor
     from instructor.core.exceptions import InstructorRetryException
     from tests import openai_http as httpx
+    from tests.coverage._openai import tool_chunks
 
     class ImpossibleModel(BaseModel):
         value: str
@@ -61,21 +55,11 @@ def test_streaming_retry_exhaustion_preserves_validation_error():
     def respond(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
         requests.append(body)
-        call = {
-            "index": 0,
-            "id": "call_1",
-            "type": "function",
-            "function": {"name": body["tools"][0]["function"]["name"], "arguments": '{"value":"test"}'},
-        }
-        chunk = {
-            "id": "chatcmpl-local",
-            "object": "chat.completion.chunk",
-            "created": 1,
-            "model": "local",
-            "choices": [{"index": 0, "delta": {"tool_calls": [call]}}],
-        }
+        [chunk] = tool_chunks('{"value":"test"}', name=body["tools"][0]["function"]["name"])
         return httpx.Response(
-            200, headers={"Content-Type": "text/event-stream"}, content=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n"
+            200,
+            headers={"Content-Type": "text/event-stream"},
+            content=f"data: {chunk.model_dump_json()}\n\ndata: [DONE]\n\n",
         )
 
     transport = httpx.MockTransport(respond)

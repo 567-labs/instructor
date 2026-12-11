@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+from collections.abc import Generator, Iterable
 from contextlib import aclosing
 from typing import Any
 from weakref import WeakKeyDictionary
@@ -15,10 +17,17 @@ from pydantic import BaseModel, ValidationError, ValidationInfo, field_validator
 from instructor import Mode, Provider
 from instructor.v2.core.registry import mode_registry
 from instructor.v2.core.streaming import StreamingModelState
+from instructor.v2.dsl.iterable import IterableModel
+from instructor.v2.dsl.parallel import ParallelBase
 from instructor.v2.dsl.partial import Partial
 from instructor.v2.providers.anthropic.handlers import AnthropicHandlerBase
 from instructor.v2.providers.mistral.handlers import MistralHandlerBase
-from instructor.v2.providers.openai.handlers import OpenAIJSONHandler
+from instructor.v2.providers.openai.handlers import (
+    OpenAIHandlerBase,
+    OpenAIJSONHandler,
+    OpenAIJSONSchemaHandler,
+    OpenAIToolsHandler,
+)
 from instructor.v2.providers.xai.handlers import XAIHandlerBase
 from tests.coverage._anthropic import message, tool
 from tests.coverage._openai import chat_chunk, chat_completion, response_deltas, tool_call, tool_chunks
@@ -32,7 +41,7 @@ class Person(BaseModel):
     @field_validator("name")
     @classmethod
     def check_context(cls, value: str, info: ValidationInfo) -> str:
-        if info.context and info.context.get("reject"):
+        if info.context and info.context.get("full_name") and " " not in value:
             raise ValueError("Rejected by current request context")
         return value
 
@@ -55,6 +64,8 @@ partial_person = Partial[Person]
 
 def payloads(handler: Any, name: str = "Ada") -> tuple[Any, Any]:
     text = Person(name=name).model_dump_json()
+    if handler.mode is Mode.MD_JSON and isinstance(handler, OpenAIHandlerBase):
+        text = f"```json\n{text}\n```"
     using_tool = handler.mode == Mode.TOOLS
     if handler.mode is Mode.RESPONSES_TOOLS:
         from openai.types.responses import Response, ResponseFunctionToolCall
@@ -92,6 +103,19 @@ def payloads(handler: Any, name: str = "Ada") -> tuple[Any, Any]:
 
 
 @cases
+def test_legacy_stream_marker_applies_once_and_only_to_streamable_models(handler_type):
+    handler = handler_type()
+    streamable = (IterableModel(Person), partial_person)
+    for model in (None, Person, *streamable):
+        handler.mark_streaming_model(model, False)
+        assert not handler._consume_streaming_flag(model)
+        handler._register_streaming_from_kwargs(model, {"stream": True})
+    for model in (None, object(), ParallelBase(Person), Person, *streamable):
+        assert handler._consume_streaming_flag(model) == (model in streamable)
+        assert not handler._consume_streaming_flag(model)
+
+
+@cases
 @given(routes=st.lists(st.sampled_from([False, True, None]), max_size=8))
 @example(routes=[False, True, True, None])
 @settings(max_examples=20)
@@ -114,12 +138,13 @@ def test_explicit_and_legacy_stream_routing_on_shared_models(handler_type, route
 
 
 @cases
-async def test_cancellation_and_early_close_release_the_provider(handler_type):
+@pytest.mark.parametrize("cancel", [True, False], ids=["cancel", "early-close"])
+async def test_interleaved_streams_are_independent_and_release_the_provider(handler_type, cancel):
     handler = handler_type()
     entered, release, closed = asyncio.Event(), asyncio.Event(), asyncio.Event()
     completion, chunk = payloads(handler)
 
-    async def source():
+    async def blocked():
         try:
             entered.set()
             await release.wait()
@@ -128,49 +153,28 @@ async def test_cancellation_and_early_close_release_the_provider(handler_type):
             closed.set()
 
     handler.mark_streaming_model(partial_person, True)
-    async with aclosing(handler.parse_response(source(), partial_person, stream=True)) as parsed:
+    async with aclosing(handler.parse_response(blocked(), partial_person, stream=True)) as parsed:
         pending = asyncio.create_task(anext(parsed))
         try:
             await asyncio.wait_for(entered.wait(), 2)
             handler.mark_streaming_model(partial_person, True)
             assert handler.parse_response(completion, partial_person, stream=False).name == "Ada"
+            other = async_items([payloads(handler, "Grace")[1]])
+            handler.mark_streaming_model(partial_person, True)
+            items = handler.parse_response(other, partial_person, stream=True, is_async=True)
+            assert [item.name async for item in items][-1] == "Grace"
+            assert not pending.done()
         finally:
-            pending.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await pending
-        assert closed.is_set()
-
-    closed.clear()
-    release.set()
-    async with aclosing(handler.parse_response(source(), partial_person, stream=True, is_async=True)) as parsed:
-        assert (await anext(parsed)).name == "Ada"
+            if cancel:
+                pending.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await pending
+                assert closed.is_set()
+            else:
+                release.set()
+                assert (await asyncio.wait_for(pending, 2)).name == "Ada"
     assert closed.is_set()
     assert handler.parse_response(completion, partial_person, stream=False).name == "Ada"
-
-
-@cases
-async def test_interleaved_payloads_are_independent(handler_type):
-    handler = handler_type()
-    entered, release = asyncio.Event(), asyncio.Event()
-
-    async def blocked_source():
-        entered.set()
-        await release.wait()
-        yield payloads(handler, "Ada")[1]
-
-    async def read(source):
-        handler.mark_streaming_model(partial_person, True)
-        return [item.name async for item in handler.parse_response(source, partial_person, stream=True)]
-
-    first = asyncio.create_task(read(blocked_source()))
-    try:
-        await asyncio.wait_for(entered.wait(), 2)
-        assert (await read(async_items([payloads(handler, "Grace")[1]])))[-1] == "Grace"
-        assert not first.done()
-    finally:
-        release.set()
-        result = await asyncio.wait_for(first, 2)
-    assert result[-1] == "Ada"
 
 
 def test_streaming_flag_is_consumed_once_under_interleaving():
@@ -197,14 +201,26 @@ def test_streaming_flag_is_consumed_once_under_interleaving():
 async def test_async_validation_is_deferred_and_local_to_the_request(handler_type):
     handler = handler_type()
     _, chunk = payloads(handler)
+    handler.mark_streaming_model(partial_person, True)
     with pytest.raises(ValidationError):
-        list(handler.parse_response(iter([chunk]), partial_person, stream=True, validation_context={"reject": True}))
+        list(handler.parse_response(iter([chunk]), partial_person, stream=True, validation_context={"full_name": True}))
+    assert not handler._consume_streaming_flag(partial_person)
     parsed = handler.parse_response(
-        async_items([chunk]), partial_person, stream=True, validation_context={"reject": True}
+        async_items([chunk]), partial_person, stream=True, validation_context={"full_name": True}
     )
     with pytest.raises(ValidationError):
         await anext(parsed)
     assert list(handler.parse_response(iter([chunk]), partial_person, stream=True))[-1].name == "Ada"
+    corrected = handler.parse_response(
+        iter([payloads(handler, "Ada Lovelace")[1]]),
+        partial_person,
+        stream=True,
+        validation_context={"full_name": True},
+    )
+    if isinstance(handler, OpenAIHandlerBase):
+        assert isinstance(corrected, Generator)
+    final = list(corrected)[-1]
+    assert isinstance(final, Person) and final.name == "Ada Lovelace"
 
 
 async def test_same_model_across_providers_and_modes() -> None:
@@ -258,3 +274,30 @@ async def test_custom_async_parser_can_require_mode_without_a_sync_parser():
 
     parsed = handler._parse_streaming_response(Envelope, async_items([payloads(handler)[1]]), None, None)
     assert [item.name async for item in parsed] == ["Ada"]
+
+
+def test_openai_tools_streaming_iterable_not_parallel():
+    handler = OpenAIToolsHandler()
+    response_model, kwargs = handler.prepare_request(Iterable[Person], {"stream": True})
+
+    assert kwargs["tool_choice"] != "auto"
+    assert handler._consume_streaming_flag(response_model)
+
+
+@given(st.text(max_size=25))
+def test_sync_partial_yields_before_reading_next_chunk_and_closes(name: str) -> None:
+    """6fcf8911. An open string yields immediately, even across escaped character boundaries."""
+    closed = False
+
+    def source():
+        nonlocal closed
+        try:
+            yield chat_chunk({"content": '{"name":' + json.dumps(name)[:-1]})
+            pytest.fail("The stream read the next chunk before the first yield")
+        finally:
+            closed = True
+
+    result = OpenAIJSONSchemaHandler().parse_response(source(), partial_person, stream=True)
+    assert next(result).name == name
+    result.close()
+    assert closed

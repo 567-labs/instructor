@@ -8,6 +8,7 @@ import os
 import re
 import sqlite3
 import subprocess
+from collections.abc import Mapping
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
@@ -43,13 +44,8 @@ PROVIDERS = (
     Provider("Writer", "WRITER_API_KEY", "tests/llm/test_writer", "other", "writer"),
 )
 SHARDS = set(UNIT_GROUPS)
-LIVE_JOBS = {
-    "core-openai",
-    "core-anthropic",
-    "core-google",
-    "core-other",
-    "auto-client-test",
-}
+CORE_JOBS = {"core-openai", "core-anthropic", "core-google", "core-other"}
+LIVE_JOBS = CORE_JOBS | {"auto-client-test", "decisions-live"}
 VERSIONS = ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
 PROVIDER_FAMILY = {
     "anthropic": "anthropic",
@@ -60,10 +56,49 @@ PROVIDER_FAMILY = {
     "cohere": "other",
     "fireworks": "other",
     "mistral": "other",
+    "openrouter": "other",
     "perplexity": "other",
     "writer": "other",
     "xai": "other",
 }
+
+
+def live_selection(group: str, flags: Mapping[str, str]) -> dict[str, str]:
+    """Plan a shared runner before installation, using only secret-presence flags."""
+    core, docs = {
+        "auto": ("openai google cohere", ""),
+        "decisions": ("typesafe openrouter openai", ""),
+        "other": (
+            "cohere xai mistral cerebras fireworks writer perplexity openrouter",
+            "google groq deepseek openrouter together",
+        ),
+    }[group]
+    extras = {
+        "google": "google-genai",
+        "cerebras": "cerebras-cloud-sdk",
+        "fireworks": "fireworks-ai",
+        **dict.fromkeys(("perplexity", "deepseek", "openrouter", "together"), "openai"),
+    }
+    sdks = set()
+    result = {}
+    for suite, providers in (("core", core), ("docs", docs)):
+        selected = []
+        for prefix in providers.split():
+            if flags.get(f"HAS_{prefix.upper()}_API_KEY") != "true":
+                continue
+            if (
+                group == "other"
+                and prefix == "openrouter"
+                and suite == "core"
+                and flags.get("HAS_OPENROUTER_MODEL") != "true"
+            ):
+                continue
+            sdks.add(
+                "decisions" if group == "decisions" else extras.get(prefix, prefix)
+            )
+            selected.append(f"llm(provider='{prefix}')")
+        result[suite] = " or ".join(selected)
+    return {**result, "extras": ",".join(sorted(sdks))}
 
 
 @dataclass
@@ -96,21 +131,26 @@ def select_tests(paths: list[str]) -> TestPlan:
         if provider:
             plan.providers.add(provider.name)
             continue
-        if path.startswith("tests/llm/test_decisions/"):
-            plan.live_jobs.add("core-openai")
+        if path.startswith("tests/v2/decisions/"):
+            plan.shards.add(group_for_path(path))
+            continue
+        if path.startswith(("tests/llm/test_decisions/", "instructor/decisions/")):
+            plan.live_jobs.add("decisions-live")
+            if path.startswith("instructor/"):
+                plan.shards.update(SHARDS)
             continue
         if path == "tests/llm/test_current_doc_models.py":
             plan.live_jobs.update(("core-openai", "core-anthropic", "core-other"))
             continue
         if path.startswith("tests/llm/test_core_providers/"):
-            plan.live_jobs.update(LIVE_JOBS - {"auto-client-test"})
+            plan.live_jobs.update(CORE_JOBS)
             continue
         if path.startswith("tests/") and not path.startswith("tests/llm/"):
             if not re.fullmatch(r"test_.*\.py|.*_test\.py", Path(path).name):
                 return full_plan()
             plan.shards.add(group_for_path(path))
             if path == "tests/v2/test_provider_modes.py":
-                plan.live_jobs.update(LIVE_JOBS - {"auto-client-test"})
+                plan.live_jobs.update(CORE_JOBS)
             if path == "tests/providers/test_auto_client.py":
                 plan.live_jobs.add("auto-client-test")
             continue
@@ -215,7 +255,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--verify-coverage", type=Path)
     parser.add_argument("--changed-paths", nargs="+")
+    parser.add_argument("--live-group", choices=("other", "auto", "decisions"))
     args = parser.parse_args()
+    if args.live_group:
+        with Path(os.environ["GITHUB_OUTPUT"]).open("a") as out:
+            for key, value in live_selection(args.live_group, os.environ).items():
+                print(f"{key}={value}", file=out)
+        return
     if args.verify_coverage is not None:
         raise SystemExit(int(not usable_coverage(args.verify_coverage)))
 

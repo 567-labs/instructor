@@ -1,7 +1,6 @@
 from itertools import product
 
 import pytest
-from openai.types.chat import ChatCompletion
 from pydantic import BaseModel, field_validator
 from typing_extensions import TypedDict
 
@@ -35,6 +34,8 @@ class UppercaseUser(UserExtract):
     "schema,asynchronous", [*product([UserExtract, UppercaseUser], [False, True]), (UserExtractTypedDict, False)]
 )
 async def test_patch_validates_fields_and_retains_raw_completion(sdk, asynchronous, schema, model, mode):
+    from openai.types.chat import ChatCompletion
+
     client = instructor.patch(sdk, mode=mode)
     reply = client.chat.completions.create(
         model=model,

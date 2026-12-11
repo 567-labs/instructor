@@ -1,11 +1,12 @@
 import pytest
-from anthropic.types.message import Message
 
 from tests._models import User
 
 
 @pytest.mark.parametrize("form", ["plain", "raw", "chat_cache", "native_cache"])
 def test_user_extraction_from_system_blocks(claude, form):
+    from anthropic.types.message import Message
+
     story = "Mike is 37 years old. "
     user = {"role": "user", "content": "Extract a user from the story."}
     if form in ("plain", "raw"):

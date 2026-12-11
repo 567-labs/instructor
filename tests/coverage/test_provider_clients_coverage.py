@@ -12,7 +12,7 @@ from openai.types.chat import ChatCompletion
 from instructor import from_provider
 from instructor.models import _EXAMPLES
 from instructor.v2.core.client import AsyncInstructor, Instructor
-from instructor.v2.core.errors import ClientError, IncompleteOutputException, ModeError, ResponseParsingError
+from instructor.v2.core.errors import IncompleteOutputException, ResponseParsingError
 from instructor.v2.core.mode import Mode
 from instructor.v2.core.providers import Provider
 from instructor.v2.dsl.iterable import IterableModel
@@ -25,6 +25,7 @@ from instructor.v2.providers.writer.handlers import (
     reask_writer_tools,
 )
 from tests._models import User, turn
+from tests.coverage._contracts import assert_factory_errors
 from tests.coverage._openai import chat_chunk, chat_completion, tool_call, tool_chunks
 from tests.coverage._streams import parse_stream, resolve
 from tests.coverage.client_cleanup import close_async_provider_client, close_provider_client
@@ -88,14 +89,7 @@ async def test_native_chat_over_http(provider, asynchronous, name, age):
     native = client.client
     assert not seen
     try:
-        with pytest.raises(ClientError, match="Client must be an instance.*Got: object"):
-            factory(object())
-        with pytest.raises(ModeError) as exc:
-            factory(native, mode=Mode.RESPONSES_TOOLS)
-        assert exc.value.provider == owner.value
-        assert exc.value.mode == Mode.RESPONSES_TOOLS.value
-        assert Mode.TOOLS.value in exc.value.valid_modes
-
+        assert_factory_errors(factory, native, owner, Mode.RESPONSES_TOOLS)
         assert type(client) is (AsyncInstructor if asynchronous else Instructor)
         assert client.provider is owner and client.mode is Mode.TOOLS
         parsed = await resolve(client.create(User, MESSAGES, max_retries=0), asynchronous)
@@ -143,28 +137,11 @@ def test_writer_tools_helper_and_length_error_keep_writer_contract() -> None:
     assert exc.value.last_completion is incomplete
 
 
-@pytest.mark.parametrize("response", [object(), SimpleNamespace(choices=[]), chat_completion()])
-def test_writer_tools_rejects_malformed_responses(response):
-    message = "No tool calls" if getattr(response, "choices", None) else "No choices"
-    with pytest.raises(ResponseParsingError, match=message) as error:
-        WriterToolsHandler().parse_response(response, User)
-
-    assert error.value.mode == Mode.TOOLS.value
-    assert error.value.raw_response is response
-
-
-@pytest.mark.parametrize("empty", [True, False])
-def test_writer_md_json_with_blocks_or_empty_turns(empty):
-    system = {"role": "system", "content": [{"type": "text", "text": "Be concise"}]}
-    model, request = WriterMDJSONHandler().prepare_request(User, {"messages": [] if empty else [system, *MESSAGES]})
-    assert model and issubclass(model, User)
-    first, last = request["messages"]
-    assert (first["role"], last["role"]) == ("system", "user")
-    prompt = first["content"] if empty else first["content"][0]["text"]
-    assert '"age"' in prompt and '"name"' in prompt
-    if not empty:
-        assert prompt.startswith("Be concise\n\n")
-    assert "```json codeblock" in (last["content"] if empty else last["content"][-1]["text"])
+def test_writer_requires_a_tool_call():
+    reply = chat_completion()
+    with pytest.raises(ResponseParsingError, match="No tool calls") as error:
+        WriterToolsHandler().parse_response(reply, User)
+    assert error.value.raw_response is reply and error.value.mode == Mode.TOOLS.value
 
 
 WRITER = (WriterToolsHandler, WriterMDJSONHandler, WriterJSONSchemaHandler)

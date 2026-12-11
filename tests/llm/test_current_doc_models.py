@@ -1,12 +1,11 @@
 """Exercise the public model IDs used in the current provider guides."""
 
-import os
-
 import pytest
 from pydantic import BaseModel
 
 import instructor
 from instructor.models import _EXAMPLES
+from instructor.v2.core.provider_specs import ALIAS_TO_PROVIDER, PROVIDER_SPECS
 
 
 class ReceiptRevision(BaseModel):
@@ -25,19 +24,15 @@ PROMPT = (
 
 @pytest.mark.llm
 @pytest.mark.parametrize(
-    "model,credential",
-    [
-        pytest.param(model, f"{key.upper()}_API_KEY", id=key)
-        for key, model in _EXAMPLES.items()
-        if key not in {"bedrock", "azure_openai"}
-    ],
+    "model", [pytest.param(model, id=key) for key, model in _EXAMPLES.items() if key not in {"bedrock", "azure_openai"}]
 )
-async def test_current_documented_model(own_sdk, model: str, credential: str) -> None:
-    if not os.getenv(credential):
-        pytest.skip(f"{credential} is not configured")
-    mode = instructor.Mode.MD_JSON if model.startswith("perplexity/") else instructor.Mode.TOOLS
-    client = instructor.from_provider(model, mode=mode)
+async def test_current_documented_model(own_sdk, model: str) -> None:
+    prefix, _, name = model.partition("/")
+    spec = PROVIDER_SPECS[ALIAS_TO_PROVIDER[prefix]]
+    client = instructor.from_provider(model)
     await own_sdk(client.client)
+    assert client.provider is spec.client_provider and client.mode is spec.default_mode(name)
+    assert client.default_model == name
     options: instructor.RequestOptions = (
         {"max_completion_tokens": 2048} if model.startswith("openai/") else {"max_tokens": 2048}
     )

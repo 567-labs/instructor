@@ -7,8 +7,6 @@ from pydantic import BaseModel
 from instructor.dsl.partial import Partial
 from tests._models import User, turn
 
-from .capabilities import skip_if_unsupported
-
 
 class Weather(BaseModel):
     location: str
@@ -51,8 +49,8 @@ async def test_iterable_streaming(core_client, method, expected):
     assert sorted((user.name, user.age) for user in users) == sorted(expected)
 
 
+@pytest.mark.llm(feature="typed")
 async def test_iterable_union_streaming(core_client):
-    skip_if_unsupported(core_client.provider, "union_streaming")
     text = "Extract two records. Weather in NYC is 18 degrees celsius. Search query 'python tutorials' in category education."
     stream = await core_client.create(Iterable[Weather | SearchQuery], turn(text))
     items = [item async for item in stream]

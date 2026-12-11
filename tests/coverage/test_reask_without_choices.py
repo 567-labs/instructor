@@ -1,6 +1,8 @@
 """HTTP 200 can mean a content filter removed the entire completion."""
 
+from collections.abc import Iterable
 from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from hypothesis import given, settings, strategies as st
@@ -10,11 +12,12 @@ from instructor.v2.core.providers import Mode, Provider
 from instructor.v2.core.registry import mode_registry
 from instructor.v2.core.retry import retry_sync_v2
 from tests.coverage._openai import chat_completion, tool_call
-from tests.v2._answers import Answer
+from tests.v2._answers import Answer, User
 
 CASES = [
     (Provider.OPENAI, Mode.TOOLS),
     (Provider.OPENAI, Mode.JSON),
+    (Provider.OPENAI, Mode.JSON_SCHEMA),
     (Provider.OPENAI, Mode.MD_JSON),
     (Provider.PERPLEXITY, Mode.MD_JSON),
     (Provider.MISTRAL, Mode.TOOLS),
@@ -61,3 +64,26 @@ def test_mistral_replays_a_usable_tool_call():
     raw = chat_completion(tool_calls=[tool_call("Answer", {"wrong": True})])
     result = handlers.reask_handler(kwargs, raw, ValueError("boom"))
     assert [m["role"] for m in result["messages"]] == ["user", "assistant", "tool"]
+
+
+@pytest.mark.parametrize("provider,mode", [*CASES, (Provider.OPENAI, Mode.PARALLEL_TOOLS)])
+def test_missing_choices_or_message_identifies_original_response_and_mode(provider, mode):
+    parser = mode_registry.get_handlers(provider, mode).response_parser
+    model = cast(Any, Iterable[User | Answer]) if mode is Mode.PARALLEL_TOOLS else User
+    if provider is Provider.MISTRAL:
+        from tests.coverage._mistral import response
+
+        empty = response(content="ignored")
+        empty.choices.clear()
+    else:
+        empty = SimpleNamespace(choices=[])
+    provider_name = {Provider.MISTRAL: "Mistral", Provider.WRITER: "Writer"}.get(provider, "OpenAI")
+    for raw, missing in (
+        (object(), "choices"),
+        (empty, "choices"),
+        (SimpleNamespace(choices=[SimpleNamespace(message=None)]), "message"),
+    ):
+        with pytest.raises(ResponseParsingError, match=f"No {missing} in {provider_name} response") as error:
+            parser(raw, model)
+        assert error.value.raw_response is raw
+        assert error.value.mode == (mode.name if provider is Provider.MISTRAL else mode.value)

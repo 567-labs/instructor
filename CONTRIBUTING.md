@@ -96,10 +96,16 @@ hosts, credential names and wire payloads in the tests independent of
 those declarations. Check the string factory and caller-owned SDK in
 both sync and async mode.
 
-Prove payload and retry behavior locally with synthetic replies. For live
-coverage, update `tests/llm/shared_config.py`, `scripts/ci_test_plan.py`
-and the relevant job in `.github/workflows/test.yml`. Coordinate credential
-configuration with maintainers. Report skipped or uncollected tests separately.
+Cover errors and retries offline with synthetic replies. When several
+providers use the same handlers, check every binding and run the detailed
+contract once per distinct implementation. Keep separate wire tests for
+differences such as system instructions, authentication and tool replies.
+
+For live coverage, put a shared case in `tests/llm/test_core_providers/`.
+Use `provider_config` for the model and mode, or `core_client` for the
+configured client. Declare model-specific capabilities in
+`tests/llm/shared_config.py`. The registry can tell you which modes have
+handlers. A particular hosted model can still support fewer modes.
 <!-- --8<-- [end:provider-support] -->
 
 ## How to contribute
@@ -135,9 +141,32 @@ references, embedded examples and the `llms.txt` index. See the
 
 ### Contributing to evals
 
-Follow the shared tests in [tests/llm](https://github.com/567-labs/instructor/tree/main/tests/llm).
-Use `pytest.mark.llm` for tests that make provider requests. Live calls
-require access to the selected model and can cost money.
+Mark every test that makes a provider request with `pytest.mark.llm`.
+To preview the exact cases for a provider without sending a request, run
+
+```bash
+uv run --no-sync pytest --collect-only tests/llm/test_core_providers -m "llm(provider='google')"
+```
+
+`tests/live.py` assigns a provider marker and checks configuration before
+fixtures create clients. `scripts/ci_test_plan.py` and
+`.github/workflows/test.yml` select affected jobs and install the SDK
+extras they need. Check the job summary for cases that actually ran.
+Missing configuration causes a skip. A configured provider’s rejected
+credentials, insufficient credit or request errors are failures.
+
+| CI coverage | Required configuration |
+| --- | --- |
+| OpenAI or Anthropic | `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`, respectively |
+| Google | `GOOGLE_API_KEY` for the documented model. Add `GOOGLE_GENAI_MODEL` for broad coverage. |
+| OpenRouter | `OPENROUTER_API_KEY` for the documented model. Add `OPENROUTER_MODEL` for broad coverage. Keep the upstream vendor in the ID. |
+| Decisions | Set the repository variable `INSTRUCTOR_RUN_DECISIONS_LIVE=true` and the API key for each enabled route. |
+
+Paid Decisions tests require `--run-decisions-live` locally. The routes use
+`OPENAI_API_KEY`, `OPENROUTER_API_KEY` and `TYPESAFE_API_KEY`. Optional
+`OPENAI_DECISIONS_MODEL`, `OPENROUTER_DECISIONS_MODEL` and
+`TYPESAFE_DECISIONS_MODEL` overrides are separate from extraction models.
+Ordinary unit tests block outbound requests and need none of these keys.
 <!-- --8<-- [end:workflow] -->
 
 ## Code style guidelines

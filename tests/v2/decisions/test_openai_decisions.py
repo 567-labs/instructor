@@ -15,6 +15,7 @@ import instructor
 from instructor.decisions import Choice, Noul, Question, Score
 from tests.coverage._streams import resolve
 from tests.openai_http import connected
+from tests.v2.decisions._routes import OPENAI, OPENROUTER, TYPESAFE
 
 
 class Decision(BaseModel):
@@ -77,25 +78,18 @@ def test_supplied_sdk_preserves_caller_settings_and_does_not_retry(decision_endp
     assert len(decision_endpoint.calls) == 1
 
 
-def test_jev_rejects_openai_input_before_sending(decision_endpoint):
-    with (
-        httpx.Client(trust_env=False) as http,
-        instructor.from_provider(
-            "typesafe/jev-latest",
-            mode=instructor.Mode.DECISIONS,
-            api_key="local-contract-key",
-            http_client=http,
-            endpoint=decision_endpoint.url,
-        ) as client,
+@pytest.mark.parametrize("route", [TYPESAFE, OPENROUTER], ids=lambda r: r.provider)
+async def test_jev_rejects_openai_input_before_sending(decision_endpoint, route, http_client, asynchronous):
+    jev = decision_endpoint.connect(route, http_client)
+    for options, error in (
+        ({"input": "Evaluate this ticket."}, "only for OpenAI"),
+        ({"safety_identifier": "test"}, "only for OpenAI"),
+        ({"prompt_cache_key": "test"}, "only for OpenAI"),
+        ({"other": True}, "unexpected keyword"),
+        ({}, "context must be a dictionary"),
     ):
-        with pytest.raises(TypeError, match="only for OpenAI"):
-            client.create(response_model=Decision, input="Evaluate this ticket.")
-        with pytest.raises(TypeError, match="only for OpenAI"):
-            client.create(response_model=Decision, safety_identifier="test")
-        with pytest.raises(TypeError, match="unexpected keyword"):
-            client.create(response_model=Decision, other=True)
-        with pytest.raises(TypeError, match="context must be a dictionary"):
-            client.create(response_model=Decision)
+        with pytest.raises(TypeError, match=error):
+            await resolve(jev.create(response_model=Decision, **options), asynchronous)
     assert decision_endpoint.calls == []
 
 
@@ -105,20 +99,25 @@ PARTS = [
 ]
 
 
-def direct(endpoint, asynchronous, **kwargs):
-    return instructor.from_provider(
-        "openai/gpt-6-luna",
-        mode=instructor.Mode.DECISIONS,
-        async_client=asynchronous,
-        api_key="local-only",
-        endpoint=endpoint.url + "/v1/decisions",
-        **kwargs,
-    )
+@pytest.fixture(params=["provider", "sdk"])
+async def client(request, decision_endpoint, http_client, asynchronous):
+    async with AsyncExitStack() as stack:
+        if request.param == "sdk":
+            sdk = await stack.enter_async_context(connected(decision_endpoint.url + "/v1", asynchronous))
+            wrapped = instructor.from_openai(sdk, mode=instructor.Mode.DECISIONS)
+        else:
+            wrapped = decision_endpoint.connect(OPENAI, http_client)
+        if isinstance(wrapped, instructor.AsyncDecisionsClient):
+            async with wrapped:
+                yield wrapped
+        else:
+            with wrapped:
+                yield wrapped
+        assert not (sdk.is_closed() if request.param == "sdk" else http_client.is_closed)
 
 
-@pytest.mark.parametrize("use_sdk", [False, True], ids=["provider", "sdk"])
 @pytest.mark.parametrize("native_input", [None, [{"role": "user", "content": PARTS}]], ids=["context", "parts"])
-async def test_openai_decisions_round_trip(decision_endpoint, asynchronous, use_sdk, native_input):
+async def test_openai_decisions_round_trip(decision_endpoint, asynchronous, client, native_input):
     raw = completion()
     decision_endpoint.response = deepcopy(raw)
     context = {"policy": "moderation", "text": "A disputed comment"}
@@ -132,78 +131,49 @@ async def test_openai_decisions_round_trip(decision_endpoint, asynchronous, use_
         if native_input
         else {}
     )
-    async with AsyncExitStack() as stack:
-        if use_sdk:
-            sdk = await stack.enter_async_context(connected(decision_endpoint.url + "/v1", asynchronous))
-            client = instructor.from_openai(sdk, mode=instructor.Mode.DECISIONS)
-        else:
-            transport = (
-                await stack.enter_async_context(httpx.AsyncClient(trust_env=False))
-                if asynchronous
-                else stack.enter_context(httpx.Client(trust_env=False))
-            )
-            client = direct(decision_endpoint, asynchronous, http_client=transport)
-        async with AsyncExitStack() as request:
-            if isinstance(client, instructor.AsyncDecisionsClient):
-                await request.enter_async_context(client)
-            else:
-                request.enter_context(client)
-            reply = client.create_with_completion(
-                response_model=Decision, context=context, input=native_input, **options
-            )
-            result, returned = await resolve(reply, asynchronous)
-        assert not (sdk.is_closed() if use_sdk else transport.is_closed)
-        assert result.model_dump() == {"action": "review", "probability": 0.8, "severity": 7.0}
-        assert returned == raw
-        assert context == original
-        assert decision_endpoint.calls[0] == {
-            "method": "POST",
-            "path": "/v1/decisions",
-            "authorization": "Bearer local-only",
-            "body": {
-                **options,
-                "model": "gpt-6-luna",
-                "input": json.dumps(context, ensure_ascii=False) if native_input is None else native_input,
-                "questions": [
-                    {
-                        "name": "action",
-                        "type": "choice",
-                        "instructions": "Apply moderation",
-                        "choices": [{"value": "allow"}, {"value": "review"}],
-                    },
-                    {
-                        "name": "probability",
-                        "type": "predicate",
-                        "instructions": 'Is this unsafe?\nCriteria: {"true": "Unsafe", "false": "Safe"}',
-                    },
-                    {
-                        "name": "severity",
-                        "type": "score",
-                        "instructions": "How severe?",
-                        "levels": [
-                            {"label": str(i), "description": value} for i, value in enumerate(["Low", "Medium", "High"])
-                        ],
-                    },
-                ],
-            },
-        }
+    reply = client.create_with_completion(response_model=Decision, context=context, input=native_input, **options)
+    result, returned = await resolve(reply, asynchronous)
+    assert result.model_dump() == {"action": "review", "probability": 0.8, "severity": 7.0}
+    assert returned == raw
+    assert context == original
+    questions = [
+        {
+            "name": "action",
+            "type": "choice",
+            "instructions": "Apply moderation",
+            "choices": [{"value": "allow"}, {"value": "review"}],
+        },
+        {
+            "name": "probability",
+            "type": "predicate",
+            "instructions": 'Is this unsafe?\nCriteria: {"true": "Unsafe", "false": "Safe"}',
+        },
+        {
+            "name": "severity",
+            "type": "score",
+            "instructions": "How severe?",
+            "levels": [{"label": str(i), "description": value} for i, value in enumerate(["Low", "Medium", "High"])],
+        },
+    ]
+    evidence = json.dumps(context, ensure_ascii=False) if native_input is None else native_input
+    assert decision_endpoint.calls == [OPENAI.request({**options, "input": evidence, "questions": questions})]
 
 
 @pytest.mark.parametrize(
-    ("index", "patch"),
+    ("index", "patch", "error"),
     [
-        (None, {}),
-        (None, []),
-        (0, None),
-        (0, {"name": "other"}),
-        (0, {"type": "score"}),
-        (0, {"type": "refusal"}),
-        (0, {"choice": "unknown"}),
-        (1, {"probability": 1.1}),
-        (2, {"score": 3}),
+        (None, {}, "answers array"),
+        (None, [], "answer count"),
+        (0, None, "answer name"),
+        (0, {"name": "other"}, "answer name"),
+        (0, {"type": "score"}, "answer type"),
+        (0, {"type": "refusal"}, "refused"),
+        (0, {"choice": "unknown"}, "invalid choice"),
+        (1, {"probability": 1.1}, "invalid noul"),
+        (2, {"score": 3}, "invalid score"),
     ],
 )
-async def test_openai_invalid_answers_fail(decision_endpoint, asynchronous, index, patch):
+async def test_openai_invalid_answers_fail(decision_endpoint, asynchronous, client, index, patch, error):
     raw = completion()
     if index is None:
         raw["answers"] = patch
@@ -211,13 +181,9 @@ async def test_openai_invalid_answers_fail(decision_endpoint, asynchronous, inde
         entry = raw["answers"][index]
         raw["answers"][index] = None if patch is None else entry | patch
     decision_endpoint.response = raw
-    client = direct(decision_endpoint, asynchronous)
-    try:
-        with pytest.raises(ValueError):
-            await resolve(client.create(response_model=Decision, context={"policy": "moderation"}), asynchronous)
-        assert len(decision_endpoint.calls) == 1
-    finally:
-        await resolve(client.close(), asynchronous)
+    with pytest.raises(ValueError, match=error):
+        await resolve(client.create(response_model=Decision, context={"policy": "moderation"}), asynchronous)
+    assert len(decision_endpoint.calls) == 1
 
 
 def test_openai_structured_question_metadata_is_preserved():

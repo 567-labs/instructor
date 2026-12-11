@@ -21,26 +21,24 @@ class Options(Enum):
 
 
 @pytest.mark.parametrize(
-    "schema,choices",
-    [(Literal["1231", "212", "331"], ["1231", "212", "331"]), (Options, list(Options)), (bool, [True, False])],
+    "schema,prompt,expected",
+    [
+        (Literal["1231", "212", "331"], "Return 212.", "212"),
+        (Options, "Select B.", Options.B),
+        (bool, "Is 3 > 2?", True),
+    ],
 )
-async def test_scalar(writer, schema, choices):
-    result = await writer(schema, "Return a valid choice from the supplied schema.")
-    assert type(result) is type(choices[0])
-    assert result in choices
+async def test_scalar(writer, schema, prompt, expected):
+    result = await writer(schema, prompt)
+    assert type(result) is type(expected) and result == expected
 
 
-@pytest.mark.parametrize("name,age", [("Jason", 10), ("Alice", 25), ("Bob", 35)])
-async def test_extract_user(writer, name, age):
-    result = await writer(User, f"{name} is {age}")
-    assert isinstance(result, User) and (result.first_name, result.age) == (name, age)
-
-
-async def test_templated_user(writer, asynchronous):
-    name, age = ("Yan", 27) if asynchronous else ("Jason", 25)
-    text = "{{name}} is {{age}} and lives in Berlin." if asynchronous else "{{name}} is {{age}} years old."
-    result = await writer(User, text, context={"name": name, "age": age}, asynchronous=asynchronous)
-    assert isinstance(result, User) and (result.first_name, result.age) == (name, age)
+@pytest.mark.parametrize("asynchronous,template", [(False, False), (False, True), (True, True)])
+async def test_extract_user(writer, asynchronous, template):
+    text = "{{name}} is {{age}}" if template else "Yan is 27"
+    context = {"name": "Yan", "age": 27} if template else None
+    result = await writer(User, text, context=context, asynchronous=asynchronous)
+    assert isinstance(result, User) and (result.first_name, result.age) == ("Yan", 27)
 
 
 async def test_templated_list(writer):

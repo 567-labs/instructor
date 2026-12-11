@@ -3,34 +3,27 @@
 import os
 
 import pytest
-from openai import AsyncAzureOpenAI, AzureOpenAI
 
-from instructor import Mode, from_azure
+from instructor import Mode
 from tests._models import User, turn
 from tests.coverage._streams import resolve
 
 
 @pytest.mark.llm
-@pytest.mark.skipif(
-    not os.getenv("AZURE_OPENAI_API_KEY") or not os.getenv("AZURE_OPENAI_ENDPOINT"),
-    reason="Azure deployment credentials are required for live tests",
-)
-@pytest.mark.parametrize(
-    "sdk,mode,name,age",
-    [
-        (AzureOpenAI, Mode.TOOLS, "Jason", 25),
-        (AzureOpenAI, Mode.JSON, "Bob", 42),
-        (AsyncAzureOpenAI, Mode.TOOLS, "Alice", 30),
-    ],
-)
-async def test_azure_extraction(own_sdk, sdk, mode, name, age):
+@pytest.mark.parametrize("asynchronous,mode", [(False, Mode.TOOLS), (False, Mode.JSON), (True, Mode.TOOLS)])
+async def test_azure_extraction(own_sdk, asynchronous, mode):
+    from openai import AsyncAzureOpenAI, AzureOpenAI
+
+    from instructor import from_azure
+
+    sdk = AsyncAzureOpenAI if asynchronous else AzureOpenAI
     raw = await own_sdk(sdk(api_version=os.getenv("OPENAI_API_VERSION", "2024-10-21")))
     client = from_azure(raw, mode=mode)
     result = client.chat.completions.create(
         model=os.environ["AZURE_OPENAI_DEPLOYMENT"],
-        messages=turn(f"Extract: {name} is {age} years old"),
+        messages=turn("Extract: Jason is 25 years old"),
         response_model=User,
     )
-    user = await resolve(result, sdk is AsyncAzureOpenAI)
+    user = await resolve(result, asynchronous)
     assert isinstance(user, User)
-    assert (user.name, user.age) == (name, age)
+    assert (user.name, user.age) == ("Jason", 25)

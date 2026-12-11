@@ -123,19 +123,6 @@ def test_responses_reask_uses_legacy_arguments_without_inventing_call_details() 
     ]
 
 
-def test_streaming_flags_ignore_none_non_classes_and_non_streaming_models() -> None:
-    handler = OpenAIToolsHandler()
-    iterable_user = IterableModel(User)
-
-    handler.mark_streaming_model(None, True)
-    handler.mark_streaming_model(iterable_user, False)
-    handler.mark_streaming_model(User, True)
-
-    assert handler._consume_streaming_flag(None) is False
-    assert handler._consume_streaming_flag(ParallelBase(User)) is False
-    assert handler._consume_streaming_flag(iterable_user) is False
-
-
 def _tool_delta(arguments):
     return {"tool_calls": [{"index": 0, "function": {"name": "User", "arguments": arguments}}]}
 
@@ -253,44 +240,6 @@ def test_union_tools_accept_multiple_calls_and_reject_unknown_names(handler):
     assert list(result) == valid
     with pytest.raises(ResponseParsingError, match="Unrelated"):
         list(handler.parse_response(chat_completion(tool_calls=[tool_call("Unrelated", "{}")]), model))
-
-
-@pytest.mark.parametrize(
-    "handler",
-    [
-        OpenAIToolsHandler(),
-        OpenAIParallelToolsHandler(),
-        OpenAIJSONSchemaHandler(),
-        OpenAIJSONHandler(),
-        OpenAIMDJSONHandler(),
-    ],
-)
-def test_empty_completion_preserves_error_details(handler):
-    model = Iterable[Union[User, Search]] if handler.mode == Mode.PARALLEL_TOOLS else User
-    for choices, missing in [([], "choices"), ([SimpleNamespace(message=None)], "message")]:
-        raw = SimpleNamespace(choices=choices)
-        with pytest.raises(ResponseParsingError, match=f"No {missing} in OpenAI response") as error:
-            handler.parse_response(raw, model)
-        assert error.value.raw_response is raw and error.value.mode == handler.mode.value
-
-
-@pytest.mark.parametrize("handler", [OpenAIJSONHandler(), OpenAIMDJSONHandler()])
-def test_json_prompt_handlers_extend_list_system_content_and_create_system_message(handler: OpenAIHandlerBase) -> None:
-    list_messages = [{"role": "system", "content": [{"type": "text", "text": "Extract users."}]}]
-    string_messages = [{"role": "system", "content": "Extract users."}]
-
-    _, with_list = handler.prepare_request(User, {"messages": list_messages})
-    _, with_string = handler.prepare_request(User, {"messages": string_messages})
-    _, without_messages = handler.prepare_request(User, {"messages": []})
-
-    assert "Extract users." in with_list["messages"][0]["content"][0]["text"]
-    assert "json_schema" in with_list["messages"][0]["content"][0]["text"]
-    assert "Extract users." in with_string["messages"][0]["content"]
-    assert "json_schema" in with_string["messages"][0]["content"]
-    assert without_messages["messages"][0]["role"] == "system"
-    assert "User" in without_messages["messages"][0]["content"]
-    if isinstance(handler, OpenAIMDJSONHandler):
-        assert "```json codeblock" in with_list["messages"][-1]["content"][0]["text"]
 
 
 @pytest.mark.parametrize("handler", [OpenAIJSONHandler(), OpenAIMDJSONHandler(), OpenAIJSONSchemaHandler()])

@@ -22,6 +22,7 @@ from instructor.v2.dsl.iterable import IterableModel
 from instructor.v2.dsl.parallel import ParallelBase
 from instructor.v2.dsl.partial import Partial
 from instructor.v2.providers.xai import client, handlers
+from tests._models import User
 from tests.coverage._streams import collect_chunks, parse_stream
 
 
@@ -29,13 +30,6 @@ class Answer(BaseModel):
     """A numeric answer returned by Grok."""
 
     answer: float
-
-
-class User(BaseModel):
-    """A user returned by Grok."""
-
-    name: str
-    age: int
 
 
 def _tool_call(name: str, arguments: dict[str, Any] | str | None, tool_id: str | None = None) -> SimpleNamespace:
@@ -105,18 +99,6 @@ def test_legacy_and_parallel_reasks_preserve_the_failed_response(answer, reason)
         assert user["role"] == "user" and f"Validation Error found:\n{reason}" in user["content"]
 
 
-def test_streaming_flags_only_track_streamable_models_and_are_consumed_once():
-    handler = handlers.XAIToolsHandler()
-    sources = [IterableModel(User), Partial[Answer]]
-    handler.mark_streaming_model(None, True)
-    handler.mark_streaming_model(Answer, False)
-    for model in (None, Answer, *sources):
-        handler._register_streaming_from_kwargs(model, {"stream": True})
-    for model in (None, Answer, ParallelBase(Answer), *sources):
-        assert handler._consume_streaming_flag(model) == (model in sources)
-        assert not handler._consume_streaming_flag(model)
-
-
 @pytest.mark.parametrize("ref", [None, "call-1"])
 async def test_identified_and_anonymous_cumulative_tool_deltas(asynchronous, ref):
     chunks = [
@@ -166,27 +148,6 @@ async def test_partial_updates_include_the_complete_answer(asynchronous, markdow
         parts = ["```json\n", *parts, "\n```"]
     updates = await parse_stream(handler, model, [_chunk(content=p) for p in parts], asynchronous, strict=True)
     assert updates[-1].answer == 12.0
-
-
-def test_custom_stream_model_receives_context_and_strictness():
-    handler = handlers.XAIJSONSchemaHandler()
-
-    class StreamingAnswer(BaseModel):
-        answer: float
-
-        @classmethod
-        def from_streaming_response(
-            cls, completion: Iterable[Any], stream_extractor: Any, **kwargs: Any
-        ) -> Iterable[StreamingAnswer]:
-            assert kwargs == {"context": {"request_id": "custom"}, "strict": False}
-            payload = "".join(stream_extractor(completion))
-            yield cls.model_validate_json(payload, **kwargs)
-
-    sync_result = handler._parse_streaming_response(
-        StreamingAnswer, [_chunk(content='{"answer": 13.0}')], validation_context={"request_id": "custom"}, strict=False
-    )
-
-    assert [item.answer for item in sync_result] == [13.0]
 
 
 async def test_empty_stream_without_validation_options(asynchronous):

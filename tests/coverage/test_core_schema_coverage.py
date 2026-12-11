@@ -11,7 +11,6 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from anthropic.types import TextBlock
 from hypothesis import given, strategies as st
-from openai.types.responses import ResponseFunctionToolCall
 from pydantic import BaseModel, ValidationError, ValidationInfo, field_validator
 from typing_extensions import TypedDict
 
@@ -31,7 +30,7 @@ from instructor.v2.core.schema import generate_gemini_schema
 from instructor.v2.dsl.iterable import IterableBase
 from instructor.v2.providers.openai.handlers import OpenAIToolsHandler
 from tests.coverage._anthropic import message, tool
-from tests.coverage._openai import chat_completion, tool_call
+from tests.coverage._openai import chat_completion, function_response, tool_call
 
 
 class Answer(ResponseSchema):
@@ -58,24 +57,22 @@ def _tool():
     return message(tool("Answer", {"value": 7}), stop_reason="tool_use")
 
 
-def test_incomplete_openai_and_anthropic_outputs_keep_last_completion() -> None:
-    openai_completion = chat_completion(content="partial", finish_reason="length")
-    with pytest.raises(IncompleteOutputException) as openai_error:
-        _handle_incomplete_output(openai_completion)
-    assert openai_error.value.last_completion is openai_completion
-
-    anthropic_completion = _text("partial").model_copy(update={"stop_reason": "max_tokens"})
-    with pytest.raises(IncompleteOutputException) as anthropic_error:
-        _handle_incomplete_output(anthropic_completion)
-    assert anthropic_error.value.last_completion is anthropic_completion
-
-
-def test_completed_openai_and_anthropic_outputs_are_not_reported_as_incomplete() -> None:
-    openai_completion = chat_completion(content="complete", finish_reason="stop")
-    anthropic_completion = _text("complete")
-
-    assert _handle_incomplete_output(openai_completion) is None
-    assert _handle_incomplete_output(anthropic_completion) is None
+@pytest.mark.parametrize(
+    "complete,partial",
+    [
+        (
+            chat_completion(content="complete", finish_reason="stop"),
+            chat_completion(content="partial", finish_reason="length"),
+        ),
+        (_text("complete"), _text("partial").model_copy(update={"stop_reason": "max_tokens"})),
+    ],
+    ids=["openai", "anthropic"],
+)
+def test_only_incomplete_outputs_raise_with_the_original_response(complete, partial):
+    assert _handle_incomplete_output(complete) is None
+    with pytest.raises(IncompleteOutputException) as error:
+        _handle_incomplete_output(partial)
+    assert error.value.last_completion is partial
 
 
 def test_extract_text_content_returns_empty_for_anthropic_tool_only_response() -> None:
@@ -116,16 +113,7 @@ def test_model_and_type_adapter_preserve_strict_pydantic_validation_errors(n: in
         ("parse_anthropic_tools", _tool()),
         ("parse_anthropic_json", _text('{"value": 7}')),
         ("parse_functions", chat_completion(function_call=("Answer", '{"value": 7}'))),
-        (
-            "parse_responses_tools",
-            SimpleNamespace(
-                output=[
-                    ResponseFunctionToolCall(
-                        type="function_call", id="fc_1", call_id="call_1", name="Answer", arguments='{"value": 7}'
-                    )
-                ]
-            ),
-        ),
+        ("parse_responses_tools", function_response("test", "Answer", '{"value": 7}')),
         ("parse_tools", chat_completion(tool_calls=[tool_call("Answer", '{"value": 7}')])),
         ("parse_json", chat_completion(content='{"value": 7}')),
     ],

@@ -1,47 +1,35 @@
-"""Regression test for async streaming with Mode.GEMINI_TOOLS.
+"""41f050c7 (#2135). Sync and async streams must agree on fences and Gemini tool arguments."""
 
-The sync paths in PartialBase.from_streaming_response and
-IterableBase.from_streaming_response apply extract_json_from_stream
-for both Mode.MD_JSON and Mode.GEMINI_TOOLS, but the async paths
-were only applying it for Mode.MD_JSON.
-"""
+from types import SimpleNamespace
 
-from instructor.mode import Mode
+import pytest
+
+from instructor import Mode, Provider
+from instructor.dsl.iterable import IterableModel
+from instructor.dsl.partial import Partial
 from instructor.utils.core import extract_json_from_stream, extract_json_from_stream_async
+from instructor.v2.core.registry import mode_registry
+from tests._models import User
+from tests.coverage._streams import async_items, collect_items
 
 
-def test_sync_extract_json_from_stream_handles_codeblock():
+async def test_fenced_json_survives_chunk_boundaries(asynchronous):
     chunks = ["```json\n", '{"name": "Alice",', ' "age": 30}', "\n```"]
-    result = "".join(extract_json_from_stream(iter(chunks)))
-    assert result == '{"name": "Alice", "age": 30}'
+    result = extract_json_from_stream_async(async_items(chunks)) if asynchronous else extract_json_from_stream(chunks)
+    assert "".join(await collect_items(result, asynchronous)) == '{"name": "Alice", "age": 30}'
 
 
-async def test_async_extract_json_from_stream_handles_codeblock():
-    chunks = ["```json\n", '{"name": "Alice",', ' "age": 30}', "\n```"]
+@pytest.mark.parametrize("many", [False, True], ids=["partial", "iterable"])
+async def test_gemini_tools_streams_the_named_call(monkeypatch, asynchronous, many):
+    monkeypatch.setattr("instructor.v2.core.mode._deprecated_modes_warned", set())
+    with pytest.warns(DeprecationWarning, match=r"Mode\.GEMINI_TOOLS is deprecated"):
+        parser = mode_registry.get_handlers(Provider.GEMINI, Mode.GEMINI_TOOLS).response_parser
 
-    async def async_chunks():
-        for c in chunks:
-            yield c
-
-    result = "".join([c async for c in extract_json_from_stream_async(async_chunks())])
-    assert result == '{"name": "Alice", "age": 30}'
-
-
-def test_sync_gemini_tools_mode_triggers_json_extraction():
-    """Verify that GEMINI_TOOLS is in the set that triggers extract_json_from_stream
-    in the sync from_streaming_response path."""
-    # This tests the condition that was already correct in the sync path
-    assert Mode.GEMINI_TOOLS in {Mode.MD_JSON, Mode.GEMINI_TOOLS}
-
-
-def test_async_gemini_tools_mode_triggers_json_extraction():
-    """Verify the fix: GEMINI_TOOLS must be in the set that triggers
-    extract_json_from_stream_async in the async from_streaming_response_async path.
-
-    Before the fix, the async path only checked `mode == Mode.MD_JSON`,
-    so GEMINI_TOOLS streaming would skip JSON extraction from code blocks.
-    """
-    # After the fix, both sync and async paths use the same set
-    mode = Mode.GEMINI_TOOLS
-    # This is the condition in the fixed async path
-    assert mode in {Mode.MD_JSON, Mode.GEMINI_TOOLS}
+    model = IterableModel(User) if many else Partial[User]
+    expected = {"name": "Alice", "age": 30}
+    call = SimpleNamespace(name=model.__name__, args={"tasks": [expected]} if many else expected)
+    content = SimpleNamespace(parts=[SimpleNamespace(function_call=call)])
+    events = [SimpleNamespace(candidates=[SimpleNamespace(content=content)])]
+    parsed = parser(async_items(events) if asynchronous else iter(events), model, stream=True)
+    records = await collect_items(parsed, asynchronous)
+    assert [record.model_dump() for record in records] == [expected]

@@ -23,7 +23,6 @@ from instructor.v2.core.multimodal import PDF, Audio, Image
 from instructor.v2.core.patch import patch_v2
 from instructor.v2.core.providers import Provider
 from instructor.v2.dsl.iterable import IterableModel
-from instructor.v2.dsl.parallel import ParallelBase
 from instructor.v2.dsl.partial import Partial
 from instructor.v2.providers.anthropic import handlers
 from instructor.v2.providers.anthropic.handlers import (
@@ -39,7 +38,7 @@ from instructor.v2.providers.anthropic.handlers import (
 )
 from tests.coverage._anthropic import message, tool
 from tests.coverage._openai import chat_completion
-from tests.coverage._streams import async_items, collect_chunks, collect_items, resolve
+from tests.coverage._streams import async_items, collect_chunks, collect_items, parse_stream, resolve
 
 
 class User(BaseModel):
@@ -147,32 +146,15 @@ async def test_legacy_stream_marker_is_consumed_once(asynchronous):
     values = tools.parse_response(source, iterable, validation_context={"request": "one"}, strict=asynchronous)
     assert inspect.isasyncgen(values) if asynchronous else inspect.isgenerator(values)
     assert await collect_items(values, asynchronous) == [User(name="Ada"), User(name="Grace")]
-    for candidate in (iterable, None, ParallelBase(User)):
-        assert tools._consume_streaming_flag(candidate) is False
+    assert not tools._consume_streaming_flag(iterable)
 
     handler = AnthropicJSONHandler()
     model = Partial[User]
     handler._register_streaming_from_kwargs(model, {"stream": True})
     events = [chunk(text='{"name":"Ad'), chunk(text='a"}')]
-    source = async_items(events) if asynchronous else events
-    items = handler.parse_response(source, model)
-    assert [x.name for x in await collect_items(items, asynchronous)] == ["Ad", "Ada"]
-    handler.mark_streaming_model(User, True)
-    handler.mark_streaming_model(model, False)
-    handler._register_streaming_from_kwargs(None, {"stream": True})
-    assert handler._consume_streaming_flag(User) is False
-
-
-def test_extension_receives_an_anthropic_stream_extractor() -> None:
-    class StreamingProtocol(BaseModel):
-        @classmethod
-        def from_streaming_response(cls, response: Any, **kwargs: Any) -> Iterable[str]:
-            assert response == ["chunk"]
-            assert callable(kwargs["stream_extractor"])
-            return iter(["one", "two"])
-
-    handler = AnthropicJSONHandler()
-    assert handler._parse_streaming_response(StreamingProtocol, ["chunk"], None, None) == ["one", "two"]
+    items = await parse_stream(handler, model, events, asynchronous)
+    assert [x.name for x in items] == ["Ad", "Ada"]
+    assert not handler._consume_streaming_flag(model)
 
 
 @pytest.mark.parametrize("kind", [AnthropicToolsHandler, AnthropicJSONHandler, AnthropicStructuredOutputsHandler])

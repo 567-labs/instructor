@@ -244,7 +244,9 @@ async def test_parallel_retries_through_real_sdks(provider, mode, asynchronous, 
                 failures and len(failures) == 2 and all(isinstance(f.exception, ResponseParsingError) for f in failures)
             )
         else:
-            (item,) = await call()
+            items = list(await call())
+            assert len(items) == 1
+            item = items[0]
             assert item.model_dump() == {"value": False}
             if provider is Provider.XAI:
                 assert item._raw_response.id == "local"

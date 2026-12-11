@@ -3,14 +3,13 @@ from __future__ import annotations
 import importlib
 from collections.abc import Iterable
 from types import SimpleNamespace
-from typing import Any, Union, cast
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from pydantic import BaseModel
 
 import instructor.v2.providers.mistral.client as mistral_client
-from instructor.v2.core.errors import ClientError, ModeError, ResponseParsingError
+from instructor.v2.core.errors import ResponseParsingError
 from instructor.v2.core.mode import Mode
 from instructor.v2.core.multimodal import PDF
 from instructor.v2.core.providers import Provider
@@ -19,12 +18,11 @@ from instructor.v2.dsl.partial import Partial
 from instructor.v2.providers.mistral.handlers import MistralJSONSchemaHandler, MistralMDJSONHandler, MistralToolsHandler
 from instructor.v2.providers.mistral.multimodal import pdf_to_mistral
 from tests._models import User
+from tests.coverage._contracts import assert_factory_errors
 from tests.coverage._mistral import MODEL, event, response, tool_call
-from tests.coverage._streams import async_items, collect_chunks, parse_stream
-
-
-class Answer(BaseModel):
-    answer: float
+from tests.coverage._streams import async_items, collect_chunks, collect_items, parse_stream, resolve
+from tests.v2._answers import Answer
+from tests.v2._modes import mode_warning
 
 
 class FakeMistral:
@@ -50,28 +48,12 @@ def test_loader_prefers_the_new_client_module(monkeypatch, v2):
     )
 
 
-def test_from_mistral_rejects_bad_mode_and_client(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_mistral_factory_modes(monkeypatch):
     monkeypatch.setattr(mistral_client, "Mistral", FakeMistral)
-
-    with pytest.raises(ModeError) as mode_error:
-        mistral_client.from_mistral(cast(Any, FakeMistral()), mode=Mode.ANTHROPIC_JSON)
-    assert "anthropic_json" in str(mode_error.value)
-    assert Provider.MISTRAL.value in str(mode_error.value)
-
-    with pytest.raises(ClientError, match="Got: object"):
-        mistral_client.from_mistral(cast(Any, object()), mode=Mode.TOOLS)
-
-
-def test_from_mistral_warns_for_deprecated_tools_mode(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(mistral_client, "Mistral", FakeMistral)
-
-    from instructor.v2.core.mode import reset_deprecated_mode_warnings
-
-    reset_deprecated_mode_warnings()
-    with pytest.warns(DeprecationWarning, match="Use Mode.TOOLS instead"):
-        client = mistral_client.from_mistral(cast(Any, FakeMistral()), mode=Mode.MISTRAL_TOOLS)
-
-    assert client.mode is Mode.TOOLS
+    sdk = FakeMistral()
+    assert_factory_errors(mistral_client.from_mistral, sdk, Provider.MISTRAL, Mode.ANTHROPIC_JSON)
+    with mode_warning(Mode.MISTRAL_TOOLS):
+        assert mistral_client.from_mistral(sdk, mode=Mode.MISTRAL_TOOLS).mode is Mode.TOOLS
 
 
 async def test_client_routes_completion_retry_and_stream(monkeypatch, asynchronous):
@@ -90,11 +72,8 @@ async def test_client_routes_completion_retry_and_stream(monkeypatch, asynchrono
     stream.return_value = async_items(events) if asynchronous else events
     client: Any = mistral_client.from_mistral(sdk, use_async=asynchronous, model=MODEL, temperature=0.2)
     options = {"response_model": User, "messages": [{"role": "user", "content": "Extract Ada"}]}
-    result = client.create(**options, max_retries=2)
-    if asynchronous:
-        result = await result
-    items = client.create_partial(**options)
-    snapshots = [item async for item in items] if asynchronous else list(items)
+    result = await resolve(client.create(**options, max_retries=2), asynchronous)
+    snapshots = await collect_items(client.create_partial(**options), asynchronous)
     assert isinstance(result, User) and vars(result)["_raw_response"] is good
     assert result.model_dump() == snapshots[-1].model_dump() == user
     assert complete.call_count == 2
@@ -110,18 +89,6 @@ async def test_client_routes_completion_retry_and_stream(monkeypatch, asynchrono
         stream.assert_awaited_once()
 
 
-def test_only_streamable_models_consume_flags_once():
-    tools = MistralToolsHandler()
-    users = IterableModel(User)
-    for model in (None, User, users):
-        tools.mark_streaming_model(model, model is not users)
-        assert not tools._consume_streaming_flag(model)
-    assert not tools._consume_streaming_flag(cast(Any, object()))
-    tools.mark_streaming_model(users, True)
-    assert tools._consume_streaming_flag(users)
-    assert not tools._consume_streaming_flag(users)
-
-
 async def test_extractors_skip_invalid_and_usage_only_chunks(asynchronous):
     tools = [object(), event(), event(tool_calls=[]), event(tool_calls=[tool_call("Users", '{"tasks":[]}', "chunk")])]
     assert await collect_chunks(MistralToolsHandler(), tools, asynchronous) == ['{"tasks":[]}']
@@ -131,69 +98,35 @@ async def test_extractors_skip_invalid_and_usage_only_chunks(asynchronous):
     assert "".join(await collect_chunks(MistralMDJSONHandler(), fenced, asynchronous)) == '{"answer":2}'
 
 
-def test_parallel_tool_request_and_response_support_multiple_models() -> None:
+def test_parallel_tool_request_and_response_support_multiple_models():
     handler = MistralToolsHandler()
-    model = Iterable[Union[User, Answer]]
+    model = cast(Any, Iterable[User | Answer])
     original = {"messages": [{"role": "user", "content": "Extract all results"}]}
-
-    returned_model, request = handler.prepare_request(cast(type[BaseModel], model), original)
-    assert returned_model is not None
-    parsed = list(
-        handler.parse_response(
-            response(
-                tool_calls=[
-                    tool_call("User", {"name": "Ada", "age": 36}, "user"),
-                    tool_call("Answer", '{"answer": 42.0}', "answer"),
-                ]
-            ),
-            returned_model,
-            validation_context={"request_id": "parallel"},
-            strict=True,
-        )
-    )
-
-    assert returned_model == model
+    declared, request = handler.prepare_request(model, original)
+    assert declared is model and "tools" not in original
     assert [tool["function"]["name"] for tool in request["tools"]] == ["User", "Answer"]
     assert request["tool_choice"] == "any"
-    assert "tools" not in original
-    assert parsed == [User(name="Ada", age=36), Answer(answer=42.0)]
+
+    user = User(name="Ada", age=36)
+    calls = [tool_call("User", user.model_dump(), "user"), tool_call("Answer", '{"answer":21}', "answer")]
+    parsed = handler.parse_response(response(tool_calls=calls), model, validation_context={"scale": 2}, strict=True)
+    assert list(parsed) == [user, Answer(answer=42)]
     with pytest.raises(ResponseParsingError, match="Unknown"):
-        list(
-            handler.parse_response(
-                response(tool_calls=[tool_call("Unknown", {"ignored": True}, "unknown")]), returned_model
-            )
-        )
+        handler.parse_response(response(tool_calls=[tool_call("Unknown", {}, "unknown")]), model)
 
 
-def test_tools_handler_survives_prose_response_without_tool_calls() -> None:
-    # Models that ignore tool_choice="any" (or refuse) return a plain assistant
-    # message with tool_calls=None. Parsing must raise a retryable
-    # ResponseParsingError instead of TypeError, reask must fall back to a user
-    # correction instead of iterating None, and the parallel generator must
-    # yield nothing instead of crashing.
+@pytest.mark.parametrize("model", [User, Iterable[User | Answer]])
+def test_prose_without_calls_requires_a_correction(model):
     handler = MistralToolsHandler()
     prose = response(content="I cannot call the tool for that.")
-
-    with pytest.raises(ResponseParsingError, match="No tool calls found"):
-        handler.parse_response(prose, User)
-
-    reask_kwargs = handler.handle_reask(
-        {"messages": [{"role": "user", "content": "Extract the user"}]}, prose, ValueError("age must be an int")
-    )
-    assert len(reask_kwargs["messages"]) == 3
-    assert reask_kwargs["messages"][1]["role"] == "assistant"
-    correction = reask_kwargs["messages"][-1]
-    assert correction["role"] == "user"
-    assert "age must be an int" in correction["content"]
-    assert "Recall the function correctly" in correction["content"]
-
-    parallel_model, _ = handler.prepare_request(
-        cast(type[BaseModel], Iterable[Union[User, Answer]]),
-        {"messages": [{"role": "user", "content": "Extract all results"}]},
-    )
-    assert parallel_model is not None
+    source = {"messages": [{"role": "user", "content": "Extract the user"}]}
+    prepared, request = handler.prepare_request(model, source)
     with pytest.raises(ResponseParsingError, match="No tool calls"):
-        handler.parse_response(prose, parallel_model)
+        handler.parse_response(prose, prepared)
+    first, assistant, correction = handler.handle_reask(request, prose, ValueError("invalid age"))["messages"]
+    assert first == source["messages"][0] and assistant["role"] == "assistant"
+    assert correction["role"] == "user" and "invalid age" in correction["content"]
+    assert "Recall the function correctly" in correction["content"]
 
 
 async def test_tool_stream_unwraps_a_task_list(asynchronous):
@@ -232,57 +165,19 @@ async def test_partial_stream_prepares_native_schema_or_markdown(asynchronous, m
     assert items[-1].model_dump() == {"name": "Ada", "age": 36}
 
 
-def test_streaming_extension_receives_validation_context() -> None:
-    handler = MistralJSONSchemaHandler()
-
-    class StreamingAnswer(BaseModel):
-        answer: float
-
-        @classmethod
-        def from_streaming_response(
-            cls, completion: Iterable[Any], stream_extractor: Any, **kwargs: Any
-        ) -> Iterable[StreamingAnswer]:
-            assert kwargs["context"] == {"request_id": "extension"}
-            assert kwargs["strict"] is True
-            return [cls.model_validate_json(chunk) for chunk in stream_extractor(completion)]
-
-    parsed_stream = handler._parse_streaming_response(
-        StreamingAnswer, [event(content='{"answer": 2.5}')], {"request_id": "extension"}, True
-    )
-    assert parsed_stream == [StreamingAnswer(answer=2.5)]
-
-
-@pytest.mark.parametrize("handler", [MistralToolsHandler(), MistralJSONSchemaHandler(), MistralMDJSONHandler()])
-def test_mistral_parsers_reject_responses_without_choices(
-    handler: MistralToolsHandler | MistralJSONSchemaHandler | MistralMDJSONHandler,
-) -> None:
-    empty_response = response(content='{"name":"Ada","age":36}')
-    empty_response.choices = []
-
-    with pytest.raises(ResponseParsingError, match="No choices in Mistral response") as exc:
-        handler.parse_response(empty_response, User)
-    assert exc.value.raw_response is empty_response
-
-
-def test_mistral_message_conversion_and_pdf_rules() -> None:
-    remote_pdf = PDF(source="https://example.test/report.pdf", data=None)
-    messages = [{"role": "user", "content": ["Summarize", remote_pdf]}]
-
-    tools_messages = MistralToolsHandler().convert_messages(messages)
-    schema_messages = MistralJSONSchemaHandler().convert_messages(messages)
-    markdown_messages = MistralMDJSONHandler().convert_messages(
-        [{"role": "user", "content": "Summarize the report"}], autodetect_images=True
-    )
-
-    expected_pdf = {"type": "document_url", "document_url": "https://example.test/report.pdf"}
-    assert tools_messages[0]["content"][1] == expected_pdf
-    assert schema_messages[0]["content"][1] == expected_pdf
-    assert markdown_messages == [{"role": "user", "content": "Summarize the report"}]
-    assert pdf_to_mistral(remote_pdf) == expected_pdf
-    with pytest.raises(ValueError, match="only supports document URLs"):
-        pdf_to_mistral(PDF(source="/tmp/report.pdf", data="cGRm"))
-    with pytest.raises(ValueError, match="only supports document URLs"):
-        pdf_to_mistral(PDF(source="https://example.test/report.pdf", data="cGRm"))
+def test_mistral_message_conversion_and_pdf_rules():
+    url = "https://example.test/report.pdf"
+    pdf = PDF(source=url)
+    expected = {"type": "document_url", "document_url": url}
+    assert pdf_to_mistral(pdf) == expected
+    for handler in (MistralToolsHandler(), MistralJSONSchemaHandler()):
+        messages = handler.convert_messages([{"role": "user", "content": ["Summarize", pdf]}])
+        assert messages[0]["content"][1] == expected
+    plain = [{"role": "user", "content": "Summarize the report"}]
+    assert MistralMDJSONHandler().convert_messages(plain, autodetect_images=True) == plain
+    for source in (url, "/tmp/report.pdf"):
+        with pytest.raises(ValueError, match="only supports document URLs"):
+            pdf_to_mistral(PDF(source=source, data="cGRm"))
 
 
 @pytest.mark.parametrize("kind", [MistralJSONSchemaHandler, MistralMDJSONHandler])

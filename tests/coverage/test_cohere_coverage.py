@@ -2,22 +2,20 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Iterator
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 from unittest.mock import AsyncMock, Mock
 
 import cohere
 import httpx
 import pytest
-import pytest_asyncio
 from hypothesis import given, strategies as st
 from pydantic import BaseModel
 
 from instructor import Partial
 from instructor.v2.core.client import AsyncInstructor, Instructor
-from instructor.v2.core.errors import ClientError, ConfigurationError, ModeError, ResponseParsingError
-from instructor.v2.core.mode import Mode, reset_deprecated_mode_warnings
+from instructor.v2.core.errors import ConfigurationError, ResponseParsingError
+from instructor.v2.core.mode import Mode
 from instructor.v2.core.providers import Provider
 from instructor.v2.dsl.iterable import IterableModel
 from instructor.v2.providers.cohere.client import from_cohere
@@ -30,23 +28,13 @@ from instructor.v2.providers.cohere.handlers import (
     _extract_text_from_stream_chunk,
 )
 from tests._models import turn
-from tests.coverage._streams import async_items, collect_items, resolve
+from tests.coverage._contracts import assert_factory_errors
+from tests.coverage._streams import async_items, collect_items, parse_stream, resolve
+from tests.v2._modes import mode_warning
 
 
 class Answer(BaseModel):
     answer: int
-
-
-@pytest.fixture
-def http_client() -> Iterator[httpx.Client]:
-    with httpx.Client(trust_env=False) as client:
-        yield client
-
-
-@pytest_asyncio.fixture
-async def async_http_client() -> AsyncIterator[httpx.AsyncClient]:
-    async with httpx.AsyncClient(trust_env=False) as client:
-        yield client
 
 
 def _v1_response(text: str) -> cohere.NonStreamedChatResponse:
@@ -76,17 +64,12 @@ def _stream_events(answer: int) -> list[Any]:
 
 
 @pytest.mark.parametrize("version", ["v1", "v2"])
-async def test_cohere_clients_retry_and_stream(
-    version: str, asynchronous: bool, http_client: httpx.Client, async_http_client: httpx.AsyncClient
-) -> None:
+async def test_cohere_clients_retry_and_stream(version: str, asynchronous: bool, own_sdk) -> None:
     clients = (cohere.Client, cohere.AsyncClient) if version == "v1" else (cohere.ClientV2, cohere.AsyncClientV2)
     response = _v1_response if version == "v1" else _v2_response
-    client_type: type[Any] = clients[asynchronous]
-    raw = client_type(
-        api_key="test-key",
-        base_url="http://127.0.0.1:9",
-        httpx_client=async_http_client if asynchronous else http_client,
-    )
+    http = httpx.AsyncClient if asynchronous else httpx.Client
+    transport = await own_sdk(http(trust_env=False))
+    raw = clients[asynchronous](api_key="test-key", base_url="http://127.0.0.1:9", httpx_client=transport)
     chat = (AsyncMock if asynchronous else Mock)(side_effect=[response('{"answer":"wrong"}'), response('{"answer":7}')])
     raw.chat = chat
     events = _stream_events(8)
@@ -122,20 +105,16 @@ async def test_cohere_clients_retry_and_stream(
         assert stream_kwargs["messages"][-1]["content"] == "Stream the answer"
 
 
-def test_cohere_legacy_tools_mode_warns_and_normalizes(http_client: httpx.Client) -> None:
-    raw = cohere.ClientV2(api_key="test-key", base_url="http://127.0.0.1:9", httpx_client=http_client)
-    reset_deprecated_mode_warnings()
-
-    with pytest.warns(DeprecationWarning, match=r"Mode\.COHERE_TOOLS.*Mode\.TOOLS"):
-        wrapped = from_cohere(raw, mode=Mode.COHERE_TOOLS)
-
-    assert wrapped.mode is Mode.TOOLS
-    reset_deprecated_mode_warnings()
+async def test_cohere_factory_modes(own_sdk):
+    http_client = await own_sdk(httpx.Client(trust_env=False))
+    sdk = cohere.ClientV2(api_key="test-key", base_url="http://127.0.0.1:9", httpx_client=http_client)
+    assert_factory_errors(from_cohere, sdk, Provider.COHERE, Mode.JSON)
+    with mode_warning(Mode.COHERE_TOOLS):
+        assert from_cohere(sdk, mode=Mode.COHERE_TOOLS).mode is Mode.TOOLS
 
 
-async def test_async_cohere_client_accepts_a_non_awaitable_chat_fallback(
-    monkeypatch: pytest.MonkeyPatch, async_http_client: httpx.AsyncClient
-) -> None:
+async def test_async_cohere_client_accepts_a_non_awaitable_chat_fallback(monkeypatch, own_sdk):
+    async_http_client = await own_sdk(httpx.AsyncClient(trust_env=False))
     raw = cohere.AsyncClientV2(api_key="test-key", base_url="http://127.0.0.1:9", httpx_client=async_http_client)
     chat = Mock(return_value=_v2_response('{"answer":13}'))
     monkeypatch.setattr(raw, "chat", chat)
@@ -147,18 +126,6 @@ async def test_async_cohere_client_accepts_a_non_awaitable_chat_fallback(
 
     assert result.model_dump() == {"answer": 13}
     chat.assert_called_once()
-
-
-def test_cohere_factory_rejects_bad_mode_and_client(http_client: httpx.Client) -> None:
-    raw = cohere.ClientV2(api_key="test-key", base_url="http://127.0.0.1:9", httpx_client=http_client)
-
-    with pytest.raises(ModeError, match="Invalid mode 'json_mode'") as mode_error:
-        from_cohere(raw, mode=Mode.JSON)
-
-    assert mode_error.value.provider == "cohere"
-    assert "tool_call" in mode_error.value.valid_modes
-    with pytest.raises(ClientError, match="Got: object"):
-        from_cohere(cast(cohere.ClientV2, object()), mode=Mode.TOOLS)
 
 
 def test_cohere_v1_conversion_and_invalid_response_shapes() -> None:
@@ -211,11 +178,11 @@ def test_cohere_stream_chunk_shapes_and_sync_extractor() -> None:
 @pytest.mark.parametrize("caller_async", [False, True])
 async def test_cohere_stream_protocol_follows_source(asynchronous, caller_async):
     handler = CohereToolsHandler()
-    chunks = _stream_events(11)
-    events = async_items(chunks) if asynchronous else chunks
-    context, strict = ({"request_id": "req-1"}, True) if caller_async else (None, None)
-    result = handler.parse_response(events, IterableModel(Answer), context, strict, stream=True, is_async=caller_async)
-    assert await collect_items(result, asynchronous) == [Answer(answer=11)]
+    options = dict(validation_context={"request_id": "req-1"}, strict=True) if caller_async else {}
+    result = await parse_stream(
+        handler, IterableModel(Answer), _stream_events(11), asynchronous, stream=True, is_async=caller_async, **options
+    )
+    assert result == [Answer(answer=11)]
     with pytest.raises(ConfigurationError, match="Iterable or Partial"):
         handler.parse_response(iter(_stream_events(13)), Answer, stream=True)
 
@@ -254,9 +221,7 @@ async def test_partial_json_fences_remain_streamable(value, width, asynchronous)
     expected = Quoted(value=[{"key": value}])
     text = "  ```json\n" + expected.model_dump_json() + "\n```"
     events = [_v2_delta(text[i : i + width]) for i in range(0, len(text), width)]
-    source = async_items(events) if asynchronous else iter(events)
-    stream = CohereToolsHandler().parse_response(source, Partial[Quoted], stream=True)
-    records = await collect_items(stream, asynchronous)
+    records = await parse_stream(CohereToolsHandler(), Partial[Quoted], iter(events), asynchronous, stream=True)
     assert records[-1] == expected
     if width == 1:
         assert len(records) > 1

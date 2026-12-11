@@ -149,7 +149,7 @@ client = instructor.from_provider("openai/gpt-6-luna")
 
 forecast = client.create(
     response_model=WeatherForecast,
-    messages=[{"role": "user", "content": "New York is sunny at 21°C, with 62% humidity."}],
+    messages=[{"role": "user", "content": "Sunny in New York, 21°C, 62% humidity."}],
 )
 
 print(forecast.model_dump_json(indent=2))

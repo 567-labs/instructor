@@ -7,11 +7,10 @@ lookup silently misses every aliased field.
 
 from __future__ import annotations
 
-from typing import Any, Optional, cast
-
+import pytest
 from pydantic import AliasChoices, AliasPath, BaseModel, ConfigDict, Field
 
-from instructor.v2.dsl.partial import Partial
+from tests.coverage._streams import partial_api
 
 
 class Location(BaseModel):
@@ -37,7 +36,7 @@ class AliasedEnvelope(BaseModel):
 class AliasedListEnvelope(BaseModel):
     title: str
     tags: list[Tag] = Field(alias="t")
-    meta: Optional[Tag] = Field(default=None, alias="m")
+    meta: Tag | None = Field(default=None, alias="m")
 
 
 class ChoicesEnvelope(BaseModel):
@@ -50,52 +49,29 @@ class PathEnvelope(BaseModel):
     city: str = Field(validation_alias=AliasPath("payload", "city"))
 
 
-def _last(model: type[BaseModel], chunk: str):
-    partial_model = cast(Any, Partial[model])
-    return list(partial_model.model_from_chunks(iter([chunk])))[-1]
+def _last(model, chunk):
+    return list(partial_api(model).model_from_chunks(iter([chunk])))[-1]
 
 
-# Each snapshot leaves the root open with a trailing unterminated key, so the
-# nested value itself is complete while the enclosing object is not.
-ALIAS_CHUNK = '{"answer": "hi", "loc": {"city": "NYC", "lat": 1.5}, "tail": '
-PLAIN_CHUNK = '{"answer": "hi", "location": {"city": "NYC", "lat": 1.5}, "tail": '
-LIST_CHUNK = '{"title": "x", "t": [{"name": "a", "score": 1.0}], "m": {"name": "b", "score": 2.0}, "z": '
-CHOICES_CHUNK = '{"answer": "hi", "loc": {"city": "NYC", "lat": 1.5}, "tail": '
-CHOICES_ALTERNATE_CHUNK = '{"answer": "hi", "location": {"city": "NYC", "lat": 1.5}, "tail": '
-PATH_CHUNK = '{"answer": "hi", "other": 1, "tail": '
+@pytest.mark.parametrize(
+    "model,key",
+    [(PlainEnvelope, "location"), (AliasedEnvelope, "loc"), (ChoicesEnvelope, "loc"), (ChoicesEnvelope, "location")],
+)
+def test_complete_nested_object_validates_before_its_envelope_closes(model, key):
+    chunk = f'{{"answer":"hi","{key}":{{"city":"NYC","lat":1.5}},"tail":'
+    assert _last(model, chunk).location == Location(city="NYC", lat=1.5)
 
 
-def test_complete_nested_object_without_alias_is_validated() -> None:
-    obj = _last(PlainEnvelope, PLAIN_CHUNK)
-    assert isinstance(obj.location, Location)
+def test_alias_list_and_optional_nested_are_models():
+    chunk = '{"title":"x","t":[{"name":"a","score":1}],"m":{"name":"b","score":2},"z":'
+    partial = _last(AliasedListEnvelope, chunk)
+    assert partial.tags == [Tag(name="a", score=1)]
+    assert partial.meta == Tag(name="b", score=2)
 
 
-def test_complete_nested_object_under_alias_is_validated() -> None:
-    obj = _last(AliasedEnvelope, ALIAS_CHUNK)
-    assert isinstance(obj.location, Location), f"got {type(obj.location).__name__}"
-    assert obj.location.city == "NYC"
-    assert obj.location.lat == 1.5
-
-
-def test_alias_list_and_optional_nested_are_models() -> None:
-    obj = _last(AliasedListEnvelope, LIST_CHUNK)
-    assert all(isinstance(tag, Tag) for tag in obj.tags), f"got {obj.tags!r}"
-    assert isinstance(obj.meta, Tag), f"got {obj.meta!r}"
-
-
-def test_alias_choices_are_expanded_into_flat_keys() -> None:
-    """Every string choice of a validation AliasChoices is a valid streamed key."""
-
-    for chunk in (CHOICES_CHUNK, CHOICES_ALTERNATE_CHUNK):
-        obj = _last(ChoicesEnvelope, chunk)
-        assert isinstance(obj.location, Location), f"got {type(obj.location).__name__}"
-        assert obj.location.city == "NYC"
-
-
-def test_missing_alias_path_stays_unset() -> None:
-    obj = _last(PathEnvelope, PATH_CHUNK)
-    assert obj.answer == "hi"
-    assert obj.city is None
+def test_missing_alias_path_stays_unset():
+    partial = _last(PathEnvelope, '{"answer":"hi","other":1,"tail":')
+    assert partial.answer == "hi" and partial.city is None
 
 
 def test_shared_alias_paths_and_choice_order() -> None:

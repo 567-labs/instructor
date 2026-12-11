@@ -15,13 +15,13 @@ from instructor.decisions.client import AsyncDecisionsClient, DecisionsClient
 from tests.v2.decisions._routes import ROUTES
 
 
-@pytest.mark.parametrize("provider,model,url", ROUTES)
 @given(timeout=st.floats(0.01, 300))
 @example(timeout=None)
 @example(timeout=...)
 @settings(max_examples=6)
-async def test_owned_client_honors_provider_and_timeout_and_closes(asynchronous, provider, model, url, timeout):
+async def test_owned_client_honors_provider_and_timeout_and_closes(asynchronous, route, timeout):
     """63026075. An omitted timeout gets a default. Explicit None means unlimited."""
+    provider, model, url = route
     options = {} if timeout is ... else {"timeout": timeout}
     with pytest.MonkeyPatch.context() as env:
         env.delenv("OPENAI_API_KEY", raising=False)
@@ -42,20 +42,19 @@ async def test_owned_client_honors_provider_and_timeout_and_closes(asynchronous,
     assert client._client.is_closed
 
 
-@pytest.mark.parametrize("provider,model,_", ROUTES)
 async def test_credentials_and_transport_must_match_the_requested_provider(
-    monkeypatch, http_client, asynchronous, provider, model, _
+    monkeypatch, http_client, asynchronous, route
 ):
-    route = f"{provider}/{model}"
+    model = f"{route.provider}/{route.model}"
     for name, _, _ in ROUTES:
         monkeypatch.setenv(f"{name.upper()}_API_KEY", "wrong-provider-key")
-    key = f"{provider.upper()}_API_KEY"
+    key = f"{route.provider.upper()}_API_KEY"
     monkeypatch.delenv(key)
     with pytest.raises(ValueError, match=f"Set {key} or pass api_key"):
-        instructor.from_provider(route, mode=instructor.Mode.DECISIONS, async_client=asynchronous)
+        instructor.from_provider(model, mode=instructor.Mode.DECISIONS, async_client=asynchronous)
     with pytest.raises(TypeError, match="require.*httpx"):
         instructor.from_provider(
-            route, mode=instructor.Mode.DECISIONS, async_client=not asynchronous, api_key="key", http_client=http_client
+            model, mode=instructor.Mode.DECISIONS, async_client=not asynchronous, api_key="key", http_client=http_client
         )
 
 
@@ -65,18 +64,11 @@ def test_unsupported_decisions_provider_is_rejected(provider):
         instructor.from_provider(f"{provider}/test-model", mode=instructor.Mode.DECISIONS, api_key="key")
 
 
-@pytest.mark.parametrize("option", ["stream", "max_retries", "hooks", "base_url"])
+@pytest.mark.parametrize("option", ["stream", "max_retries", "hooks", "base_url", "cache"])
 def test_unsupported_decisions_options_are_not_silently_ignored(option):
-    options: dict[str, Any] = {option: True}
+    options: dict[str, Any] = {option: AutoCache() if option == "cache" else True}
     with pytest.raises(TypeError, match=f"unexpected keyword argument '{option}'"):
         instructor.from_provider("typesafe/jev-latest", mode=instructor.Mode.DECISIONS, api_key="key", **options)
-
-
-def test_decisions_cache_is_explicitly_rejected():
-    with pytest.raises(TypeError, match="unexpected keyword argument 'cache'"):
-        instructor.from_provider(
-            "typesafe/jev-latest", mode=instructor.Mode.DECISIONS, api_key="key", cache=AutoCache()
-        )
 
 
 def test_public_factory_return_types_are_runtime_resolvable():

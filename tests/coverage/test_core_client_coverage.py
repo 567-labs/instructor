@@ -64,20 +64,12 @@ async def test_responses_endpoint_and_input_alias_match_the_client(asynchronous,
 
 @pytest.mark.parametrize("client_class", [Instructor, AsyncInstructor])
 @pytest.mark.parametrize("underlying", [None, object()])
-def test_shallow_copy_preserves_client_state(client_class: type[Instructor], underlying: Any) -> None:
-    def create(**_kwargs: Any) -> User:
-        return User(name="Ada")
-
-    client = client_class(client=underlying, create=create, model="default-model")
-
+def test_shallow_copy_preserves_client_state(client_class, underlying):
+    client = client_class(client=underlying, create=Mock(), model="default-model")
     copied = copy(client)
-
-    assert copied is not client
-    assert type(copied) is client_class
-    assert copied.client is underlying
-    assert copied.create_fn is create
-    assert copied.kwargs is client.kwargs
-    assert copied.hooks is client.hooks
+    assert copied is not client and type(copied) is client_class
+    assert copied.client is underlying and copied.create_fn is client.create_fn
+    assert copied.kwargs is client.kwargs and copied.hooks is client.hooks
     assert copied.chat.completions.messages is copied
     with pytest.raises(AttributeError):
         _ = copied.missing_attribute
@@ -109,13 +101,9 @@ async def test_shallow_copy_rebinds_responses(mode, slotted, asynchronous):
     cls = AsyncInstructor if asynchronous else Instructor
     if slotted:
         cls = type("Slotted", (cls,), {"__slots__": ("responses",)})
-    transport = httpx.MockTransport(lambda _: pytest.fail("unexpected network call"))
-    native = (
-        openai.AsyncOpenAI(api_key="offline", http_client=httpx.AsyncClient(transport=transport))
-        if asynchronous
-        else openai.OpenAI(api_key="offline", http_client=httpx.Client(transport=transport))
-    )
-    try:
+    async with httpx.connected(
+        "https://openai.invalid", asynchronous, lambda _: pytest.fail("unexpected I/O")
+    ) as native:
         mock = AsyncMock if asynchronous else Mock
         client = cls(native, mock(return_value=User(name="Original")), mode=mode, model="Original")
         copied = copy(client)
@@ -135,8 +123,6 @@ async def test_shallow_copy_rebinds_responses(mode, slotted, asynchronous):
         # An explicitly borrowed frontend must stay attached to its actual owner.
         cast(Any, copied).responses = client.responses
         assert copy(copied).responses is client.responses
-    finally:
-        await resolve(native.close(), asynchronous)
 
 
 @pytest.mark.parametrize("responses", [False, True])

@@ -18,7 +18,12 @@ def _skip_reason(skip: ET.Element) -> str:
     reason = (skip.get("message", "") + (skip.text or "")).lower()
     for words, label in (
         (("api_key", "api key", "secret", "credential"), "credentials unavailable"),
-        (("not support", "unsupported"), "unsupported by test capability policy"),
+        (("not configured",), "configuration unavailable"),
+        (("--run-decisions-live",), "paid Decisions not enabled"),
+        (
+            ("not support", "unsupported", "not enabled"),
+            "unsupported by test capability policy",
+        ),
         (("not installed", "no module", "package"), "SDK/package unavailable"),
     ):
         if any(word in reason for word in words):

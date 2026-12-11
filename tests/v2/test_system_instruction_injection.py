@@ -28,26 +28,33 @@ PAIRS = [(Provider.OPENAI, Mode.JSON)] + [
 
 
 @pytest.mark.parametrize(("provider", "mode"), PAIRS)
-@pytest.mark.parametrize("shape", ["absent", "string", "none", "empty", "image", "mixed"])
+@pytest.mark.parametrize("shape", ["absent", "string", "none", "empty", "text", "image", "mixed"])
 @settings(max_examples=8)
 @given(policy=st.text(min_size=1, max_size=50))
 def test_one_prompt_preserves_existing_parts(provider, mode, shape, policy):
     """6d72c788, 202f9cb2, 02fcfe3d, ed2a7025, 1e85ddf3, 55887865, 94b7aed9. Include nested definitions without a persona."""
-    content = {"string": policy, "empty": [], "image": [IMAGE], "mixed": [IMAGE, {"type": "text", "text": policy}]}.get(
-        shape
-    )
+    part = {"type": "text", "text": policy}
+    content = {"string": policy, "empty": [], "text": [part], "image": [IMAGE], "mixed": [IMAGE, part]}.get(shape)
     history: list[dict[str, Any]] = [{"role": "user", "content": "hi"}]
     if shape != "absent":
         history.insert(0, {"role": "system", "content": deepcopy(content)})
     original = deepcopy(history)
-    _, request = mode_registry.get_handlers(provider, mode).request_handler(Answer, {"messages": history})
+    prepare = mode_registry.get_handlers(provider, mode).request_handler
+    options = dict(messages=history, max_tokens=500, temperature=0.7)
+    assert prepare(None, options) == (None, options)
+    model, request = prepare(Answer, options)
+    assert model is Answer
+    assert (request["max_tokens"], request["temperature"]) == (500, 0.7)
+    assert request["messages"][0]["role"] == "system"
+    if mode is Mode.MD_JSON:
+        assert "json codeblock" in str(request["messages"][-1]["content"]).lower()
     (system,) = [m["content"] for m in request["messages"] if m["role"] == "system"]
     if isinstance(content, list):
         assert isinstance(system, list)
         if IMAGE in content:
             assert system[0] == IMAGE
         system = "".join(p["text"] for p in system if p["type"] == "text")
-    prefix = policy + "\n\n" if shape in ("string", "mixed") else ""
+    prefix = policy + "\n\n" if shape in ("string", "text", "mixed") else ""
     assert "genius" not in system[len(prefix) :].lower()
     assert system.startswith(prefix + "Return") and system.endswith(SCHEMA) and system.count(SCHEMA) == 1
     assert history == original

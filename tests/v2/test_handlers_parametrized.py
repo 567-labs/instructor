@@ -1,4 +1,4 @@
-"""Exercise every declared provider/mode using its wire format, without API calls."""
+"""Check every binding and exercise the wire contract once per shared adapter and mode."""
 
 from __future__ import annotations
 
@@ -7,10 +7,12 @@ from collections.abc import Iterable
 from copy import deepcopy
 from importlib import import_module
 from inspect import signature
+from operator import attrgetter
 from types import GenericAlias, SimpleNamespace
 from typing import Any
 
 import pytest
+from hypothesis import given, strategies as st
 from pydantic import ValidationError
 
 from instructor import Mode, Provider
@@ -24,19 +26,21 @@ from tests.coverage._bedrock import text_response, tool_response
 from tests.coverage._openai import chat_completion, function_response, tool_call
 from tests.v2._answers import Answer as DefaultAnswer
 
-pytestmark = [
-    pytest.mark.filterwarnings("error::DeprecationWarning"),
-    pytest.mark.parametrize(
-        "provider,mode",
-        [
-            pytest.param(provider, mode, id=f"{provider.value}-{mode.value}")
-            for provider, spec in PROVIDER_SPECS.items()
-            for mode in spec.supported_modes
-        ],
-    ),
-]
+pytestmark = pytest.mark.filterwarnings("error::DeprecationWarning")
+PAIRS = [(p, m) for p, spec in PROVIDER_SPECS.items() for m in spec.supported_modes]
+SHARED = {PROVIDER_SPECS[p].handler_module: p for p in (Provider.OPENAI, Provider.GENAI)}
 
 
+def wire_provider(provider: Provider) -> Provider:
+    return SHARED.get(PROVIDER_SPECS[provider].handler_module, provider)
+
+
+wire_cases = pytest.mark.parametrize(
+    "provider,mode", [(p, m) for p, m in PAIRS if wire_provider(p) is p], ids=attrgetter("value")
+)
+
+
+@pytest.mark.parametrize("provider,mode", PAIRS, ids=attrgetter("value"))
 def test_registered_handlers(provider, mode):
     assert normalize_mode(provider, mode) is mode
     assert mode_registry.is_registered(provider, mode)
@@ -52,8 +56,15 @@ def test_registered_handlers(provider, mode):
         assert getattr(module, f"{provider.value.title()}{suffix}Handler") is owner
     handlers = mode_registry.get_handlers(provider, mode)
     assert all(map(callable, (handlers.request_handler, handlers.reask_handler, handlers.response_parser)))
-    if provider in (Provider.GROQ, Provider.FIREWORKS, Provider.CEREBRAS, Provider.AZURE_OPENAI):
-        assert handlers == mode_registry.get_handlers(Provider.OPENAI, mode)
+    # A shared module can omit a duplicate wire case only while every callback
+    # is the very same function bound to the same instance, including streams.
+    shared = mode_registry.get_handlers(wire_provider(provider), mode)
+    assert type(shared) is type(handlers)
+    assert vars(shared).keys() == vars(handlers).keys()
+    for name, actual in vars(handlers).items():
+        expected = getattr(shared, name)
+        assert getattr(actual, "__func__", actual) is getattr(expected, "__func__", expected)
+        assert getattr(actual, "__self__", None) is getattr(expected, "__self__", None)
 
 
 class Answer(DefaultAnswer, strict=True):
@@ -62,11 +73,9 @@ class Answer(DefaultAnswer, strict=True):
 
 _SCHEMA = response_schema(DefaultAnswer)
 
-GOOGLE = {Provider.GENAI, Provider.GEMINI, Provider.VERTEXAI}
-
 
 def require_request_sdk(provider, mode):
-    if provider in GOOGLE:
+    if provider is Provider.GENAI:
         pytest.importorskip("google.genai")
     if provider == Provider.MISTRAL and mode == Mode.JSON_SCHEMA:
         pytest.importorskip("mistralai")
@@ -94,7 +103,7 @@ def _response(provider: Provider, mode: Mode, payload: dict[str, Any], *, limite
     if provider == Provider.BEDROCK:
         body = tool_response(payload) if is_tool else text_response(text)
         return dict(body, stopReason="max_tokens" if limited else "end_turn")
-    if provider in GOOGLE:
+    if provider is Provider.GENAI:
         pytest.importorskip("google.genai")
         from google.genai import types
 
@@ -116,6 +125,7 @@ def _response(provider: Provider, mode: Mode, payload: dict[str, Any], *, limite
     )
 
 
+@wire_cases
 @pytest.mark.parametrize("typed", [False, True])
 def test_prepare_request(provider, mode, typed):
     require_request_sdk(provider, mode)
@@ -125,7 +135,7 @@ def test_prepare_request(provider, mode, typed):
     if provider is Provider.COHERE:
         messages.clear()
     kwargs: dict[str, Any] = {"messages": messages}
-    if typed and mode in (Mode.TOOLS, Mode.PARALLEL_TOOLS) and provider not in (*GOOGLE, Provider.BEDROCK):
+    if typed and mode in (Mode.TOOLS, Mode.PARALLEL_TOOLS) and provider not in (Provider.GENAI, Provider.BEDROCK):
         kwargs["tool_choice"] = {"type": "any"} if provider is Provider.ANTHROPIC else "none"
     original = deepcopy(kwargs)
     if not typed and provider == Provider.ANTHROPIC and mode == Mode.JSON_SCHEMA:
@@ -140,7 +150,7 @@ def test_prepare_request(provider, mode, typed):
     if "tool_choice" in original:
         assert result["tool_choice"] == original["tool_choice"]
     if typed:
-        if provider not in (*GOOGLE, Provider.BEDROCK, Provider.ANTHROPIC, Provider.PERPLEXITY):
+        if provider not in (Provider.GENAI, Provider.BEDROCK, Provider.ANTHROPIC, Provider.PERPLEXITY):
             assert result["messages"] is not messages
         handlers.reask_handler(result, _response(provider, mode, {}), ValueError("answer is required"))
         assert kwargs == original
@@ -154,6 +164,7 @@ def parse(provider, mode, reply, target=_SCHEMA, **options):
     return result
 
 
+@wire_cases
 def test_parse_response(provider, mode):
     reply = _response(provider, mode, {"answer": 4.0})
     result = parse(provider, mode, reply, validation_context={"scale": 3}, strict=True)
@@ -165,12 +176,13 @@ def test_parse_response(provider, mode):
     assert parse(provider, mode, text, target=Answer, strict=False).answer == 4.0
 
 
+@wire_cases
 def test_reask_after_actual_validation_error(provider, mode):
     reply = _response(provider, mode, {"wrong": "field"})
     with pytest.raises(ValidationError) as error:
         parse(provider, mode, reply)
     assert error.value.errors()[0]["loc"] == ("answer",)
-    key = "contents" if provider in GOOGLE else "messages"
+    key = "contents" if provider is Provider.GENAI else "messages"
     history = [] if key == "contents" else [{"role": "user", "content": "Original"}]
     count = len(history)
     require_request_sdk(provider, mode)
@@ -179,6 +191,7 @@ def test_reask_after_actual_validation_error(provider, mode):
     assert result[key][:count] == history and len(history) == count
 
 
+@wire_cases
 def test_length_limit_precedes_validation(provider, mode):
     """Even a valid object cannot certify that the provider finished the response."""
     from instructor.v2.core.errors import IncompleteOutputException
@@ -187,3 +200,40 @@ def test_length_limit_precedes_validation(provider, mode):
     with pytest.raises(IncompleteOutputException) as error:
         parse(provider, mode, reply)
     assert error.value.last_completion is reply
+
+
+def alternate_replies(provider, mode, data):
+    text = json.dumps(data)
+    fenced = f"```json\n{text}\n```"
+    if provider is Provider.COHERE:
+        for value in (text, fenced) if mode is Mode.MD_JSON else (text,):
+            yield SimpleNamespace(text=value)
+            block = SimpleNamespace(type="text", text=value)
+            yield SimpleNamespace(message=SimpleNamespace(content=[block]))
+        if mode is Mode.TOOLS:
+            yield SimpleNamespace(tool_calls=[SimpleNamespace(parameters=data)])
+    if provider is Provider.XAI:
+        yield SimpleNamespace(text=text)
+        yield SimpleNamespace(content=text)
+        yield SimpleNamespace(content=[text])
+        if mode is not Mode.JSON_SCHEMA:
+            yield SimpleNamespace(text=fenced)
+    if provider is Provider.MISTRAL and mode is not Mode.TOOLS:
+        for value in (text, fenced) if mode is Mode.MD_JSON else (text,):
+            yield chat_completion(content=value)
+    if provider in (Provider.MISTRAL, Provider.XAI) and mode is Mode.TOOLS:
+        for args in (data, text):
+            call = SimpleNamespace(function=SimpleNamespace(name="Answer", arguments=args))
+            reply = SimpleNamespace(tool_calls=[call])
+            yield SimpleNamespace(choices=[SimpleNamespace(message=reply)]) if provider is Provider.MISTRAL else reply
+
+
+@pytest.mark.parametrize("provider", [Provider.COHERE, Provider.MISTRAL, Provider.XAI])
+@pytest.mark.parametrize("mode", [Mode.TOOLS, Mode.JSON_SCHEMA, Mode.MD_JSON])
+@given(st.integers(-(10**5), 10**5), st.booleans())
+def test_sdk_variants_preserve_context(provider, mode, value, strict):
+    for reply in alternate_replies(provider, mode, {"answer": value}):
+        result = parse(provider, mode, reply, DefaultAnswer, validation_context={"scale": 3}, strict=strict)
+        assert isinstance(result, DefaultAnswer) and result.answer == value * 3
+        if provider is not Provider.COHERE:  # Cohere attaches the completion in the public retry loop.
+            assert vars(result)["_raw_response"] is reply

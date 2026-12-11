@@ -19,6 +19,15 @@ def prove(name, premises, conclusion):
     print(f"{name}: {result}")
 
 
+def partial_previews():
+    size, next_size, total = Ints("last_preview next_preview sum_of_large_prefixes")
+    prove(
+        "the sum of large preview lengths grows at most linearly",
+        [size >= 8192, next_size >= size + size / 64, total <= 66 * size],
+        total + next_size <= 66 * next_size,
+    )
+
+
 def citations():
     n, k, w, r = Ints("length budget width remainder")
     prove(
@@ -244,6 +253,7 @@ if __name__ == "__main__":
     complexity()
     citations()
     sanitizer()
+    partial_previews()
     extraction()
     decisions()
     download()

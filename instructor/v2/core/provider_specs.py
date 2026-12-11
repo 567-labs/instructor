@@ -152,7 +152,7 @@ _BUILTINS = (
         handler="openai",
         missing_sdk_message="cerebras is not installed",
     ),
-    _spec(Provider.WRITER, "writerai", basic=_BASIC),
+    _spec(Provider.WRITER, "writerai", basic=_BASIC, missing_sdk_message="writer-sdk is not installed"),
     _spec(Provider.BEDROCK, "botocore", _BEDROCK, basic=_BEDROCK),
     _spec(Provider.VERTEXAI, "google.genai", _GENAI, handler="genai", canonical=Provider.GENAI),
     _spec(Provider.AZURE_OPENAI, "openai", _OPENAI, basic=_BASIC, canonical=Provider.OPENAI, handler="openai"),

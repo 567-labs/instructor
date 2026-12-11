@@ -46,7 +46,7 @@ def test_control_repair_is_partition_independent(value: str, cuts: list[int]) ->
     document = json.dumps(value, ensure_ascii=False)
     noisy = "\x80" + "\x00".join(document) + "\x7f"
     sanitize = cast(Any, partial)._JsonControlCharSanitizer()
-    assert "".join(map(sanitize, partition(noisy, cuts))) == document
+    assert "".join(sanitize(part) + sanitize("") for part in partition(noisy, cuts)) == document
 
 
 class Item(BaseModel):
@@ -104,7 +104,7 @@ snapshots = cast(Any, Partial[Snapshot])
 def test_validate_complete_snapshot_once(value: int | None, cuts: list[int]) -> None:
     """536d7686, fcb74e59. Preserve aliases and nulls. Never validate an open root."""
     prefix = json.dumps({"": 0, "wire": value})[:-1]
-    chunks = partition(prefix, cuts) + ["}"]
+    chunks = ["", *partition(prefix, cuts), "}", ""]
     for use_async in (False, True):
         seen: list[int | None] = []
         context = {"seen": seen}
@@ -112,7 +112,7 @@ def test_validate_complete_snapshot_once(value: int | None, cuts: list[int]) -> 
             result = asyncio.run(collect(snapshots.model_from_chunks_async(source(chunks), context=context)))
         else:
             result = list(snapshots.model_from_chunks(chunks, context=context))
-        assert len(result) == len(chunks)
+        assert len(result) == sum(map(bool, chunks))
         assert seen == [value]
         assert result[-1] == Snapshot(wire=value)
 

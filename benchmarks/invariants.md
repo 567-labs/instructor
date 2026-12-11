@@ -66,6 +66,20 @@ counting quotes after the escaped position gives the same final state as a
 character loop. Empty fragments must retain the incoming escape. Other
 fragments still use the character loop.
 
+## Work on long partial streams
+
+For a single uninterrupted tool call, let `s` be the number of input
+characters at a preview and `S` the sum of those lengths for previews
+at or above 8,192 characters. At the first such preview, `S = s`.
+The next scheduled preview waits until `t >= s + floor(s / 64)`.
+Z3 verifies that `S <= 66s` implies `S + t <= 66t`.
+A forced final preview adds at most the length of the input.
+
+This bounds the total length of the large prefixes presented for parsing.
+It says nothing about the runtime of user validators. The [stream tests](../tests/coverage/test_partial_snapshot_interval.py)
+exercise the actual sync and async parsers, including empty chunks, deferred
+text, truncation and the input limit.
+
 ## JSON extraction
 
 In `_last_json_span`, a failed decode is charged the entire remaining suffix.

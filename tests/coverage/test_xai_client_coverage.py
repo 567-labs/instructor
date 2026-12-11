@@ -4,13 +4,11 @@ import json
 from collections.abc import Iterable
 from functools import partial
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 from hypothesis import given, strategies as st
-
-from instructor.v2.core.mode import reset_deprecated_mode_warnings
 
 pytest.importorskip("xai_sdk")
 
@@ -21,13 +19,14 @@ from xai_sdk.sync.client import Client as XAISyncClient
 
 from instructor import Message
 from instructor.v2.core.client import AsyncInstructor, Instructor
-from instructor.v2.core.errors import ClientError, ModeError
 from instructor.v2.core.exceptions import ValidationContextError
 from instructor.v2.core.mode import Mode
 from instructor.v2.core.providers import Provider
 from instructor.v2.providers.xai import client as xai_client
 from instructor.v2.providers.xai.handlers import XAIToolsHandler
+from tests.coverage._contracts import assert_factory_errors
 from tests.coverage._streams import async_items, collect_items, resolve
+from tests.v2._modes import mode_warning
 
 
 class Answer(BaseModel):
@@ -78,15 +77,8 @@ def make_client(
     return wrapped, factory
 
 
-def test_factory_rejects_unsupported_modes_and_invalid_client_types() -> None:
-    native: Any = Mock(spec=XAISyncClient)
-
-    with pytest.raises(ModeError, match="xai") as unsupported:
-        xai_client.from_xai(native, mode=Mode.ANTHROPIC_JSON)
-    assert "tool_call" in str(unsupported.value)
-
-    with pytest.raises(ClientError, match="Got: object"):
-        xai_client.from_xai(cast(Any, object()), mode=Mode.TOOLS)
+def test_factory_rejects_unsupported_modes_and_invalid_client_types():
+    assert_factory_errors(xai_client.from_xai, Mock(spec=XAISyncClient), Provider.XAI, Mode.ANTHROPIC_JSON)
 
 
 @pytest.mark.parametrize("mode", [Mode.TOOLS, Mode.PARALLEL_TOOLS])
@@ -237,7 +229,9 @@ async def test_native_fallback_shapes_and_invalid_replies(asynchronous, mode):
     for i, fields in enumerate((dict(content=text), dict(content=[text]), dict(text=f"```json\n{text}\n```"))):
         raw = SimpleNamespace(tool_calls=[], **fields)
         factory.sample.return_value = raw
-        result = await resolve(wrapped.create(Answer, MESSAGES if i else MESSAGES[1:], model="grok"), asynchronous)
+        # Native Markdown samples an ordinary model even when streaming was requested.
+        call = wrapped.create(Answer, MESSAGES if i else MESSAGES[1:], model="grok", stream=mode is Mode.MD_JSON)
+        result = await resolve(call, asynchronous)
         assert result.answer == 7 and result._raw_response is raw and wrapped.mode is mode
         if mode == Mode.MD_JSON:
             system = factory.calls[-1]["messages"][0]
@@ -290,8 +284,7 @@ async def test_parallel_tools_register_each_schema_and_parse_known_calls(asynchr
     ("deprecated_mode", "replacement"), [(Mode.XAI_TOOLS, Mode.TOOLS), (Mode.XAI_JSON, Mode.MD_JSON)]
 )
 def test_deprecated_xai_modes_warn_and_normalize(deprecated_mode: Mode, replacement: Mode) -> None:
-    reset_deprecated_mode_warnings()
-    with pytest.warns(DeprecationWarning, match=f"Use Mode\\.{replacement.name} instead"):
+    with mode_warning(deprecated_mode):
         wrapped, _ = make_client(False, deprecated_mode)
 
     assert wrapped.mode is replacement

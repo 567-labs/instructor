@@ -4,17 +4,15 @@ import json
 from copy import deepcopy
 from itertools import permutations
 from typing import Any, Literal
-from urllib.parse import urlsplit
 
 import httpx
 import pytest
 from pydantic import BaseModel, Field, ValidationError, ValidationInfo, field_validator
 
-import instructor
 from tests.coverage._streams import resolve
 from tests.v2.decisions._routes import ROUTES
 
-PROVIDERS = [(provider, model, urlsplit(url).path) for provider, model, url in ROUTES]
+ACTIONS = ("allow", "review", "block")
 
 
 class Decision(BaseModel):
@@ -31,7 +29,7 @@ class Decision(BaseModel):
 
 
 CONTEXT: dict[str, Any] = {
-    "policy": {"name": "moderation", "allowed": ["allow", "review", "block"]},
+    "policy": {"name": "moderation", "allowed": list(ACTIONS)},
     "item": {"text": "a disputed comment", "tags": ["public", "discussion"]},
 }
 
@@ -40,86 +38,42 @@ def decision_response(provider: str, action: str = "review") -> dict[str, Any]:
     usage: dict[str, Any] = {"input_tokens": 17, "output_tokens": 2}
     if provider == "openrouter":
         usage["cost"] = 0.0042
+    metadata = {"provider": provider, "trace": ["opaque", {"attempt": 1}]}
+    answer = {"type": "choice", "choice": action, "confidence": 0.8}
     if provider == "openai":
         return {
             "model": "gpt-6-luna",
+            "answers": [dict(answer, name="action", probabilities=[{"value": action, "probability": 0.8}])],
             "usage": usage,
-            "answers": [
-                {
-                    "name": "action",
-                    "type": "choice",
-                    "choice": action,
-                    "confidence": 0.8,
-                    "probabilities": [{"value": action, "probability": 0.8}],
-                }
-            ],
-            "metadata": {"provider": provider, "trace": ["opaque", {"attempt": 1}]},
+            "metadata": metadata,
         }
     return {
         "id": f"{provider}-request",
         "model": f"{provider}-resolved-model",
-        "answers": {
-            "action": {
-                "type": "choice",
-                "choice": action,
-                "probabilities": {choice: 0.8 if choice == action else 0.1 for choice in ("allow", "review", "block")},
-                "confidence": 0.8,
-            }
-        },
+        "answers": {"action": dict(answer, probabilities={c: 0.8 if c == action else 0.1 for c in ACTIONS})},
         "usage": usage,
-        "metadata": {"provider": provider, "trace": ["opaque", {"attempt": 1}]},
+        "metadata": metadata,
     }
 
 
-def request_body(provider: str, model: str, context: dict[str, Any]) -> dict[str, Any]:
-    instructions = f"Apply {context['policy']['name']} to {context['item']['text']}"
-    if provider == "openai":
-        return {
-            "model": model,
+def expected_request(route, context, key):
+    question = {"type": "choice", "instructions": f"Apply {context['policy']['name']} to {context['item']['text']}"}
+    if route.provider == "openai":
+        body = {
             "input": json.dumps(context, ensure_ascii=False),
-            "questions": [
-                {
-                    "name": "action",
-                    "type": "choice",
-                    "instructions": instructions,
-                    "choices": [{"value": choice} for choice in ("allow", "review", "block")],
-                }
-            ],
+            "questions": [dict(question, name="action", choices=[{"value": c} for c in ACTIONS])],
         }
-    return {
-        "model": model,
-        "state": context,
-        "questions": {
-            "action": {
-                "type": "choice",
-                "instructions": instructions,
-                "criteria": {choice: None for choice in ("allow", "review", "block")},
-            }
-        },
-    }
-
-
-@pytest.fixture(params=PROVIDERS, ids=lambda row: row[0])
-def route(request):
-    return request.param
+    else:
+        body = {"state": context, "questions": {"action": dict(question, criteria=dict.fromkeys(ACTIONS))}}
+    return route.request(body, key)
 
 
 @pytest.fixture
 def connect(decision_endpoint, http_client, asynchronous):
-    """Verify the entire wire request on every call, including unsuccessful ones."""
+    """Check each wire request even when the response is rejected."""
 
     def bind(route, *, key="explicit", environment=False, **options):
-        provider, model, path = route
-        if not environment:
-            options["api_key"] = key
-        client = instructor.from_provider(
-            f"{provider}/{model}",
-            mode=instructor.Mode.DECISIONS,
-            async_client=asynchronous,
-            http_client=http_client,
-            endpoint=decision_endpoint.url + path,
-            **options,
-        )
+        client = decision_endpoint.connect(route, http_client, None if environment else key, **options)
 
         async def send(context=None, *, raw=False):
             context = deepcopy(CONTEXT) if context is None else context
@@ -130,14 +84,7 @@ def connect(decision_endpoint, http_client, asynchronous):
                 return await resolve(call(response_model=Decision, context=context), asynchronous)
             finally:
                 assert context == before
-                assert decision_endpoint.calls[start:] == [
-                    {
-                        "method": "POST",
-                        "path": path,
-                        "authorization": "Bearer " + key,
-                        "body": request_body(provider, model, before),
-                    }
-                ]
+                assert decision_endpoint.calls[start:] == [expected_request(route, before, key)]
 
         return send
 
@@ -145,7 +92,7 @@ def connect(decision_endpoint, http_client, asynchronous):
 
 
 async def test_timeout_overrides_are_local_to_the_request(route, connect, http_client, decision_endpoint, asynchronous):
-    decision_endpoint.response = decision_response(route[0])
+    decision_endpoint.response = decision_response(route.provider)
     http_client.timeout = httpx.Timeout(9.0)
     borrowed = http_client.timeout
     observed = []
@@ -167,32 +114,32 @@ async def test_timeout_overrides_are_local_to_the_request(route, connect, http_c
 
 
 async def test_explicit_and_environment_keys_survive_rotation(monkeypatch, route, connect, decision_endpoint):
-    for provider, _, _ in PROVIDERS:
+    for provider, _, _ in ROUTES:
         monkeypatch.setenv(f"{provider.upper()}_API_KEY", f"{provider}-environment")
     explicit = connect(route)
-    env = connect(route, environment=True, key=route[0] + "-environment")
-    for provider, _, _ in PROVIDERS:
+    env = connect(route, environment=True, key=route.provider + "-environment")
+    for provider, _, _ in ROUTES:
         monkeypatch.setenv(f"{provider.upper()}_API_KEY", "rotated")
-    decision_endpoint.response = decision_response(route[0], "allow")
+    decision_endpoint.response = decision_response(route.provider, "allow")
     for send in (explicit, env, explicit):
         assert (await send()).action == "allow"
 
 
-@pytest.mark.parametrize("order", list(permutations(range(len(PROVIDERS)), 2)))
+@pytest.mark.parametrize("order", list(permutations(ROUTES, 2)), ids=lambda pair: "-".join(r.provider for r in pair))
 async def test_alternating_clients_isolate_context_auth_and_response(order, connect, decision_endpoint):
-    clients = [connect(row, key=row[0]) for row in PROVIDERS]
+    clients = {r: connect(r, key=r.provider) for r in ROUTES}
     schema = Decision.model_json_schema()
     retained = []
-    for n, index in enumerate(order * 2):
+    for n, selected in enumerate(order * 2):
         action = ("review", "allow", "block", "review")[n]
         context = deepcopy(CONTEXT)
         context["policy"] = {"name": f"policy-{n}", "allowed": [action]}
         context["item"]["tags"].append(f"request-{n}")
         context["item"]["text"] = f"comment {n}"
-        response = decision_response(PROVIDERS[index][0], action)
+        response = decision_response(selected.provider, action)
         response["id"] = f"request-{n}"
         decision_endpoint.response = deepcopy(response)
-        result, raw = await clients[index](context, raw=True)
+        result, raw = await clients[selected](context, raw=True)
         assert decision_endpoint.response == response and type(result) is Decision
         retained.append((result, raw, action, response))
     for result, raw, action, response in retained:
@@ -212,7 +159,7 @@ async def test_malformed_envelope_fails_without_fallback(response, route, connec
 async def test_errors_preserve_details_and_the_next_request_recovers(
     monkeypatch, status, route, connect, decision_endpoint
 ):
-    monkeypatch.setenv(f"{route[0].upper()}_API_KEY", "env-key")
+    monkeypatch.setenv(f"{route.provider.upper()}_API_KEY", "env-key")
     send = connect(route, key="env-key", environment=True)
     error = {"error": {"code": "upstream_unavailable", "retryable": True}}
     decision_endpoint.status = status
@@ -221,30 +168,28 @@ async def test_errors_preserve_details_and_the_next_request_recovers(
         await send()
     assert failure.value.response.status_code == status and failure.value.response.json() == error
     assert failure.value.request.method == "POST"
-    assert str(failure.value.request.url) == decision_endpoint.url + route[2]
+    assert str(failure.value.request.url) == decision_endpoint.url + route.path
 
     decision_endpoint.status = 200
-    decision_endpoint.response_body = b'{"answers":'
+    decision_endpoint.response = b'{"answers":'
     with pytest.raises(json.JSONDecodeError) as invalid:
         await send()
     assert invalid.value.doc == '{"answers":' and invalid.value.pos == len(invalid.value.doc)
 
-    decision_endpoint.response_body = None
-    decision_endpoint.response = decision_response(route[0])
+    decision_endpoint.response = decision_response(route.provider)
     restricted = dict(CONTEXT, policy={"name": "restricted", "allowed": ["allow"]})
     with pytest.raises(ValidationError, match="review is forbidden by restricted") as rejected:
         await send(restricted)
     (err,) = rejected.value.errors(include_url=False)
     assert (err["loc"], err["type"], err["input"]) == (("action",), "value_error", "review")
-    assert decision_endpoint.response == decision_response(route[0])
+    assert decision_endpoint.response == decision_response(route.provider)
     assert (await send()).action == "review"
     assert restricted["policy"]["allowed"] == ["allow"]
 
 
 async def test_validation_uses_the_policy_sent_with_the_request(route, decision_endpoint, http_client, asynchronous):
     context = deepcopy(CONTEXT)
-    provider, model, path = route
-    decision_endpoint.response = decision_response(provider)
+    decision_endpoint.response = decision_response(route.provider)
 
     def mutate_after_send(_response):
         context["policy"]["allowed"].clear()
@@ -253,14 +198,7 @@ async def test_validation_uses_the_policy_sent_with_the_request(route, decision_
         mutate_after_send(response)
 
     http_client.event_hooks["response"].append(async_mutate if asynchronous else mutate_after_send)
-    client = instructor.from_provider(
-        f"{provider}/{model}",
-        mode=instructor.Mode.DECISIONS,
-        api_key="offline",
-        async_client=asynchronous,
-        endpoint=decision_endpoint.url + path,
-        http_client=http_client,
-    )
+    client = decision_endpoint.connect(route, http_client, "offline")
     result = await resolve(client.create(response_model=Decision, context=context), asynchronous)
-    assert decision_endpoint.calls[0]["body"] == request_body(provider, model, CONTEXT)
+    assert decision_endpoint.calls == [expected_request(route, CONTEXT, "offline")]
     assert result.action == "review" and context["policy"]["allowed"] == []

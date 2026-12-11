@@ -1,4 +1,5 @@
 import instructor
+from instructor.models import _EXAMPLES
 
-models = ["anthropic/claude-haiku-5-5"]
+models = [_EXAMPLES["anthropic"]]
 modes = [instructor.Mode.TOOLS]

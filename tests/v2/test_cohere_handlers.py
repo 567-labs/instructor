@@ -1,6 +1,5 @@
 """Cohere registry contracts for V1 chat_history and V2 messages, without the SDK."""
 
-import json
 from copy import deepcopy
 from types import SimpleNamespace
 
@@ -56,29 +55,12 @@ def test_prompts_preserve_nested_optional_fields_and_caller_turns(mode, v1):
 
 
 @pytest.mark.parametrize("mode", MODES)
-@pytest.mark.parametrize("v1", [True, False])
-@given(st.integers(-(10**5), 10**5), st.booleans())
-def test_parse_text_blocks_markdown_and_tool_parameters(mode, v1, number, strict):
-    data = {"answer": number}
-    text = json.dumps(data)
-    shapes = [response(text, v1)]
-    assert _extract_text_from_response(shapes[0]) == text
-    if mode is Mode.MD_JSON:
-        shapes.append(response(f"```json\n{text}\n```", v1))
-    if mode is Mode.TOOLS and v1:
-        shapes.append(SimpleNamespace(tool_calls=[SimpleNamespace(parameters=data)]))
-    for raw in shapes:
-        result = mode_registry.get_handlers(Provider.COHERE, mode).response_parser(
-            raw, Answer, validation_context={"scale": 3}, strict=strict
-        )
-        assert isinstance(result, Answer) and result.answer == 3 * number
-
-
-@pytest.mark.parametrize("mode", MODES)
 @given(st.text(max_size=45), st.text(max_size=45), st.booleans())
 def test_reask_preserves_history_failed_text_and_error(mode, text, error, history):
     """0beedc3f. The new retry turn belongs to the correct version-specific history."""
     handler = mode_registry.get_handlers(Provider.COHERE, mode)
+    assert _extract_text_from_response(response(text, True)) == text
+    assert _extract_text_from_response(response(text, False)) == text
     previous = [{"role": "user", "message": "previous"}] if history else []
     options = {"message": "question", **({"chat_history": previous} if history else {})}
     v1 = handler.reask_handler(options, response(text, True), ValueError(error))

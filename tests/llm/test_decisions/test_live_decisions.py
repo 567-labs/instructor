@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 import instructor
 from instructor.decisions import Noul, Score
+from tests.coverage._streams import resolve
 
 pytestmark = pytest.mark.llm
 
@@ -77,17 +78,12 @@ def assert_live_contract(provider: str, result: TicketDecision, raw: dict[str, A
         assert math.isfinite(cost) and cost >= 0
 
 
-def test_live_sync_decisions_contract(decisions_provider):
+async def test_live_decisions_contract(decisions_provider, asynchronous, own_sdk):
     provider, model = decisions_provider
-    with instructor.from_provider(f"{provider}/{model}", mode=instructor.Mode.DECISIONS) as client:
-        result, raw = client.create_with_completion(response_model=TicketDecision, context=STATE)
-    assert_live_contract(provider, result, raw)
-
-
-async def test_live_async_decisions_contract(decisions_provider):
-    provider, model = decisions_provider
-    async with instructor.from_provider(
-        f"{provider}/{model}", mode=instructor.Mode.DECISIONS, async_client=True
-    ) as client:
-        result, raw = await client.create_with_completion(response_model=TicketDecision, context=STATE)
+    client = await own_sdk(
+        instructor.from_provider(f"{provider}/{model}", mode=instructor.Mode.DECISIONS, async_client=asynchronous)
+    )
+    result, raw = await resolve(
+        client.create_with_completion(response_model=TicketDecision, context=STATE), asynchronous
+    )
     assert_live_contract(provider, result, raw)

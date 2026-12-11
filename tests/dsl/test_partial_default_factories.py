@@ -47,7 +47,7 @@ async def test_dependent_defaults_run_once_after_validation(asynchronous, quanti
     if cuts and not data:
         chunks[:0] = ["", " "]
     pending = stream(Order, chunks, asynchronous)
-    for _ in chunks[:-1]:
+    for _ in filter(None, chunks[:-1]):
         snapshot = await anext(pending)
         assert not calls
         if not explicit:

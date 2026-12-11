@@ -16,7 +16,7 @@ from hypothesis import given, settings, strategies as st
 from pydantic import BaseModel
 
 from instructor._types import TypeForm
-from instructor.v2.core.errors import ClientError, IncompleteOutputException, ModeError, ResponseParsingError
+from instructor.v2.core.errors import ClientError, IncompleteOutputException, ResponseParsingError
 from instructor.v2.core.mode import Mode
 from instructor.v2.core.multimodal import Audio, Image, PDFWithGenaiFile
 from instructor.v2.core.providers import Provider
@@ -25,21 +25,16 @@ from instructor.v2.dsl.parallel import ParallelBase
 from instructor.v2.dsl.partial import Partial, PartialBase
 from instructor.v2.dsl.simple_type import AdapterBase
 from instructor.v2.providers.genai import client as genai_client, handlers, multimodal
-from tests.coverage._streams import async_items, collect_chunks, collect_items
+from tests.coverage._contracts import assert_factory_errors
+from tests.coverage._streams import collect_chunks, parse_stream
 
 
 class Answer(BaseModel):
     answer: int
 
 
-def test_invalid_client_and_mode(monkeypatch):
-    monkeypatch.setattr(genai_client, "Client", SimpleNamespace)
-    with pytest.raises(ClientError, match="Got: object"):
-        genai_client.from_genai(cast(Client, object()))
-    with pytest.raises(ModeError) as error:
-        genai_client.from_genai(cast(Client, SimpleNamespace()), mode=Mode.JSON_SCHEMA)
-    assert error.value.provider == Provider.GENAI.value and error.value.mode == Mode.JSON_SCHEMA.value
-    assert {Mode.TOOLS.value, Mode.JSON.value} <= set(error.value.valid_modes)
+def test_invalid_client_and_mode():
+    assert_factory_errors(genai_client.from_genai, Mock(spec=Client), Provider.GENAI, Mode.JSON_SCHEMA, Mode.JSON)
 
 
 def test_missing_google_sdk_and_adapter_are_recoverable(monkeypatch):
@@ -202,10 +197,9 @@ def test_handler_base_request_and_response_paths(monkeypatch: pytest.MonkeyPatch
 
 async def test_json_arrays_are_streamed(asynchronous):
     events = [SimpleNamespace(text='[{"answer": 1}, {"answer": 2}]')]
-    result = handlers.GenAIStructuredOutputsHandler().parse_response(
-        async_items(events) if asynchronous else events, StreamIterable, stream=True, is_async=asynchronous
-    )
-    assert await collect_items(result, asynchronous) == [Answer(answer=1), Answer(answer=2)]
+    handler = handlers.GenAIStructuredOutputsHandler()
+    result = await parse_stream(handler, StreamIterable, events, asynchronous, stream=True, is_async=asynchronous)
+    assert result == [Answer(answer=1), Answer(answer=2)]
 
 
 @pytest.mark.parametrize("image_type", [Image, SimpleNamespace])

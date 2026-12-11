@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from hypothesis import given, strategies as st
 from openai import pydantic_function_tool
-from openai.types.responses import Response, ResponseFunctionToolCall
+from openai.types.responses import ResponseFunctionToolCall
 from openai.types.responses.response import IncompleteDetails
 from pydantic import BaseModel, model_validator
 
@@ -16,6 +16,7 @@ from instructor.core.exceptions import IncompleteOutputException
 from instructor.mode import Mode
 from instructor.processing.response import handle_reask_kwargs
 from instructor.v2.providers.openai.handlers import OpenAIResponsesToolsHandler
+from tests.coverage._openai import function_response
 
 handler = OpenAIResponsesToolsHandler()
 
@@ -95,23 +96,19 @@ def test_corrections_skip_reasoning_and_identify_each_failed_call(arguments):
 
 
 def completion(arguments, *, incomplete=False, reason=None):
-    return Response(
-        id="resp_local",
-        created_at=1,
-        model="local",
-        object="response",
+    raw = function_response(
+        "local",
+        "Answer",
+        arguments,
         status="incomplete" if incomplete else "completed",
         incomplete_details=IncompleteDetails(reason=reason) if incomplete else None,
         metadata={"trace": "original"},
-        output=[
-            ResponseFunctionToolCall(
-                type="function_call", call_id="call_1", name="Answer", arguments=arguments, status="completed"
-            )
-        ],
-        parallel_tool_calls=False,
-        tool_choice="auto",
-        tools=[],
     )
+    # A complete tool call can still belong to an interrupted response.
+    call = raw.output[0]
+    assert isinstance(call, ResponseFunctionToolCall)
+    call.status = "completed"
+    return raw
 
 
 @pytest.fixture

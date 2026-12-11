@@ -1,3 +1,4 @@
+import os
 from contextlib import AbstractAsyncContextManager, AbstractContextManager, AsyncExitStack
 from inspect import isawaitable
 from pathlib import Path
@@ -11,8 +12,8 @@ from hypothesis import settings
 settings.register_profile("instructor", deadline=None)
 settings.load_profile("instructor")
 
-# Support .env for local development
-load_dotenv()
+if not (os.getenv("CI") or os.getenv("INSTRUCTOR_ENV") == "CI"):
+    load_dotenv()
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -26,8 +27,27 @@ def pytest_configure(config: pytest.Config) -> None:
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     live_tests = Path(__file__).resolve().parent / "llm"
     for item in items:
-        if item.path.is_relative_to(live_tests) and not item.get_closest_marker("llm"):
-            item.add_marker(pytest.mark.llm)
+        if item.path.is_relative_to(live_tests) or item.get_closest_marker("llm"):
+            from tests.live import mark_live
+
+            suite = item.path.relative_to(live_tests).parts[0] if item.path.is_relative_to(live_tests) else ""
+            mark_live(item, suite.removeprefix("test_"))
+
+
+def pytest_collection_finish(session: pytest.Session) -> None:
+    """Every provider selected by a shared CI job must have runnable cases."""
+    expression = os.environ.get("INSTRUCTOR_LIVE_TESTS")
+    if not expression or session.config.getoption("lf", default=False):
+        return
+    available = {
+        f"llm(provider='{mark.kwargs['provider']}')"
+        for item in session.items
+        if not item.get_closest_marker("skip")
+        for mark in item.iter_markers("llm")
+        if "provider" in mark.kwargs
+    }
+    if missing := set(expression.split(" or ")) - available:
+        raise pytest.UsageError(f"No runnable cases for {sorted(missing)}")
 
 
 @pytest.fixture(autouse=True)

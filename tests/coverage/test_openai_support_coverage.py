@@ -11,7 +11,7 @@ from openai.types.responses import Response
 from pydantic import BaseModel, Field
 
 from instructor.v2.core.client import AsyncInstructor, Instructor
-from instructor.v2.core.errors import ClientError, ModeError
+from instructor.v2.core.errors import ClientError
 from instructor.v2.core.mode import Mode
 from instructor.v2.core.multimodal import PDF, Audio, Image
 from instructor.v2.core.providers import Provider
@@ -27,21 +27,10 @@ from instructor.v2.providers.openai.schema import generate_openai_schema
 from instructor.v2.providers.openrouter.client import from_openrouter
 from instructor.v2.providers.perplexity.client import from_perplexity
 from tests import openai_http as httpx
+from tests.coverage._contracts import assert_factory_errors
+from tests.coverage._openai import function_response
 from tests.coverage._streams import resolve
 from tests.v2._modes import mode_warning
-
-
-def _response_payload(model: str) -> dict[str, Any]:
-    return {
-        "id": "resp_coverage",
-        "object": "response",
-        "created_at": 1,
-        "model": model,
-        "output": [],
-        "parallel_tool_calls": False,
-        "tool_choice": "auto",
-        "tools": [],
-    }
 
 
 async def test_response_mapping_uses_real_sdk_types(asynchronous):
@@ -51,7 +40,8 @@ async def test_response_mapping_uses_real_sdk_types(asynchronous):
         assert request.url.path.endswith("/responses")
         body = json.loads(request.content)
         seen.append(body)
-        return httpx.Response(200, json=_response_payload(body["model"]))
+        raw = function_response(body["model"], "User", "{}").model_dump(exclude_none=True)
+        return httpx.Response(200, json={**raw, "output": []})
 
     lane = "async" if asynchronous else "sync"
     messages = [{"role": "user", "content": f"Hello from {lane}"}]
@@ -59,16 +49,13 @@ async def test_response_mapping_uses_real_sdk_types(asynchronous):
     create = async_map_chat_completion_to_response if asynchronous else map_chat_completion_to_response
     async with httpx.connected("https://openai.invalid/v1", asynchronous, handle) as sdk:
         response = await resolve(create(messages, sdk, **options), asynchronous)
-        assert isinstance(response, Response) and response.id == "resp_coverage"
+        assert isinstance(response, Response) and response.id == "resp_local"
         assert response.model == options["model"] and seen == [{"input": messages, **options}]
 
 
 async def test_unregistered_mode_is_rejected(asynchronous):
     async with httpx.connected("https://openai.invalid/v1", asynchronous) as sdk:
-        with pytest.raises(ModeError) as error:
-            from_openai(sdk, mode=Mode.GEMINI_TOOLS)
-        assert error.value.mode == Mode.GEMINI_TOOLS.value and error.value.provider == Provider.OPENAI.value
-        assert Mode.TOOLS.value in error.value.valid_modes
+        assert_factory_errors(from_openai, sdk, Provider.OPENAI, Mode.GEMINI_TOOLS)
 
 
 @given(st.one_of(st.just(object()), st.none(), st.integers(), st.text(), st.lists(st.integers())))

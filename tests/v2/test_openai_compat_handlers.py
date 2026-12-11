@@ -7,15 +7,20 @@ from hypothesis import given, strategies as st
 from pydantic import BaseModel
 
 from instructor import Mode, Provider
+from instructor.v2.core.errors import ResponseParsingError
 from instructor.v2.core.registry import mode_registry
-from instructor.v2.providers.openai.handlers import handle_openrouter_structured_outputs
+from instructor.v2.providers.openrouter.handlers import (
+    OpenRouterJSONSchemaHandler,
+    handle_openrouter_structured_outputs,
+)
 from tests.coverage._openai import chat_completion, tool_call
 from tests.v2._answers import Answer
 
-PROVIDERS = (Provider.GROQ, Provider.FIREWORKS, Provider.CEREBRAS, Provider.WRITER)
+PROVIDERS = (Provider.OPENAI, Provider.MISTRAL, Provider.WRITER)
 
 
 def test_openrouter_schema_retries_ask_for_json():
+    assert mode_registry.get_handler_class(Provider.OPENROUTER, Mode.JSON_SCHEMA) is OpenRouterJSONSchemaHandler
     handlers = mode_registry.get_handlers(Provider.OPENROUTER, Mode.JSON_SCHEMA)
     request = handlers.reask_handler({"messages": []}, chat_completion(content="{}"), ValueError("Missing amount"))
     feedback = request["messages"][-1]["content"]
@@ -45,7 +50,11 @@ def test_nested_request_and_validated_reply(provider, mode):
     assert request["max_tokens"] == 500 and request["temperature"] == 0.7
     answer = User(name="Ada", address=Address(street="Main"))
     if mode is Mode.TOOLS:
-        assert request["tools"][0]["type"] == "function"
+        (tool,) = request["tools"]
+        assert tool["type"] == "function"
+        params = tool["function"]["parameters"]
+        assert sorted(params["required"]) == ["address", "name"]
+        assert params["properties"].keys() == {"name", "address", "tags"}
         reply = chat_completion(tool_calls=[tool_call("User", answer.model_dump())])
     else:
         system = request["messages"][0]
@@ -64,6 +73,8 @@ def test_tools_requests_own_their_function_schema(provider, suffix):
     prepared, first = handler.request_handler(Answer, {"messages": []})
     if provider is Provider.WRITER:
         assert first["tool_choice"] == "auto"
+    if provider is Provider.MISTRAL:
+        assert first["tool_choice"] == "any"
     first["tools"][0]["function"]["parameters"]["required"].append(suffix)
     same, second = handler.request_handler(Answer, {"messages": []})
     assert same is prepared
@@ -99,3 +110,19 @@ def test_strict_schemas_are_recursive_and_isolated_across_calls(paths):
             assert set(node["required"]) == (keys if strict else keys - {optional})
             assert ("default" in node["properties"][optional]) != strict
             node["properties"].clear()  # A caller must never poison the next request.
+
+
+@pytest.mark.parametrize("mode", [Mode.TOOLS, Mode.JSON_SCHEMA, Mode.MD_JSON])
+def test_mistral_reask_with_and_without_tool_calls(mode):
+    handler = mode_registry.get_handlers(Provider.MISTRAL, mode)
+    turns = [{"role": "user", "content": "extract"}]
+    for tools in [True, False] if mode is Mode.TOOLS else [False]:
+        text = '{"answer":"bad"}'
+        raw = chat_completion(content=text, tool_calls=[tool_call("Answer", text)] if tools else [])
+        if mode is Mode.TOOLS and not tools:
+            with pytest.raises(ResponseParsingError, match="No tool calls found"):
+                handler.response_parser(raw, Answer)
+        result = handler.reask_handler({"messages": turns}, raw, ValueError("bad score"))["messages"]
+        assert len(turns) == 1
+        assert [row["role"] for row in result] == ["user", "assistant", "tool" if tools else "user"]
+        assert "Validation Error" in result[-1]["content"] and "bad score" in result[-1]["content"]

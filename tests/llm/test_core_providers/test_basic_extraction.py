@@ -1,6 +1,20 @@
-from pydantic import BaseModel, Field
+"""Exercise validation and retry options on the same calls as extraction."""
 
-from tests._models import User, turn
+from pydantic import BaseModel, Field, field_validator
+
+from tests._models import turn
+
+
+class User(BaseModel):
+    name: str = Field(description="Full name")
+    age: int = Field(ge=0, le=120)
+
+    @field_validator("name")
+    @classmethod
+    def normalize(cls, name: str) -> str:
+        if not name.strip():
+            raise ValueError("Missing name")
+        return name.strip().upper()
 
 
 class Address(BaseModel):
@@ -9,35 +23,42 @@ class Address(BaseModel):
     country: str
 
 
-class UserWithAddress(BaseModel):
-    name: str
-    age: int
+class Contact(User):
     address: Address
+    email: str
+
+    @field_validator("email")
+    @classmethod
+    def check_email(cls, value: str) -> str:
+        if "@" not in value or "." not in value:
+            raise ValueError("Invalid email")
+        return value
 
 
 class Product(BaseModel):
     name: str = Field(description="Name of the product")
-    price: float = Field(description="Price in USD")
+    price: float = Field(description="Price in USD", ge=0)
     in_stock: bool = Field(description="Whether the product is in stock")
 
 
 async def test_simple_extraction(core_client):
-    user = await core_client.messages.create(User, turn("Extract: Jason is 25 years old"))
-    assert isinstance(user, User) and (user.name, user.age) == ("Jason", 25)
+    assert core_client.create == core_client.chat.completions.create == core_client.messages.create
+    user = await core_client.messages.create(User, turn("Extract: Jason is 25 years old"), max_retries=2)
+    assert isinstance(user, User) and (user.name, user.age) == ("JASON", 25)
 
 
 async def test_list_extraction(core_client):
     result = await core_client.chat.completions.create(
-        list[User], turn("Extract: Alice is 30, Bob is 25, Charlie is 35")
+        list[User], turn("Extract: Alice is 30, Bob is 25, Charlie is 35"), max_retries=3
     )
     assert isinstance(result, list) and all(isinstance(user, User) for user in result)
-    assert sorted((user.name, user.age) for user in result) == [("Alice", 30), ("Bob", 25), ("Charlie", 35)]
+    assert sorted((user.name, user.age) for user in result) == [("ALICE", 30), ("BOB", 25), ("CHARLIE", 35)]
 
 
 async def test_nested_model_extraction(core_client):
-    text = "Extract: John Doe, 28 years old, lives at 123 Main St, Springfield, USA"
-    user = await core_client.create(UserWithAddress, turn(text))
-    assert isinstance(user, UserWithAddress) and (user.name, user.age) == ("John Doe", 28)
+    text = "Extract: John Doe, 28, john@example.com, lives at 123 Main St, Springfield, USA."
+    user = await core_client.create(Contact, turn(text))
+    assert isinstance(user, Contact) and (user.name, user.age, user.email) == ("JOHN DOE", 28, "john@example.com")
     assert isinstance(user.address, Address)
     assert (user.address.street, user.address.city, user.address.country) == ("123 Main St", "Springfield", "USA")
 

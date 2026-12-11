@@ -6,7 +6,7 @@ import base64
 from collections.abc import Iterable
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Union, cast
+from typing import Any, Union
 from unittest.mock import Mock, patch
 
 import anthropic
@@ -15,32 +15,22 @@ from hypothesis import given, settings, strategies as st
 from pydantic import BaseModel, ValidationInfo, field_validator
 
 from instructor.v2.core.client import AsyncInstructor, Instructor
-from instructor.v2.core.errors import ClientError, ModeError, ResponseParsingError
-from instructor.v2.core.mode import Mode, reset_deprecated_mode_warnings
+from instructor.v2.core.errors import ResponseParsingError
+from instructor.v2.core.mode import Mode
 from instructor.v2.core.multimodal import PDF, Audio, Image, ImageWithCacheControl
 from instructor.v2.core.providers import Provider
 from instructor.v2.providers.anthropic import client as anthropic_client, multimodal, templating
 from instructor.v2.providers.anthropic.parallel import AnthropicParallelModel, handle_parallel_model
 from tests.coverage._anthropic import sdk_httpx, tool
+from tests.coverage._contracts import assert_factory_errors
 from tests.coverage._streams import resolve
+from tests.v2._modes import mode_warning
 
 
-def test_anthropic_factory_validates_mode_and_client() -> None:
-    client = anthropic.Anthropic(
-        api_key="test-key", base_url="https://anthropic.invalid", http_client=sdk_httpx.Client(trust_env=False)
-    )
-
-    with pytest.raises(ModeError) as error:
-        anthropic_client.from_anthropic(client, mode=Mode.TOOLS_STRICT)
-    assert error.value.mode == Mode.TOOLS_STRICT.value
-    assert error.value.provider == Provider.ANTHROPIC.value
-    assert Mode.TOOLS.value in error.value.valid_modes
-
-    with pytest.raises(ClientError, match="Got: object") as error:
-        anthropic_client.from_anthropic(cast(anthropic.Anthropic, object()), mode=Mode.TOOLS)
-    assert "Anthropic" in str(error.value)
-    assert "AsyncAnthropicVertex" in str(error.value)
-    client.close()
+def test_anthropic_factory_validates_mode_and_client():
+    with anthropic.Anthropic(api_key="test-key", base_url="https://anthropic.invalid") as sdk:
+        reason = assert_factory_errors(anthropic_client.from_anthropic, sdk, Provider.ANTHROPIC, Mode.TOOLS_STRICT)
+    assert "Anthropic" in reason and "AsyncAnthropicVertex" in reason
 
 
 @pytest.mark.parametrize("source", [None, object(), "x" * 5000])
@@ -53,16 +43,12 @@ def test_unusable_local_pdf_sources_return_none(source: Any) -> None:
 async def test_anthropic_factory_binds_the_requested_endpoint(asynchronous, beta, limit):
     """d15209a4, 503904a3. Beta selects the right endpoint and preserves the SDK's async contract."""
 
-    reset_deprecated_mode_warnings()
     cls = anthropic.AsyncAnthropic if asynchronous else anthropic.Anthropic
     http = sdk_httpx.AsyncClient if asynchronous else sdk_httpx.Client
     sdk = cls(api_key="unit", base_url="https://anthropic.invalid", http_client=http(trust_env=False))
     select = Mock(side_effect=lambda **kw: kw["func"])
     try:
-        with (
-            patch.object(anthropic_client, "patch_v2", select),
-            pytest.warns(DeprecationWarning, match="ANTHROPIC_JSON is deprecated"),
-        ):
+        with patch.object(anthropic_client, "patch_v2", select), mode_warning(Mode.ANTHROPIC_JSON):
             wrapped = anthropic_client.from_anthropic(
                 sdk, mode=Mode.ANTHROPIC_JSON, beta=beta, model="claude", temperature=0, max_tokens=limit
             )
@@ -75,46 +61,31 @@ async def test_anthropic_factory_binds_the_requested_endpoint(asynchronous, beta
         await resolve(sdk.close(), asynchronous)
 
 
-def test_anthropic_multimodal_encodes_remote_image(monkeypatch: pytest.MonkeyPatch) -> None:
-    image_calls: list[str] = []
+def test_anthropic_multimodal_encodes_remote_image(monkeypatch):
     url = "https://example.test/diagram.png"
-
-    def fetch(source: str) -> str:
-        image_calls.append(source)
-        return "aW1hZ2U="
-
+    fetch = Mock(return_value="aW1hZ2U=")
     monkeypatch.setattr(Image, "url_to_base64", staticmethod(fetch))
     image = Image.from_url(url)
-    for _ in range(2):
-        assert image.to_anthropic() == {
-            "type": "image",
-            "source": {"type": "base64", "media_type": "image/png", "data": "aW1hZ2U="},
-        }
-    assert image_calls == [url]
+    assert (
+        image.to_anthropic()
+        == image.to_anthropic()
+        == {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "aW1hZ2U="}}
+    )
+    fetch.assert_called_once_with(url)
     assert image.data == "aW1hZ2U="
 
 
-def test_anthropic_pdf_reads_local_path_without_network(tmp_path: Path) -> None:
-    """Local PDF sources are read from disk, not fetched over HTTP.
-
-    ``PDF`` accepts a filesystem path as its source, and ``data`` is only
-    pre-populated by the ``from_path``/``autodetect`` constructors. A ``PDF``
-    built directly from a path therefore reaches the encoder with no data and
-    must be read from disk.
-    """
-    pdf_bytes = b"%PDF-1.7\nlocal\n%%EOF\n"
-    pdf_path = tmp_path / "local.pdf"
-    pdf_path.write_bytes(pdf_bytes)
-
-    pdf = PDF(source=pdf_path, media_type="application/pdf")
+def test_anthropic_pdf_reads_local_path_without_network(tmp_path):
+    """A directly constructed PDF reads the file on first use."""
+    path = tmp_path / "local.pdf"
+    data = b"%PDF-1.7\nlocal\n%%EOF\n"
+    path.write_bytes(data)
+    pdf = PDF(source=path)
     assert pdf.data is None
-
-    assert multimodal.pdf_to_anthropic(pdf) == {
-        "type": "document",
-        "source": {"type": "base64", "media_type": "application/pdf", "data": base64.b64encode(pdf_bytes).decode()},
-    }
-
-    assert pdf.data == base64.b64encode(pdf_bytes).decode()
+    encoded = base64.b64encode(data).decode()
+    source = {"type": "base64", "media_type": "application/pdf", "data": encoded}
+    assert multimodal.pdf_to_anthropic(pdf) == {"type": "document", "source": source}
+    assert pdf.data == encoded
 
 
 def test_anthropic_pdf_without_data_raises_clear_error(tmp_path: Path) -> None:

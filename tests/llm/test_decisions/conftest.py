@@ -28,4 +28,4 @@ def decisions_provider(request: pytest.FixtureRequest) -> tuple[str, str]:
     provider, default_model, key_name, model_name = request.param
     if not os.getenv(key_name):
         pytest.skip(f"Live {provider} contract requires {key_name}")
-    return provider, os.getenv(model_name, default_model)
+    return provider, os.getenv(model_name) or default_model
