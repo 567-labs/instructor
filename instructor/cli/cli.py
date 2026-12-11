@@ -1,4 +1,5 @@
 from typing import Optional
+from urllib.parse import urlencode
 import typer
 from typer import Typer, launch
 import instructor.cli.jobs as jobs
@@ -26,7 +27,8 @@ def docs(
     Open the instructor documentation website.
     """
     if query:
-        launch(f"https://python.useinstructor.com/?q={query}")
+        search_params = urlencode({"q": query})
+        launch(f"https://python.useinstructor.com/?{search_params}")
     else:
         launch("https://python.useinstructor.com/")
 
