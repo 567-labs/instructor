@@ -877,12 +877,13 @@ class AsyncInstructor(Instructor[AsyncResponse]):
         if hooks is not None:
             combined_hooks = self.hooks + hooks
 
-        # Check if the response model is an iterable type
+        # Async Iterable responses default to streaming unless explicitly disabled.
         if (
             get_origin(response_model) in {Iterable}
             and get_args(response_model)
             and get_args(response_model)[0] is not None
             and self.mode not in Mode.parallel_modes()
+            and kwargs.get("stream") is not False
         ):
             return self.create_iterable(
                 messages=messages,

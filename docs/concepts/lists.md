@@ -7,6 +7,8 @@ description: Collect multiple records using Iterable[T] in client.create, or set
 
 Pass `response_model=Iterable[User]` to `client.create` to extract several users in one call. With `stream=False` you get the list after the response finishes. Set `stream=True` to iterate over completed users, or use the [`create_iterable` shortcut](iterable.md).
 
+The async client streams `Iterable[T]` responses by default. To get a completed list from `await client.create(...)`, set `stream=False` on the call or when creating the Instructor client. A call's `stream` setting overrides the client's default.
+
 If the collection needs a named field or other metadata, you can define the outer model yourself.
 
 ```python
