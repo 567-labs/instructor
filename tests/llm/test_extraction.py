@@ -160,9 +160,13 @@ class Receipt(BaseModel):
 
 @pytest.mark.parametrize("provider", cases.VISION)
 def test_image(client):
-    photo = turn(["Name the fruit and the color of its leaves.", Image.from_path(ASSETS / "image.jpg")])
-    answer = client.create(Description, photo).summary.lower()
-    assert "green" in answer and ("blueberry" in answer or "blueberries" in answer)
+    class Plant(BaseModel):
+        fruit: str
+        leaf_color: str
+
+    photo = turn(["Name the fruit and leaf color in one word each.", Image.from_path(ASSETS / "image.jpg")])
+    plant = client.create(Plant, photo)
+    assert plant.fruit.lower() in {"blueberry", "blueberries"} and "green" in plant.leaf_color.lower()
 
 
 @pytest.mark.parametrize("provider", cases.VISION)

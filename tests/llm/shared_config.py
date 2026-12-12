@@ -26,11 +26,7 @@ ASYNC_FLAG = {"google": "use_async", "mistral": "use_async", "bedrock": "async_c
 DECISIONS = {"typesafe": "jev-latest", "openrouter": "typesafe/jev-1.13", "openai": _OPENAI_MODEL}
 ORDERED_ANSWERS = ("openai",)
 METERED = ("openrouter",)
-MODEL_ENV = {
-    "google": "GOOGLE_GENAI_MODEL",
-    "openrouter": "OPENROUTER_MODEL",
-    "azure_openai": "AZURE_OPENAI_DEPLOYMENT",
-}
+MODEL_ENV = dict(google="GOOGLE_GENAI_MODEL", openrouter="OPENROUTER_MODEL", azure_openai="AZURE_OPENAI_DEPLOYMENT")
 
 SPECS = {p: PROVIDER_SPECS[ALIAS_TO_PROVIDER[p]] for p in (*FACTORY, *SMOKE_ONLY)}
 
