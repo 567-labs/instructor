@@ -18,6 +18,8 @@ Let's look at the following table as an example. It makes analysis unnecessarily
 
 <!-- more -->
 
+*Examples updated for [Instructor 2.0](../../concepts/migration.md) in December 2026.*
+
 ![](./img/untidy_table.png)
 
 For example, the subject ID (321) and GTT date only appear in the first row, with blank cells below implying these values apply to the following rows. This format breaks most pandas operations - you can't simply group by subject ID or merge with other datasets without complex preprocessing to fill in these missing values.
@@ -46,11 +48,12 @@ def md_to_df(data: Any) -> Any:
             pd.read_csv(
                 StringIO(data),  # Process data
                 sep="|",
+                dtype=str,
                 index_col=1,
             )
             .dropna(axis=1, how="all")
             .iloc[1:]
-            .applymap(lambda x: x.strip())
+            .map(str.strip, na_action="ignore")
         )
     return data
 
@@ -87,12 +90,11 @@ class TidyTables(BaseModel):
 
 
 # Patch the OpenAI client with instructor
-client = instructor.from_provider("openai/gpt-5-nano")
+client = instructor.from_provider("openai/gpt-6-luna")
 
 
 def extract_table(image_path: str) -> TidyTables:
     return client.create(
-        model="gpt-4o-mini",
         messages=[
             {
                 "role": "user",
@@ -142,4 +144,4 @@ We can actually go one step further and make this even tidier by converting thin
 
 No more wrestling with complex data cleaning pipelines. Let the model handle the heavy lifting while you focus on analysis. With instructor, getting to that step just became a whole lot easier.
 
-Give `instructor` a try today and see how you can build reliable applications. Just run `pip install instructor` or check out our [Getting Started Guide](../../index.md)
+Give `instructor` a try today and see how you can build reliable applications. Just run `pip install "instructor[openai]"` or check out our [Getting Started Guide](../../index.md)

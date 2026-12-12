@@ -3,6 +3,8 @@ title: "SimToM (Simulated Theory of Mind)"
 description: "SimToM (Simulated Theory of Mind) is a two-step prompting technique that encourages a model to consider a specific perspective."
 ---
 
+# Answer from a specific perspective
+
 How can we encourage the model to focus on relevant information?
 
 SimToM (Simulated Theory of Mind) is a two-step prompting technique that encourages a model to consider a specific perspective.
@@ -22,11 +24,10 @@ This is implemented in two steps. Given an entity:
 
 ## Implementation
 
-```python hl_lines="24-25"
-import openai
+```python hl_lines="23-24"
 import instructor
 from pydantic import BaseModel, Field
-from typing import Iterable
+from collections.abc import Iterable
 
 client = instructor.from_provider("openai/gpt-6-luna")
 

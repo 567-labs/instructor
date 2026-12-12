@@ -14,6 +14,7 @@ Let's start with a simple model similar to what we've seen before:
 ```python
 from pydantic import BaseModel
 
+
 class User(BaseModel):
     name: str
     age: int
@@ -28,18 +29,13 @@ You can add metadata to fields using the `Field` class:
 ```python
 from pydantic import BaseModel, Field
 
+
 class WeatherForecast(BaseModel):
     """Weather forecast for a specific location"""
 
-    temperature: float = Field(
-        description="Current temperature in Celsius"
-    )
-    condition: str = Field(
-        description="Weather condition (sunny, cloudy, rainy, etc.)"
-    )
-    humidity: int = Field(
-        description="Humidity percentage from 0-100"
-    )
+    temperature: float = Field(description="Current temperature in Celsius")
+    condition: str = Field(description="Weather condition (sunny, cloudy, rainy, etc.)")
+    humidity: int = Field(description="Humidity percentage from 0-100")
 ```
 
 Field descriptions help the LLM understand what information to extract for each field.
@@ -50,6 +46,7 @@ You can add validation rules to ensure the extracted data meets your requirement
 
 ```python
 from pydantic import BaseModel, Field
+
 
 class Product(BaseModel):
     name: str = Field(min_length=3)
@@ -70,19 +67,20 @@ For more on validation, see the [Field Validation](../patterns/field_validation.
 You can create complex data structures with nested models:
 
 ```python
-from pydantic import BaseModel, Field
-from typing import List, Optional
+from pydantic import BaseModel
+
 
 class Address(BaseModel):
     street: str
     city: str
-    state: Optional[str] = None
+    state: str | None = None
     country: str
+
 
 class User(BaseModel):
     name: str
     age: int
-    addresses: List[Address]
+    addresses: list[Address]
 ```
 
 This allows you to extract hierarchical data structures. For more examples, check out the [Simple Nested Structure](../patterns/nested_structure.md) guide.
@@ -95,10 +93,12 @@ Enums help when you want to restrict a field to a set of specific values:
 from enum import Enum
 from pydantic import BaseModel
 
+
 class UserType(str, Enum):
     ADMIN = "admin"
     REGULAR = "regular"
     GUEST = "guest"
+
 
 class User(BaseModel):
     name: str
@@ -110,14 +110,14 @@ class User(BaseModel):
 For fields that might not be present in the source text:
 
 ```python
-from typing import Optional
 from pydantic import BaseModel
+
 
 class Contact(BaseModel):
     name: str
     email: str
-    phone: Optional[str] = None
-    address: Optional[str] = None
+    phone: str | None = None
+    address: str | None = None
 ```
 
 For more about working with optional fields, see the [Optional Fields](../patterns/optional_fields.md) guide.
@@ -127,13 +127,13 @@ For more about working with optional fields, see the [Optional Fields](../patter
 To extract multiple items of the same type:
 
 ```python
-from typing import List
 from pydantic import BaseModel
+
 
 class BlogPost(BaseModel):
     title: str
     content: str
-    tags: List[str]
+    tags: list[str]
 ```
 
 For more about working with lists, see the [List Extraction](../patterns/list_extraction.md) guide.
@@ -144,14 +144,12 @@ Once you've defined your model, you can use it for extraction:
 
 ```python
 import instructor
+
 client = instructor.from_provider("openai/gpt-6-luna")
 
 forecast = client.create(
-    model="gpt-6-luna",
     response_model=WeatherForecast,
-    messages=[
-        {"role": "user", "content": "What's the weather in New York today?"}
-    ]
+    messages=[{"role": "user", "content": "Sunny in New York, 21°C, 62% humidity."}],
 )
 
 print(forecast.model_dump_json(indent=2))
@@ -163,6 +161,7 @@ You can add documentation to your models using docstrings and field descriptions
 
 ```python
 from pydantic import BaseModel, Field
+
 
 class Investment(BaseModel):
     """Represents an investment opportunity with risk and return details."""
@@ -183,12 +182,14 @@ For more complex validation rules, you can use validator methods:
 from pydantic import BaseModel, Field, field_validator
 from datetime import date
 
+
 class Reservation(BaseModel):
     check_in: date
     check_out: date
     guests: int = Field(ge=1)
 
     @field_validator("check_out")
+    @classmethod
     def check_dates(cls, v, values):
         if "check_in" in values.data and v <= values.data["check_in"]:
             raise ValueError("check_out must be after check_in")

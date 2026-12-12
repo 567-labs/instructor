@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 import json
+import typing
 from copy import deepcopy
 from enum import Enum
+from math import inf, nan
 from typing import Annotated, Any, Literal, Union, cast
 
 import pytest
+from hypothesis import example, given, strategies as st
 from pydantic import (
+    AfterValidator,
     AliasChoices,
     AliasPath,
     BaseModel,
@@ -17,6 +21,7 @@ from pydantic import (
     create_model,
     field_validator,
 )
+from typing_extensions import TypeAliasType
 
 from instructor.decisions import Choice, Choices, Level, Noul, Question, Score
 from instructor.decisions.schema import build_questions, parse_answers
@@ -35,9 +40,7 @@ class PlainAction(str, Enum):
 
 
 def decision_model(annotation: Any, **field_options: Any) -> type[BaseModel]:
-    return create_model(
-        "Decision", value=(annotation, Field(description="Decide", **field_options))
-    )
+    return create_model("Decision", value=(annotation, Field(description="Decide", **field_options)))
 
 
 def reply(kind: str, value: Any) -> dict[str, Any]:
@@ -52,10 +55,7 @@ def test_choices_enum_values_descriptions_examples_and_typed_results() -> None:
     assert fields[0].question == {
         "type": "choice",
         "instructions": "Select an action for message.",
-        "criteria": {
-            "allow": {"meaning": {"rule": ["Safe"]}, "examples": ["Hello", "3"]},
-            "manual": "Review",
-        },
+        "criteria": {"allow": {"meaning": {"rule": ["Safe"]}, "examples": ["Hello", "3"]}, "manual": "Review"},
     }
     assert Action("manual") is Action.REVIEW
     result = parse_answers(Model, fields, reply("choice", "manual"), {}, True)
@@ -67,41 +67,24 @@ def test_choices_enum_values_descriptions_examples_and_typed_results() -> None:
     [
         (Literal["yes", "no"], {"yes": None, "no": None}, "no"),
         (PlainAction, {"allow": None, "review": None}, PlainAction.REVIEW),
-        (
-            Annotated[Literal["yes", "no"], Choice(description=["A rule"])],
-            {"yes": ["A rule"], "no": ["A rule"]},
-            "yes",
-        ),
+        (Annotated[Literal["yes", "no"], Choice(description=["A rule"])], {"yes": ["A rule"], "no": ["A rule"]}, "yes"),
         (
             Union[
                 Annotated[Literal["yes"], Choice(description="Accept")],
-                Annotated[
-                    Literal["no"], Choice(description="Reject", examples=[False])
-                ],
+                Annotated[Literal["no"], Choice(description="Reject", examples=[False])],
             ],
             {"yes": "Accept", "no": {"meaning": "Reject", "examples": ["False"]}},
             "no",
         ),
     ],
 )
-def test_choice_annotations_generate_criteria_and_validate_results(
-    annotation: Any, criteria: dict[str, Any], value: Any
-) -> None:
+def test_choice_criteria_and_results(annotation, criteria, value):
     model = decision_model(annotation)
-    fields = build_questions(model, {})
-    assert fields[0].question == {
-        "type": "choice",
-        "instructions": "Decide",
-        "criteria": criteria,
-    }
-    wire_value = value.value if isinstance(value, Enum) else value
-    result = parse_answers(model, fields, reply("choice", wire_value), {}, True)
-    assert result.model_dump()["value"] == value
+    assert build_questions(model, {})[0].question == {"type": "choice", "instructions": "Decide", "criteria": criteria}
+    assert parse(model, "choice", value.value if isinstance(value, Enum) else value) == value
 
 
-def test_question_overrides_field_description_and_nested_templates_do_not_mutate() -> (
-    None
-):
+def test_question_overrides_field_description_and_nested_templates_do_not_mutate() -> None:
     instructions = {
         "question": "Choose for {{ item.name }}",
         "rules": ["{{ rule }}", {"fixed": 3.5, "enabled": True, "empty": None}],
@@ -117,242 +100,104 @@ def test_question_overrides_field_description_and_nested_templates_do_not_mutate
     assert json.loads(json.dumps(first[0].question)) == first[0].question
     first[0].question["instructions"]["rules"].append("changed")
     assert (instructions, context) == before
-    assert (
-        build_questions(model, {**context, "rule": "Be fair"})[0].question[
-            "instructions"
-        ]["rules"][0]
-        == "Be fair"
-    )
+    assert build_questions(model, {**context, "rule": "Be fair"})[0].question["instructions"]["rules"][0] == "Be fair"
 
 
-@pytest.mark.parametrize("kind", ["choice", "noul", "score"])
-@pytest.mark.parametrize("examples", [[], ["Example"]])
-def test_generated_criteria_are_independent_of_annotation_data(
-    kind: str, examples: list[str]
-) -> None:
+@given(st.lists(st.integers(), max_size=5))
+@example([])
+def test_examples_are_grouped_in_order_and_each_answer_has_independent_criteria(examples):
     meaning = {"rules": ["Original"]}
-    original_examples = examples.copy()
-    if kind == "choice":
-        annotation = Annotated[
-            Literal["ok"], Choice(description=meaning, examples=examples)
-        ]
-    elif kind == "noul":
-        annotation = Annotated[
-            float,
-            Noul(
-                "Decide",
-                when_true=meaning,
-                examples=[(item, True) for item in examples],
-            ),
-        ]
-    else:
-        annotation = Annotated[
-            float, Score("Decide", levels=[Level(meaning, examples=examples), "High"])
-        ]
-    model = decision_model(annotation)
-    first = build_questions(model, {})
-    criteria = first[0].question["criteria"]
-    entry = (
-        criteria[0]
-        if kind == "score"
-        else criteria["ok" if kind == "choice" else "true"]
-    )
-    if examples:
-        entry["examples"].append("Changed example")
-        entry = entry["meaning"]
-    entry["rules"].append("Changed")
-    assert meaning == {"rules": ["Original"]}
-    assert examples == original_examples
-    assert build_questions(model, {})[0].question["criteria"] != criteria
-
-
-def test_noul_and_score_group_examples_without_modifying_specs() -> None:
-    noul = Noul("Flag {{ item }}?", examples=[("good", False), (7, True)])
-    score = Score(
-        "Rate {{ item }}",
-        levels=[Level("Low", examples=["base"]), Level({"rule": "High"})],
-        examples=[("extra", 0), (3, 1)],
-        scale=(-5, 5),
-    )
-    before = deepcopy((noul, score))
+    flag = Noul("Flag {{ item }}?", when_true=meaning, examples=[("good", False), *((v, True) for v in examples)])
+    rating = Score("Rate {{ item }}", [Level(meaning, examples=examples), "High"], examples=[("extra", 0), (3, 1)])
+    action = Choice(description=meaning, examples=examples)
     model = create_model(
         "Ratings",
-        flag=(Annotated[float, noul], ...),
-        rating=(Annotated[float, score], ...),
+        flag=(Annotated[float, flag], ...),
+        rating=(Annotated[float, rating], ...),
+        action=(Annotated[Literal["ok"], action], Field(description="Decide")),
     )
-    fields = build_questions(model, {"item": "post"})
-    assert fields[0].question == {
-        "type": "noul",
-        "instructions": "Flag post?",
-        "criteria": {
-            "true": {"meaning": None, "examples": ["7"]},
-            "false": {"meaning": None, "examples": ["good"]},
-        },
-    }
-    assert fields[1].question == {
-        "type": "score",
-        "instructions": "Rate post",
-        "criteria": [
-            {"meaning": "Low", "examples": ["base", "extra"]},
-            {"meaning": {"rule": "High"}, "examples": ["3"]},
-        ],
-    }
-    assert (noul, score) == before
+    original = deepcopy((flag, rating, vars(action)))
+    context = {"item": "post"}
+    fields = build_questions(model, context)
+    assert [f.question["instructions"] for f in fields] == ["Flag post?", "Rate post", "Decide"]
+    probability, levels, choices = [f.question["criteria"] for f in fields]
+    labels = list(map(str, examples))
+    assert probability["false"] == {"meaning": None, "examples": ["good"]}
+    assert levels[1] == {"meaning": "High", "examples": ["3"]}
+    for entry, expected in ((probability["true"], labels), (levels[0], [*labels, "extra"]), (choices["ok"], labels)):
+        if expected:
+            assert entry["examples"] == expected
+            entry["examples"].append("changed")
+            entry = entry["meaning"]
+        assert entry == {"rules": ["Original"]}
+        entry["rules"].append("changed")
+    assert (flag, rating, vars(action)) == original
+    assert build_questions(model, context) != fields
 
 
-@pytest.mark.parametrize(
-    "spec,kind,wire,expected",
-    [
-        (Noul("Flag?"), "noul", 0, 0.0),
-        (Noul("Flag?"), "noul", 0.5, 0.5),
-        (Noul("Flag?"), "noul", 1, 1.0),
-        (Score("Rate", ["Low", "Medium", "High"]), "score", 0, 0.0),
-        (Score("Rate", ["Low", "Medium", "High"]), "score", 1.5, 1.5),
-        (Score("Rate", ["Low", "Medium", "High"]), "score", 2, 2.0),
-        (Score("Rate", ["Low", "Medium", "High"], scale=(-10, 10)), "score", 0, -10.0),
-        (Score("Rate", ["Low", "Medium", "High"], scale=(-10, 10)), "score", 1.5, 5.0),
-        (Score("Rate", ["Low", "Medium", "High"], scale=(-10, 10)), "score", 2, 10.0),
-        (Score("Rate", ["Low", "High"], scale=(-1e308, 1e308)), "score", 0, -1e308),
-        (Score("Rate", ["Low", "High"], scale=(-1e308, 1e308)), "score", 0.5, 0.0),
-        (Score("Rate", ["Low", "High"], scale=(-1e308, 1e308)), "score", 1, 1e308),
-    ],
-)
-def test_numeric_boundaries_and_score_scaling(
-    spec: Noul | Score, kind: str, wire: float, expected: float
-) -> None:
-    model = decision_model(Annotated[float, spec])
-    fields = build_questions(model, {})
-    raw = reply(kind, wire)
-    before = deepcopy(raw)
-    result = parse_answers(model, fields, raw, {}, True)
-    assert result.model_dump()["value"] == pytest.approx(expected)
-    assert raw == before
+def parse(model, kind, value, *, strict=True):
+    raw = reply(kind, value)
+    result = parse_answers(model, build_questions(model, {}), raw, {}, strict)
+    assert raw == reply(kind, value)
+    return result.model_dump()["value"]
 
 
-@pytest.mark.parametrize(
-    "kind,spec", [("noul", Noul("Flag?")), ("score", Score("Rate", ["Low", "High"]))]
-)
-@pytest.mark.parametrize(
-    "value",
-    [
-        True,
-        False,
-        None,
-        "0.5",
-        [],
-        {},
-        -0.01,
-        1.01,
-        float("nan"),
-        float("inf"),
-        -float("inf"),
-    ],
-)
-def test_numeric_answers_reject_booleans_nonfinite_and_out_of_range_values(
-    kind: str, spec: Noul | Score, value: Any
-) -> None:
-    model = decision_model(Annotated[float, spec])
-    with pytest.raises(ValueError, match=f"value: invalid {kind} answer"):
-        parse_answers(model, build_questions(model, {}), reply(kind, value), {}, False)
+@given(st.integers(2, 10), st.floats(0, 1), st.integers(-10, 9))
+@example(3, 0.75, -10)
+@example(3, 0.5, 1)
+@example(3, 1.0, 1)
+def test_probabilities_and_scores_round_trip(count, ratio, low):
+    levels = list(map(str, range(count)))
+    wire = ratio * (count - 1)
+    assert parse(decision_model(Annotated[float, Noul("Flag?")]), "noul", ratio) == ratio
+    for scale in (None, (low, 10)):
+        model = decision_model(Annotated[float, Score("Rate", levels, scale=scale)])
+        expected = wire if scale is None else low + (10 - low) * ratio
+        assert parse(model, "score", wire) == pytest.approx(expected)
 
 
-@pytest.mark.parametrize("raw", [None, [], {}, {"answers": None}, {"answers": []}])
-def test_missing_answers_object_is_rejected(raw: Any) -> None:
-    model = decision_model(Literal["ok"])
-    with pytest.raises(ValueError, match="must contain an answers object"):
-        parse_answers(model, build_questions(model, {}), raw, {}, True)
-
-
-@pytest.mark.parametrize(
-    "answer", [None, {}, [], {"type": "score", "score": 0}, {"choice": "ok"}]
-)
-def test_empty_missing_and_mismatched_field_answers_are_rejected(answer: Any) -> None:
-    model = decision_model(Literal["ok"])
-    fields = build_questions(model, {})
-    for raw in ({"answers": {}}, {"answers": {"value": answer}}):
-        with pytest.raises(
-            ValueError, match="value: missing or mismatched decision answer"
-        ):
-            parse_answers(model, fields, raw, {}, True)
+@pytest.mark.parametrize("value", [True, False, None, "0.5", [], {}, -0.01, 10**400, 1.01, nan, inf, -inf])
+def test_invalid_numeric_answers_even_when_pydantic_is_permissive(value):
+    for kind, spec in (("noul", Noul("Flag?")), ("score", Score("Rate", ["Low", "High"]))):
+        with pytest.raises(ValueError, match=f"invalid {kind} answer"):
+            parse(decision_model(Annotated[float, spec]), kind, value, strict=False)
 
 
 @pytest.mark.parametrize("value", [None, "", "unknown", 1, True, [], {}])
-def test_choice_answers_require_a_declared_string_option(value: Any) -> None:
-    model = decision_model(Literal["ok"])
-    with pytest.raises(ValueError, match="value: invalid choice answer"):
-        parse_answers(
-            model, build_questions(model, {}), reply("choice", value), {}, False
-        )
+def test_undeclared_choices_never_coerce(value):
+    with pytest.raises(ValueError, match="invalid choice answer"):
+        parse(decision_model(Literal["ok"]), "choice", value, strict=False)
 
 
-@pytest.mark.parametrize(
-    "config,options,input_name",
-    [
-        ({}, {"alias": "wire"}, "wire"),
-        ({}, {"alias": ""}, ""),
-        ({}, {"alias": "wire", "validation_alias": ""}, ""),
-        ({"populate_by_name": True}, {"alias": "wire"}, "wire"),
-        ({}, {"alias": "wire", "validation_alias": "incoming"}, "incoming"),
-        ({}, {"serialization_alias": "outgoing"}, "value"),
-        pytest.param(
-            {"validate_by_alias": False, "validate_by_name": True},
-            {"alias": "wire", "validation_alias": "incoming"},
-            "value",
-            marks=pytest.mark.skipif(
-                "validate_by_alias" not in ConfigDict.__annotations__,
-                reason="Pydantic before 2.11 does not support validate_by_alias",
-            ),
-        ),
-        pytest.param(
-            {"validate_by_alias": False},
-            {"alias": "wire"},
-            "value",
-            marks=pytest.mark.skipif(
-                "validate_by_alias" not in ConfigDict.__annotations__,
-                reason="Pydantic before 2.11 does not support validate_by_alias",
-            ),
-        ),
-    ],
-)
-def test_aliases_follow_pydantic_input_configuration_but_keep_question_names(
-    config: dict[str, Any], options: dict[str, Any], input_name: str
-) -> None:
-    model = create_model(
-        "Aliased",
-        __config__=ConfigDict(**config),
-        value=(Literal["ok"], Field(description="Decide", **options)),
-    )
+def test_missing_and_mismatched_answers_never_fall_back_to_model_defaults():
+    model = decision_model(Literal["ok"], default="ok")
     fields = build_questions(model, {})
-    assert fields[0].name == "value"
-    assert fields[0].input_name == input_name
-    assert parse_answers(
-        model, fields, reply("choice", "ok"), {}, True
-    ).model_dump() == {"value": "ok"}
+    for raw in (None, [], {}, {"answers": None}, {"answers": []}):
+        with pytest.raises(ValueError, match="answers object"):
+            parse_answers(model, fields, raw, {}, True)
+    for answers in ({}, {"value": None}, {"value": []}, {"value": {"choice": "ok"}}, {"value": {"type": "score"}}):
+        with pytest.raises(ValueError, match="missing or mismatched"):
+            parse_answers(model, fields, {"answers": answers}, {}, True)
+
+
+alias = st.none() | st.text(max_size=10)
+
+
+@given(alias, alias, alias, st.booleans())
+@example("wire", "", None, True)
+@example("wire", "incoming", "outgoing", False)
+def test_aliases_change_the_validation_input_but_never_the_question(name, incoming, outgoing, enable):
+    """43409e26. Respect the effective validation alias, including an empty string."""
+    config = ConfigDict(**{"validate_by_alias": enable, "validate_by_name": True})
+    field = Field(description="Decide", alias=name, validation_alias=incoming, serialization_alias=outgoing)
+    model = create_model("Aliased", __config__=config, value=(Literal["ok"], field))
+    (question,) = build_questions(model, {})
+    using_alias = enable or "validate_by_alias" not in ConfigDict.__annotations__
+    key = incoming if incoming is not None else name
+    assert question.input_name == (key if key is not None and using_alias else "value")
+    assert question.name == "value" and parse(model, "choice", "ok") == "ok"
     with pytest.raises(ValueError, match="missing or mismatched"):
-        parse_answers(
-            model,
-            fields,
-            {"answers": {"wire": {"type": "choice", "choice": "ok"}}},
-            {},
-            True,
-        )
-
-
-@pytest.mark.skipif(
-    "validate_by_alias" in ConfigDict.__annotations__,
-    reason="Only Pydantic before 2.11 ignores validate_by_alias",
-)
-def test_legacy_pydantic_configuration_ignores_unsupported_alias_flag() -> None:
-    model = create_model(
-        "LegacyAlias",
-        __config__=ConfigDict(**{"validate_by_alias": False}),
-        value=(Literal["ok"], Field(alias="wire", description="Decide")),
-    )
-    fields = build_questions(model, {})
-    assert fields[0].input_name == "wire"
-    assert parse_answers(
-        model, fields, reply("choice", "ok"), {}, True
-    ).model_dump() == {"value": "ok"}
+        parse_answers(model, [question], {"answers": {"other": {"type": "choice", "choice": "ok"}}}, {}, True)
 
 
 def test_context_and_strictness_reach_real_pydantic_validation() -> None:
@@ -375,45 +220,35 @@ def test_context_and_strictness_reach_real_pydantic_validation() -> None:
         parse_answers(Model, fields, raw, {"allow": True}, True)
 
 
+def invalid_specs():
+    for scale in ((0, 10**400), (1, 1), (2, 1), (True, 2), (0, False), (0, inf), (nan, 1), ("0", 1), (0,), (0, 1, 2)):
+        yield Annotated[float, Score("Rate", ["Low", "High"], scale=cast(Any, scale))], "value:.*finite and increasing"
+    for index in (True, False, -1, 2, 0.5, "0"):
+        yield (
+            Annotated[float, Score("Rate", ["Low", "High"], examples=[("x", cast(Any, index))])],
+            "value: invalid Score example level index",
+        )
+    for value in (None, 1, True, "", [], {}, {"bad": inf}, {1: "bad"}):
+        yield Annotated[Literal["ok"], Question(cast(Any, value))], "Instructions and criteria|require instructions"
+    for meaning in (1, True, {"bad": nan}, {1: "bad"}):
+        yield Annotated[Literal["ok"], Choice(description=cast(Any, meaning))], "Instructions and criteria"
+
+
 @pytest.mark.parametrize(
     "annotation,message",
     [
-        (
-            Annotated[float, Noul("Flag"), Score("Rate", ["Low", "High"])],
-            "only one decision annotation",
-        ),
+        *invalid_specs(),
+        (Annotated[float, Noul("Flag"), Score("Rate", ["Low", "High"])], "only one decision annotation"),
         (Annotated[float, Noul("Flag"), Choice()], "Choice cannot be combined"),
-        (
-            Annotated[float, Score("Rate", ["Low", "High"]), Choice()],
-            "Choice cannot be combined",
-        ),
-        (
-            Annotated[Literal["ok"], Choice(), Choice(description="Other")],
-            "only one Choice annotation",
-        ),
-        (
-            Annotated[Literal["ok"], Question("First"), Question("Second")],
-            "only one decision annotation",
-        ),
-    ],
-)
-def test_conflicting_annotations_are_rejected(annotation: Any, message: str) -> None:
-    with pytest.raises(ValueError, match=message):
-        build_questions(decision_model(annotation), {})
-
-
-@pytest.mark.parametrize(
-    "annotation,message",
-    [
+        (Annotated[float, Score("Rate", ["Low", "High"]), Choice()], "Choice cannot be combined"),
+        (Annotated[Literal["ok"], Choice(), Choice(description="Other")], "only one Choice annotation"),
+        (Annotated[Literal["ok"], Question("First"), Question("Second")], "only one decision annotation"),
         (str, "Expected a string Literal"),
         (Literal[1], "unique nonempty strings"),
         (Literal[""], "unique nonempty strings"),
         (Union[Literal["ok"], None], "Expected a string Literal"),
         (Annotated[str, Choice()], "Inline choices require"),
-        (
-            Annotated[Literal["ok"], Choice(value="other")],
-            "only supported in Choices enums",
-        ),
+        (Annotated[Literal["ok"], Choice(value="other")], "only supported in Choices enums"),
         (
             Union[
                 Annotated[Literal["ok"], Choice(description="First")],
@@ -422,121 +257,42 @@ def test_conflicting_annotations_are_rejected(annotation: Any, message: str) -> 
             "unique nonempty strings",
         ),
         (Annotated[int, Noul("Flag")], "Noul requires a float field"),
-        (
-            Annotated[int, Score("Rate", ["Low", "High"])],
-            "Score requires a float field",
-        ),
+        (Annotated[int, Score("Rate", ["Low", "High"])], "Score requires a float field"),
         (Annotated[float, Score("Rate", [])], "2 to 10 levels"),
+        (Annotated[float, Score("Rate", "high")], "2 to 10 levels"),
         (Annotated[float, Score("Rate", ["Only"])], "2 to 10 levels"),
         (Annotated[float, Score("Rate", ["Level"] * 11)], "2 to 10 levels"),
-        (Annotated[float, Score("Rate", [Level(None), "High"])], "require a meaning"),
-        (
-            Annotated[float, Noul("Flag", examples=cast(Any, [("x", 1)]))],
-            "labels must be booleans",
-        ),
-        (
-            Annotated[float, Noul("Flag", when_true="yes", criteria={"true": "yes"})],
-            "criteria cannot be combined",
-        ),
-        (
-            Annotated[float, Noul("Flag", criteria={"unknown": "yes"})],
-            "only 'true' and 'false'",
-        ),
+        (Annotated[float, Score("Rate", [Level(cast(Any, None)), "High"])], "require a meaning"),
+        (Annotated[float, Noul("Flag", examples=cast(Any, [("x", 1)]))], "labels must be booleans"),
+        (Annotated[float, Noul("Flag", when_true="Y", criteria={"true": "Y"})], "value: criteria cannot be combined"),
+        (Annotated[float, Noul("Flag", criteria={"unknown": "yes"})], "only 'true' and 'false'"),
     ],
 )
-def test_invalid_question_schemas_fail_before_parsing(
-    annotation: Any, message: str
-) -> None:
+def test_invalid_question_schemas_fail_before_parsing(annotation: Any, message: str) -> None:
     with pytest.raises(ValueError, match=message):
         build_questions(decision_model(annotation), {})
 
 
-@pytest.mark.parametrize(
-    "scale",
-    [
-        (1, 1),
-        (2, 1),
-        (True, 2),
-        (0, False),
-        (0, float("inf")),
-        (float("nan"), 1),
-        ("0", 1),
-        (0,),
-        (0, 1, 2),
-    ],
-)
-def test_score_scale_requires_two_finite_increasing_numeric_bounds(scale: Any) -> None:
-    model = decision_model(
-        Annotated[float, Score("Rate", ["Low", "High"], scale=scale)]
-    )
-    with pytest.raises(ValueError, match="finite and increasing"):
-        build_questions(model, {})
-
-
-@pytest.mark.parametrize("index", [True, False, -1, 2, 0.5, "0"])
-def test_score_example_index_requires_an_in_range_integer(index: Any) -> None:
-    model = decision_model(
-        Annotated[float, Score("Rate", ["Low", "High"], examples=[("x", index)])]
-    )
-    with pytest.raises(ValueError, match="invalid Score example level index"):
-        build_questions(model, {})
-
-
-@pytest.mark.parametrize(
-    "value",
-    [
-        {1: "bad"},
-        {"nested": [float("nan")]},
-        {"nested": {1, 2}},
-        {"tuple": (1, 2)},
-        {"object": object()},
-    ],
-)
-def test_context_must_be_losslessly_json_compatible(value: Any) -> None:
-    with pytest.raises(ValueError, match="context must contain JSON-compatible values"):
-        build_questions(decision_model(Literal["ok"]), value)
-
-
-@pytest.mark.parametrize(
-    "instructions", [None, 1, True, "", [], {}, {"bad": float("inf")}, {1: "bad"}]
-)
-def test_instructions_must_be_nonempty_json_strings_objects_or_arrays(
-    instructions: Any,
-) -> None:
-    model = decision_model(Annotated[Literal["ok"], Question(instructions)])
-    with pytest.raises(
-        ValueError, match="Instructions and criteria|require instructions"
-    ):
-        build_questions(model, {})
-
-
-@pytest.mark.parametrize("meaning", [1, True, {"bad": float("nan")}, {1: "bad"}])
-def test_choice_criteria_reject_non_json_or_non_structured_meanings(
-    meaning: Any,
-) -> None:
-    with pytest.raises(ValueError, match="Instructions and criteria"):
-        build_questions(
-            decision_model(Annotated[Literal["ok"], Choice(description=meaning)]), {}
-        )
+def test_context_must_be_losslessly_json_compatible():
+    cyclic: dict[str, Any] = {}
+    cyclic["next"] = [cyclic]
+    model = decision_model(Literal["ok"])
+    for context in (cyclic, {1: "bad"}, {"nested": [nan]}, {"nested": {1, 2}}, {"tuple": (1, 2)}, {"object": object()}):
+        with pytest.raises(ValueError, match="context must contain JSON-compatible values"):
+            build_questions(model, cast(Any, context))
 
 
 def test_empty_model_invalid_model_and_non_dictionary_context_are_rejected() -> None:
     with pytest.raises(ValueError, match="at least one question"):
         build_questions(create_model("Empty"), {})
-    for invalid in (
-        None,
-        object,
-        decision_model(Literal["ok"]).model_validate({"value": "ok"}),
-    ):
+    for invalid in (None, object, decision_model(Literal["ok"]).model_validate({"value": "ok"})):
         with pytest.raises(TypeError, match="Pydantic BaseModel"):
             build_questions(cast(Any, invalid), {})
     with pytest.raises(TypeError, match="context must be a dictionary"):
         build_questions(decision_model(Literal["ok"]), cast(Any, []))
 
 
-@pytest.mark.parametrize(
-    "alias", [AliasPath("nested", "value"), AliasChoices("a", "b")]
-)
+@pytest.mark.parametrize("alias", [AliasPath("nested", "value"), AliasChoices("a", "b")])
 def test_complex_validation_aliases_are_rejected(alias: Any) -> None:
     with pytest.raises(ValueError, match="complex validation aliases"):
         build_questions(decision_model(Literal["ok"], validation_alias=alias), {})
@@ -552,108 +308,103 @@ def test_colliding_validation_input_names_are_rejected() -> None:
         build_questions(model, {})
 
 
-@pytest.mark.parametrize("count", [1, 255])
-def test_choice_option_count_accepts_both_boundaries(count: int) -> None:
-    annotation = cast(Any, Literal)[tuple(f"option-{index}" for index in range(count))]
-    fields = build_questions(decision_model(annotation), {})
-    assert len(fields[0].question["criteria"]) == count
-    assert fields[0].question["criteria"][f"option-{count - 1}"] is None
+@given(st.integers(1, 260))
+@example(1)
+@example(255)
+@example(256)
+def test_choice_count_and_order(count):
+    options = tuple(map(str, range(count)))
+    model = decision_model(cast(Any, Literal)[options])
+    if count > 255:
+        with pytest.raises(ValueError, match="between 1 and 255"):
+            build_questions(model, {})
+    else:
+        (field,) = build_questions(model, {})
+        assert tuple(field.question["criteria"].items()) == tuple((key, None) for key in options)
 
 
-def test_choice_option_count_rejects_more_than_255() -> None:
-    annotation = cast(Any, Literal)[tuple(f"option-{index}" for index in range(256))]
-    with pytest.raises(ValueError, match="between 1 and 255"):
-        build_questions(decision_model(annotation), {})
-
-
-def test_choices_declarations_reject_non_choices_and_duplicate_values() -> None:
+def test_enum_members_must_be_unique_nonempty_strings():
+    for members in ({"A": 1}, {"A": "same", "B": "same"}, {}):
+        with pytest.raises(ValueError, match="unique nonempty strings|between 1 and 255"):
+            build_questions(decision_model(Enum("Invalid", members)), {})
     with pytest.raises(TypeError, match="must be a Choice"):
-
-        class Invalid(Choices):
-            BAD = "not a Choice"
-
-    with pytest.raises(ValueError, match="unique nonempty strings"):
-
-        class Duplicate(Choices):
-            FIRST = Choice(value="same")
-            SECOND = Choice(value="same")
+        Choices("Invalid", {"A": "plain"})
+    label = Choice(value="same")
+    for other in (label, *(Choice(value=cast(Any, v)) for v in ("same", "", False, 1))):
+        with pytest.raises(ValueError, match="unique nonempty strings|duplicate values"):
+            Choices("Invalid", {"A": label, "B": other})
 
 
-@pytest.mark.parametrize("value", ["", 1, False])
-def test_choices_declarations_reject_invalid_wire_values(value: Any) -> None:
-    with pytest.raises(ValueError, match="unique nonempty strings"):
-
-        class Invalid(Choices):
-            BAD = Choice(value=value)
-
-
-def test_plain_enums_reject_non_string_values_aliases_and_empty_options() -> None:
-    class Numeric(Enum):
-        FIRST = 1
-
-    class Aliased(Enum):
-        FIRST = "same"
-        SECOND = "same"
-
-    class Empty(Enum):
-        pass
-
-    for enum in (Numeric, Aliased):
-        with pytest.raises(ValueError, match="unique nonempty strings"):
-            build_questions(decision_model(enum), {})
-    with pytest.raises(ValueError, match="between 1 and 255"):
-        build_questions(decision_model(Empty), {})
+def test_choices_support_named_aliases_without_changing_order():
+    for new_alias in {TypeAliasType, getattr(typing, "TypeAliasType", TypeAliasType)}:
+        colors = new_alias("Colors", Literal["red", "green"])
+        hint = Union[Annotated[colors, Choice(description="primary")], Literal["other"]]
+        model = decision_model(hint)
+        items = build_questions(model, {})[0].question["criteria"].items()
+        assert list(items) == [("red", "primary"), ("green", "primary"), ("other", None)]
+        assert parse(model, "choice", "green") == "green"
+        with pytest.raises(ValueError, match="recursive or repeated"):
+            build_questions(decision_model(Union[hint, colors]), {})
 
 
-def test_score_accepts_ten_levels_and_uses_the_last_example_index() -> None:
-    spec = Score("Rate", [str(index) for index in range(10)], examples=[("last", 9)])
-    model = decision_model(Annotated[float, spec])
-    fields = build_questions(model, {})
-    assert fields[0].question["criteria"] == [str(index) for index in range(9)] + [
-        {"meaning": "9", "examples": ["last"]}
-    ]
-    assert parse_answers(model, fields, reply("score", 9), {}, True).model_dump() == {
-        "value": 9.0
-    }
+@given(st.integers(1, 5), st.floats(0, 1))
+def test_named_decisions_have_the_same_meaning_as_inline_annotations(depth, ratio):
+    # A validator at each level also keeps the inner alias resolvable in Pydantic 2.8.
+    seen = []
+
+    def record(value):
+        seen.append(value)
+        return value
+
+    for hint, kind, value in (
+        (Annotated[float, Score("Rate", ["No", "Yes"], (0, 10))], "score", ratio),
+        (Annotated[float, Noul("Flag?")], "noul", ratio),
+        (Annotated[Literal["ok"], Question("Accept?"), Choice("Yes")], "choice", "ok"),
+    ):
+        inline = decision_model(hint)
+        seen.clear()
+        for i in range(depth):
+            hint = cast(Any, TypeAliasType)(f"Alias{i}", Annotated[hint, AfterValidator(record)])
+        named = decision_model(hint)
+        assert build_questions(named, {}) == build_questions(inline, {})
+        expected = parse(inline, kind, value)
+        assert parse(named, kind, value) == expected
+        assert seen == [expected] * depth
+
+
+@given(st.integers(2, 10))
+def test_example_attached_to_last_level_and_no_scores_above_it(count):
+    last = count - 1
+    labels = list(map(str, range(count)))
+    model = decision_model(Annotated[float, Score("Rate", labels, examples=[("last", last)])])
+    criteria = build_questions(model, {})[0].question["criteria"]
+    assert criteria == [*labels[:-1], {"meaning": labels[-1], "examples": ["last"]}]
+    assert parse(model, "score", last) == last
     with pytest.raises(ValueError, match="invalid score answer"):
-        parse_answers(model, fields, reply("score", 9.01), {}, False)
+        parse(model, "score", last + 0.01, strict=False)
 
 
 def test_scaled_answers_still_obey_pydantic_field_constraints() -> None:
-    model = decision_model(
-        Annotated[float, Score("Rate", ["Low", "High"], scale=(0, 10))],
-        ge=2,
-        le=8,
-    )
+    model = decision_model(Annotated[float, Score("Rate", ["Low", "High"], scale=(0, 10))], ge=2, le=8)
     fields = build_questions(model, {})
-    assert parse_answers(model, fields, reply("score", 0.5), {}, True).model_dump() == {
-        "value": 5.0
-    }
+    assert parse_answers(model, fields, reply("score", 0.5), {}, True).model_dump() == {"value": 5.0}
     for wire in (0, 1):
-        with pytest.raises(
-            ValidationError, match="less than or equal|greater than or equal"
-        ):
+        with pytest.raises(ValidationError, match="less than or equal|greater than or equal"):
             parse_answers(model, fields, reply("score", wire), {}, False)
 
 
-def test_model_defaults_do_not_replace_missing_decision_answers() -> None:
-    model = create_model(
-        "Defaulted",
-        value=(Literal["ok"], Field(default="ok", description="Decide")),
-    )
-    with pytest.raises(ValueError, match="missing or mismatched decision answer"):
-        parse_answers(model, build_questions(model, {}), {"answers": {}}, {}, True)
+@given(value=st.text(min_size=1, max_size=40))
+def test_choices_membership_uses_final_wire_values(value):
+    # Enum keeps a second collection of values on Python 3.13 and later.
+    import sys
 
+    spec = Choice(value=value)
 
-def test_async_validators_are_rejected_during_schema_building() -> None:
-    from instructor.v2.validation.async_validators import async_field_validator
+    class Labels(Choices):
+        TAG = spec
 
-    class Model(BaseModel):
-        value: Literal["ok"] = Field(description="Decide")
-
-        @async_field_validator("value")
-        async def validate_value(cls, value: str) -> str:
-            return value
-
-    with pytest.raises(ValueError, match="async validators are not supported"):
-        build_questions(Model, {})
+    member = Labels["TAG"]
+    assert member.name == "TAG" and member.choice is spec
+    assert Labels(value) is member and member in Labels
+    if sys.version_info >= (3, 12):
+        assert value in Labels and spec not in Labels

@@ -1,6 +1,9 @@
 ---
+title: Select uncertain examples for annotation
 description: "Active prompting is a method used to identify the most effective examples for human annotation. "
 ---
+
+# Select uncertain examples for annotation
 
 When we have a large pool of unlabeled examples that could be used in a prompt, how should we decide which examples to manually label?
 
@@ -36,6 +39,7 @@ Below is an example of uncertainty estimation for a single input example using t
 ```python
 import instructor
 from pydantic import BaseModel
+
 
 class Response(BaseModel):
     height: int

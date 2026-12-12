@@ -1,12 +1,13 @@
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator
-from typing import Any, List, Optional, Union, cast  # noqa: UP035
+import json
+from typing import List, Optional, Union  # noqa: UP035
 
 import pytest
-from pydantic import BaseModel, Field, ValidationError, ValidationInfo, field_validator
+from hypothesis import example, given, settings, strategies as st
+from pydantic import BaseModel, Field, ValidationError, ValidationInfo, create_model, field_validator
 
-from instructor.v2.dsl.partial import Partial
+from tests.coverage._streams import stream
 
 
 class Item(BaseModel):
@@ -16,169 +17,69 @@ class Item(BaseModel):
     @field_validator("name")
     @classmethod
     def uppercase_name(cls, value: str, info: ValidationInfo) -> str:
-        return (
-            value.upper() if info.context and info.context.get("uppercase") else value
-        )
+        return value.upper() if info.context and info.context.get("uppercase") else value
 
 
-class PlainEnvelope(BaseModel):
-    items: list[Item]
-    note: str
+def envelope(items, default=None):
+    return create_model("Envelope", items=(items, default), note=(str, ...))
 
 
-class OptionalEnvelope(BaseModel):
-    items: Optional[list[Item]] = None  # noqa: UP007, UP045
-    note: str
+NULLABLE = [envelope(Optional[List[Item]]), envelope(Optional[list[Item]]), envelope(list[Item] | None)]  # noqa: UP006
+schemas = pytest.mark.parametrize("schema", [envelope(list[Item], ...), *NULLABLE])
+pytestmark = pytest.mark.asyncio
 
 
-class LegacyEnvelope(BaseModel):
-    items: Optional[List[Item]] = None  # noqa: UP006, UP007, UP045
-    note: str
-
-
-class UnionEnvelope(BaseModel):
-    items: list[Item] | None = None
-    note: str
-
-
-ENVELOPES = [PlainEnvelope, OptionalEnvelope, LegacyEnvelope, UnionEnvelope]
-NULLABLE_ENVELOPES = ENVELOPES[1:]
-pytestmark = [
-    pytest.mark.asyncio,
-    pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"]),
-]
-
-
-async def stream(
-    schema: type[BaseModel],
-    chunks: list[str],
-    asynchronous: bool,
-    **kwargs: Any,
-) -> AsyncGenerator[Any, None]:
-    # Partial adds these streaming methods dynamically.
-    api = cast(Any, Partial[schema])
-    if asynchronous:
-
-        async def source() -> AsyncGenerator[str, None]:
-            for chunk in chunks:
-                yield chunk
-
-        async for obj in api.model_from_chunks_async(source(), **kwargs):
-            yield obj
-    else:
-        for obj in api.model_from_chunks(iter(chunks), **kwargs):
-            yield obj
-
-
-@pytest.mark.parametrize("schema", ENVELOPES)
-async def test_incremental_items_remain_models(
-    schema: type[BaseModel], asynchronous: bool
-) -> None:
+@schemas
+@settings(max_examples=25)
+@given(st.text(min_size=1, max_size=24), st.integers(), st.booleans())
+@example("Bo", 40, False)
+async def test_nested_models_validate_as_their_collection_closes(schema, asynchronous, prefix, age, uppercase):
+    """d99b6a36. Nullable lists must keep typed children, even across a split string."""
+    context = {"uppercase": uppercase}
     chunks = [
         '{"items":[{"name":"Alice","age":30},',
-        '{"name":"Bo',
-        'b","age":40}]',
-        ',"note":"done"}',
+        '{"name":' + json.dumps(prefix)[:-1],
+        'b","age":' + str(age) + "}]",
+        ',"note":"d',
+        'one"}',
     ]
-    outputs = [obj async for obj in stream(schema, chunks, asynchronous)]
-    assert len(outputs) == len(chunks)
-    assert isinstance(outputs[0].items[0], Item)
-    assert outputs[0].items[0].name == "Alice"
-    assert outputs[0].note is None
-    assert isinstance(outputs[1].items[1], Item)
-    assert outputs[1].items[1].name == "Bo"
-    assert outputs[1].items[1].age is None
-    assert isinstance(outputs[2].items[1], Item)
-    assert outputs[2].items[1].name == "Bob"
-    assert outputs[2].note is None
-    assert outputs[-1] == schema.model_validate_json("".join(chunks))
+    first, opened, filled, closed, final = [m async for m in stream(schema, chunks, asynchronous, context=context)]
+    assert first.items[0].age == 30 and first.note is None
+    item = opened.items[1]
+    assert isinstance(item, Item) and item.name == prefix and item.age is None
+    assert filled.items[1].age == age and filled.note is None
+    assert closed.note == "d" and closed.items == final.items
+    assert [v.name for v in closed.items] == [s.upper() if uppercase else s for s in ("Alice", prefix + "b")]
+    assert final == schema.model_validate_json("".join(chunks), context=context)
 
 
-@pytest.mark.parametrize("schema", NULLABLE_ENVELOPES)
-@pytest.mark.parametrize(
-    ("start", "expected"),
-    [('{"items":null,', None), ('{"items":[],', []), ("{", None)],
-)
-async def test_null_empty_and_missing(
-    schema: type[BaseModel], start: str, expected: Any, asynchronous: bool
-) -> None:
-    outputs = [
-        obj async for obj in stream(schema, [start, '"note":"done"}'], asynchronous)
-    ]
-    assert outputs[0].items == expected
-    assert outputs[-1].items == expected
+@pytest.mark.parametrize("schema", [*NULLABLE, envelope(list[Item] | None, Field(default_factory=list))])
+async def test_null_empty_and_missing_remain_distinct(schema, asynchronous):
+    default = [] if schema.model_fields["items"].default_factory else None
+    for start, expected in [('{"items":null,', None), ('{"items":[],', []), ("{", default)]:
+        assert [m.items async for m in stream(schema, [start, '"note":"done"}'], asynchronous)] == [expected] * 2
 
 
-async def test_missing_default_factory(asynchronous: bool) -> None:
-    class Envelope(BaseModel):
-        items: Optional[list[Item]] = Field(default_factory=list)  # noqa: UP007, UP045
-        note: str
-
-    outputs = [
-        obj async for obj in stream(Envelope, ["{", '"note":"done"}'], asynchronous)
-    ]
-    assert outputs[0].items == []
-    assert outputs[-1].items == []
+@schemas
+async def test_invalid_child_and_missing_final_field_fail_at_their_boundary(schema, asynchronous):
+    for text, missing in [
+        ('{"items":[{"name":"Alice"}],"note":"d', "age"),
+        ('{"items":[{"name":"Alice","age":30}]}', "note"),
+    ]:
+        with pytest.raises(ValidationError, match=missing):
+            await anext(stream(schema, [text], asynchronous))
 
 
-@pytest.mark.parametrize("schema", ENVELOPES)
-async def test_validation_context_reaches_complete_item(
-    schema: type[BaseModel], asynchronous: bool
-) -> None:
-    # The tracker marks items complete once the next field starts.
-    chunks = ['{"items":[{"name":"Alice","age":30}],"note":"d', 'one"}']
-    outputs = [
-        obj
-        async for obj in stream(
-            schema, chunks, asynchronous, context={"uppercase": True}
-        )
-    ]
-    assert outputs[0].items[0].name == "ALICE"
-    assert outputs[0].note == "d"
-    assert outputs[-1].items[0].name == "ALICE"
-
-
-@pytest.mark.parametrize("schema", ENVELOPES)
-async def test_complete_item_is_validated_before_root(
-    schema: type[BaseModel], asynchronous: bool
-) -> None:
-    with pytest.raises(ValidationError, match="age"):
-        async for _ in stream(
-            schema, ['{"items":[{"name":"Alice"}],"note":"d'], asynchronous
-        ):
-            pass
-
-
-@pytest.mark.parametrize("schema", ENVELOPES)
-async def test_final_validation_still_requires_note(
-    schema: type[BaseModel], asynchronous: bool
-) -> None:
-    with pytest.raises(ValidationError, match="note"):
-        async for _ in stream(
-            schema, ['{"items":[{"name":"Alice","age":30}]}'], asynchronous
-        ):
-            pass
-
-
-async def test_optional_items_and_ambiguous_collections(asynchronous: bool) -> None:
-    class OptionalItems(BaseModel):
-        items: Optional[list[Optional[Item]]] = None  # noqa: UP007, UP045
-        note: str
-
+async def test_optional_items_and_ambiguous_collections(asynchronous):
     chunks = ['{"items":[null,{"name":"Alice","age":30}],', '"note":"done"}']
-    outputs = [obj async for obj in stream(OptionalItems, chunks, asynchronous)]
-    assert outputs[0].items[0] is None
-    assert isinstance(outputs[0].items[1], Item)
-    assert outputs[-1].items[0] is None
+    schema = envelope(Optional[list[Optional[Item]]])
+    outputs = [m.items async for m in stream(schema, chunks, asynchronous)]
+    assert outputs == [[None, Item(name="Alice", age=30)]] * 2
 
     class OtherItem(BaseModel):
         label: str
 
-    class AmbiguousEnvelope(BaseModel):
-        items: Union[list[Item], list[OtherItem], None] = None  # noqa: UP007
-        note: str
-
+    schema = envelope(Union[list[Item], list[OtherItem], None])
     chunks = ['{"items":[{"label":"other"}],', '"note":"done"}']
-    outputs = [obj async for obj in stream(AmbiguousEnvelope, chunks, asynchronous)]
-    assert outputs[0].items == [{"label": "other"}]
-    assert isinstance(outputs[-1].items[0], OtherItem)
+    early, final = [m.items async for m in stream(schema, chunks, asynchronous)]
+    assert early == [{"label": "other"}] and final == [OtherItem(label="other")]

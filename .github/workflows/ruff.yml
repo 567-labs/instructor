@@ -9,10 +9,6 @@ on:
 permissions:
   contents: read
 
-env:
-  WORKING_DIRECTORY: "."
-  CUSTOM_PACKAGES: "instructor examples tests scripts/ci_test_plan.py scripts/run_unit_tests.py scripts/ci_worker_coverage.py scripts/check_statement_coverage.py"
-
 jobs:
   Ruff:
     runs-on: ubuntu-latest
@@ -28,7 +24,7 @@ jobs:
           CI_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: >-
           python -m scripts.ci_test_plan --changed-paths
-          instructor examples tests scripts/ci_test_plan.py scripts/run_unit_tests.py scripts/ci_worker_coverage.py scripts/check_statement_coverage.py pyproject.toml uv.lock .pre-commit-config.yaml .github/workflows/ruff.yml
+          instructor examples tests scripts benchmarks docs/tutorials .ruff.toml pyproject.toml uv.lock requirements.txt .pre-commit-config.yaml .github/workflows/ruff.yml
       - name: Install uv
         if: steps.scope.outputs.changed == 'true'
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -40,9 +36,9 @@ jobs:
       - name: Set up Python
         if: steps.scope.outputs.changed == 'true'
         run: uv python install 3.10
-      - name: Check lint and formatting
+      - name: Check core requirements, lint and formatting
         if: steps.scope.outputs.changed == 'true'
         run: |
-          read -r -a packages <<< "$CUSTOM_PACKAGES"
-          uv run --frozen --only-group lint ruff check "${packages[@]}"
-          uv run --frozen --only-group lint ruff format --check "${packages[@]}"
+          bash scripts/core_requirements.sh
+          uv run --frozen --only-group lint ruff check .
+          uv run --frozen --only-group lint ruff format --check .

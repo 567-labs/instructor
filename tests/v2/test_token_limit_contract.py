@@ -1,32 +1,19 @@
-"""Contract: a provider token limit raises instead of returning truncated output.
+"""Real provider events must flush complete items before reporting truncation."""
 
-Streams: Iterable streams flush every complete item, then raise
-``IncompleteOutputException`` when the provider stopped for its token limit.
-Partial streams stay best-effort. Non-streaming JSON/tool modes raise on the
-token-limit stop reason. All chunks/responses are real SDK objects fed straight
-into the registered response parser.
-"""
-
-from __future__ import annotations
-
-from collections.abc import AsyncGenerator, Callable
-from typing import Any, cast
+from datetime import date
+from functools import partial
 
 import pytest
+from hypothesis import given, strategies as st
 from pydantic import BaseModel
 
+from instructor import Mode, Partial, Provider
 from instructor.v2.core.errors import IncompleteOutputException
-from instructor.v2.core.mode import Mode
-from instructor.v2.core.providers import Provider
 from instructor.v2.core.registry import mode_registry
 from instructor.v2.dsl.iterable import IterableModel
-from instructor.v2.dsl.partial import Partial
-from tests.coverage._openai import chat_completion
-from tests.v2.test_bedrock_handlers import (
-    Answer,
-    _bedrock_text_response,
-    _bedrock_tool_response,
-)
+from tests.coverage._openai import chat_chunk, response_deltas
+from tests.coverage._streams import async_items, collect_items
+from tests.coverage._xai import xai_event
 
 
 class Item(BaseModel):
@@ -37,386 +24,213 @@ class Items(BaseModel):
     tasks: list[Item]
 
 
-ITEMS_JSON = '{"tasks": [{"name": "Ada"}'
-
-# --- stream builders: one complete item, then a limit or normal stop -------
+PREFIX = '{"tasks": [{"name": "Ada"}'
 
 
-def _openai_chat(mode: Mode) -> Callable[[bool], list[Any]]:
-    from openai.types.chat import ChatCompletionChunk
-
-    def chunk(delta: dict[str, Any], finish_reason: str | None) -> Any:
-        return ChatCompletionChunk.model_validate(
-            {
-                "id": "c",
-                "object": "chat.completion.chunk",
-                "created": 1,
-                "model": "m",
-                "choices": [
-                    {"index": 0, "delta": delta, "finish_reason": finish_reason}
-                ],
-            }
-        )
-
+def chat(mode, limit, name):
+    delta = {"content": PREFIX}
     if mode is Mode.TOOLS:
-        call = {"name": "Item", "arguments": ITEMS_JSON}
-        delta: dict[str, Any] = {
-            "tool_calls": [
-                {"index": 0, "id": "c0", "type": "function", "function": call}
-            ]
-        }
-    else:
-        delta = {"content": ITEMS_JSON}
-    return lambda limit: [chunk(delta, None), chunk({}, "length" if limit else "stop")]
+        call = {"name": name, "arguments": PREFIX}
+        delta = {"tool_calls": [{"index": 0, "id": "c0", "type": "function", "function": call}]}
+    return [chat_chunk(delta), chat_chunk({}, finish_reason="length" if limit else "stop")]
 
 
-def _openai_responses(limit: bool) -> list[Any]:
-    from openai.types.responses import (
-        Response,
-        ResponseCompletedEvent,
-        ResponseFunctionCallArgumentsDeltaEvent,
-        ResponseIncompleteEvent,
-    )
+def responses(_mode, limit, _name):
+    from openai.types.responses import Response, ResponseCompletedEvent, ResponseIncompleteEvent
     from openai.types.responses.response import IncompleteDetails
 
-    end: Any = (
-        ResponseIncompleteEvent(
-            type="response.incomplete",
-            sequence_number=2,
-            response=Response.model_construct(
-                status="incomplete",
-                incomplete_details=IncompleteDetails(reason="max_output_tokens"),
-            ),
-        )
-        if limit
-        else ResponseCompletedEvent(
-            type="response.completed",
-            sequence_number=2,
-            response=Response.model_construct(status="completed"),
-        )
-    )
+    if limit:
+        details = IncompleteDetails(reason="max_output_tokens")
+        response = Response.model_construct(status="incomplete", incomplete_details=details)
+        end = ResponseIncompleteEvent(type="response.incomplete", sequence_number=2, response=response)
+    else:
+        response = Response.model_construct(status="completed")
+        end = ResponseCompletedEvent(type="response.completed", sequence_number=2, response=response)
+    return [*response_deltas("fc-0", PREFIX), end]
+
+
+def anthropic(_mode, limit, _name):
+    from anthropic.types import RawContentBlockDeltaEvent, RawMessageDeltaEvent
+
+    delta = {"type": "input_json_delta", "partial_json": PREFIX}
+    stop = {"stop_reason": "max_tokens" if limit else "end_turn", "stop_sequence": None}
     return [
-        ResponseFunctionCallArgumentsDeltaEvent(
-            type="response.function_call_arguments.delta",
-            item_id="fc-0",
-            output_index=0,
-            sequence_number=1,
-            delta=ITEMS_JSON,
-        ),
-        end,
+        RawContentBlockDeltaEvent.model_validate({"type": "content_block_delta", "index": 0, "delta": delta}),
+        RawMessageDeltaEvent.model_validate({"type": "message_delta", "delta": stop, "usage": {"output_tokens": 1}}),
     ]
 
 
-def _anthropic(limit: bool) -> list[Any]:
-    from anthropic.types import (
-        InputJSONDelta,
-        RawContentBlockDeltaEvent,
-        RawMessageDeltaEvent,
-    )
-    from anthropic.types.raw_message_delta_event import Delta
+def genai(mode, limit, name, *, empty=False, two=False):
+    types = pytest.importorskip("google.genai.types")
 
-    stop: Any = "max_tokens" if limit else "end_turn"
+    def event(parts, finish=None):
+        content = None if parts is None else types.Content(role="model", parts=parts)
+        return types.GenerateContentResponse(candidates=[types.Candidate(content=content, finish_reason=finish)])
+
+    # A thought may precede or follow a function in the same event, or split text events.
+    thought = types.Part(thought=True, text='checking {"name": "x"}')
+    noise = [event(None), event([]), event([thought])]
+    if mode is Mode.TOOLS:
+        names = ["Ada", "Bob"] if two else ["Ada"]
+        call = types.FunctionCall(name=name, args={"tasks": [{"name": n} for n in names]})
+        parts = [thought, types.Part(function_call=call)]
+        body = [*noise, event(parts if empty else parts[::-1])]
+    else:
+        suffix = ', {"name":"Bob"}]}' if two else (", " if limit else "]}")
+        body = [event([types.Part(text=PREFIX)]), *noise, event([types.Part(text=suffix)])]
+    return [*body, event(None if empty else [], "MAX_TOKENS" if limit else "STOP")]
+
+
+@pytest.mark.parametrize("mode", [Mode.TOOLS, Mode.JSON])
+async def test_genai_skips_thoughts_without_losing_items(mode, asynchronous):
+    events = genai(mode, False, "IterableItem", two=True)
+    items = stream(Provider.GENAI, mode, IterableModel(Item), events, asynchronous)
+    assert await collect_items(items, asynchronous) == [Item(name="Ada"), Item(name="Bob")]
+
+
+def cohere(_mode, limit, _name):
+    sdk = pytest.importorskip("cohere")
+    delta = {"message": {"content": {"text": PREFIX}}}
     return [
-        RawContentBlockDeltaEvent(
-            type="content_block_delta",
-            index=0,
-            delta=InputJSONDelta(type="input_json_delta", partial_json=ITEMS_JSON),
-        ),
-        RawMessageDeltaEvent(
-            type="message_delta",
-            delta=Delta(stop_reason=stop, stop_sequence=None),
-            usage=cast(Any, {"output_tokens": 1}),
-        ),
-    ]
-
-
-def _genai(mode: Mode, *, no_content: bool = False) -> Callable[[bool], list[Any]]:
-    def build(limit: bool) -> list[Any]:
-        types = pytest.importorskip("google.genai.types")
-
-        def chunk(parts: list[Any] | None, finish: Any = None, empty: bool = False):
-            content = None if empty else types.Content(role="model", parts=parts)
-            return types.GenerateContentResponse(
-                candidates=[types.Candidate(content=content, finish_reason=finish)]
-            )
-
-        if mode is Mode.TOOLS:
-            call = types.FunctionCall(
-                name="IterableItem", args={"tasks": [{"name": "Ada"}]}
-            )
-            body = [chunk([types.Part(function_call=call)])]
-        else:
-            tail = ", " if limit else "]}"
-            body = [
-                chunk([types.Part(text=ITEMS_JSON)]),
-                chunk([types.Part(text=tail)]),
-            ]
-        finish = types.FinishReason.MAX_TOKENS if limit else types.FinishReason.STOP
-        return [*body, chunk([], finish, empty=no_content)]
-
-    return build
-
-
-def _cohere(limit: bool) -> list[Any]:
-    cohere = pytest.importorskip("cohere")
-    text = cohere.ChatContentDeltaEventDeltaMessageContent(text=ITEMS_JSON)
-    return [
-        cohere.ContentDeltaStreamedChatResponseV2(
-            type="content-delta",
-            index=0,
-            delta=cohere.ChatContentDeltaEventDelta(
-                message=cohere.ChatContentDeltaEventDeltaMessage(content=text)
-            ),
-        ),
-        cohere.MessageEndStreamedChatResponseV2(
-            type="message-end",
-            delta=cohere.ChatMessageEndEventDelta(
-                finish_reason="MAX_TOKENS" if limit else "COMPLETE"
-            ),
+        sdk.ContentDeltaStreamedChatResponseV2(type="content-delta", index=0, delta=delta),
+        sdk.MessageEndStreamedChatResponseV2(
+            type="message-end", delta={"finish_reason": "MAX_TOKENS" if limit else "COMPLETE"}
         ),
     ]
 
 
-def _mistral(mode: Mode) -> Callable[[bool], list[Any]]:
-    def build(limit: bool) -> list[Any]:
-        models = pytest.importorskip("mistralai.client.models")
+def mistral(mode, limit, name):
+    from tests.coverage._mistral import event, tool_call
 
-        def chunk(delta: dict[str, Any], finish_reason: str | None) -> Any:
-            choice = {"index": 0, "delta": delta, "finish_reason": finish_reason}
-            return models.CompletionEvent.model_validate(
-                {"data": {"id": "c", "model": "m", "choices": [choice]}}
-            )
-
-        if mode is Mode.TOOLS:
-            # Mistral streams whole tool-call arguments per chunk.
-            call = {"name": "Item", "arguments": ITEMS_JSON + "]}"}
-            delta: dict[str, Any] = {"tool_calls": [{"id": "t", "function": call}]}
-        else:
-            delta = {"content": ITEMS_JSON}
-        # The terminal chunk carries no content (delta.content is None).
-        return [chunk(delta, None), chunk({}, "length" if limit else "stop")]
-
-    return build
+    # A Mistral tool delta carries the entire argument object.
+    first = event(tool_calls=[tool_call(name, PREFIX + "]}", "t")]) if mode is Mode.TOOLS else event(content=PREFIX)
+    return [first, event(finish_reason="length" if limit else "stop")]
 
 
-STREAM_CASES: list[tuple[str, Provider, Mode, Callable[[bool], list[Any]]]] = [
-    ("openai-tools", Provider.OPENAI, Mode.TOOLS, _openai_chat(Mode.TOOLS)),
-    ("openai-json", Provider.OPENAI, Mode.JSON, _openai_chat(Mode.JSON)),
-    ("openai-responses", Provider.OPENAI, Mode.RESPONSES_TOOLS, _openai_responses),
-    ("anthropic-tools", Provider.ANTHROPIC, Mode.TOOLS, _anthropic),
-    ("genai-tools", Provider.GENAI, Mode.TOOLS, _genai(Mode.TOOLS)),
-    ("genai-json", Provider.GENAI, Mode.JSON, _genai(Mode.JSON)),
-    (
-        "genai-tools-no-content",
-        Provider.GENAI,
-        Mode.TOOLS,
-        _genai(Mode.TOOLS, no_content=True),
-    ),
-    (
-        "genai-json-no-content",
-        Provider.GENAI,
-        Mode.JSON,
-        _genai(Mode.JSON, no_content=True),
-    ),
-    ("cohere-tools", Provider.COHERE, Mode.TOOLS, _cohere),
-    ("mistral-tools", Provider.MISTRAL, Mode.TOOLS, _mistral(Mode.TOOLS)),
-    (
-        "mistral-json-schema",
-        Provider.MISTRAL,
-        Mode.JSON_SCHEMA,
-        _mistral(Mode.JSON_SCHEMA),
-    ),
-]
+def xai(mode, limit, name):
+    finish = "REASON_MAX_LEN" if limit else "REASON_STOP"
+    if mode is Mode.TOOLS:
+        call = dict(id="c", function=dict(name=name, arguments=PREFIX))
+        return [(xai_event(tool_calls=[call]), None), (xai_event(finish=finish), None)]
+    return [xai_event(chunk=True, content=PREFIX), xai_event(chunk=True, wire=True, finish=finish)]
+
+
 stream_cases = pytest.mark.parametrize(
     ("provider", "mode", "build"),
-    [c[1:] for c in STREAM_CASES],
-    ids=[c[0] for c in STREAM_CASES],
+    [
+        (Provider.OPENAI, Mode.TOOLS, chat),
+        (Provider.OPENAI, Mode.JSON, chat),
+        (Provider.OPENAI, Mode.RESPONSES_TOOLS, responses),
+        (Provider.ANTHROPIC, Mode.TOOLS, anthropic),
+        (Provider.GENAI, Mode.TOOLS, genai),
+        (Provider.GENAI, Mode.JSON, genai),
+        (Provider.GENAI, Mode.TOOLS, partial(genai, empty=True)),
+        (Provider.GENAI, Mode.JSON, partial(genai, empty=True)),
+        (Provider.COHERE, Mode.TOOLS, cohere),
+        (Provider.XAI, Mode.TOOLS, xai),
+        (Provider.XAI, Mode.JSON_SCHEMA, xai),
+        (Provider.MISTRAL, Mode.TOOLS, mistral),
+        (Provider.MISTRAL, Mode.JSON_SCHEMA, mistral),
+    ],
 )
-sync_and_async = pytest.mark.parametrize(
-    "is_async", [False, True], ids=["sync", "async"]
-)
 
 
-async def _aiter(chunks: list[Any]) -> AsyncGenerator[Any, None]:
-    for chunk in chunks:
-        yield chunk
+def stream(provider, mode, model, chunks, asynchronous):
+    parser = mode_registry.get_handlers(provider, mode).response_parser
+    events = async_items(chunks) if asynchronous else iter(chunks)
+    return parser(events, model, stream=True, is_async=asynchronous)
 
 
-async def _collect(
-    provider: Provider,
-    mode: Mode,
-    model: Any,
-    chunks: list[Any],
-    is_async: bool,
-    received: list[Any],
-) -> None:
-    parser: Any = mode_registry.get_handlers(provider, mode).response_parser
-    if is_async:
-        async for item in parser(_aiter(chunks), model, stream=True, is_async=True):
-            received.append(item)
-    else:
-        received.extend(parser(iter(chunks), model, stream=True))
-
-
-@sync_and_async
 @stream_cases
-@pytest.mark.asyncio
-async def test_iterable_stream_raises_on_token_limit_after_complete_items(
-    provider: Provider, mode: Mode, build: Callable[[bool], list[Any]], is_async: bool
-) -> None:
-    chunks = build(True)
-    received: list[Any] = []
-
-    with pytest.raises(IncompleteOutputException) as exc_info:
-        await _collect(provider, mode, IterableModel(Item), chunks, is_async, received)
-
-    assert received == [Item(name="Ada")]
+@pytest.mark.parametrize("limit", [False, True])
+async def test_iterable_yields_then_reports_stop(provider, mode, build, asynchronous, limit):
+    model = IterableModel(Item)
+    chunks = build(mode, limit, model.__name__)
+    items = stream(provider, mode, model, chunks, asynchronous)
+    first = await anext(items) if asynchronous else next(items)
+    assert first == Item(name="Ada")
+    if not limit:
+        assert await collect_items(items, asynchronous) == []
+        return
+    with pytest.raises(IncompleteOutputException) as exc:
+        await anext(items) if asynchronous else next(items)
     if mode is Mode.RESPONSES_TOOLS:
-        assert exc_info.value.last_completion is chunks[-1].response
-        assert "max_output_tokens" in str(exc_info.value)
+        assert exc.value.last_completion is chunks[-1].response
+        assert "max_output_tokens" in str(exc.value)
     else:
-        assert exc_info.value.last_completion is chunks[-1]
+        assert exc.value.last_completion is chunks[-1]
 
 
-@sync_and_async
 @stream_cases
-@pytest.mark.asyncio
-async def test_iterable_stream_normal_stop_ends_cleanly(
-    provider: Provider, mode: Mode, build: Callable[[bool], list[Any]], is_async: bool
-) -> None:
-    received: list[Any] = []
-    await _collect(
-        provider, mode, IterableModel(Item), build(False), is_async, received
-    )
-    assert received == [Item(name="Ada")]
+async def test_truncated_partial_preserves_latest_snapshot(provider, mode, build, asynchronous):
+    model = Partial[Items]
+    items = stream(provider, mode, model, build(mode, True, model.__name__), asynchronous)
+    snapshots = await collect_items(items, asynchronous)
+    assert snapshots[-1].tasks[0].name == "Ada"
 
 
-@sync_and_async
-@stream_cases
-@pytest.mark.asyncio
-async def test_partial_stream_stays_best_effort_on_token_limit(
-    provider: Provider, mode: Mode, build: Callable[[bool], list[Any]], is_async: bool
-) -> None:
-    received: list[Any] = []
-    await _collect(provider, mode, Partial[Items], build(True), is_async, received)
-    assert received
+class Dated(BaseModel):
+    day: date
 
 
-# --- non-streaming ---------------------------------------------------------
-
-
-def _anthropic_message(beta: bool) -> Any:
-    from anthropic.types import Message
+@given(
+    st.dates(), st.booleans(), st.sampled_from(["max_tokens", "model_context_window_exceeded", "pause_turn", "refusal"])
+)
+def test_valid_json_dates_cannot_hide_claude_token_limits(day: date, beta: bool, reason):
+    """ba667844, 4860ca8d, 8c3d49a9. A valid answer still needs a normal finish."""
     from anthropic.types.beta import BetaMessage
 
-    cls: Any = BetaMessage if beta else Message
-    return cls.model_validate(
-        {
-            "id": "msg",
-            "type": "message",
-            "role": "assistant",
-            "model": "claude",
-            "content": [
-                {
-                    "type": "tool_use",
-                    "id": "t",
-                    "name": "Answer",
-                    "input": {"answer": 4},
-                }
-            ],
-            "stop_reason": "max_tokens",
-            "stop_sequence": None,
-            "usage": {"input_tokens": 1, "output_tokens": 1},
-        }
-    )
+    from tests.coverage._anthropic import message, tool
+
+    reply = message(tool("Dated", {"day": day.isoformat()}), stop_reason="tool_use")
+    response = BetaMessage.model_validate(reply.model_dump()) if beta else reply
+    parse = mode_registry.get_handlers(Provider.ANTHROPIC, Mode.TOOLS).response_parser
+    assert parse(response, Dated, strict=True).day == day
+    response.stop_reason = reason
+    with pytest.raises(IncompleteOutputException) as error:
+        parse(response, Dated, strict=True)
+    assert error.value.last_completion is response
 
 
-def _bedrock(response: dict[str, Any]) -> dict[str, Any]:
-    return {**response, "stopReason": "max_tokens"}
-
-
-def _openai_responses_incomplete() -> Any:
-    from openai.types.responses import Response
-
-    # No incomplete_details: the error message falls back to a generic reason.
-    return Response.model_construct(status="incomplete", incomplete_details=None)
-
-
-def _genai_max_tokens() -> Any:
+@given(st.sampled_from(["SAFETY", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "RECITATION"]), st.booleans())
+def test_google_blocks_override_a_valid_payload(reason, prompt):
     types = pytest.importorskip("google.genai.types")
-    content = types.Content(role="model", parts=[types.Part(text='{"answer": 4')])
-    candidate = types.Candidate(
-        content=content, finish_reason=types.FinishReason.MAX_TOKENS
-    )
-    return types.GenerateContentResponse(candidates=[candidate])
+    parse = mode_registry.get_handlers(Provider.GENAI, Mode.JSON).response_parser
+    candidate = {"content": {"parts": [{"text": '{"name":"Ada"}'}]}, "finish_reason": "STOP" if prompt else reason}
+    fields = {
+        "candidates": [candidate],
+        "prompt_feedback": {"block_reason": "OTHER" if prompt else "BLOCKED_REASON_UNSPECIFIED"},
+    }
+    event = types.GenerateContentResponse.model_validate(fields)
+    with pytest.raises(IncompleteOutputException) as error:
+        parse(event, Item)
+    assert error.value.last_completion is event
 
 
-NONSTREAM_CASES: list[tuple[str, Provider, Mode, Callable[[], Any]]] = [
-    (
-        "bedrock-tools",
-        Provider.BEDROCK,
-        Mode.TOOLS,
-        lambda: _bedrock(_bedrock_tool_response({"answer": 4.0})),
-    ),
-    (
-        "bedrock-md-json",
-        Provider.BEDROCK,
-        Mode.MD_JSON,
-        lambda: _bedrock(_bedrock_text_response('```json\n{"answer": 4')),
-    ),
-    (
-        "bedrock-json-schema",
-        Provider.BEDROCK,
-        Mode.JSON_SCHEMA,
-        lambda: _bedrock(_bedrock_text_response('{"answer": 4')),
-    ),
-    (
-        "writer-md-json",
-        Provider.WRITER,
-        Mode.MD_JSON,
-        lambda: chat_completion(
-            content='```json\n{"answer": 4}\n```', finish_reason="length"
-        ),
-    ),
-    (
-        "writer-json-schema",
-        Provider.WRITER,
-        Mode.JSON_SCHEMA,
-        lambda: chat_completion(content='{"answer": 4}', finish_reason="length"),
-    ),
-    (
-        "anthropic-message",
-        Provider.ANTHROPIC,
-        Mode.TOOLS,
-        lambda: _anthropic_message(beta=False),
-    ),
-    (
-        "anthropic-beta-message",
-        Provider.ANTHROPIC,
-        Mode.TOOLS,
-        lambda: _anthropic_message(beta=True),
-    ),
-    (
-        "openai-responses",
-        Provider.OPENAI,
-        Mode.RESPONSES_TOOLS,
-        _openai_responses_incomplete,
-    ),
-    ("genai-json", Provider.GENAI, Mode.JSON, _genai_max_tokens),
-]
+@pytest.mark.parametrize("reason", ["ERROR_TOXIC", "TIMEOUT", "ERROR", "USER_CANCEL"])
+async def test_cohere_interruptions_remain_terminal_in_partial_streams(reason, asynchronous):
+    events = cohere(Mode.TOOLS, False, "")
+    events[-1].delta.finish_reason = reason
+    with pytest.raises(IncompleteOutputException) as error:
+        await collect_items(stream(Provider.COHERE, Mode.TOOLS, Partial[Items], events, asynchronous), asynchronous)
+    assert error.value.last_completion is events[-1]
 
 
-@pytest.mark.parametrize(
-    ("provider", "mode", "build"),
-    [c[1:] for c in NONSTREAM_CASES],
-    ids=[c[0] for c in NONSTREAM_CASES],
-)
-def test_non_streaming_token_limit_raises(
-    provider: Provider, mode: Mode, build: Callable[[], Any]
-) -> None:
-    response = build()
+@pytest.mark.parametrize("wire", [False, True])
+async def test_xai_time_limit_stops_even_a_partial_stream(wire, asynchronous):
+    event = xai_event(chunk=True, wire=wire, finish="REASON_TIME_LIMIT")
+    with pytest.raises(IncompleteOutputException, match="REASON_TIME_LIMIT"):
+        await collect_items(stream(Provider.XAI, Mode.JSON_SCHEMA, Partial[Item], [event], asynchronous), asynchronous)
 
-    with pytest.raises(IncompleteOutputException) as exc_info:
-        mode_registry.get_handlers(provider, mode).response_parser(response, Answer)
 
-    assert exc_info.value.last_completion is response
+@given(st.text(), st.sampled_from(["length", "model_length", "error"]))
+def test_mistral_stopped_reply_is_rejected_directly_and_in_batches(name, reason):
+    from instructor.batch._results import _extract
+    from tests.coverage._mistral import response
+
+    raw = response(content=Item(name=name).model_dump_json())
+    raw.choices[0].finish_reason = reason
+    with pytest.raises(IncompleteOutputException):
+        mode_registry.get_handlers(Provider.MISTRAL, Mode.JSON_SCHEMA).response_parser(raw, Item)
+    with pytest.raises(IncompleteOutputException):
+        _extract({"response": {"body": raw.model_dump()}}, "mistral")

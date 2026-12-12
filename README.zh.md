@@ -4,7 +4,7 @@
   <a href="README.md">English</a> · <b>简体中文</b>
 </p>
 
-从任意大语言模型（LLM）获取可靠的 JSON 输出。基于 Pydantic 构建，提供数据验证、类型安全与 IDE 智能提示支持。
+用 Pydantic 模型定义要提取的字段。Instructor 会请求大语言模型返回这些字段并验证结果。运行这个示例前，请[安装 `instructor[openai]`](docs/installation.md) 并设置 `OPENAI_API_KEY`。
 
 ```python
 import instructor
@@ -19,7 +19,7 @@ class User(BaseModel):
 
 # 从自然语言中直接提取
 client = instructor.from_provider("openai/gpt-6-luna")
-user = client.chat.completions.create(
+user = client.create(
     response_model=User,
     messages=[{"role": "user", "content": "John is 25 years old"}],
 )
@@ -95,7 +95,7 @@ if "name" not in user_data:
 ```python
 client = instructor.from_provider("openai/gpt-6-luna")
 
-user = client.chat.completions.create(
+user = client.create(
     response_model=User,
     messages=[{"role": "user", "content": "..."}],
 )
@@ -107,50 +107,35 @@ user = client.chat.completions.create(
 </tr>
 </table>
 
-## 秒级安装
+## 按需安装
+
+Instructor 2.0 需要 Python 3.10 或更高版本。基础包不安装模型提供商的 SDK。
 
 ```bash
-pip install instructor
+pip install "instructor[openai]"
 ```
 
-或者使用您的包管理器安装：
-```bash
-uv add instructor
-poetry add instructor
-```
+如果使用 uv 或 Poetry，可以把 `pip install` 换成 `uv add` 或 `poetry add`。
+使用 `instructor[openai,anthropic]` 同时安装两个 SDK，或用 `instructor[legacy]` 恢复 1.x 的默认依赖。参见[升级指南](docs/concepts/migration.md)。
 
-## 支持所有主流模型提供商
+<a id="支持所有主流模型提供商"></a>
 
-使用完全相同的代码对接任意 LLM 提供商：
+## 选择模型提供商
 
-```python
-import os
+安装所需的扩展包，设置对应的 API 密钥，然后选择一个模型。上面的 `client.create()` 调用保持不变。OpenAI 也支持 [Chat Completions 和 Responses](docs/integrations/model-selection.md#openai-request-defaults)。
 
-# OpenAI
-client = instructor.from_provider("openai/gpt-6-luna")
+<!-- BEGIN generated quick starts -->
 
-# Anthropic
-client = instructor.from_provider("anthropic/claude-haiku-5-5")
+| 服务提供商 | 模型标识 | 安装包 | API 密钥环境变量 |
+| --- | --- | --- | --- |
+| [OpenAI](docs/integrations/openai.md) | `openai/gpt-6-luna` | `instructor[openai]` | `OPENAI_API_KEY` |
+| [Anthropic](docs/integrations/anthropic.md) | `anthropic/claude-haiku-5-5` | `instructor[anthropic]` | `ANTHROPIC_API_KEY` |
+| [Google](docs/integrations/google.md) | `google/gemini-3.8-flash` | `instructor[google-genai]` | `GOOGLE_API_KEY` |
+| [OpenRouter](docs/integrations/openrouter.md) | `openrouter/google/gemini-3.8-flash` | `instructor[openai]` | `OPENROUTER_API_KEY` |
 
-# Google
-client = instructor.from_provider("google/gemini-3.8-flash")
+<!-- END generated quick starts -->
 
-# Ollama（本地模型）
-client = instructor.from_provider("ollama/llama3.2")
-
-# 直接传入 API 密钥（无需配置环境变量）
-client = instructor.from_provider(
-    "openai/gpt-6-luna", api_key=os.environ["OPENAI_API_KEY"]
-)
-client = instructor.from_provider("anthropic/claude-haiku-5-5", api_key=os.environ["ANTHROPIC_API_KEY"])
-client = instructor.from_provider("groq/llama-3.1-8b-instant", api_key="gsk_...")
-
-# 所有提供商均使用完全一致的 API！
-user = client.chat.completions.create(
-    response_model=User,
-    messages=[{"role": "user", "content": "..."}],
-)
-```
+第一个斜杠前的前缀决定使用哪个提供商。例如，`openrouter/google/gemini-3.8-flash` 会把完整的模型标识 `google/gemini-3.8-flash` 发给 OpenRouter，无需安装 Google SDK 或配置 Google 密钥。参见[所有前缀、默认模式和 SDK 客户端用法](docs/concepts/from_provider.md)。
 
 ## 生产就绪的核心特性
 
@@ -174,7 +159,7 @@ class User(BaseModel):
 
 
 # 当验证失败时，Instructor 会自动进行重试
-user = client.chat.completions.create(
+user = client.create(
     response_model=User,
     messages=[{"role": "user", "content": "..."}],
     max_retries=3,
@@ -188,7 +173,7 @@ user = client.chat.completions.create(
 ```python
 from instructor import Partial
 
-for partial_user in client.chat.completions.create(
+for partial_user in client.create(
     response_model=Partial[User],
     messages=[{"role": "user", "content": "..."}],
     stream=True,
@@ -204,9 +189,6 @@ for partial_user in client.chat.completions.create(
 轻松提取复杂的嵌套数据结构：
 
 ```python
-from typing import List
-
-
 class Address(BaseModel):
     street: str
     city: str
@@ -216,11 +198,11 @@ class Address(BaseModel):
 class User(BaseModel):
     name: str
     age: int
-    addresses: List[Address]
+    addresses: list[Address]
 
 
 # Instructor 会自动处理嵌套对象
-user = client.chat.completions.create(
+user = client.create(
     response_model=User,
     messages=[{"role": "user", "content": "..."}],
 )
@@ -255,7 +237,7 @@ class Product(BaseModel):
     in_stock: bool
 
 
-product = client.chat.completions.create(
+product = client.create(
     response_model=Product,
     messages=[{"role": "user", "content": "iPhone 15 Pro, $999, available now"}],
 )

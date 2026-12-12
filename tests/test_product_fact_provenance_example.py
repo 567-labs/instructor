@@ -1,116 +1,43 @@
-from examples.product_fact_provenance import FactStatus, ProductExtraction
+from examples.product_fact_provenance import FactStatus, ProductExtraction, ProductFact
+from hypothesis import example, given, strategies as st
 
 
-SOURCES = {
-    "supplier-sheet:row-7": "Material: 304 stainless steel.",
-    "package-photo:ocr": "Capacity: 750 ml.",
-}
-
-
-def test_marks_source_backed_fact_as_verified() -> None:
-    extraction = ProductExtraction.model_validate(
+@given(st.lists(st.sampled_from(["match", "invented", "missing"]), max_size=12))
+@example(["match"])
+@example(["match", "missing"])
+@example(["invented"])
+def test_only_source_backed_quotes_count_towards_confidence(kinds):
+    text = "Material: 304 STAINLESS steel."
+    evidence = [
         {
-            "facts": [
-                {
-                    "field_name": "material",
-                    "value": "304 stainless steel",
-                    "evidence": [
-                        {
-                            "source_id": "supplier-sheet:row-7",
-                            "quote": "Material: 304 stainless steel.",
-                        }
-                    ],
-                }
-            ]
-        },
-        context={"sources": SOURCES},
-    )
-
-    fact = extraction.facts[0]
-    assert fact.status is FactStatus.VERIFIED
-    assert fact.confidence == 1.0
-    assert fact.evidence[0].verified is True
-
-
-def test_keeps_unsupported_fact_visible_as_unverified() -> None:
-    extraction = ProductExtraction.model_validate(
-        {
-            "facts": [
-                {
-                    "field_name": "waterproof_rating",
-                    "value": "IPX7",
-                    "evidence": [
-                        {
-                            "source_id": "supplier-sheet:row-7",
-                            "quote": "Waterproof rating: IPX7.",
-                        }
-                    ],
-                }
-            ]
-        },
-        context={"sources": SOURCES},
-    )
-
-    fact = extraction.facts[0]
-    assert fact.status is FactStatus.UNVERIFIED
-    assert fact.confidence == 0.0
-    assert fact.evidence[0].verified is False
-
-
-def test_reports_partial_evidence_confidence() -> None:
-    extraction = ProductExtraction.model_validate(
-        {
-            "facts": [
-                {
-                    "field_name": "capacity",
-                    "value": "750 ml",
-                    "evidence": [
-                        {
-                            "source_id": "package-photo:ocr",
-                            "quote": "Capacity: 750 ml.",
-                        },
-                        {
-                            "source_id": "missing-source",
-                            "quote": "Capacity: 750 ml.",
-                        },
-                    ],
-                }
-            ]
-        },
-        context={"sources": SOURCES},
-    )
-
-    fact = extraction.facts[0]
-    assert fact.status is FactStatus.UNVERIFIED
-    assert fact.confidence == 0.5
-    assert [item.verified for item in fact.evidence] == [True, False]
-
-
-def test_missing_validation_context_cannot_mark_fact_verified() -> None:
-    extraction = ProductExtraction.model_validate(
-        {
-            "facts": [
-                {
-                    "field_name": "capacity",
-                    "value": "750 ml",
-                    "evidence": [
-                        {
-                            "source_id": "package-photo:ocr",
-                            "quote": "Capacity: 750 ml.",
-                            "verified": True,
-                        }
-                    ],
-                    "status": "verified",
-                    "confidence": 1.0,
-                }
-            ]
+            "source_id": "absent" if kind == "missing" else "sheet",
+            "quote": "304 stainless steel" if kind == "invented" else text,
+            "verified": True,
         }
-    )
+        for kind in kinds
+    ]
+    data = dict(field_name="material", value="304 stainless  steel", evidence=evidence, status="verified", confidence=1)
+    extracted = ProductExtraction.model_validate({"facts": [data]}, context={"sources": {"sheet": text}})
+    # Reusing a model instance must not carry verified flags across contexts or change the original.
+    for value in (extracted, extracted.model_dump()):
+        [unchecked] = ProductExtraction.model_validate(value).facts
+        assert unchecked.confidence == 0 and unchecked.status is FactStatus.UNVERIFIED
+        assert not any(e.verified for e in unchecked.evidence)
+    [fact] = extracted.facts
+    assert [e.verified for e in fact.evidence] == [k == "match" for k in kinds]
+    assert fact.confidence == (kinds.count("match") / len(kinds) if kinds else 0)
+    assert (fact.status is FactStatus.VERIFIED) == (fact.confidence == 1)
 
-    fact = extraction.facts[0]
-    assert fact.status is FactStatus.UNVERIFIED
-    assert fact.confidence == 0.0
-    assert fact.evidence[0].verified is False
+
+@given(st.integers(0, 999), st.sampled_from(["7", "-", "+", "−", "1.", "0,", "_"]))
+@example(50, "7")
+def test_shortened_numbers_and_blank_values_never_verify(quantity, prefix):
+    value = f"{quantity} ml"
+    source = f"Capacity: {prefix}{value}."
+    for quote, expected in ((source, value), (value, value), (source, " "), ("", None)):
+        data = {"field_name": "capacity", "value": expected, "evidence": [{"source_id": "photo", "quote": quote}]}
+        fact = ProductFact.model_validate(data, context={"sources": {"photo": source}})
+        assert fact.confidence == 0 and fact.status is FactStatus.UNVERIFIED
 
 
 def test_claim_extraction_checks_quotes_without_creating_a_client(monkeypatch):
@@ -121,23 +48,13 @@ def test_claim_extraction_checks_quotes_without_creating_a_client(monkeypatch):
     from pydantic import ValidationError
 
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
-    example = (
-        Path(__file__).resolve().parents[1] / "examples" / "claim-extraction" / "run.py"
-    )
+    example = Path(__file__).resolve().parents[1] / "examples" / "claim-extraction" / "run.py"
     claims = runpy.run_path(str(example))["ClaimList"]
     source = "The Vega bottle holds 750 mL. Its finish is beautiful."
     data = {
         "claims": [
-            {
-                "text": "The bottle holds 750 mL.",
-                "quote": "holds 750 mL",
-                "is_verifiable": True,
-            },
-            {
-                "text": "The finish is beautiful.",
-                "quote": "finish is beautiful",
-                "is_verifiable": False,
-            },
+            {"text": "The bottle holds 750 mL.", "quote": "holds 750 mL", "is_verifiable": True},
+            {"text": "The finish is beautiful.", "quote": "finish is beautiful", "is_verifiable": False},
         ]
     }
     result = claims.model_validate(data, context={"source": source})

@@ -3,6 +3,8 @@ title: "Self-Verify LLM Responses"
 description: "The self-verification framework generates multiple response candidates, then uses an LLM to verify these candidates."
 ---
 
+# Verify candidate answers
+
 We want to verify that an LLM response is correct. How can we automate this?
 
 The self-verification framework generates multiple response candidates, then uses an LLM to verify these candidates. The process follows two stages:
@@ -53,6 +55,7 @@ The full pipeline with forward reasoning and backward verification can be implem
 import instructor
 from pydantic import BaseModel
 from typing import Literal
+
 client = instructor.from_provider("openai/gpt-6-luna")
 
 n = 3  # Number of candidates to generate

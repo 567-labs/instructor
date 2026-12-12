@@ -1,6 +1,6 @@
 ---
 title: Provider setup
-description: Choose the Python package and API key for OpenAI, Claude, Gemini, Cohere, or Mistral. Test your Instructor client with a structured extraction.
+description: Choose the Python package and API key for OpenAI, Claude, Gemini, OpenRouter, Cohere or Mistral. Test your client with a structured extraction.
 ---
 
 # Set up your LLM provider {#instructor-installation-guide-setup-for-llm-structured-outputs}
@@ -9,17 +9,18 @@ Once you've [installed Instructor](../../installation.md), choose a provider and
 
 ## Choose an SDK and API key
 
-The base install includes the OpenAI SDK. For other providers, install the extra listed below. If you use a uv project, replace `python -m pip install` with `uv add`.
+Install the extra for each provider you use. If you use a uv project, replace `python -m pip install` with `uv add`.
 
 | Provider | Install command | Environment variable |
 | --- | --- | --- |
-| [OpenAI](../../integrations/openai.md) | `python -m pip install instructor` | `OPENAI_API_KEY` |
+| [OpenAI](../../integrations/openai.md) | `python -m pip install "instructor[openai]"` | `OPENAI_API_KEY` |
 | [Anthropic Claude](../../integrations/anthropic.md) | `python -m pip install "instructor[anthropic]"` | `ANTHROPIC_API_KEY` |
 | [Google Gemini](../../integrations/google.md) | `python -m pip install "instructor[google-genai]"` | `GOOGLE_API_KEY` |
+| [OpenRouter](../../integrations/openrouter.md) | `python -m pip install "instructor[openai]"` | `OPENROUTER_API_KEY` |
 | [Cohere](../../integrations/cohere.md) | `python -m pip install "instructor[cohere]"` | `CO_API_KEY` |
 | [Mistral](../../integrations/mistral.md) | `python -m pip install "instructor[mistral]"` | `MISTRAL_API_KEY` |
 
-For [LiteLLM](../../integrations/litellm.md), install `instructor[litellm]` and configure credentials for the underlying provider. See [all integrations](../../integrations/index.md) for local models and cloud platforms.
+For [LiteLLM](../../integrations/litellm.md), install `instructor[litellm]` and configure credentials for the underlying provider. See [matching rules and defaults](../../concepts/from_provider.md) for local models, aliases and gateways.
 
 ## Set your API key
 

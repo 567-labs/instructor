@@ -1,8 +1,3 @@
-"""Legacy Anthropic provider path backed by v2."""
+from instructor.providers._compat import legacy_paths
 
-from instructor.providers._compat import make_getattr
-
-__getattr__ = make_getattr(
-    "anthropic",
-    ("client", "handlers", "schema", "multimodal", "parallel", "templating", "usage"),
-)
+__getattr__, _helpers = legacy_paths("anthropic", "handlers", "schema", "multimodal", "parallel", "templating", "usage")

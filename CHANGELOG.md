@@ -10,7 +10,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 ## [Unreleased]
 
 ### Fixed
-- **CLI**: `instructor files download` uses `files.content` and writes raw bytes; `files list` reads every page; `files delete` and `jobs cancel` exit nonzero on failure. ([#2979](https://github.com/567-labs/instructor/issues/2979), [#2984](https://github.com/567-labs/instructor/issues/2984))
+- **CLI**: `instructor files download` uses `files.content` and writes raw bytes. `files list` reads every page, and `files delete` exits nonzero on failure. ([#2979](https://github.com/567-labs/instructor/issues/2979), [#2984](https://github.com/567-labs/instructor/issues/2984))
 - **CLI (Anthropic batch)**: `batch download-file` and `batch results` keep the existing file when the result stream fails.
 - **Batch (OpenAI)**: Result downloads replace the destination atomically, in-memory uploads are named `batch.jsonl`, cancelled batches return partial results, and stopped batches with no finished requests return immediately. ([#3008](https://github.com/567-labs/instructor/issues/3008), [#2996](https://github.com/567-labs/instructor/issues/2996))
 - **Batch (legacy)**: `BatchJob.parse_from_string` rejects OpenAI `length` and Anthropic `max_tokens` records even when their JSON validates.
@@ -49,11 +49,10 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 - Message templating now renders Bedrock Converse text, Anthropic system blocks and OpenAI Responses input text.
 - Template rendering raises on undefined variables and preserves explicit Jinja raw blocks. Consecutive plain-text messages are joined once per role run.
 - Sync and async response helpers now log raw provider responses only when DEBUG is enabled and `INSTRUCTOR_LOG_RAW_RESPONSES=1` is set.
-- Distillation resolves quoted model return types. Distillation and LLM validators default to gpt-4.1-mini.
 - Image, PDF and audio data URIs accept case-insensitive media types and optional parameters. Audio MIME aliases are normalized consistently across input sources.
 - Media probes retry unsupported HEAD requests with a streamed GET. Missing local paths fall back to text, Bedrock PDF names are normalized, and assistant tool-call turns preserve missing or null content.
 - Request preparation logs only the mode and response model, keeping provider credentials and custom authentication headers out of debug records.
-- OpenAI batch retrieval can download available records from expired batches, and the file and fine-tuning commands stop when uploaded files fail processing.
+- OpenAI batch retrieval can download available records from expired batches, and the file commands stop when uploaded files fail processing.
 - Parallel tools dispatch by their declared provider names and reject ambiguous names before sending a request.
 - Handler registration preserves constructor errors, opaque hook callbacks can run without a signature, and shallow client copies rebind their response helpers.
 - Gemini MD_JSON now prepares requests without changing the caller’s messages or nested content lists. ([#2716](https://github.com/567-labs/instructor/issues/2716))
@@ -63,15 +62,41 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 - OpenAI RESPONSES_TOOLS now preserves caller tools (e.g. code interpreter, web search) and avoids forcing tool choice when additional tools are provided. ([#2713](https://github.com/567-labs/instructor/issues/2713))
 - OpenAI-compatible and Cohere JSON modes join text blocks while ignoring reasoning blocks. Responses API token counts contribute to retry totals, and fenced JSON validates through the compatibility parser.
 - Reserved TypedDict keys survive schema and cache round trips. Collection response types and Iterable scalar items return native values. Response-schema wrappers are reused without keeping dynamic input models alive.
-- Update provider SDKs and developer tooling, with Python 3.9-compatible core and example pins and separate OpenAI 2.x and 3.x installation coverage.
+- Check OpenAI 2.x and 3.x installs separately.
 
 ### Changed
 
-- The dependency resolver supports OpenAI 3.x and newer Jiter while retaining Python 3.9 compatibility. The LiteLLM extras accept 1.x releases and exclude the compromised 1.82.7 and 1.82.8 versions.
+- The LiteLLM extras accept 1.x releases and exclude the compromised 1.82.7 and 1.82.8 versions.
 
 ### Tests / CI
 
 - Update the pinned checkout, artifact, setup-uv, and Codex actions.
+
+## [2.0.0.dev1] - 2026-12-11
+
+### Breaking changes
+
+- [Instructor 2.0](https://github.com/567-labs/instructor/pull/3179) requires Python 3.10+ and Pydantic 2.8+ (2.12+ on Python 3.14 and later). The base install has no provider SDK. Choose `instructor[openai]`, `instructor[anthropic]` or both. [`legacy`](docs/installation.md) restores the former default dependencies.
+- Removed fine-tuning, dataset capture, `instructor jobs`, `instructor.cli.jobs`, `instructor.distil`, `Instructions` and `FinetuneFormat`. [Uploads](docs/cli/files.md) default to `user_data` and reject the training purpose. Existing provider resources and inference with fine-tuned model IDs are unaffected.
+- Retired the Fireworks 0.x adapter and private per-provider factory helpers. [Check SDK minimums and deprecated APIs](docs/integrations/deprecations.md) before upgrading. The [example index](examples/README.md) maps retired scripts to current guides.
+- Instructor rejects ambiguous or mismatched tool replies. Refusals and token limits can raise `IncompleteOutputException` during iteration. Partial streams emit fewer previews after 8,192 characters and reject input above 1,048,576 characters. ([#3185](https://github.com/567-labs/instructor/issues/3185))
+
+### Provider matching
+
+- The [factory](docs/concepts/from_provider.md) looks up the exact prefix before the first slash, checks the mode, then loads the selected SDK and wrapper. Named gateways ignore ambient OpenAI credentials and custom headers. Caller-owned clients keep their settings.
+- [OpenAI](docs/integrations/model-selection.md) selects Responses for models that require it, including in batches. Anthropic and Bedrock share Claude tool defaults. Anthropic uses `output_config.format` for JSON Schema. Explicit tool choices take precedence.
+- Google accepts `enterprise=` for Vertex AI, preserves system instructions and validates JSON once with the caller’s context. Use the validated result even when the SDK’s `.parsed` is a dictionary. ([#3154](https://github.com/567-labs/instructor/issues/3154))
+- Databricks keeps its provider identity. LiteLLM rejects the SDK-only Responses endpoint. Azure defaults to `2024-10-21` and rejects conflicting credentials. Hubris and Together use `api.hubris.pro` and `api.together.ai`. See the [migration guide](docs/concepts/migration.md).
+- Empty parallel replies are retryable. Chat adapters pair each declared call with its correction. OpenRouter requests corrected JSON, DeepSeek preserves reasoning, and native xAI supports templates and caching. ([#3203](https://github.com/567-labs/instructor/issues/3203), [#3139](https://github.com/567-labs/instructor/issues/3139))
+
+### Requests, streaming and batches
+
+- Client-level `context` reaches templates and validators. A per-call value replaces it, including `{}`. Factories and Responses helpers type-check shared options and infer sync or async clients, including Decisions.
+- `create_with_completion` returns the latest raw response alongside scalars and parallel iterators. `validation_feedback="compact"` limits corrections to schema fields and built-in error codes. Full feedback remains the default.
+- Streams preserve tool identity, close on early exit and reject unfinished records. Iterable models can resolve forward references with `model_rebuild()`. Bedrock runs blocking calls in a worker thread for async clients.
+- Token budgets reject inconsistent counts. Usage includes Groq and beta Anthropic tokens, cumulative OpenRouter costs and independent snapshots for listeners. Scaled Decisions scores stay within bounds.
+- OpenAI receives only the file name of a local PDF. The cache skips opaque credentials and malformed Unicode. `make_cache_key` raises `UnicodeError` on literal surrogates.
+- Batch writers compile one schema and stream rows. `get_results` and `iter_results` download once. Parsers distinguish nullable JSON from missing data and accept matching tool arguments with blank message text. Failed CLI writes preserve existing files. ([#3217](https://github.com/567-labs/instructor/issues/3217), [#3213](https://github.com/567-labs/instructor/pull/3213), [#3216](https://github.com/567-labs/instructor/pull/3216))
 
 ## [1.18.0] - 2026-09-26
 
@@ -473,6 +498,7 @@ previous published version is 1.16.0.
 - Pydantic v2 deprecation warnings resolved by migrating from class `Config` to `ConfigDict` ([#1782](https://github.com/567-labs/instructor/pull/1782))
 
 [Unreleased]: https://github.com/567-labs/instructor/compare/v1.18.0...HEAD
+[2.0.0.dev1]: https://github.com/567-labs/instructor/compare/v1.18.0...v2.0.0.dev1
 [1.18.0]: https://github.com/567-labs/instructor/compare/v1.17.1...v1.18.0
 [1.17.1]: https://github.com/567-labs/instructor/compare/v1.17.0...v1.17.1
 [1.17.0]: https://github.com/567-labs/instructor/compare/v1.16.0...v1.17.0

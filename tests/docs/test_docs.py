@@ -1,18 +1,64 @@
+import re
+import sys
+from importlib.metadata import metadata
+from pathlib import Path
+
 import pytest
-from pytest_examples import find_examples, CodeExample, EvalExample
+from pytest_examples import find_examples
+
+from scripts.check_docs import main
 
 
-@pytest.mark.parametrize("example", find_examples("README.md"), ids=str)
-def test_readme(example: CodeExample, eval_example: EvalExample):
-    if eval_example.update_examples:
-        eval_example.format(example)
-    else:
-        eval_example.lint(example)
+@pytest.mark.parametrize("kind", ["headings", "metadata", "links"])
+def test_markdown_sources_are_consistent(monkeypatch, kind):
+    monkeypatch.setattr(sys, "argv", ["check_docs", kind, "--strict"])
+    main()
 
 
-@pytest.mark.parametrize("example", find_examples("docs/index.md"), ids=str)
-def test_index(example: CodeExample, eval_example: EvalExample):
-    if eval_example.update_examples:
-        eval_example.format(example)
-    else:
-        eval_example.lint(example)
+@pytest.mark.parametrize(("kind", "line"), [("headings", 11), ("links", 12)])
+def test_fenced_examples_preserve_diagnostic_line_numbers(tmp_path, monkeypatch, capsys, kind, line):
+    source = tmp_path / "guide.md"
+    source.write_text(
+        "---\ndescription: example\n---\n# Guide\n~~~~md\n~~~\n"
+        "# Repeated\n[example](absent.md)\n~~~\n~~~~\n### Skipped\n[broken](missing.md)\n"
+    )
+    monkeypatch.setattr(sys, "argv", ["check_docs", kind, "--strict", "--file", str(source)])
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 1
+    assert re.findall(r"Line (\d+):", capsys.readouterr().out) == [str(line)]
+
+
+def test_install_commands_refer_to_published_extras():
+    extras = set(metadata("instructor").get_all("Provides-Extra") or ())
+    paths = [*Path(".").glob("README*.md"), Path("docs/llms.txt"), *Path("docs").rglob("*.md")]
+    for path in paths:
+        if path.parts[1:2] in (("blog",), ("templates",)):
+            continue
+        for group in re.findall(r"instructor\[([\w,-]+)\]", path.read_text()):
+            assert set(group.replace("_", "-").split(",")) <= extras, (path, group)
+
+
+def test_documented_commands_parse_without_running_them():
+    import shlex
+
+    from typer.main import get_command
+
+    from instructor.cli.cli import app
+
+    root = get_command(app)
+    for path in (*Path("docs/cli").glob("*.md"), Path("docs/concepts/batch.md")):
+        for example in re.findall(r"^instructor (.+)$", path.read_text(), re.M):
+            command, args = root, shlex.split(example)
+            while args and args[0] in (children := getattr(command, "commands", {})):
+                command = children[args.pop(0)]
+            if args == ["--help"]:
+                continue
+            assert not hasattr(command, "commands"), (path, example)
+            with command.make_context(command.name, args) as ctx:
+                assert not ctx.args, (path, example)
+
+
+def test_architecture_walkthrough_runs_offline():
+    (example,) = find_examples("docs/architecture.md")
+    exec(compile(example.source, "docs/architecture.md", "exec"), {})

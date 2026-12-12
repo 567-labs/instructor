@@ -1,9 +1,8 @@
-from pydantic import BaseModel
-import anthropic
-import instructor
+"""Set ANTHROPIC_API_KEY before running this example."""
 
-# Patching the Anthropics client with the instructor for enhanced capabilities
-client = instructor.from_anthropic(anthropic.Anthropic())
+from pydantic import BaseModel
+
+import instructor
 
 
 class Properties(BaseModel):
@@ -17,17 +16,9 @@ class User(BaseModel):
     properties: list[Properties]
 
 
-user = client.messages.create(
-    model="claude-haiku-5-5",
-    max_tokens=1024,
-    max_retries=0,
-    messages=[
-        {
-            "role": "user",
-            "content": "Create a user for a model with a name, age, and properties.",
-        }
-    ],
-    response_model=User,
-)
-
-print(user.model_dump_json(indent=2))
+if __name__ == "__main__":
+    client = instructor.from_provider("anthropic/claude-haiku-5-5")
+    user = client.create(
+        User, [{"role": "user", "content": "Morgan, age 32, has a purple bicycle."}]
+    )
+    print(user.model_dump_json(indent=2))

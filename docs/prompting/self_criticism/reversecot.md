@@ -1,6 +1,9 @@
 ---
+title: Reconstruct the original question
 description: "Reverse Chain Of Thought is a method to help identify logical inconsistencies in the reasoning steps of a large language model's response"
 ---
+
+# Reconstruct the original question
 
 We can use a method called Reverse Chain Of Thought<sup><a href="https://arxiv.org/pdf/2305.11499">1</a></sup> to reverse engineer a problem given a solution. This helps us to find specific inconsistencies in the reasoning steps taken by our model and to give targeted feedback which can improve the quality of the solution.
 
@@ -12,9 +15,10 @@ This is done through a 3 step process
 
 We can implement this using `instructor` as seen below.
 
-```python hl_lines="54-59 76-83 98-107 127-140 155-167"
+```python hl_lines="49-54 71-78 93-102 122-135 150-162"
 import instructor
 from pydantic import BaseModel, Field
+
 client = instructor.from_provider("openai/gpt-6-luna")
 
 
@@ -28,11 +32,9 @@ class ReconstructedPrompt(BaseModel):
 
 
 class ConditionList(BaseModel):
-    conditions: list[str] = Field(
-        description="""Key information and conditions present
+    conditions: list[str] = Field(description="""Key information and conditions present
         in the reasoning steps which are relevant to answering
-        the question"""
-    )
+        the question""")
 
 
 class ModelFeedback(BaseModel):
@@ -41,19 +43,15 @@ class ModelFeedback(BaseModel):
         the original condition list and the reconstructed condition
         list"""
     )
-    feedback: str = Field(
-        description="""Feedback on how to fix the inconsistencies
+    feedback: str = Field(description="""Feedback on how to fix the inconsistencies
         detected in the original condition list and the reconstructed
-        condition list"""
-    )
+        condition list""")
     is_equal: bool
 
 
 class ModelResponse(BaseModel):
-    chain_of_thought: str = Field(
-        description="""Logical Steps that were taken to derive
-        the final concluding statement"""
-    )
+    chain_of_thought: str = Field(description="""Logical Steps that were taken to derive
+        the final concluding statement""")
     correct_answer: str
 
 
@@ -262,6 +260,6 @@ if __name__ == "__main__":
     """
 ```
 
-### References
+## References
 
 <sup id="ref-1">1</sup>: [RCoT: Detecting And Rectifying Factual Inconsistency In Reasoning By Reversing Chain-Ofthought](https://arxiv.org/pdf/2305.11499)

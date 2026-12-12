@@ -1,4 +1,6 @@
 ---
+slug: migrating-to-uv
+title: Migrating Instructor to uv
 authors:
   - ivanleomk
 categories:
@@ -10,6 +12,8 @@ draft: false
 tags:
   - Migrations
 ---
+
+# Migrating Instructor to uv
 
 ## Why we migrated to uv
 

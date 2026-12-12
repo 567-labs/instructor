@@ -9,7 +9,7 @@ To enhance the clarity and usability of your model and prompt, incorporating exa
 
 ```python
 import instructor
-from typing import Iterable
+from collections.abc import Iterable
 from pydantic import BaseModel, ConfigDict
 
 client = instructor.from_provider("openai/gpt-6-luna")
@@ -42,31 +42,20 @@ class SyntheticQA(BaseModel):
 
 def get_synthetic_data() -> Iterable[SyntheticQA]:
     return client.create(
-        model="gpt-6-luna",
         messages=[
             {"role": "system", "content": "Generate synthetic examples"},
             {
                 "role": "user",
-                "content": "Generate the exact examples you see in the examples of this prompt. ",
+                "content": "Generate three new questions and answers about geography.",
             },
         ],
         response_model=Iterable[SyntheticQA],
-    )  # type: ignore
+    )
 
 
 if __name__ == "__main__":
     for example in get_synthetic_data():
         print(example)
-        #> question='What is the capital of France?' answer='Paris'
-        #> question='What is the largest planet in our solar system?' answer='Jupiter'
-        #> question="Who wrote 'To Kill a Mockingbird'?" answer='Harper Lee'
-        """
-        question="What element does 'O' represent on the periodic table?" answer='Oxygen'
-        """
-        """
-        question="What element does 'O' represent on the periodic table?" answer='Oxygen'
-        """
-        """
-        question="What element does 'O' represent on the periodic table?" answer='Oxygen'
-        """
 ```
+
+Review the generated examples before using them.

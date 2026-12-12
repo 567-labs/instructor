@@ -1,6 +1,9 @@
 ---
+title: Rephrase an ambiguous question
 description: "To help the model better infer human intention from ambiguous prompts, we can ask the model to rephrase and respond (RaR)."
 ---
+
+# Rephrase an ambiguous question
 
 How can we identify and clarify ambiguous information in the prompt?
 
@@ -20,9 +23,10 @@ To help the model better infer human intention from ambiguous prompts, we can as
 
 ## Implementation
 
-```python hl_lines="19"
+```python hl_lines="20"
 from pydantic import BaseModel
 import instructor
+
 client = instructor.from_provider("openai/gpt-6-luna")
 
 

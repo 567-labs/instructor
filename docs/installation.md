@@ -1,31 +1,47 @@
 ---
 title: Install Instructor
-description: Check Python compatibility, install Instructor with pip or uv, and verify the version. The base package includes Pydantic and the OpenAI SDK.
+description: Install the provider SDKs and optional features you need, or keep the default dependencies from Instructor 1.x.
 ---
 
 # Install Instructor for Python
 
-Instructor 1.18 requires Python 3.10 or later. If you're upgrading from 1.17 on Python 3.9, create an environment with a newer Python interpreter first.
+Instructor 2.0 requires Python 3.10 or later. Choose the SDKs you need.
+For a uv project, use `uv add` in place of `python -m pip install`.
 
-## Install the package
+| Use | Install command |
+| --- | --- |
+| Define and validate Pydantic models locally | `python -m pip install instructor` |
+| OpenAI, OpenRouter, Azure OpenAI or compatible gateways | `python -m pip install "instructor[openai]"` |
+| Anthropic Claude | `python -m pip install "instructor[anthropic]"` |
+| Google Gemini or Vertex AI | `python -m pip install "instructor[google-genai]"` |
+| OpenAI and Anthropic together | `python -m pip install "instructor[openai,anthropic]"` |
+| The 1.x default dependencies | `python -m pip install "instructor[legacy]"` |
 
-=== "pip"
+Check [the extra for your provider prefix](./concepts/from_provider.md#supported-providers)
+and [how to set the API key](./learning/getting_started/installation.md).
+To install from a checkout, run `python -m pip install ".[openai,anthropic]"` in the repository root.
 
-    In an activated virtual environment, run
+## Upgrade from 1.x
 
-    ```bash
-    python -m pip install instructor
-    ```
+A bare `instructor` requirement now omits OpenAI and the features below.
+Select the extras you need or use `instructor[legacy]` for the 1.x default
+dependencies. Keep additional SDKs, for example `instructor[legacy,anthropic]`.
 
-=== "uv"
+| Extra | When you need it |
+| --- | --- |
+| `templates` | Render Jinja expressions in messages. Plain validation context works in core. |
+| `media` | Download or probe remote media with redirect, address and size checks. Inline data and local files work in core. |
+| `citations` | Match approximate quotations. Exact matching works in core. |
+| `decisions` | Call decision endpoints directly without an SDK. Borrowed HTTPX and HTTPX2 clients also work. |
+| `cli` | Run the `instructor` command. Add the provider used by that command. |
 
-    In a uv project, run
+For example, `python -m pip install "instructor[anthropic,templates,media]"`
+enables Claude, templated messages and remote media. OpenAI stays optional.
 
-    ```bash
-    uv add instructor
-    ```
+### What to check in an existing application
 
-The base package includes Pydantic and the OpenAI SDK. For Claude, Gemini, or another provider, see [provider SDKs and API keys](./learning/getting_started/installation.md).
+The `legacy` extra restores only dependencies. Review the [upgrade checklist](concepts/migration.md#check-changes-that-can-affect-your-application)
+and replace any [retired APIs](integrations/deprecations.md) your application uses.
 
 ## Check the installed version
 

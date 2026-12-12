@@ -1,1230 +1,297 @@
+"""Run the same observable retry contracts through both public entry points."""
+
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
-from types import SimpleNamespace
 from typing import Any
+from unittest import TestCase
+from unittest.mock import AsyncMock, MagicMock, Mock, call, patch
 
 import pytest
-from pydantic import BaseModel, ValidationError
-from tenacity import (
-    AsyncRetrying,
-    Retrying,
-    retry_if_exception_type,
-    stop_after_attempt,
-)
+from hypothesis import example, given, strategies as st
+from pydantic import ValidationError
+from tenacity import AsyncRetrying, RetryError, Retrying, retry_if_exception_type, stop_after_attempt
 
-from instructor import Mode, Provider
-from instructor.v2.core.errors import InstructorRetryException, ResponseParsingError
-from instructor.v2.core.hooks import Hooks
-from instructor.v2.core.retry import (
-    _finalize_parsed_response,
-    _initialize_usage,
-    retry_async_v2,
-    retry_sync_v2,
-)
+from instructor import Mode, Partial, Provider
+from instructor.v2.core import retry
+from instructor.v2.core.errors import IncompleteOutputException, InstructorRetryException, ResponseParsingError
+from instructor.v2.core.hooks import HookName, Hooks
 from instructor.v2.dsl.response_list import ListResponse
-
-
-class Answer(BaseModel):
-    value: int
-
-
-def _validation_error(value: str = "bad") -> ValidationError:
-    try:
-        Answer.model_validate({"value": value})
-    except ValidationError as exc:
-        return exc
-    raise AssertionError("Expected a validation error")
-
-
-def test_finalize_parsed_response_wraps_plain_list_and_sets_raw_response() -> None:
-    response = object()
-    parsed = [Answer(value=1), Answer(value=2)]
-
-    finalized = _finalize_parsed_response(parsed, response)
-
-    assert isinstance(finalized, ListResponse)
-    assert list(finalized) == parsed
-    assert finalized._raw_response is response
-
-
-def test_initialize_usage_returns_openai_usage_shape() -> None:
-    usage = _initialize_usage(Provider.OPENAI)
-
-    assert usage.completion_tokens == 0
-    assert usage.prompt_tokens == 0
-    assert usage.total_tokens == 0
-
-
-def test_retry_sync_v2_returns_raw_result_when_no_response_model() -> None:
-    def fake_func(*args: Any, **kwargs: Any) -> str:
-        return f"{args[0]}:{kwargs['suffix']}"
-
-    result = retry_sync_v2(
-        func=fake_func,
-        response_model=None,
-        provider=Provider.OPENAI,
-        mode=Mode.TOOLS,
-        context=None,
-        max_retries=1,
-        args=("hello",),
-        kwargs={"suffix": "world"},
-        strict=True,
-        hooks=None,
-    )
-
-    assert result == "hello:world"
-
-
-def test_retry_sync_v2_reasks_after_validation_error(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    calls: list[dict[str, Any]] = []
-    parser_calls: list[str] = []
-    emitted: dict[str, list[Any]] = {
-        "args": [],
-        "responses": [],
-        "errors": [],
-        "completion_errors": [],
-        "last_attempts": [],
-    }
-
-    def fake_func(*_args: Any, **kwargs: Any) -> dict[str, Any]:
-        calls.append(dict(kwargs))
-        return {"payload": kwargs["messages"][-1]["content"]}
-
-    def fake_parser(**kwargs: Any) -> Answer:
-        parser_calls.append(kwargs["response"]["payload"])
-        if len(parser_calls) == 1:
-            raise _validation_error()
-        return Answer(value=7)
-
-    def fake_reask_handler(
-        kwargs: dict[str, Any], response: Any, exception: ValidationError
-    ) -> dict[str, Any]:
-        assert response == {"payload": "first"}
-        assert isinstance(exception, ValidationError)
-        return {
-            **kwargs,
-            "messages": [*kwargs["messages"], {"role": "user", "content": "second"}],
-        }
-
-    hooks = Hooks()
-    hooks.on("completion:kwargs", lambda **kwargs: emitted["args"].append(kwargs))
-    hooks.on(
-        "completion:response",
-        lambda response: emitted["responses"].append(response),
-    )
-    hooks.on(
-        "parse:error",
-        lambda error, **kwargs: emitted["errors"].append((error, kwargs)),
-    )
-    hooks.on(
-        "completion:error",
-        lambda error, **kwargs: emitted["completion_errors"].append((error, kwargs)),
-    )
-    hooks.on(
-        "completion:last_attempt",
-        lambda error, **kwargs: emitted["last_attempts"].append((error, kwargs)),
-    )
-
-    def no_validate(_provider: Provider, _mode: Mode) -> None:
-        return None
-
-    def get_handlers(_provider: Provider, _mode: Mode) -> SimpleNamespace:
-        return SimpleNamespace(
-            response_parser=fake_parser,
-            reask_handler=fake_reask_handler,
-        )
-
-    def update_usage(response: Any, total_usage: Any) -> Any:
-        assert total_usage == {"tokens": 0}
-        return response
-
-    def initialize_usage(_provider: Provider) -> dict[str, int]:
-        return {"tokens": 0}
-
-    monkeypatch.setattr(
-        "instructor.v2.core.retry.RegistryValidationMixin.validate_mode_registration",
-        no_validate,
-    )
-    monkeypatch.setattr(
-        "instructor.v2.core.retry.mode_registry.get_handlers",
-        get_handlers,
-    )
-    monkeypatch.setattr(
-        "instructor.v2.core.retry.update_total_usage",
-        update_usage,
-    )
-    monkeypatch.setattr(
-        "instructor.v2.core.retry._initialize_usage",
-        initialize_usage,
-    )
-
-    result = retry_sync_v2(
-        func=fake_func,
-        response_model=Answer,
-        provider=Provider.OPENAI,
-        mode=Mode.TOOLS,
-        context={"tenant": "acme"},
-        max_retries=Retrying(
-            stop=stop_after_attempt(2),
-            retry=retry_if_exception_type(ValidationError),
-            reraise=True,
-        ),
-        args=(),
-        kwargs={"messages": [{"role": "user", "content": "first"}]},
-        strict=True,
-        hooks=hooks,
-    )
-
-    assert result.value == 7
-    assert len(calls) == 2
-    assert calls[1]["messages"][-1]["content"] == "second"
-    assert parser_calls == ["first", "second"]
-    assert len(emitted["args"]) == 2
-    assert len(emitted["responses"]) == 2
-    assert len(emitted["errors"]) == 1
-    assert isinstance(emitted["errors"][0][0], ValidationError)
-    assert emitted["errors"][0][1]["attempt_number"] == 1
-    assert emitted["completion_errors"] == []
-    assert emitted["last_attempts"] == []
-
-
-def test_retry_sync_v2_emits_last_attempt_metadata_on_exhaustion(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    emitted: dict[str, list[Any]] = {"completion_errors": [], "last_attempts": []}
-
-    def fake_func(*_args: Any, **kwargs: Any) -> dict[str, Any]:
-        return {"payload": kwargs["messages"][-1]["content"]}
-
-    def always_fail_parser(**_kwargs: Any) -> Answer:
-        raise _validation_error()
-
-    def reask_kwargs(
-        kwargs: dict[str, Any], response: Any, exception: ValidationError
-    ) -> dict[str, Any]:
-        assert response["payload"] in {"first", "retry"}
-        assert isinstance(exception, ValidationError)
-        return {
-            **kwargs,
-            "messages": [*kwargs["messages"], {"role": "user", "content": "retry"}],
-        }
-
-    hooks = Hooks()
-    hooks.on(
-        "completion:error",
-        lambda error, **kwargs: emitted["completion_errors"].append((error, kwargs)),
-    )
-    hooks.on(
-        "completion:last_attempt",
-        lambda error, **kwargs: emitted["last_attempts"].append((error, kwargs)),
-    )
-
-    def no_validate(_provider: Provider, _mode: Mode) -> None:
-        return None
-
-    def get_handlers(_provider: Provider, _mode: Mode) -> SimpleNamespace:
-        return SimpleNamespace(
-            response_parser=always_fail_parser,
-            reask_handler=reask_kwargs,
-        )
-
-    def update_usage(response: Any, total_usage: Any) -> Any:
-        assert total_usage == {"tokens": 0}
-        return response
-
-    def initialize_usage(_provider: Provider) -> dict[str, int]:
-        return {"tokens": 0}
-
-    monkeypatch.setattr(
-        "instructor.v2.core.retry.RegistryValidationMixin.validate_mode_registration",
-        no_validate,
-    )
-    monkeypatch.setattr(
-        "instructor.v2.core.retry.mode_registry.get_handlers",
-        get_handlers,
-    )
-    monkeypatch.setattr(
-        "instructor.v2.core.retry.update_total_usage",
-        update_usage,
-    )
-    monkeypatch.setattr(
-        "instructor.v2.core.retry._initialize_usage",
-        initialize_usage,
-    )
-
-    with pytest.raises(InstructorRetryException):
-        retry_sync_v2(
-            func=fake_func,
-            response_model=Answer,
-            provider=Provider.OPENAI,
-            mode=Mode.TOOLS,
-            context=None,
-            max_retries=1,
-            args=(),
-            kwargs={"messages": [{"role": "user", "content": "first"}]},
-            strict=True,
-            hooks=hooks,
-        )
-
-    assert emitted["completion_errors"] == []
-    assert len(emitted["last_attempts"]) == 1
-    assert emitted["last_attempts"][0][1] == {
-        "attempt_number": 2,
-        "max_attempts": 2,
-        "is_last_attempt": True,
-    }
-
-
-def test_retry_sync_v2_marks_api_error_as_last_attempt(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    calls = 0
-    emitted: dict[str, list[Any]] = {"completion_errors": [], "last_attempts": []}
-
-    def fake_func(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
-        nonlocal calls
-        calls += 1
-        raise RuntimeError("boom")
-
-    hooks = Hooks()
-    hooks.on(
-        "completion:error",
-        lambda error, **kwargs: emitted["completion_errors"].append((error, kwargs)),
-    )
-    hooks.on(
-        "completion:last_attempt",
-        lambda error, **kwargs: emitted["last_attempts"].append((error, kwargs)),
-    )
-
-    def no_validate(_provider: Provider, _mode: Mode) -> None:
-        return None
-
-    def get_handlers(_provider: Provider, _mode: Mode) -> SimpleNamespace:
-        return SimpleNamespace(
-            response_parser=lambda **_kwargs: Answer(value=1),
-            reask_handler=lambda **kwargs: kwargs,
-        )
-
-    monkeypatch.setattr(
-        "instructor.v2.core.retry.RegistryValidationMixin.validate_mode_registration",
-        no_validate,
-    )
-    monkeypatch.setattr(
-        "instructor.v2.core.retry.mode_registry.get_handlers",
-        get_handlers,
-    )
-
-    with pytest.raises(InstructorRetryException) as exc_info:
-        retry_sync_v2(
-            func=fake_func,
-            response_model=Answer,
-            provider=Provider.OPENAI,
-            mode=Mode.TOOLS,
-            context=None,
-            max_retries=3,
-            args=(),
-            kwargs={"messages": [{"role": "user", "content": "first"}]},
-            strict=True,
-            hooks=hooks,
-        )
-
-    assert calls == 1
-    assert exc_info.value.n_attempts == 1
-    assert len(emitted["completion_errors"]) == 1
-    assert emitted["completion_errors"][0][1] == {
-        "attempt_number": 1,
-        "max_attempts": 4,
-        "is_last_attempt": True,
-    }
-    assert len(emitted["last_attempts"]) == 1
-    assert emitted["last_attempts"][0][1] == {
-        "attempt_number": 1,
-        "max_attempts": 4,
-        "is_last_attempt": True,
-    }
-
-
-def test_retry_sync_v2_integer_max_retries_counts_retries(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    parser_calls = 0
-
-    def fake_func(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
-        return {"payload": "ok"}
-
-    def fake_parser(**_kwargs: Any) -> Answer:
-        nonlocal parser_calls
-        parser_calls += 1
-        if parser_calls == 1:
-            raise _validation_error()
-        return Answer(value=42)
-
-    monkeypatch.setattr(
-        "instructor.v2.core.retry.RegistryValidationMixin.validate_mode_registration",
-        lambda _provider, _mode: None,
-    )
-    monkeypatch.setattr(
-        "instructor.v2.core.retry.mode_registry.get_handlers",
-        lambda _provider, _mode: SimpleNamespace(
-            response_parser=fake_parser,
-            reask_handler=lambda **call: call["kwargs"],
-        ),
-    )
-
-    result = retry_sync_v2(
-        func=fake_func,
-        response_model=Answer,
-        provider=Provider.OPENAI,
-        mode=Mode.TOOLS,
-        context=None,
-        max_retries=1,
-        args=(),
-        kwargs={},
-        strict=True,
-        hooks=None,
-    )
-
-    assert result == Answer(value=42)
-    assert parser_calls == 2
-
-
-@pytest.mark.parametrize(
-    "parse_error",
-    [
-        json.JSONDecodeError("bad json", "{", 1),
-        pytest.param(
-            ResponseParsingError("missing tool call"),
-            id="response-parsing-error",
-        ),
-    ],
-)
-def test_retry_sync_v2_retries_parse_errors(
-    monkeypatch: pytest.MonkeyPatch,
-    parse_error: Exception,
-) -> None:
-    parser_calls = 0
-
-    def fake_parser(**_kwargs: Any) -> Answer:
-        nonlocal parser_calls
-        parser_calls += 1
-        if parser_calls == 1:
-            raise parse_error
-        return Answer(value=42)
-
-    monkeypatch.setattr(
-        "instructor.v2.core.retry.RegistryValidationMixin.validate_mode_registration",
-        lambda _provider, _mode: None,
-    )
-    monkeypatch.setattr(
-        "instructor.v2.core.retry.mode_registry.get_handlers",
-        lambda _provider, _mode: SimpleNamespace(
-            response_parser=fake_parser,
-            reask_handler=lambda **call: call["kwargs"],
-        ),
-    )
-
-    result = retry_sync_v2(
-        func=lambda *_args, **_kwargs: {"payload": "ok"},
-        response_model=Answer,
-        provider=Provider.OPENAI,
-        mode=Mode.JSON,
-        context=None,
-        max_retries=1,
-        args=(),
-        kwargs={},
-        strict=True,
-        hooks=None,
-    )
-
-    assert result == Answer(value=42)
-    assert parser_calls == 2
-
-
-def test_retry_sync_v2_reports_terminal_api_error_after_validation_failure(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    calls = 0
-
-    def fake_func(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
-        nonlocal calls
-        calls += 1
-        if calls == 2:
-            raise RuntimeError("terminal API failure")
-        return {"payload": "invalid"}
-
-    def always_fail_parser(**_kwargs: Any) -> Answer:
-        raise _validation_error()
-
-    monkeypatch.setattr(
-        "instructor.v2.core.retry.RegistryValidationMixin.validate_mode_registration",
-        lambda _provider, _mode: None,
-    )
-    monkeypatch.setattr(
-        "instructor.v2.core.retry.mode_registry.get_handlers",
-        lambda _provider, _mode: SimpleNamespace(
-            response_parser=always_fail_parser,
-            reask_handler=lambda **call: call["kwargs"],
-        ),
-    )
-
-    with pytest.raises(
-        InstructorRetryException, match="terminal API failure"
-    ) as exc_info:
-        retry_sync_v2(
-            func=fake_func,
-            response_model=Answer,
-            provider=Provider.OPENAI,
-            mode=Mode.TOOLS,
-            context=None,
-            max_retries=1,
-            args=(),
-            kwargs={},
-            strict=True,
-            hooks=None,
-        )
-
-    assert exc_info.value.n_attempts == 2
-
-
-def test_retry_sync_v2_raises_instructor_retry_exception_after_exhaustion(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def fake_func(*_args: Any, **kwargs: Any) -> dict[str, Any]:
-        return {"payload": kwargs["messages"][-1]["content"]}
-
-    def always_fail_parser(**_kwargs: Any) -> Answer:
-        raise _validation_error()
-
-    def reask_kwargs(
-        kwargs: dict[str, Any], response: Any, exception: ValidationError
-    ) -> dict[str, Any]:
-        assert response["payload"] in {"first", "retry"}
-        assert isinstance(exception, ValidationError)
-        return {
-            **kwargs,
-            "messages": [*kwargs["messages"], {"role": "user", "content": "retry"}],
-        }
-
-    def no_validate(_provider: Provider, _mode: Mode) -> None:
-        return None
-
-    def get_handlers(_provider: Provider, _mode: Mode) -> SimpleNamespace:
-        return SimpleNamespace(
-            response_parser=always_fail_parser,
-            reask_handler=reask_kwargs,
-        )
-
-    def update_usage(response: Any, total_usage: Any) -> Any:
-        assert total_usage == {"tokens": 0}
-        return response
-
-    def initialize_usage(_provider: Provider) -> dict[str, int]:
-        return {"tokens": 0}
-
-    monkeypatch.setattr(
-        "instructor.v2.core.retry.RegistryValidationMixin.validate_mode_registration",
-        no_validate,
-    )
-    monkeypatch.setattr(
-        "instructor.v2.core.retry.mode_registry.get_handlers",
-        get_handlers,
-    )
-    monkeypatch.setattr(
-        "instructor.v2.core.retry.update_total_usage",
-        update_usage,
-    )
-    monkeypatch.setattr(
-        "instructor.v2.core.retry._initialize_usage",
-        initialize_usage,
-    )
-
-    with pytest.raises(InstructorRetryException) as exc_info:
-        retry_sync_v2(
-            func=fake_func,
-            response_model=Answer,
-            provider=Provider.OPENAI,
-            mode=Mode.TOOLS,
-            context=None,
-            max_retries=Retrying(
-                stop=stop_after_attempt(2),
-                retry=retry_if_exception_type(ValidationError),
-                reraise=True,
-            ),
-            args=(),
-            kwargs={"messages": [{"role": "user", "content": "first"}]},
-            strict=True,
-            hooks=None,
-        )
-
-    error = exc_info.value
-    assert error.n_attempts == 2
-    assert error.last_completion == {"payload": "retry"}
-    assert error.create_kwargs is not None
-    assert error.create_kwargs["messages"][-1]["content"] == "retry"
-    assert len(error.failed_attempts or []) == 2
-
-
-@pytest.mark.asyncio
-async def test_retry_async_v2_reasks_after_validation_error(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    parser_calls: list[str] = []
-
-    async def fake_func(*_args: Any, **kwargs: Any) -> dict[str, Any]:
-        return {"payload": kwargs["messages"][-1]["content"]}
-
-    def fake_parser(**kwargs: Any) -> Answer:
-        parser_calls.append(kwargs["response"]["payload"])
-        if len(parser_calls) == 1:
-            raise _validation_error()
-        return Answer(value=9)
-
-    def reask_kwargs(
-        kwargs: dict[str, Any], response: Any, exception: ValidationError
-    ) -> dict[str, Any]:
-        assert response["payload"] in {"first", "retry"}
-        assert isinstance(exception, ValidationError)
-        return {
-            **kwargs,
-            "messages": [*kwargs["messages"], {"role": "user", "content": "retry"}],
-        }
-
-    def no_validate(_provider: Provider, _mode: Mode) -> None:
-        return None
-
-    def get_handlers(_provider: Provider, _mode: Mode) -> SimpleNamespace:
-        return SimpleNamespace(
-            response_parser=fake_parser,
-            reask_handler=reask_kwargs,
-        )
-
-    def update_usage(response: Any, total_usage: Any) -> Any:
-        assert total_usage == {"tokens": 0}
-        return response
-
-    def initialize_usage(_provider: Provider) -> dict[str, int]:
-        return {"tokens": 0}
-
-    monkeypatch.setattr(
-        "instructor.v2.core.retry.RegistryValidationMixin.validate_mode_registration",
-        no_validate,
-    )
-    monkeypatch.setattr(
-        "instructor.v2.core.retry.mode_registry.get_handlers",
-        get_handlers,
-    )
-    monkeypatch.setattr(
-        "instructor.v2.core.retry.update_total_usage",
-        update_usage,
-    )
-    monkeypatch.setattr(
-        "instructor.v2.core.retry._initialize_usage",
-        initialize_usage,
-    )
-
-    result = await retry_async_v2(
-        func=fake_func,
-        response_model=Answer,
-        provider=Provider.OPENAI,
-        mode=Mode.TOOLS,
-        context=None,
-        max_retries=AsyncRetrying(
-            stop=stop_after_attempt(2),
-            retry=retry_if_exception_type(ValidationError),
-            reraise=True,
-        ),
-        args=(),
-        kwargs={"messages": [{"role": "user", "content": "first"}]},
-        strict=True,
-        hooks=None,
-    )
-
-    assert result == Answer(value=9)
-    assert parser_calls == ["first", "retry"]
-
-
-@pytest.mark.asyncio
-async def test_retry_async_v2_marks_api_error_as_last_attempt(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    calls = 0
-    emitted: dict[str, list[Any]] = {"completion_errors": [], "last_attempts": []}
-
-    async def fake_func(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
-        nonlocal calls
-        calls += 1
-        raise RuntimeError("boom")
-
-    hooks = Hooks()
-    hooks.on(
-        "completion:error",
-        lambda error, **kwargs: emitted["completion_errors"].append((error, kwargs)),
-    )
-    hooks.on(
-        "completion:last_attempt",
-        lambda error, **kwargs: emitted["last_attempts"].append((error, kwargs)),
-    )
-
-    def no_validate(_provider: Provider, _mode: Mode) -> None:
-        return None
-
-    def get_handlers(_provider: Provider, _mode: Mode) -> SimpleNamespace:
-        return SimpleNamespace(
-            response_parser=lambda **_kwargs: Answer(value=1),
-            reask_handler=lambda **kwargs: kwargs,
-        )
-
-    monkeypatch.setattr(
-        "instructor.v2.core.retry.RegistryValidationMixin.validate_mode_registration",
-        no_validate,
-    )
-    monkeypatch.setattr(
-        "instructor.v2.core.retry.mode_registry.get_handlers",
-        get_handlers,
-    )
-
-    with pytest.raises(InstructorRetryException) as exc_info:
-        await retry_async_v2(
-            func=fake_func,
-            response_model=Answer,
-            provider=Provider.OPENAI,
-            mode=Mode.TOOLS,
-            context=None,
-            max_retries=3,
-            args=(),
-            kwargs={"messages": [{"role": "user", "content": "first"}]},
-            strict=True,
-            hooks=hooks,
-        )
-
-    assert calls == 1
-    assert exc_info.value.n_attempts == 1
-    assert len(emitted["completion_errors"]) == 1
-    assert emitted["completion_errors"][0][1] == {
-        "attempt_number": 1,
-        "max_attempts": 4,
-        "is_last_attempt": True,
-    }
-    assert len(emitted["last_attempts"]) == 1
-    assert emitted["last_attempts"][0][1] == {
-        "attempt_number": 1,
-        "max_attempts": 4,
-        "is_last_attempt": True,
-    }
-
-
-@pytest.mark.asyncio
-async def test_retry_async_v2_integer_max_retries_counts_retries(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    parser_calls = 0
-
-    async def fake_func(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
-        return {"payload": "ok"}
-
-    def fake_parser(**_kwargs: Any) -> Answer:
-        nonlocal parser_calls
-        parser_calls += 1
-        if parser_calls == 1:
-            raise _validation_error()
-        return Answer(value=42)
-
-    monkeypatch.setattr(
-        "instructor.v2.core.retry.RegistryValidationMixin.validate_mode_registration",
-        lambda _provider, _mode: None,
-    )
-    monkeypatch.setattr(
-        "instructor.v2.core.retry.mode_registry.get_handlers",
-        lambda _provider, _mode: SimpleNamespace(
-            response_parser=fake_parser,
-            reask_handler=lambda **call: call["kwargs"],
-        ),
-    )
-
-    result = await retry_async_v2(
-        func=fake_func,
-        response_model=Answer,
-        provider=Provider.OPENAI,
-        mode=Mode.TOOLS,
-        context=None,
-        max_retries=1,
-        args=(),
-        kwargs={},
-        strict=True,
-        hooks=None,
-    )
-
-    assert result == Answer(value=42)
-    assert parser_calls == 2
-
-
-@pytest.mark.asyncio
-async def test_retry_async_v2_retries_json_decode_errors(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    parser_calls = 0
-
-    async def fake_func(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
-        return {"payload": "ok"}
-
-    def fake_parser(**_kwargs: Any) -> Answer:
-        nonlocal parser_calls
-        parser_calls += 1
-        if parser_calls == 1:
-            raise json.JSONDecodeError("bad json", "{", 1)
-        return Answer(value=42)
-
-    monkeypatch.setattr(
-        "instructor.v2.core.retry.RegistryValidationMixin.validate_mode_registration",
-        lambda _provider, _mode: None,
-    )
-    monkeypatch.setattr(
-        "instructor.v2.core.retry.mode_registry.get_handlers",
-        lambda _provider, _mode: SimpleNamespace(
-            response_parser=fake_parser,
-            reask_handler=lambda **call: call["kwargs"],
-        ),
-    )
-
-    result = await retry_async_v2(
-        func=fake_func,
-        response_model=Answer,
-        provider=Provider.OPENAI,
-        mode=Mode.JSON,
-        context=None,
-        max_retries=1,
-        args=(),
-        kwargs={},
-        strict=True,
-        hooks=None,
-    )
-
-    assert result == Answer(value=42)
-    assert parser_calls == 2
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("stream_kwargs", "expected_stream"),
-    [({}, False), ({"stream": True}, True)],
-    ids=["default-stream", "explicit-stream"],
-)
-async def test_retry_async_v2_preserves_parser_response_and_usage_contract(
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-    stream_kwargs: dict[str, bool],
-    expected_stream: bool,
-) -> None:
-    response = SimpleNamespace(payload="answer")
-    context = {"tenant": "async"}
-    usage = {"tokens": 0}
-    seen_responses: list[Any] = []
-    seen_updates: list[tuple[Any, Any]] = []
-
-    def parser(**kwargs: Any) -> Answer:
-        assert kwargs == {
-            "response": response,
-            "response_model": Answer,
-            "validation_context": context,
-            "strict": False,
-            "stream": expected_stream,
-            "is_async": True,
-        }
-        return Answer(value=11)
-
-    def initialize_usage(provider: Provider) -> dict[str, int]:
-        assert provider is Provider.OPENAI
-        return usage
-
-    def update_usage(response: Any, total_usage: Any) -> Any:
-        seen_updates.append((response, total_usage))
-        return response
-
-    hooks = Hooks()
-    hooks.on("completion:response", lambda value: seen_responses.append(value))
-    monkeypatch.setattr(
-        "instructor.v2.core.retry.RegistryValidationMixin.validate_mode_registration",
-        lambda _provider, _mode: None,
-    )
-    monkeypatch.setattr(
-        "instructor.v2.core.retry.mode_registry.get_handlers",
-        lambda _provider, _mode: SimpleNamespace(
-            response_parser=parser,
-            reask_handler=lambda **call: call["kwargs"],
-        ),
-    )
-    monkeypatch.setattr("instructor.v2.core.retry._initialize_usage", initialize_usage)
-    monkeypatch.setattr("instructor.v2.core.retry.update_total_usage", update_usage)
+from tests.coverage._streams import resolve
+from tests.v2._answers import Value as Answer
+
+
+def invalid(n: int = 0) -> ValidationError:
+    with pytest.raises(ValidationError) as exc:
+        Answer.model_validate({"value": f"bad-{n}"})
+    return exc.value
+
+
+def metadata(n: int, limit: int | None, last: bool) -> dict[str, Any]:
+    return {"attempt_number": n, "max_attempts": limit, "is_last_attempt": last}
+
+
+def turn(text: str) -> dict[str, str]:
+    return {"role": "user", "content": text}
+
+
+class Trial:
+    """Control the transport and parser, retaining the real policies and hooks."""
+
+    def __init__(self, asynchronous: bool):
+        self.asynchronous = asynchronous
+        self.policy = AsyncRetrying if asynchronous else Retrying
+        self.send = (AsyncMock if asynchronous else Mock)(return_value=object())
+        self.parse = Mock(return_value=Answer(value=42))
+        self.reask = Mock(side_effect=self.correct)
+        self.update = Mock()
+        self.usage = {"tokens": 7}
+        self.messages = [turn("first")]
+        self.hooks = Hooks()
+        self.events = {name: Mock() for name in HookName}
+        for name, spy in self.events.items():
+            self.hooks.on(name, spy)
+
+    def correct(self, kwargs: dict[str, Any], **_):
+        return {**kwargs, "messages": [*kwargs["messages"], turn(f"retry-{self.parse.call_count}")]}
+
+    async def run(self, retries: Any = 1, *, model: type[Answer] | None = Answer, **options: Any) -> Any:
+        request = {"messages": self.messages, **options}
+        parsers = Mock(response_parser=self.parse, reask_handler=self.reask)
+        args = (model, Provider.OPENAI, Mode.JSON, {"language": "en"}, retries, ("prefix",), request, False, self.hooks)
+        with (
+            patch.object(retry.mode_registry, "get_handlers", return_value=parsers),
+            patch.object(retry, "_initialize_usage", return_value=self.usage),
+            patch.object(retry, "update_total_usage", self.update),
+        ):
+            run = retry.retry_async_v2 if self.asynchronous else retry.retry_sync_v2
+            return await resolve(run(self.send, *args), self.asynchronous)
+
+
+@pytest.fixture
+def trial(asynchronous, caplog: pytest.LogCaptureFixture) -> Trial:
     caplog.set_level(logging.DEBUG, logger="instructor.v2.retry")
+    return Trial(asynchronous)
 
-    async def create(**_kwargs: Any) -> SimpleNamespace:
-        return response
 
-    result = await retry_async_v2(
-        func=create,
-        response_model=Answer,
-        provider=Provider.OPENAI,
-        mode=Mode.JSON,
-        context=context,
-        max_retries=0,
-        args=(),
-        kwargs={"messages": [], **stream_kwargs},
-        strict=False,
-        hooks=hooks,
-    )
+def test_initialization_and_list_result() -> None:
+    from openai.types import CompletionUsage
 
-    assert result == Answer(value=11)
-    assert getattr(result, "_raw_response", None) is response
+    usage = retry._initialize_usage(Provider.OPENAI)
+    assert isinstance(usage, CompletionUsage) and retry._initialize_usage(Mode.TOOLS) == usage
+    assert usage.prompt_tokens == usage.completion_tokens == usage.total_tokens == 0
+    raw = object()
+    result = retry._finalize_parsed_response([1, 2], raw)
+    assert isinstance(result, ListResponse) and result == [1, 2]
+    assert result._raw_response is raw
+
+
+@pytest.mark.parametrize("stream,partial", [(True, True), (True, False), (False, True)])
+async def test_only_a_sync_partial_stream_prefetches_and_owns_the_iterator(trial, stream, partial):
+    source = (n for n in range(3))
+    trial.parse.return_value = source
+    result = await trial.run(model=Partial[Answer] if partial else Answer, stream=stream)
+    if stream and partial and not trial.asynchronous:
+        assert result is not source and next(result) == 0
+        result.close()
+        assert list(source) == []
+    else:
+        assert result is source and list(source) == [0, 1, 2]
+
+
+async def test_unstructured_calls_skip_the_parser(trial: Trial) -> None:
+    raw = trial.send.return_value
+    assert await trial.run(model=None, extra=1) is raw
+    trial.send.assert_called_once_with("prefix", messages=trial.messages, extra=1)
+    trial.parse.assert_not_called()
+
+
+@pytest.mark.parametrize("stream", [None, False, True])
+async def test_parser_receives_context_flags_and_original_response(
+    trial: Trial, stream: bool | None, caplog: pytest.LogCaptureFixture
+) -> None:
+    raw = trial.send.return_value
+    result = await trial.run() if stream is None else await trial.run(stream=stream)
+    assert result.value == 42 and result._raw_response is raw
+    assert trial.send.call_args.kwargs["messages"][0] is not trial.messages[0]
     assert getattr(result, "_total_usage", None) is None
-    assert seen_responses == [response]
-    assert seen_updates == [(response, usage)]
-    assert "Successfully parsed response on attempt 1" in caplog.text
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("max_retries", "timeout"),
-    [(0, None), (3, 0)],
-    ids=["zero-retries", "expired-timeout"],
-)
-async def test_retry_async_v2_stops_after_one_attempt_when_retry_is_disabled(
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-    max_retries: int,
-    timeout: int | None,
-) -> None:
-    calls = 0
-    response = {"payload": "invalid"}
-
-    async def create(**_kwargs: Any) -> dict[str, str]:
-        nonlocal calls
-        calls += 1
-        return response
-
-    def retrying(*, stop: Any, retry: Any, reraise: bool) -> AsyncRetrying:
-        return AsyncRetrying(stop=stop, retry=retry, reraise=reraise)
-
-    monkeypatch.setattr(
-        "instructor.v2.core.retry.RegistryValidationMixin.validate_mode_registration",
-        lambda _provider, _mode: None,
+    trial.parse.assert_called_once_with(
+        response=raw,
+        response_model=Answer,
+        validation_context={"language": "en"},
+        strict=False,
+        stream=bool(stream),
+        is_async=trial.asynchronous,
     )
-    monkeypatch.setattr(
-        "instructor.v2.core.retry.mode_registry.get_handlers",
-        lambda _provider, _mode: SimpleNamespace(
-            response_parser=lambda **_kwargs: Answer.model_validate({"value": "bad"}),
-            reask_handler=lambda **call: call["kwargs"],
-        ),
+    trial.events[HookName.COMPLETION_RESPONSE].assert_called_once_with(raw)
+    trial.update.assert_called_once_with(response=raw, total_usage=trial.usage)
+    assert "Successfully parsed response on attempt 1" in caplog.messages
+
+
+@pytest.mark.parametrize("error", [invalid(), json.JSONDecodeError("bad", "", 0), ResponseParsingError("missing")])
+async def test_parse_errors_trigger_one_correction(trial: Trial, error: Exception) -> None:
+    raw = [object(), object()]
+    trial.send.side_effect = raw
+    trial.parse.side_effect = [error, Answer(value=7)]
+    assert (await trial.run()).value == 7
+    trial.reask.assert_called_once_with(kwargs={"messages": [turn("first")]}, response=raw[0], exception=error)
+    assert trial.messages == [turn("first")]
+    assert trial.send.call_args.kwargs["messages"] == [turn("first"), turn("retry-1")]
+    assert trial.events[HookName.COMPLETION_KWARGS].call_count == 2
+    assert trial.events[HookName.COMPLETION_RESPONSE].call_args_list == [call(r) for r in raw]
+    trial.events[HookName.PARSE_ERROR].assert_called_once_with(error, **metadata(1, 2, False))
+    trial.events[HookName.COMPLETION_ERROR].assert_not_called()
+    trial.events[HookName.COMPLETION_LAST_ATTEMPT].assert_not_called()
+
+
+@given(st.booleans(), st.integers(0, 3), st.sampled_from(["plain", "reraise", "wrap", "callback"]))
+async def test_transport_exhaustion_keeps_the_cause_and_emits_one_final_hook(asynchronous, previous, policy):
+    """3b0c2227, 3d8d4495, 59be5f7b, babd8e9f. A policy can stop before any completion, even by callback."""
+    trial = Trial(asynchronous)
+    failure = OSError("connection failed")
+    raw = [object() for _ in range(previous)]
+    trial.send.side_effect = [*raw, failure]
+    trial.parse.side_effect = invalid()
+    n = previous + 1
+    custom = trial.policy(
+        stop=stop_after_attempt(n),
+        reraise=policy == "reraise",
+        retry_error_callback=(lambda _: None) if policy == "callback" else None,
     )
-    monkeypatch.setattr("instructor.v2.core.retry.AsyncRetrying", retrying)
-    caplog.set_level(logging.DEBUG, logger="instructor.v2.retry")
-
-    with pytest.raises(InstructorRetryException) as exc_info:
-        await retry_async_v2(
-            func=create,
-            response_model=Answer,
-            provider=Provider.OPENAI,
-            mode=Mode.JSON,
-            context=None,
-            max_retries=max_retries,
-            args=(),
-            kwargs={"messages": [], "timeout": timeout},
-            strict=True,
-            hooks=None,
-        )
-
-    assert calls == 1
-    assert exc_info.value.n_attempts == 1
-    assert exc_info.value.last_completion is response
-    assert "Validation error on attempt 1" in caplog.text
-    assert "Max retries exceeded. Total attempts: 1" in caplog.text
+    limit = n + 2 if policy == "plain" else None
+    with pytest.raises(InstructorRetryException) as caught:
+        await trial.run(n + 1 if limit else custom)
+    error = caught.value
+    assert trial.send.call_count == error.n_attempts == n
+    assert error.last_completion is (raw[-1] if raw else None)
+    assert len(error.failed_attempts or ()) == previous
+    cause = error.__cause__
+    if policy == "wrap":
+        assert isinstance(cause, RetryError) and cause.last_attempt.exception() is failure
+    else:
+        assert cause is failure and error.args[0] == str(failure)
+    trial.events[HookName.COMPLETION_ERROR].assert_called_once_with(failure, **metadata(n, limit, bool(limit)))
+    trial.events[HookName.COMPLETION_LAST_ATTEMPT].assert_called_once_with(cause, **metadata(n, limit, True))
 
 
-@pytest.mark.asyncio
-async def test_retry_async_v2_reports_each_validation_api_error_and_last_attempt(
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    errors = [_validation_error(), _validation_error()]
-    completion_errors: list[tuple[Exception, dict[str, Any]]] = []
-    last_attempts: list[tuple[Exception, dict[str, Any]]] = []
-    calls = 0
+async def test_sdk_validation_failures_have_no_completion(trial: Trial, caplog: pytest.LogCaptureFixture) -> None:
+    errors = [invalid(1), invalid(2)]
+    trial.send.side_effect = errors
+    with pytest.raises(InstructorRetryException) as caught:
+        await trial.run()
+    assert caught.value.n_attempts == 2 and caught.value.failed_attempts == []
+    hooks = trial.events
+    calls = [call(exc, **metadata(i, 2, i == 2)) for i, exc in enumerate(errors, 1)]
+    assert hooks[HookName.COMPLETION_ERROR].call_args_list == calls
+    assert hooks[HookName.COMPLETION_LAST_ATTEMPT].call_args_list == calls[-1:]
+    for i in (1, 2):
+        assert f"API call failed on attempt {i} (ValidationError)" in caplog.messages
+        assert f"bad-{i}" not in caplog.text
 
-    async def create(**_kwargs: Any) -> dict[str, str]:
-        nonlocal calls
-        error = errors[calls]
-        calls += 1
-        raise error
 
-    hooks = Hooks()
-    hooks.on(
-        "completion:error",
-        lambda error, **metadata: completion_errors.append((error, metadata)),
-    )
-    hooks.on(
-        "completion:last_attempt",
-        lambda error, **metadata: last_attempts.append((error, metadata)),
-    )
-    monkeypatch.setattr(
-        "instructor.v2.core.retry.RegistryValidationMixin.validate_mode_registration",
-        lambda _provider, _mode: None,
-    )
-    monkeypatch.setattr(
-        "instructor.v2.core.retry.mode_registry.get_handlers",
-        lambda _provider, _mode: SimpleNamespace(
-            response_parser=lambda **_kwargs: Answer(value=1),
-            reask_handler=lambda **call: call["kwargs"],
-        ),
-    )
-    caplog.set_level(logging.ERROR, logger="instructor.v2.retry")
-
-    with pytest.raises(InstructorRetryException) as exc_info:
-        await retry_async_v2(
-            func=create,
-            response_model=Answer,
-            provider=Provider.OPENAI,
-            mode=Mode.TOOLS,
-            context=None,
-            max_retries=1,
-            args=(),
-            kwargs={"messages": [{"role": "user", "content": "answer"}]},
-            strict=True,
-            hooks=hooks,
-        )
-
-    assert calls == 2
-    assert [error for error, _ in completion_errors] == errors
-    assert [metadata for _, metadata in completion_errors] == [
-        {"attempt_number": 1, "max_attempts": 2, "is_last_attempt": False},
-        {"attempt_number": 2, "max_attempts": 2, "is_last_attempt": True},
+@given(st.integers(-1, 4), st.sampled_from(["count", "deadline", "callback"]))
+@example(0, "count")
+@example(-1, "count")
+@example(3, "deadline")
+@example(2, "callback")
+async def test_exhaustion_retains_every_attempt(asynchronous: bool, retries: int, stop: str) -> None:
+    """71765b13, 9eebba28, 3c01abce, e8731bc6, 9c0c867c, dc786a9c. Retain attempts and log failures safely."""
+    trial = Trial(asynchronous)
+    max_calls = max(0, retries) + 1
+    n = 1 if stop == "deadline" else max_calls
+    limit = None if stop == "callback" else max_calls
+    options = {"timeout": 0} if stop == "deadline" else {}
+    responses = [object() for _ in range(n)]
+    errors = [invalid(i) for i in range(n)]
+    trial.send.side_effect = responses
+    trial.parse.side_effect = errors
+    policy = trial.policy(stop=stop_after_attempt(n), retry_error_callback=lambda _: None) if limit is None else retries
+    with TestCase().assertLogs(retry.logger, logging.DEBUG) as logs, pytest.raises(InstructorRetryException) as caught:
+        with patch.object(retry, "monotonic", return_value=42):
+            await trial.run(policy, model=Answer, **options)
+    [failure] = (r for r in logs.records if r.levelno == logging.ERROR)
+    assert failure.getMessage() == f"Max retries exceeded. Total attempts: {n} (ValidationError)"
+    assert all("bad-" not in line for line in logs.output)
+    assert [r.getMessage() for r in logs.records if r.levelno == logging.DEBUG] == [
+        f"Validation error on attempt {i} (ValidationError)" for i in range(1, n + 1)
     ]
-    assert last_attempts == [
-        (
-            errors[-1],
-            {"attempt_number": 2, "max_attempts": 2, "is_last_attempt": True},
-        )
-    ]
-    assert exc_info.value.n_attempts == 2
-    assert exc_info.value.failed_attempts == []
-    assert (
-        f"API call failed on attempt 1 ({type(errors[0]).__name__})" in caplog.messages
-    )
-    assert (
-        f"API call failed on attempt 2 ({type(errors[1]).__name__})" in caplog.messages
-    )
-    assert (
-        f"Max retries exceeded. Total attempts: 2 ({type(errors[-1]).__name__})"
-        in caplog.messages
-    )
-    assert str(errors[0]) not in caplog.text
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "callback", [False, True], ids=["reraise", "return-from-policy"]
-)
-async def test_retry_async_v2_keeps_every_failed_completion_on_exhaustion(
-    callback: bool,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    responses = [
-        {"payload": "first"},
-        {"payload": "second"},
-        {"payload": "third"},
-    ]
-    errors = [_validation_error(f"bad-{n}") for n in range(3)]
-    parse_errors: list[tuple[Exception, dict[str, Any]]] = []
-    completion_responses: list[Any] = []
-    updates: list[tuple[Any, Any]] = []
-    usage = {"tokens": 7}
-    calls = 0
-    parser_calls = 0
-
-    async def create(**_kwargs: Any) -> dict[str, str]:
-        nonlocal calls
-        response = responses[calls]
-        calls += 1
-        return response
-
-    def parser(**_kwargs: Any) -> Answer:
-        nonlocal parser_calls
-        error = errors[parser_calls]
-        parser_calls += 1
-        raise error
-
-    def reask(
-        kwargs: dict[str, Any], response: Any, exception: ValidationError
-    ) -> dict[str, Any]:
-        assert response is responses[parser_calls - 1]
-        assert exception is errors[parser_calls - 1]
-        return {
-            **kwargs,
-            "messages": [
-                *kwargs["messages"],
-                {"role": "user", "content": f"retry-{parser_calls}"},
-            ],
-        }
-
-    hooks = Hooks()
-    hooks.on(
-        "parse:error",
-        lambda error, **metadata: parse_errors.append((error, metadata)),
-    )
-    hooks.on(
-        "completion:response",
-        lambda response: completion_responses.append(response),
-    )
-    monkeypatch.setattr(
-        "instructor.v2.core.retry.RegistryValidationMixin.validate_mode_registration",
-        lambda _provider, _mode: None,
-    )
-    monkeypatch.setattr(
-        "instructor.v2.core.retry.mode_registry.get_handlers",
-        lambda _provider, _mode: SimpleNamespace(
-            response_parser=parser,
-            reask_handler=reask,
-        ),
-    )
-    monkeypatch.setattr(
-        "instructor.v2.core.retry._initialize_usage",
-        lambda provider: usage if provider is Provider.OPENAI else None,
-    )
-    monkeypatch.setattr(
-        "instructor.v2.core.retry.update_total_usage",
-        lambda response, total_usage: updates.append((response, total_usage)),
-    )
-    caplog.set_level(logging.DEBUG, logger="instructor.v2.retry")
-
-    policy = (
-        AsyncRetrying(
-            stop=stop_after_attempt(3),
-            retry=retry_if_exception_type(ValidationError),
-            retry_error_callback=lambda _state: None,
-        )
-        if callback
-        else 2
-    )
-    with pytest.raises(InstructorRetryException) as exc_info:
-        await retry_async_v2(
-            func=create,
-            response_model=Answer,
-            provider=Provider.OPENAI,
-            mode=Mode.JSON,
-            context=None,
-            max_retries=policy,
-            args=(),
-            kwargs={"messages": [{"role": "user", "content": "first"}]},
-            strict=True,
-            hooks=hooks,
-        )
-
-    error = exc_info.value
-    assert calls == parser_calls == 3
-    assert completion_responses == responses
-    assert updates == [(response, usage) for response in responses]
-    assert [caught for caught, _ in parse_errors] == errors
-    assert [metadata for _, metadata in parse_errors] == [
-        {
-            "attempt_number": attempt,
-            "max_attempts": None if callback else 3,
-            "is_last_attempt": attempt == 3 and not callback,
-        }
-        for attempt in (1, 2, 3)
-    ]
+    error = caught.value
     assert error.args[0] == str(errors[-1])
-    assert error.n_attempts == 3
-    assert error.last_completion is responses[-1]
-    assert error.total_usage is usage
-    assert error.messages == [
-        {"role": "user", "content": "first"},
-        {"role": "user", "content": "retry-1"},
-        {"role": "user", "content": "retry-2"},
-        {"role": "user", "content": "retry-3"},
-    ]
-    assert error.create_kwargs is not None
-    assert error.create_kwargs["messages"] == error.messages
-    assert error.failed_attempts is not None
-    assert len(error.failed_attempts) == 3
-    assert [attempt.attempt_number for attempt in error.failed_attempts] == [1, 2, 3]
-    assert [attempt.exception for attempt in error.failed_attempts] == errors
-    assert [attempt.completion for attempt in error.failed_attempts] == responses
-    assert (
-        f"Validation error on attempt 1 ({type(errors[0]).__name__})" in caplog.messages
-    )
-    assert (
-        f"Validation error on attempt 2 ({type(errors[1]).__name__})" in caplog.messages
-    )
-    assert (
-        f"Validation error on attempt 3 ({type(errors[2]).__name__})" in caplog.messages
-    )
-    if not callback:
-        assert (
-            f"Max retries exceeded. Total attempts: 3 ({type(errors[-1]).__name__})"
-            in caplog.messages
-        )
+    assert error.n_attempts == trial.parse.call_count == trial.send.call_count == n
+    assert error.last_completion is responses[-1] and error.total_usage is trial.usage
+    assert error.messages == [turn("first"), *(turn(f"retry-{i}") for i in range(1, n + 1))]
+    assert error.create_kwargs == {"messages": error.messages, **options}
+    attempts = error.failed_attempts
+    assert attempts is not None and len(attempts) == n
+    assert trial.update.call_args_list == [call(response=r, total_usage=trial.usage) for r in responses]
+    assert trial.events[HookName.COMPLETION_RESPONSE].call_args_list == [call(r) for r in responses]
+    calls = []
+    for i, attempt in enumerate(attempts, 1):
+        assert attempt.attempt_number == i
+        assert attempt.completion is responses[i - 1]
+        assert attempt.exception is errors[i - 1]
+        assert trial.reask.call_args_list[i - 1].kwargs["exception"] is attempt.exception
+        calls.append(call(attempt.exception, **metadata(i, limit, i == n and limit is not None)))
+    assert trial.events[HookName.PARSE_ERROR].call_args_list == calls
+    trial.events[HookName.COMPLETION_ERROR].assert_not_called()
+    trial.events[HookName.COMPLETION_LAST_ATTEMPT].assert_called_once_with(errors[-1], **metadata(n, limit, True))
 
 
-class NoAttemptsAsyncRetrying(AsyncRetrying):
-    def __aiter__(self) -> NoAttemptsAsyncRetrying:
-        return self
+@pytest.mark.parametrize("stage", ["send", "parse"])
+@pytest.mark.parametrize("custom", [True, False])
+@pytest.mark.parametrize("fault", [IncompleteOutputException, asyncio.CancelledError])
+async def test_truncation_and_cancellation_are_terminal(trial: Trial, stage: str, custom: bool, fault):
+    error = fault()
+    getattr(trial, stage).side_effect = error
+    policy = trial.policy(stop=stop_after_attempt(3), retry=retry_if_exception_type(BaseException))
+    with pytest.raises(fault) as caught:
+        await trial.run(policy if custom else 3)
+    assert caught.value is error
+    assert trial.send.call_count == 1
+    trial.reask.assert_not_called()
+    trial.events[HookName.COMPLETION_ERROR].assert_not_called()
 
-    async def __anext__(self) -> Any:
-        raise StopAsyncIteration
+
+async def test_empty_policy_preserves_request(trial: Trial, caplog: pytest.LogCaptureFixture) -> None:
+    policy = MagicMock(spec=trial.policy)
+    iterator = policy.__aiter__ if trial.asynchronous else policy.__iter__
+    iterator.return_value = []
+    with pytest.raises(InstructorRetryException) as caught:
+        await trial.run(policy)
+    error = caught.value
+    assert error.args[0] == "Unknown error" and error.n_attempts == 0 and error.last_completion is None
+    assert error.failed_attempts == [] and error.total_usage is trial.usage
+    assert error.messages == trial.messages and error.create_kwargs == {"messages": trial.messages}
+    entry = "async" if trial.asynchronous else "sync"
+    assert f"Unexpected code path in retry_{entry}_v2" in caplog.messages
+    trial.send.assert_not_called()
 
 
-@pytest.mark.asyncio
-async def test_retry_async_v2_reports_an_empty_retry_policy_without_losing_context(
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    usage = {"tokens": 0}
-    messages = [{"role": "user", "content": "unused"}]
+@given(st.integers(-3, 8), st.integers(0, 10), st.booleans(), st.booleans())
+async def test_default_attempts_stop_at_success_limit_or_deadline(retries, failures, expired, asynchronous):
+    trial = Trial(asynchronous)
+    trial.parse.side_effect = [invalid()] * failures + [Answer(value=42)]
+    limit = max(retries, 0) + 1
+    attempts = min(failures + 1, 1 if expired else limit)
+    timeout = 0 if expired else None
+    if attempts > failures:
+        assert (await trial.run(retries, timeout=timeout)).value == 42
+    else:
+        with pytest.raises(InstructorRetryException) as caught:
+            await trial.run(retries, timeout=timeout)
+        assert caught.value.n_attempts == attempts
+        assert trial.events[HookName.PARSE_ERROR].call_args.kwargs == metadata(attempts, limit, True)
+    assert trial.send.call_count == attempts
 
-    async def create(**_kwargs: Any) -> dict[str, str]:
-        raise AssertionError("an empty retry policy must not call the provider")
 
-    monkeypatch.setattr(
-        "instructor.v2.core.retry.RegistryValidationMixin.validate_mode_registration",
-        lambda _provider, _mode: None,
-    )
-    monkeypatch.setattr(
-        "instructor.v2.core.retry.mode_registry.get_handlers",
-        lambda _provider, _mode: SimpleNamespace(
-            response_parser=lambda **_kwargs: Answer(value=1),
-            reask_handler=lambda **call: call["kwargs"],
-        ),
-    )
-    monkeypatch.setattr(
-        "instructor.v2.core.retry._initialize_usage",
-        lambda provider: usage if provider is Provider.OPENAI else None,
-    )
-    caplog.set_level(logging.ERROR, logger="instructor.v2.retry")
-
-    with pytest.raises(InstructorRetryException, match=r"^Unknown error$") as exc_info:
-        await retry_async_v2(
-            func=create,
-            response_model=Answer,
-            provider=Provider.OPENAI,
-            mode=Mode.JSON,
-            context=None,
-            max_retries=NoAttemptsAsyncRetrying(),
-            args=(),
-            kwargs={"messages": messages},
-            strict=True,
-            hooks=None,
-        )
-
-    error = exc_info.value
-    assert error.n_attempts == 0
-    assert error.last_completion is None
-    assert error.total_usage is usage
-    assert error.messages == messages
-    assert error.create_kwargs == {"messages": messages}
-    assert error.failed_attempts == []
-    assert "Unexpected code path in retry_async_v2" in [
-        record.getMessage() for record in caplog.records
-    ]
+async def test_default_schedule_yields_to_the_event_loop_between_attempts(monkeypatch):
+    checkpoint = AsyncMock(wraps=asyncio.sleep)
+    monkeypatch.setattr(asyncio, "sleep", checkpoint)
+    completed = []
+    async for index in retry._schedule(range(3)):
+        assert len(completed) == index
+        asyncio.get_running_loop().call_soon(completed.append, index)
+    assert completed == [0, 1, 2]
+    assert checkpoint.await_args_list == [call(0)] * 3

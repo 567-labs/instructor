@@ -12,83 +12,112 @@ class PlanCase(NamedTuple):
     paths: tuple[str, ...]
     shards: tuple[str, ...] = ()
     live: tuple[str, ...] = ()
-    providers: tuple[str, ...] = ()
 
 
 CASES = {
-    "docs": PlanCase(("docs/guide.md", "README.md", "tests/docs/test_guide.py")),
+    "docs": PlanCase(("docs/guide.md", "README.md", "tests/llm/README.md", "tests/docs/test_guide.py")),
+    "examples": PlanCase(("examples/claim-extraction/run.py",), ("core",)),
     "core-unit": PlanCase(("tests/test_hooks.py",), ("core",)),
-    "two-unit-groups": PlanCase(
-        ("tests/v2/test_parser.py", "tests/coverage/test_batch.py"), ("v2", "focused")
-    ),
-    "mixed-provider-modes": PlanCase(
-        ("tests/v2/test_provider_modes.py",),
-        ("v2",),
-        tuple(ci.LIVE_JOBS - {"auto-client-test"}),
-    ),
-    "mixed-auto-client": PlanCase(
-        ("tests/providers/test_auto_client.py",), ("core",), ("auto-client-test",)
-    ),
-    "one-live-provider": PlanCase(
-        ("tests/llm/test_anthropic/test_tools.py",), providers=("Anthropic",)
-    ),
-    "shared-live-tests": PlanCase(
-        ("tests/llm/test_core_providers/test_client.py",),
-        live=tuple(ci.LIVE_JOBS - {"auto-client-test"}),
-    ),
-    "google-runtime": PlanCase(
-        ("instructor/v2/providers/genai/client.py",),
-        tuple(ci.SHARDS),
-        ("core-google", "auto-client-test"),
-        ("Gemini", "Google GenAI", "Vertex AI"),
-    ),
+    "two-unit-groups": PlanCase(("tests/v2/test_parser.py", "tests/coverage/test_batch.py"), ("v2", "focused")),
+    "paid-decisions": PlanCase(("tests/llm/test_decisions/test_live_decisions.py",), live=("decisions",)),
+    "offline-decisions": PlanCase(("tests/v2/decisions/test_decisions.py",), ("focused",)),
+    "decisions-runtime": PlanCase(("instructor/decisions/client.py",), tuple(ci.SHARDS), ("decisions",)),
+    "shared-live-tests": PlanCase(("tests/llm/test_extraction.py",), live=tuple(ci.CORE)),
+    "google-runtime": PlanCase(("instructor/v2/providers/genai/client.py",), tuple(ci.SHARDS), ("google",)),
+    "router-runtime": PlanCase(("instructor/v2/providers/openrouter/client.py",), tuple(ci.SHARDS), ("openrouter",)),
 }
 
 
 @pytest.mark.parametrize("config", CASES.values(), ids=CASES.keys())
 def test_selects_affected_suites(config: PlanCase) -> None:
-    assert ci.select_tests(list(config.paths)) == ci.TestPlan(
-        set(config.shards), set(config.live), set(config.providers)
-    )
+    assert ci.select_tests(list(config.paths)) == ci.TestPlan(set(config.shards), set(config.live))
+
+
+def test_each_key_enables_only_its_provider():
+    from tests.llm.shared_config import DOCUMENTED, SPECS
+
+    plan = ci.full_plan()
+    assert set(DOCUMENTED) == ci.CORE
+    assert not plan.matrix({"OPENAI_API_KEY": "secret", "HAS_OPENAI_API_KEY": "false"})[0]
+    for provider in (*DOCUMENTED, "typesafe"):
+        flags = {f"HAS_{provider.upper()}_API_KEY": "true"}
+        expected = [] if provider == "typesafe" else [(provider, SPECS[provider].extra)]
+        for paid in (False, True):
+            if paid and provider in {"openai", "openrouter", "typesafe"}:
+                expected.append((provider, "decisions"))
+            rows, skipped = plan.matrix({**flags, "INSTRUCTOR_RUN_DECISIONS_LIVE": str(paid).lower()})
+            assert [(r["prefix"], r["extra"]) for r in rows] == expected
+            assert skipped
+
+
+def test_live_model_overrides_keep_the_owners_and_suffixes(monkeypatch):
+    from tests.llm.shared_config import model_for
+
+    monkeypatch.setenv("GOOGLE_GENAI_MODEL", "gemini/Gemini-X")
+    assert model_for("google") == "google/Gemini-X"
+    assert model_for("vertexai") == "vertexai/Gemini-X"
+    monkeypatch.setenv("AZURE_OPENAI_DEPLOYMENT", "MyDeployment")
+    assert model_for("azure") == "azure/MyDeployment"
+    monkeypatch.setenv("AZURE_OPENAI_DEPLOYMENT", "azure/MyDeployment")
+    assert model_for("azure_openai") == "azure_openai/MyDeployment"
+    for value in ("google/Gemini-X", "openrouter/google/Gemini-X"):
+        monkeypatch.setenv("OPENROUTER_MODEL", value)
+        assert model_for("openrouter") == "openrouter/google/Gemini-X"
+    monkeypatch.setenv("OPENROUTER_DECISIONS_MODEL", "openrouter/typesafe/jev")
+    assert model_for("openrouter", decisions=True) == "openrouter/typesafe/jev"
+
+
+@pytest.mark.parametrize("provider,model_var", [("google", "GOOGLE_GENAI_MODEL"), ("openrouter", "OPENROUTER_MODEL")])
+@pytest.mark.parametrize("key,model", [("", "model"), ("key", ""), ("invalid-but-present", "model")])
+def test_model_gate_applies_only_to_broad_cases(monkeypatch, provider, model_var, key, model):
+    from tests.live import missing
+
+    monkeypatch.setenv("OPENAI_API_KEY", "wrong-provider")
+    monkeypatch.setenv(f"{provider.upper()}_API_KEY", key)
+    monkeypatch.setenv(model_var, model)
+    assert (missing(provider, "documented", paid=False) is None) == bool(key)
+    assert (missing(provider, "factory", paid=False) is None) == bool(key and model)
+
+
+@pytest.mark.parametrize("provider", ["openai", "openrouter", "typesafe"])
+def test_decisions_requires_key_and_separate_opt_in(monkeypatch, provider):
+    from tests.live import missing
+
+    for key in ("", "present"):
+        monkeypatch.setenv(f"{provider.upper()}_API_KEY", key)
+        for paid in (False, True):
+            assert (missing(provider, "decisions", paid=paid) is None) == bool(key and paid)
 
 
 @pytest.mark.parametrize(
     "path",
-    [
-        "instructor/v2/providers/openai/client.py",
-        "tests/conftest.py",
-        "uv.lock",
-        "scripts/new_tool.py",
-    ],
-    ids=[
-        "shared-openai-gateways",
-        "shared-fixture",
-        "dependencies",
-        "unrecognized-path",
-    ],
+    ["instructor/v2/providers/openai/client.py", "tests/conftest.py", "uv.lock", "scripts/new_tool.py"],
+    ids=["shared-openai-gateways", "shared-fixture", "dependencies", "unrecognized-path"],
 )
 def test_shared_inputs_run_all_suites(path: str) -> None:
     assert ci.select_tests([path]) == ci.full_plan()
 
 
 @pytest.mark.parametrize(
-    ("source", "consumer"),
+    "statement",
     [
-        ("tests/test_source.py", "tests/conftest.py"),
-        ("tests/test_source.py", "tests/v2/test_consumer.py"),
-        ("tests/llm/test_openai/provider_case.py", "tests/test_shared_runtime.py"),
+        "from tests.test_source import sample",
+        "import_module('tests.test_source')",
+        "runpy.run_path('tests/test_source.py')",
     ],
-    ids=["shared-fixture", "another-shard", "live-helper-used-by-unit"],
 )
-def test_cross_suite_import_disables_reuse(
-    tmp_path: Path, source: str, consumer: str
-) -> None:
-    path = tmp_path / consumer
-    path.parent.mkdir(parents=True)
-    path.write_text(
-        f"from {source.removesuffix('.py').replace('/', '.')} import sample"
-    )
-    assert ci.shared_test_dependency([source], tmp_path)
+def test_imports_select_dependent_suites(tmp_path: Path, monkeypatch, statement: str) -> None:
+    monkeypatch.chdir(tmp_path)
+    root = tmp_path / "tests"
+    (root / "v2").mkdir(parents=True)
+    (root / "llm").mkdir()
+    paths = ["tests/test_source.py"]
+    (root / "v2/test_consumer.py").write_text(statement)
+    assert ci.select_tests(paths) == ci.TestPlan({"core", "v2"}, set())
+    (root / "llm/test_live.py").write_text("from tests.v2 import test_consumer")
+    assert ci.select_tests(paths) == ci.TestPlan({"core", "v2"}, ci.CORE)
+    (root / "conftest.py").write_text("from tests.llm import test_live")
+    assert ci.select_tests(paths) == ci.full_plan()
 
 
 @pytest.mark.parametrize(
@@ -100,17 +129,10 @@ def test_cross_suite_import_disables_reuse(
         pytest.param({"event": "pull_request"}, "success", "", id="pull-request"),
         pytest.param({"status": "in_progress"}, "success", "", id="unfinished-run"),
         pytest.param({"head_branch": "feature"}, "success", "", id="different-branch"),
-        pytest.param(
-            {"head_repository": {"full_name": "fork/repo"}},
-            "success",
-            "",
-            id="different-repository",
-        ),
+        pytest.param({"head_repository": {"full_name": "fork/repo"}}, "success", "", id="different-repository"),
     ],
 )
-def test_baseline_requires_success_on_the_exact_base(
-    monkeypatch, overrides, coverage, expected
-):
+def test_baseline_requires_success_on_the_exact_base(monkeypatch, overrides, coverage, expected):
     run = {
         "id": 42,
         "head_sha": "base",
@@ -124,16 +146,10 @@ def test_baseline_requires_success_on_the_exact_base(
 
     def api(command, **_kwargs):
         if "/jobs?" in command[-1]:
-            response = {
-                "jobs": [
-                    {"name": "Full Coverage (Python 3.11)", "conclusion": coverage}
-                ]
-            }
+            response = {"jobs": [{"name": "Full Coverage (Python 3.11)", "conclusion": coverage}]}
         else:
             # GitHub omits this concluded failed run when filtering by status=completed.
-            response = {
-                "workflow_runs": [] if "status=completed" in command[-1] else [run]
-            }
+            response = {"workflow_runs": [] if "status=completed" in command[-1] else [run]}
         return SimpleNamespace(stdout=json.dumps(response))
 
     monkeypatch.setattr(ci.subprocess, "run", api)

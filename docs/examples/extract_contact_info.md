@@ -7,6 +7,9 @@ description: Automate customer lead extraction from text using Instructor. Extra
 
 In this guide, we'll walk through how to extract customer lead information using OpenAI's API and Pydantic. This use case is essential for seamlessly automating the process of extracting specific information from a context.
 
+Install `instructor[openai,phonenumbers]` and `pydantic-extra-types`. Set
+`OPENAI_API_KEY` and use messages you have permission to share.
+
 ## Motivation
 
 You could potentially integrate this into a chatbot to extract relevant user information from user messages. With the use of machine learning driven validation it would reduce the need for a human to verify the information.
@@ -27,7 +30,7 @@ To showcase the `parse_lead_from_message` function we can provide sample user me
 import instructor
 from pydantic import BaseModel, Field
 from pydantic_extra_types.phone_numbers import PhoneNumber
-from typing import Iterable
+from collections.abc import Iterable
 
 
 class Lead(BaseModel):
@@ -44,7 +47,6 @@ client = instructor.from_provider("openai/gpt-6-luna")
 
 def parse_lead_from_message(user_message: str):
     return client.create(
-        model="gpt-6-luna",
         response_model=Iterable[Lead],
         messages=[
             {

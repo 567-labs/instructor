@@ -1,6 +1,9 @@
 ---
+title: Compare free-text answers
 description: "Universal Self Consistency aims to extend Self-Consistency by using Large Language Models themselves to select the most consistent answer among multiple candidates"
 ---
+
+# Compare free-text answers
 
 Universal Self Consistency<sup><a href="https://arxiv.org/pdf/2311.17311">1</a></sup> aims to extend self-consistency by using a second LLM model to judge the quality of individual responses. Therefore instead of choosing the final answer based on the most frequently occurring value among each reasoning chain, we instead prompt the model to choose the most consistent answer for us relative to the prompt.
 
@@ -10,11 +13,12 @@ This enables us to support a greater variety of different response formats and a
 
 We can implement this in `instructor` as seen below.
 
-```python hl_lines="71-73"
+```python hl_lines="69-70"
 from pydantic import BaseModel, Field, ValidationInfo, field_validator
 import instructor
 from textwrap import dedent
 import asyncio
+
 client = instructor.from_provider("openai/gpt-6-luna", async_client=True)
 
 
@@ -36,11 +40,9 @@ class SelectedResponse(BaseModel):
         number_responses = context.get("number_responses", float("inf"))
 
         if v > number_responses:
-            raise ValueError(
-                f"""Most consistent response ID {v} is greater than the
+            raise ValueError(f"""Most consistent response ID {v} is greater than the
                 number of responses {number_responses}. Please return a
-                valid id between 0 and {number_responses-1}"""
-            )
+                valid id between 0 and {number_responses-1}""")
         return v
 
 
@@ -71,8 +73,7 @@ async def select_consistent_response(responses: list[Response], query: str):
         messages=[
             {
                 "role": "user",
-                "content": dedent(
-                    f"""
+                "content": dedent(f"""
                 <user query>
                 {query}
                 </user query>
@@ -82,8 +83,7 @@ async def select_consistent_response(responses: list[Response], query: str):
                 Evaluate these responses.
                 Select the most consistent response based on majority
                 consensus
-                """
-                ),
+                """),
             }
         ],
         context={"number_responses": len(responses)},
@@ -175,6 +175,6 @@ if __name__ == "__main__":
     """
 ```
 
-### References
+## References
 
 <sup id="ref-1">1</sup>: [Universal Self-Consistency For Large Language Model Generation](https://arxiv.org/pdf/2311.17311)

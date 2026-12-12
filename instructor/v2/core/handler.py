@@ -1,124 +1,100 @@
-"""Base handler class for v2 mode handlers.
-
-Provides the common interface and default implementations for mode handlers.
-"""
+"""Base handler class for v2 mode handlers."""
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from pydantic import BaseModel
 
-if TYPE_CHECKING:
-    from instructor.v2.dsl.parallel import ParallelBase
+from instructor.v2.dsl.iterable import IterableBase
+from instructor.v2.dsl.parallel import ParallelBase
+from instructor.v2.dsl.response_list import ListResponse
+from instructor.v2.dsl.simple_type import AdapterBase, unwrap_adapter
+
+from .protocols import Context, Model, Payload, Request, Validation
 
 
 class ModeHandler(ABC):
-    """Base class for mode handlers.
-
-    Subclasses must implement prepare_request, handle_reask, and parse_response.
-    These methods define how requests are prepared, errors are handled, and
-    responses are parsed for a specific mode.
-    """
+    """Base interface for request preparation, correction and response parsing."""
 
     supports_schema_strict: bool = False
 
     @abstractmethod
-    def prepare_request(
-        self,
-        response_model: type[BaseModel] | None,
-        kwargs: dict[str, Any],
-    ) -> tuple[type[BaseModel] | None, dict[str, Any]]:
-        """Prepare request kwargs for this mode.
-
-        Args:
-            response_model: Pydantic model to extract (or None for unstructured)
-            kwargs: Original request kwargs from user
-
-        Returns:
-            Tuple of (possibly modified response_model, modified kwargs)
-
-        Example:
-            For TOOLS mode, this adds "tools" and "tool_choice" to kwargs.
-            For JSON mode, this adds JSON schema to system message.
-        """
-        ...
+    def prepare_request(self, response_model: Model | None, kwargs: Payload) -> Request: ...
 
     @abstractmethod
-    def handle_reask(
-        self,
-        kwargs: dict[str, Any],
-        response: Any,
-        exception: Exception,
-    ) -> dict[str, Any]:
-        """Handle validation failure and prepare retry request.
-
-        Args:
-            kwargs: Original request kwargs
-            response: Failed API response
-            exception: Validation exception that occurred
-
-        Returns:
-            Modified kwargs for retry attempt
-
-        Example:
-            For TOOLS mode, appends tool_result with error message.
-            For JSON mode, appends user message with validation error.
-        """
-        ...
+    def handle_reask(self, kwargs: Payload, response: Any, exception: Exception) -> Payload: ...
 
     @abstractmethod
     def parse_response(
         self,
         response: Any,
-        response_model: type[BaseModel],
-        validation_context: dict[str, Any] | None = None,
+        response_model: Model,
+        validation_context: Context = None,
         strict: bool | None = None,
         stream: bool = False,
         is_async: bool = False,
-    ) -> BaseModel:
-        """Parse API response into validated Pydantic model.
-
-        Args:
-            response: Raw API response
-            response_model: Pydantic model to validate against
-            validation_context: Optional context for Pydantic validation
-            strict: Optional strict validation mode
-
-        Returns:
-            Validated Pydantic model instance
-
-        Raises:
-            ValidationError: If response doesn't match model schema
-
-        Example:
-            For TOOLS mode, extracts tool_use blocks and validates.
-            For JSON mode, extracts JSON from text blocks and validates.
-        """
-        ...
+    ) -> BaseModel: ...
 
     def __repr__(self) -> str:
-        """String representation of handler."""
         return f"<{self.__class__.__name__}>"
 
-    def _finalize_parsed_result(
-        self,
-        response_model: type[BaseModel] | ParallelBase,
-        response: Any,
-        parsed: Any,
-    ) -> Any:
-        """Normalize common DSL results without interpreting provider payloads."""
-        from instructor.v2.dsl.iterable import IterableBase
-        from instructor.v2.dsl.parallel import ParallelBase
-        from instructor.v2.dsl.simple_type import AdapterBase, unwrap_adapter
+    @staticmethod
+    def _finalize_parsed_result(response_model: Model | ParallelBase, response: Any, parsed: Any) -> Any:
+        return _finish(parsed, response, wrapped=False, parallel=isinstance(response_model, ParallelBase))
 
-        if isinstance(parsed, IterableBase):
-            return [unwrap_adapter(task) for task in parsed.tasks]
-        if isinstance(response_model, ParallelBase):
-            return parsed
-        if isinstance(parsed, AdapterBase):
-            return parsed.content
-        if isinstance(parsed, BaseModel):
-            parsed._raw_response = response  # type: ignore[attr-defined]
-        return parsed
+
+class CorrectionHandler(ABC):
+    """Expose the selected correction through the public instance method."""
+
+    @staticmethod
+    @abstractmethod
+    def _reask(kwargs: Payload, response: Any, exception: Exception) -> Payload: ...
+
+    def handle_reask(self, kwargs: Payload, response: Any, exception: Exception) -> Payload:
+        return self._reask(kwargs, response, exception)
+
+
+class CompletionHandler(ModeHandler):
+    """Use one validation policy for direct calls and retry attempts."""
+
+    @abstractmethod
+    def _decode(
+        self, response: Any, model: Any, validate: Validation, stream: bool | None, *, direct: bool = False
+    ) -> Any: ...
+
+    def parse_response(
+        self,
+        response: Any,
+        response_model: Model | ParallelBase | None,
+        validation_context: Context = None,
+        strict: bool | None = None,
+        stream: bool | None = None,
+        is_async: bool = False,  # noqa: ARG002 - Use the protocol of the source stream.
+        *,
+        tool_name: str | None = None,
+    ) -> Any:
+        if response_model is None:
+            return response
+        return self._decode(
+            response, response_model, Validation(validation_context, strict, tool_name), stream, direct=True
+        )
+
+
+def _finish(parsed: Any, raw: Any, usage: Any = None, *, wrapped: bool = True, parallel: bool = False) -> Any:
+    """Unwrap DSL containers and preserve lazy iterators at every provider boundary."""
+    mro = type(parsed).__mro__
+    if IterableBase in mro:
+        items = map(unwrap_adapter, parsed.tasks)
+        return ListResponse(items, raw, usage) if wrapped else list(items)
+    if AdapterBase in mro and not parallel:
+        parsed = parsed.content
+        mro = type(parsed).__mro__
+    if wrapped and list in mro and ListResponse not in mro:
+        return ListResponse(parsed, raw, usage)
+    if BaseModel in mro or (wrapped and ListResponse in mro):
+        object.__setattr__(parsed, "_raw_response", raw)
+        if usage is not None or "_total_usage" in parsed.__dict__:
+            object.__setattr__(parsed, "_total_usage", usage)
+    return parsed

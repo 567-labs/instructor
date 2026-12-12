@@ -1,6 +1,6 @@
 from collections import Counter, defaultdict
 from enum import Enum
-from typing import Any, Union
+from typing import Any
 import numpy as np
 import json
 from pydantic import ValidationError
@@ -105,7 +105,7 @@ class StreamingAccumulator:
             self.str_sum_length += str_len
             self.str_squared_sum_length += str_len**2
 
-    def summarize(self, key_name=None) -> dict[str, Union[int, float, dict]]:
+    def summarize(self, key_name=None) -> dict[str, int | float | dict]:
         if key_name is None:
             key_name = ""
         n = sum(self.counter.values())

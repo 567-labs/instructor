@@ -1,138 +1,109 @@
-"""Protocol definitions for v2 mode handlers.
-
-Defines the interfaces that all mode handlers must implement for type safety
-and consistency across providers.
-"""
+"""Callable interfaces for independent stages of a provider request."""
 
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator, Generator, Iterable
-from typing import Any, Protocol, TypeVar
+from typing import Any, NamedTuple, Protocol, TypeVar
 
 from pydantic import BaseModel
+from pydantic_core import to_json
+
+from instructor._types import AsyncRetry as AsyncRetry
+from instructor._types import Context as Context
+from instructor._types import Payload as Payload
+from instructor._types import RequestOptions as RequestOptions
+from instructor._types import SyncRetry as SyncRetry
+from instructor._types import TypeForm as TypeForm
+
+Model = type[BaseModel]
+Request = tuple[Model | None, Payload]
 
 T = TypeVar("T", bound=BaseModel)
 RequestModel = TypeVar("RequestModel")
 
 
-class RequestHandler(Protocol):
-    """Prepares request kwargs for a specific mode.
+class Validation(NamedTuple):
+    """Apply the same JSON validation rules to text and SDK-decoded values."""
 
-    Takes the response model and existing kwargs, returns modified kwargs
-    with mode-specific parameters (e.g., tools, response_format).
-    """
+    context: Context
+    strict: bool | None
+    tool_name: str | None = None
+
+    def json(self, model: type[T], value: str | bytes) -> T:
+        return model.model_validate_json(value, context=self.context, strict=self.strict)
+
+    def decoded(self, model: type[T], value: object) -> T:
+        """SDKs may decode JSON first. Preserve JSON validation for dates, UUIDs and tuples."""
+        return self.json(model, to_json(value))
+
+
+class RequestHandler(Protocol):
+    """Prepares request kwargs for a specific mode."""
 
     def __call__(
-        self,
-        response_model: type[RequestModel] | None,
-        kwargs: dict[str, Any],
-    ) -> tuple[type[RequestModel] | None, dict[str, Any]]:
-        """Prepare request kwargs for this mode.
-
-        Args:
-            response_model: The Pydantic model to extract
-            kwargs: Original request kwargs
-
-        Returns:
-            Tuple of (possibly modified response_model, modified kwargs)
-        """
-        ...
+        self, response_model: TypeForm[RequestModel] | None, kwargs: Payload
+    ) -> tuple[type[RequestModel] | None, Payload]: ...
 
 
 class ReaskHandler(Protocol):
-    """Handles validation failures and prepares retry requests.
+    """Handles validation failures and prepares retry requests."""
 
-    Takes the original kwargs, failed response, and exception, returns
-    modified kwargs for the retry attempt.
-    """
-
-    def __call__(
-        self,
-        kwargs: dict[str, Any],
-        response: Any,
-        exception: Exception,
-    ) -> dict[str, Any]:
-        """Handle validation failure and prepare retry.
-
-        Args:
-            kwargs: Original request kwargs
-            response: Failed API response
-            exception: Validation exception that occurred
-
-        Returns:
-            Modified kwargs for retry request
-        """
-        ...
+    def __call__(self, kwargs: Payload, response: Any, exception: Exception) -> Payload: ...
 
 
 class ResponseParser(Protocol):
-    """Parses API response into validated Pydantic model.
-
-    Extracts the structured data from the API response and validates
-    it against the response model.
-    """
+    """Parses API response into validated Pydantic model."""
 
     def __call__(
         self,
         response: Any,
         response_model: type[T],
-        validation_context: dict[str, Any] | None = None,
+        validation_context: Context = None,
         strict: bool | None = None,
         stream: bool = False,
         is_async: bool = False,
-    ) -> T:
-        """Parse and validate response into model.
+    ) -> T: ...
 
-        Args:
-            response: Raw API response
-            response_model: Pydantic model to validate against
-            validation_context: Optional context for validation
-            strict: Optional strict validation mode
-            stream: Whether the response is from a streaming request
-            is_async: Whether the request is async
 
-        Returns:
-            Validated Pydantic model instance
-
-        Raises:
-            ValidationError: If response doesn't match model
-        """
-        ...
+def parse(
+    parser: ResponseParser,
+    raw: Any,
+    model: type[T],
+    context: Context,
+    strict: bool | None,
+    stream: bool = False,
+    asynchronous: bool = False,
+) -> T:
+    """Use keyword arguments even for extension parsers with keyword-only signatures."""
+    return parser(
+        response=raw,
+        response_model=model,
+        validation_context=context,
+        strict=strict,
+        stream=stream,
+        is_async=asynchronous,
+    )
 
 
 class StreamExtractor(Protocol):
     """Extract JSON chunks from a streaming response."""
 
-    def __call__(self, completion: Iterable[Any]) -> Generator[str, None, None]:
-        """Yield JSON chunks from a streaming response."""
-        ...
+    def __call__(self, completion: Iterable[Any]) -> Generator[str]: ...
 
 
 class AsyncStreamExtractor(Protocol):
     """Extract JSON chunks from an async streaming response."""
 
-    async def __call__(
-        self, completion: AsyncGenerator[Any, None]
-    ) -> AsyncGenerator[str, None]:
-        """Yield JSON chunks from an async streaming response."""
-        ...
+    def __call__(self, completion: AsyncGenerator[Any]) -> AsyncGenerator[str]: ...
 
 
 class MessageConverter(Protocol):
     """Convert multimodal messages to provider-specific formats."""
 
-    def __call__(
-        self, messages: list[dict[str, Any]], autodetect_images: bool = False
-    ) -> list[dict[str, Any]]:
-        """Convert messages to provider-specific formats."""
-        ...
+    def __call__(self, messages: list[Payload], autodetect_images: bool = False) -> list[Payload]: ...
 
 
 class TemplateHandler(Protocol):
     """Apply template context to provider-specific message formats."""
 
-    def __call__(
-        self, kwargs: dict[str, Any], context: dict[str, Any] | None
-    ) -> dict[str, Any]:
-        """Return kwargs with templates applied."""
-        ...
+    def __call__(self, kwargs: Payload, context: Context) -> Payload: ...

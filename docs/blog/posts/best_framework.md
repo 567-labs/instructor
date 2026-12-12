@@ -23,6 +23,8 @@ Large language models (LLMs) like GPTs are incredibly powerful, but working with
 
 <!-- more -->
 
+*Examples updated for [Instructor 2.0](../../concepts/migration.md) in December 2026.*
+
 The core idea behind Instructor is incredibly simple: it's just a patch over the OpenAI Python SDK that adds a response_model parameter. This parameter lets you pass in a Pydantic model that describes the structure you want the LLM output mapped to. Pydantic models are defined using standard Python type hints, so there's zero new syntax to learn.
 
 Here's an example of extracting structured user data from an LLM:
@@ -37,10 +39,9 @@ class User(BaseModel):
     age: int
 
 
-client = instructor.from_provider("openai/gpt-5-nano")
+client = instructor.from_provider("openai/gpt-6-luna")
 
 user = client.create(
-    model="gpt-5.4-mini",
     response_model=User,  # (1)!
     messages=[
         {

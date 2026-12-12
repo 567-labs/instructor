@@ -1,74 +1,86 @@
-"""CLI help must be available before provider credentials are configured."""
+"""CLI entry points before credentials or optional dependencies are available."""
 
+import importlib.util
 import os
-import subprocess
+import runpy
 import sys
+from unittest.mock import Mock
+from urllib.parse import parse_qs, urlsplit
 
+import openai
 import pytest
+from hypothesis import given, strategies as st
+from typer.main import get_group
+from typer.testing import CliRunner
+
+from instructor.cli import cli, files, main, usage
 
 
-def run_without_credentials(arguments: list[str]) -> subprocess.CompletedProcess[str]:
-    environment = {
-        key: value
-        for key, value in os.environ.items()
-        if not key.startswith(("OPENAI_", "ANTHROPIC_", "AZURE_OPENAI_"))
-    }
-    return subprocess.run(
-        [sys.executable, "-m", "instructor.cli.cli", *arguments],
-        env=environment,
-        capture_output=True,
-        text=True,
-        timeout=20,
-    )
-
-
-@pytest.mark.parametrize(
-    "arguments",
-    [[], ["files"], ["jobs"], ["files", "upload"], ["jobs", "create-from-file"]],
-)
-def test_help_without_credentials(arguments: list[str]) -> None:
-    result = run_without_credentials([*arguments, "--help"])
-    assert result.returncode == 0, result.stderr
-    assert "Usage:" in result.stdout
-
-
-@pytest.mark.parametrize("module_name", ["files", "jobs"])
-def test_client_creation_is_lazy_and_preserves_injection(
-    module_name: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import openai
-    from instructor.cli import files, jobs
-
-    module = files if module_name == "files" else jobs
-    original = module.client
-    for key in os.environ:
-        if key.startswith("OPENAI_"):
+@pytest.fixture
+def anonymous(monkeypatch):
+    for key in list(os.environ):
+        if key.startswith(("OPENAI_", "ANTHROPIC_", "AZURE_OPENAI_")):
             monkeypatch.delenv(key)
-    module.client = None
-    try:
-        operation = files.get_files if module_name == "files" else jobs.get_jobs
-        with pytest.raises(openai.OpenAIError):
-            operation()
-        assert module.client is None
-
-        monkeypatch.setenv("OPENAI_API_KEY", "cli-contract")
-        created = module._get_client()
-        try:
-            assert isinstance(created, openai.OpenAI)
-            assert module._get_client() is created
-            with openai.OpenAI(api_key="injected-cli-contract") as injected:
-                module.client = injected
-                assert module._get_client() is injected
-        finally:
-            created.close()
-    finally:
-        module.client = original
+    monkeypatch.setattr(files, "client", None)
 
 
-@pytest.mark.parametrize(
-    "arguments", [["files", "delete", "file-test"], ["jobs", "cancel", "job-test"]]
-)
-def test_mutating_commands_fail_without_credentials(arguments: list[str]) -> None:
-    result = run_without_credentials(arguments)
-    assert result.returncode != 0, result.stdout
-    assert "OpenAIError" in result.stderr
+COMMANDS = ["", "files", *("files " + name for name in get_group(files.app).commands)]
+
+
+@pytest.mark.usefixtures("anonymous")
+@given(st.sampled_from(COMMANDS))
+def test_help_never_constructs_a_client(args):
+    """6192284d. Every file command serves help before credentials are available."""
+    result = CliRunner().invoke(cli.app, [*args.split(), "--help"])
+    assert result.exit_code == 0 and "Usage:" in result.output
+    assert files.client is None
+
+
+@pytest.mark.usefixtures("anonymous")
+def test_credentials_are_checked_only_for_an_actual_operation(monkeypatch):
+    result = CliRunner().invoke(cli.app, ["files", "delete", "item"])
+    assert result.exit_code and isinstance(result.exception, openai.OpenAIError)
+    assert files.client is None
+    monkeypatch.setenv("OPENAI_API_KEY", "offline")
+    with files._get_client() as first, openai.OpenAI(api_key="injected") as injected:
+        assert isinstance(first, openai.OpenAI) and files._get_client() is first
+        files.client = injected
+        assert files._get_client() is injected
+
+
+@pytest.mark.parametrize("module", [None, cli, usage])
+def test_console_and_module_entry_points_show_help(module, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["instructor", "--help"])
+    with pytest.raises(SystemExit) as error:
+        if module is None:
+            main()
+        else:
+            runpy.run_path(module.__file__, run_name="__main__")
+    assert error.value.code == 0 and "Usage:" in capsys.readouterr().out
+
+
+def test_missing_extra_has_an_actionable_error(monkeypatch):
+    monkeypatch.setattr(importlib.util, "find_spec", lambda _: None)
+    with pytest.raises(SystemExit, match=r"instructor\[cli\]"):
+        main()
+
+
+@given(st.text(max_size=35) | st.none())
+def test_docs_query_is_encoded_as_one_parameter(query):
+    """b5d0fd42. Search terms cannot change the canonical documentation host."""
+    with pytest.MonkeyPatch.context() as patch:
+        launch = Mock()
+        patch.setattr(cli, "launch", launch)
+        cli.docs(query)
+    url = urlsplit(launch.call_args.args[0])
+    assert (url.scheme, url.netloc, url.path, url.fragment) == ("https", "python.useinstructor.com", "/", "")
+    assert parse_qs(url.query) == ({"q": [query]} if query else {})
+
+
+@pytest.mark.usefixtures("anonymous")
+def test_retired_commands_cannot_construct_a_client():
+    assert "jobs" not in get_group(cli.app).commands
+    assert importlib.util.find_spec("instructor.cli.jobs") is None
+    result = CliRunner().invoke(cli.app, ["files", "upload", "missing", "--purpose", "fine-tune"])
+    assert result.exit_code == 2 and "user_data" in result.output
+    assert files.client is None

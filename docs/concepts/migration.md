@@ -1,57 +1,38 @@
 ---
-title: Migration Guide
-description: Migrate from older Instructor patterns to the modern from_provider approach.
+title: Upgrade to Instructor 2.0
+description: Choose the provider packages you need and keep your existing client or create one with from_provider.
 ---
 
-# Migration Guide
+# Upgrade to Instructor 2.0
 
-This guide helps you migrate from older Instructor patterns to `from_provider`, the recommended approach for all providers.
+## Choose your dependencies
 
-## Why Migrate?
+Instructor 2.0 requires Python 3.10+ and Pydantic 2.8+ (2.12+ on Python
+3.14 and later). The base install includes validation and request handling.
+Select the SDKs you use. A project that uses both OpenAI and Anthropic can run
 
-- **Simpler code**: Less boilerplate, easier to read
-- **Consistent interface**: Same pattern works for all providers
-- **Better type safety**: Improved IDE support
-- **Future-proof**: Recommended pattern going forward
-
-## Quick Reference
-
-| Old Pattern | New Pattern |
-|-------------|-------------|
-| `instructor.patch(openai.OpenAI())` | `instructor.from_provider("openai/model")` |
-| `instructor.apatch(openai.AsyncOpenAI())` | `instructor.from_provider("openai/model", async_client=True)` |
-| `from_openai(client)` | `instructor.from_provider("openai/model")` |
-| `from_anthropic(client)` | `instructor.from_provider("anthropic/model")` |
-| `from_genai(client)` | `instructor.from_provider("google/model")` |
-| `client.chat.completions.create(...)` | `client.create(...)` |
-| `client.messages.create(...)` | `client.create(...)` |
-
-## Basic Migration
-
-**Before:**
-
-```python
-import openai
-import instructor
-from pydantic import BaseModel
-
-
-class User(BaseModel):
-    name: str
-    age: int
-
-
-openai_client = openai.OpenAI()
-client = instructor.patch(openai_client)
-
-user = client.chat.completions.create(
-    model="gpt-6-luna",
-    response_model=User,
-    messages=[{"role": "user", "content": "Extract: John is 30"}],
-)
+```sh
+uv add "instructor[openai,anthropic]"
 ```
 
-**After:**
+Select [optional features](../installation.md#upgrade-from-1x) separately.
+`instructor[legacy]` restores the previous base dependencies, including OpenAI.
+Removed APIs stay unavailable.
+
+## Keep an existing client
+
+`from_openai`, `from_anthropic` and `from_genai` still wrap native SDK clients.
+Keep the wrapper if your application configures its own credentials, transport
+or client lifetime. The existing `client.chat.completions.create(...)` and
+`client.messages.create(...)` forms still work.
+
+`instructor.patch` continues to support sync and async callables. Replace
+deprecated `instructor.apatch` with `instructor.patch` for an async SDK client.
+
+## Create a client from a model ID
+
+With [`from_provider`](from_provider.md), the prefix selects the service.
+Set `OPENAI_API_KEY` for this example.
 
 ```python
 import instructor
@@ -64,139 +45,23 @@ class User(BaseModel):
 
 
 client = instructor.from_provider("openai/gpt-6-luna")
-
 user = client.create(
     response_model=User,
-    messages=[{"role": "user", "content": "Extract: John is 30"}],
+    messages=[{"role": "user", "content": "John is 30 years old."}],
 )
 ```
 
-## Async Migration
+For async applications pass `async_client=True` and await `client.create(...)`.
 
-**Before:**
+## Check changes that can affect your application
 
-```python
-import openai
-import instructor
+- Replace the retired Google SDK wrappers with [`from_genai`](../integrations/genai.md). The `google/` and `gemini/` prefixes select different [initial modes](from_provider.md#supported-providers).
+- Check [model-specific defaults](../integrations/model-selection.md) for endpoint changes. Instructor honors an explicit `tool_choice`, which can prevent extraction. Unsupported modes fail during setup.
+- Named gateways ignore [OpenAI account and header settings](../integrations/openai-compatible-gateways.md#which-openai-settings-carry-over) in the environment. Pass any required settings explicitly.
+- Both [Databricks](../integrations/databricks.md) factories now use the same provider identity. A request may no longer match its old cache entry.
+- Test saved [tool replies](../integrations/deprecations.md#matching-a-tool-reply-to-the-request). Handle `IncompleteOutputException` on refusals and token limits, including while consuming streams.
+- [Long partial streams](partial.md#reduce-local-processing) emit fewer previews and raise `ValueError` above 1,048,576 characters.
+- Instructor no longer runs fine-tuning jobs or captures training data. You can still use a fine-tuned model ID for inference. [File uploads](../cli/files.md) default to `user_data`, and [organization usage reports](../cli/usage.md) require `OPENAI_ADMIN_KEY`.
 
-openai_client = openai.AsyncOpenAI()
-client = instructor.apatch(openai_client)
-
-user = await client.chat.completions.create(...)
-```
-
-**After:**
-
-```python
-import instructor
-
-client = instructor.from_provider("openai/gpt-6-luna", async_client=True)
-
-user = await client.create(...)
-```
-
-## Provider-Specific Migrations
-
-### Anthropic
-
-```python
-# Before (removed)
-import anthropic
-from instructor import from_anthropic
-
-client = from_anthropic(anthropic.Anthropic())
-user = client.messages.create(..., model="claude-haiku-5-5")
-
-# After
-client = instructor.from_provider("anthropic/claude-haiku-5-5")
-user = client.create(...)
-```
-
-### Google/Gemini
-
-```python
-# Before (removed)
-import google.genai as genai
-from instructor import from_genai
-
-client = from_genai(genai.Client(), model="gemini-pro")
-user = client.generate_content(...)
-
-# After
-client = instructor.from_provider("google/gemini-pro")
-user = client.create(messages=[...])
-```
-
-## Configuration Options
-
-Pass configuration directly to `from_provider`:
-
-```python
-import instructor
-
-# Mode configuration
-client = instructor.from_provider("openai/gpt-6-luna", mode=instructor.Mode.JSON)
-
-# Custom API settings
-client = instructor.from_provider(
-    "openai/gpt-6-luna",
-    api_key="custom-key",
-    organization="org-id",
-    timeout=30.0,
-)
-```
-
-## Multiple Providers
-
-**Before:**
-
-```python
-import openai
-import anthropic
-import instructor
-from instructor import from_anthropic
-
-openai_client = instructor.patch(openai.OpenAI())
-anthropic_client = from_anthropic(anthropic.Anthropic())
-```
-
-**After:**
-
-```python
-import instructor
-
-openai_client = instructor.from_provider("openai/gpt-6-luna")
-anthropic_client = instructor.from_provider("anthropic/claude-haiku-5-5")
-```
-
-## Migration Checklist
-
-1. **Identify your current pattern**: `patch()`, `apatch()`, or `from_*()` functions
-2. **Find your model name**: e.g., `gpt-6-luna`, `claude-haiku-5-5`
-3. **Replace client creation**: Use `from_provider("provider/model")`
-4. **Update method calls**: Change to `client.create(...)`
-5. **Use standard message format**: `[{"role": "user", "content": "..."}]`
-6. **Test your code**
-
-## Troubleshooting
-
-| Error | Cause | Solution |
-|-------|-------|----------|
-| `'Instructor' object has no attribute 'chat'` | Using old method call | Use `client.create()` instead of `client.chat.completions.create()` |
-| Invalid model string | Wrong format | Use `"provider/model-name"` format |
-| Message format error | Provider-specific format | Use standard `messages` list format |
-
-## Backward Compatibility
-
-Legacy helpers have been removed:
-
-- `instructor.patch()` → Use `from_provider` instead
-- `instructor.apatch()` → Use `from_provider` with `async_client=True`
-- `from_openai()`, `from_anthropic()`, etc. → Use `from_provider`
-
-Update all call sites before upgrading.
-
-## See Also
-
-- [from_provider Guide](./from_provider.md) - Complete guide to using from_provider
-- [Patching](./patching.md) - How Instructor enhances clients
+See the [mode migration guide](mode-migration.md) and
+[API replacements and SDK minimums](../integrations/deprecations.md).

@@ -33,7 +33,10 @@ description: Practical examples and recipes for solving real-world problems with
 
 </div>
 
-Our cookbooks demonstrate how to use Instructor to solve real-world problems with structured outputs. Each example includes complete code and explanations to help you implement similar solutions in your own projects.
+Choose a task below. Install the [extra for your provider](../installation.md)
+and set its credentials. Most recipes choose the provider and model once
+with [`from_provider`](../concepts/from_provider.md). Recipes that trace
+or configure an existing SDK client use its matching wrapper.
 
 ## Text Processing
 
@@ -43,19 +46,19 @@ Our cookbooks demonstrate how to use Instructor to solve real-world problems wit
 |---------|-------------|----------|
 | [Single Classification](single_classification.md) | Basic classification with a single category | Content categorization |
 | [Multiple Classification](multiple_classification.md) | Handling multiple classification categories | Multi-label document tagging |
-| [Enum-Based Classification](classification.md) | Using Python enums for structured classification | Standardized taxonomies |
-| [Batch Classification](bulk_classification.md) | Process multiple items efficiently | High-volume text processing |
-| [Batch Classification with LangSmith](batch_classification_langsmith.md) | Using LangSmith for batch processing | Performance monitoring |
+| [Choosing classification types](classification.md) | Choose a response type for your labels | Standardized taxonomies |
+| [Bulk classification](bulk_classification.md) | Select tag IDs for related inputs | Grouped inputs |
+| [Concurrent classification with LangSmith](batch_classification_langsmith.md) | Trace individual async calls | Performance monitoring |
 | [Local Classification](local_classification.md) | Classification without external APIs | Offline processing |
 
 ### Information Extraction
 
 | Example | Description | Use Case |
 |---------|-------------|----------|
-| [Entity Resolution](entity_resolution.md) | Identify and disambiguate entities | Name standardization |
+| [Entity Resolution](entity_resolution.md) | Validate references and draw a dependency graph | Contract review |
 | [Contact Information](extract_contact_info.md) | Extract structured contact details | CRM data entry |
-| [PII Sanitization](pii.md) | Detect and redact sensitive information | Privacy compliance |
-| [Citation Extraction](exact_citations.md) | Accurately extract formatted citations | Academic research |
+| [PII scrubbing](pii.md) | Replace exact matches for personal information | Redaction review |
+| [Citation Extraction](exact_citations.md) | Match supporting quotes against source text | Research |
 | [Patient-reported medication use](medication_adherence.md) | Extract quoted statements from a synthetic call | Pharmacist review |
 | [Action Items](action_items.md) | Extract tasks from text | Meeting follow-ups |
 | [Search Query Processing](search.md) | Structure complex search queries | Search enhancement |
@@ -68,7 +71,7 @@ Our cookbooks demonstrate how to use Instructor to solve real-world problems wit
 | [Planning and Tasks](planning-tasks.md) | Break down complex queries into subtasks | Project management |
 | [Knowledge Graph Generation](knowledge_graph.md) | Create relationship graphs from text | Information visualization |
 | [Knowledge Graph Building](../examples/building_knowledge_graphs.md) | Build and query knowledge graphs | Semantic data modeling |
-| [Chain of Density](../tutorials/6-chain-of-density.ipynb) | Implement iterative summarization | Content distillation |
+| [Chain of Density](../tutorials/6-chain-of-density.ipynb) | Implement iterative summarization | Entity coverage |
 
 ## Multi-Modal Examples
 
@@ -87,7 +90,7 @@ Our cookbooks demonstrate how to use Instructor to solve real-world problems wit
 
 | Example | Description | Use Case |
 |---------|-------------|----------|
-| [Gemini Multi-Modal](multi_modal_gemini.md) | Process text, images, and other data | Mixed-media analysis |
+| [Audio with Gemini](multi_modal_gemini.md) | Send audio inline or reuse a file | Transcription and summaries |
 
 ## Data Tools
 
@@ -111,7 +114,7 @@ Our cookbooks demonstrate how to use Instructor to solve real-world problems wit
 |---------|-------------|----------|
 | [Content Moderation](moderation.md) | Implement content filtering | Trust & safety |
 | [Source-grounded claims and product facts](product_fact_provenance.md) | Validate extracted evidence against its source | Extraction and review |
-| [Cost Optimization with Batch API](batch_job_oai.md) | Reduce API costs | Production efficiency |
+| [Question generation with OpenAI Batch](batch_job_oai.md) | Match each answer to its source by ID | Retrieval evaluation |
 | [Few-Shot Learning](examples.md) | Use contextual examples in prompts | Performance tuning |
 | [Persistent memory with Dakera](persistent_memory_dakera.md) | Recall scoped statements and store confirmed quotes | Stateful applications |
 
@@ -129,8 +132,8 @@ Our cookbooks demonstrate how to use Instructor to solve real-world problems wit
 | Example | Description | Use Case |
 |---------|-------------|----------|
 | [Groq Cloud API](groq.md) | High-performance inference | Low-latency applications |
-| [Mistral/Mixtral Models](mistral.md) | Open-source model integration | Cost-effective deployment |
-| [IBM watsonx.ai](watsonx.md) | Enterprise AI platform | Business applications |
+| [Mistral](mistral.md) | Mistral SDK | Tool calling |
+| [IBM watsonx.ai](watsonx.md) | Route through LiteLLM | IBM project models |
 
 ### Local Deployment
 

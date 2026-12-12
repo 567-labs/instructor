@@ -33,13 +33,9 @@ class InlineDisk(Disk):
             value = value.read()
         if isinstance(value, (str, bytes)):
             return 0, MODE_RAW, None, value
-        encoded = json.dumps(
-            value, ensure_ascii=False, allow_nan=False, separators=(",", ":")
-        )
+        encoded = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
         if json.loads(encoded) != value:
-            raise TypeError(
-                "DiskCache values must round-trip as JSON, strings, or bytes"
-            )
+            raise TypeError("DiskCache values must round-trip as JSON, strings, or bytes")
         return 0, _JSON_MODE, None, encoded
 
     def fetch(self, mode: int, filename: str | None, value: Any, read: bool) -> Any:  # noqa: ARG002

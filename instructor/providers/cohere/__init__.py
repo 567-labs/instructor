@@ -1,5 +1,3 @@
-"""Legacy Cohere provider path backed by v2."""
+from instructor.providers._compat import legacy_paths
 
-from instructor.providers._compat import make_getattr
-
-__getattr__ = make_getattr("cohere", ("client", "handlers", "templating"))
+__getattr__, _helpers = legacy_paths("cohere", "handlers", "templating")

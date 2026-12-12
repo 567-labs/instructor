@@ -3,6 +3,8 @@ title: "Style Prompting"
 description: "To constrain a model's response to fit the boundaries of our task, we can specify a style."
 ---
 
+# Specify a writing style
+
 How can we constrain model outputs through prompting alone?
 
 To constrain a model's response to fit the boundaries of our task, we can specify a style.
@@ -16,10 +18,9 @@ Stylistic constraints can include:
 
 ## Implementation
 
-```python hl_lines="22"
+```python hl_lines="21"
 import instructor
 from pydantic import BaseModel
-import openai
 
 
 class Email(BaseModel):
@@ -88,4 +89,3 @@ if __name__ == "__main__":
 ## References
 
 <sup id="ref-1">1</sup>: [Bounding the Capabilities of Large Language Models in Open Text Generation with Prompt Constraints](https://arxiv.org/abs/2302.09185)
-

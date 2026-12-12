@@ -1,6 +1,9 @@
 ---
+title: Find candidate prompt templates
 description: "We get a LLM to generate prompts"
 ---
+
+# Find candidate prompt templates
 
 Large Language Models are sensitive to the way that they are prompted. When prompted incorrectly, they might perform much worse despite having the information or capability to respond to the prompt. Prompt Mining aims to help us discover better formats that occur more frequently in the corpus.
 
@@ -18,21 +21,20 @@ Here are some examples of mined completions that were provided in the paper.
 
 We can implement Prompt Mining using `instructor` as seen below.
 
-```python hl_lines="29-33"
+```python hl_lines="28-32"
 from pydantic import BaseModel, Field
 import instructor
 
+
 class PromptTemplate(BaseModel):
     prompt_template: str = Field(
-        description=(
-            """
+        description=("""
             A template that has the subject and object that we
             want to extract from the prompt replaced with a
             single placeholder of {subject} and {object}.
             Rephrase the prompt if necessary to make it more
             concise and easier to understand
-            """
-        ),
+            """),
     )
 
 
@@ -71,6 +73,6 @@ if __name__ == "__main__":
         #> prompt_template="{object}'s capital is {subject}"
 ```
 
-### References
+## References
 
 <sup id="ref-1">1</sup>: [How Can We Know What Language Models Know? ](https://direct.mit.edu/tacl/article/doi/10.1162/tacl_a_00324/96460/How-Can-We-Know-What-Language-Models-Know)

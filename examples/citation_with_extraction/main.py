@@ -1,39 +1,25 @@
 import json
-from collections.abc import AsyncIterator
-from fastapi import FastAPI, Request, HTTPException
-from fastapi.params import Depends
+import os
+from collections.abc import AsyncGenerator, Iterator
+from contextlib import aclosing
+
+from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 from starlette.responses import StreamingResponse
 
-import os
 import instructor
 from openai import AsyncOpenAI
 
-# FastAPI app
-app = FastAPI(
-    title="Citation with Extraction",
-)
+app = FastAPI(title="Citation with Extraction")
 
 
 class Fact(BaseModel):
-    """
-    Class representing single statement.
-    Each fact has a body and a list of sources.
-    If there are multiple facts make sure to break them apart such that each one only uses a set of sources that are relevant to it.
-    """
+    """One claim with supporting quotes from the source."""
 
-    fact: str = Field(
-        ...,
-        description="Body of the sentences, as part of a response, it should read like a sentence that answers the question",
-    )
-    substring_quotes: list[str] = Field(
-        ...,
-        description="Each source should be a direct quote from the context, as a substring of the original content",
-    )
+    fact: str
+    substring_quotes: list[str]
 
-    def _get_span(self, quote, context):
-        import regex
-
+    def _get_span(self, quote: str, context: str) -> Iterator[tuple[int, int]]:
         if not quote.strip():
             return
 
@@ -44,18 +30,19 @@ class Fact(BaseModel):
 
         max_edits = min(3, len(quote) // 20)
         if max_edits:
-            pattern = f"(?:{regex.escape(quote)}){{e<={max_edits}}}"
+            import regex
+
+            pattern = f"(?b)(?:{regex.escape(quote)}){{e<={max_edits}}}"
             try:
-                match = regex.search(pattern, context, regex.BESTMATCH, timeout=0.05)
+                match = regex.search(pattern, context, timeout=0.05)
             except TimeoutError:
                 return
             if match is not None:
                 yield match.span()
 
-    def get_spans(self, context):
-        if self.substring_quotes:
-            for quote in self.substring_quotes:
-                yield from self._get_span(quote, context)
+    def get_spans(self, context: str) -> Iterator[tuple[int, int]]:
+        for quote in self.substring_quotes:
+            yield from self._get_span(quote, context)
 
 
 class Question(BaseModel):
@@ -65,55 +52,42 @@ class Question(BaseModel):
 
 def stream_extract(
     question: Question, client: instructor.AsyncInstructor
-) -> AsyncIterator[Fact]:
+) -> AsyncGenerator[Fact, None]:
     return client.create_iterable(
         model="gpt-6-luna",
-        temperature=0,
         response_model=Fact,
         messages=[
             {
                 "role": "system",
-                "content": "You are a world class algorithm to answer questions with correct and exact citations. ",
+                "content": "Use the supplied source. Quote a passage for each claim.",
             },
-            {"role": "user", "content": "Answer question using the following context"},
-            {"role": "user", "content": f"{question.context}"},
-            {"role": "user", "content": f"Question: {question.query}"},
-            {
-                "role": "user",
-                "content": "Tips: Make sure to cite your sources, and use the exact words from the context.",
-            },
+            {"role": "user", "content": question.context},
+            {"role": "user", "content": question.query},
         ],
         max_completion_tokens=2000,
     )
 
 
-def get_api_key(request: Request):
-    """
-    This just gets the API key from the request headers.
-    but tries to read from the environment variable OPENAI_API_KEY first.
-    """
-    if "OPENAI_API_KEY" in os.environ:
-        return os.environ["OPENAI_API_KEY"]
-
-    auth = request.headers.get("Authorization")
-    if auth is None:
-        raise HTTPException(status_code=401, detail="Missing Authorization header")
-
-    if auth.startswith("Bearer "):
-        return auth.replace("Bearer ", "")
-
+def get_api_key(request: Request) -> str:
+    if key := os.getenv("OPENAI_API_KEY"):
+        return key
+    scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+    if scheme.lower() == "bearer" and token.strip():
+        return token.strip()
     raise HTTPException(status_code=401, detail="Expected a bearer token")
 
 
-# Route to handle SSE events and return users
 @app.post("/extract", response_class=StreamingResponse)
 async def extract(question: Question, openai_key: str = Depends(get_api_key)):
     async def generate():
-        async with AsyncOpenAI(api_key=openai_key) as openai_client:
-            client = instructor.from_openai(openai_client)
-            facts = stream_extract(question, client)
+        async with (
+            AsyncOpenAI(api_key=openai_key) as sdk,
+            aclosing(stream_extract(question, instructor.from_openai(sdk))) as facts,
+        ):
             async for fact in facts:
                 spans = list(fact.get_spans(question.context))
+                if not spans:
+                    continue
                 resp = {
                     "body": fact.fact,
                     "spans": spans,

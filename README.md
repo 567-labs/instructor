@@ -4,7 +4,7 @@
   <b>English</b> · <a href="https://github.com/567-labs/instructor/blob/main/README.zh.md">简体中文</a>
 </p>
 
-Define the data you need as a Pydantic model. Instructor asks your LLM for those fields and validates the response. [Install Instructor](https://python.useinstructor.com/installation/) and set `OPENAI_API_KEY` to run this example.
+Define the data you need as a Pydantic model. Instructor asks your LLM for those fields and validates the response. [Install `instructor[openai]`](docs/installation.md) and set `OPENAI_API_KEY` to run this example.
 
 ```python
 import instructor
@@ -19,18 +19,19 @@ class User(BaseModel):
 
 # Extract it from natural language
 client = instructor.from_provider("openai/gpt-6-luna")
-user = client.chat.completions.create(
+user = client.create(
     response_model=User,
-    reasoning_effort="none",
     messages=[{"role": "user", "content": "John is 25 years old"}],
 )
 
 print(user)  # User(name='John', age=25)
 ```
 
+If the input might contain no match, use `response_model=User | None` and tell the model when to return null. The result is a `User` or `None`. [See nullable responses and frozen dataclasses](docs/concepts/maybe.md).
+
 If a response fails validation, Instructor can retry with feedback from Pydantic. [Extract your first record](https://python.useinstructor.com/getting-started/) or [stream a list of records](https://python.useinstructor.com/concepts/iterable/).
 
-Instructor 1.18 adds classification and scoring through the OpenAI Decisions API and Jev. [Define a decision model in Python](https://python.useinstructor.com/concepts/decisions/).
+Instructor supports classification and scoring through the OpenAI Decisions API and Jev. [Define a decision model in Python](https://python.useinstructor.com/concepts/decisions/).
 
 [![PyPI](https://img.shields.io/pypi/v/instructor?style=flat-square)](https://pypi.org/project/instructor/)
 [![Downloads](https://img.shields.io/pypi/dm/instructor?style=flat-square)](https://pypi.org/project/instructor/)
@@ -98,7 +99,7 @@ if "name" not in user_data:
 ```python
 client = instructor.from_provider("openai/gpt-6-luna")
 
-user = client.chat.completions.create(
+user = client.create(
     response_model=User,
     messages=[{"role": "user", "content": "..."}],
 )
@@ -112,50 +113,33 @@ user = client.chat.completions.create(
 
 ## Install in seconds
 
+Instructor 2.0 requires Python 3.10+. SDKs are optional. For the example above, install the OpenAI extra.
+
 ```bash
-pip install instructor
+pip install "instructor[openai]"
 ```
 
-Or with your package manager:
-```bash
-uv add instructor
-poetry add instructor
-```
+For uv or Poetry, use `uv add` or `poetry add` in place of `pip install`.
+Use `instructor[openai,anthropic]` for OpenAI and Claude or `instructor[legacy]` for the 1.x defaults. See the [upgrade guide](docs/concepts/migration.md).
 
-## Works with every major provider
+<a id="works-with-every-major-provider"></a>
 
-Use the same code with any LLM provider:
+## Choose a provider
 
-```python
-import os
+Install one extra, set the corresponding key and choose one model string. The `client.create()` call stays the same. OpenAI also supports [Chat Completions and Responses](docs/integrations/model-selection.md#openai-request-defaults).
 
-# OpenAI
-client = instructor.from_provider("openai/gpt-6-luna")
+<!-- BEGIN generated quick starts -->
 
-# Anthropic
-client = instructor.from_provider("anthropic/claude-haiku-5-5")
+| Provider | Model string | Package | API key variable |
+| --- | --- | --- | --- |
+| [OpenAI](docs/integrations/openai.md) | `openai/gpt-6-luna` | `instructor[openai]` | `OPENAI_API_KEY` |
+| [Anthropic](docs/integrations/anthropic.md) | `anthropic/claude-haiku-5-5` | `instructor[anthropic]` | `ANTHROPIC_API_KEY` |
+| [Google](docs/integrations/google.md) | `google/gemini-3.8-flash` | `instructor[google-genai]` | `GOOGLE_API_KEY` |
+| [OpenRouter](docs/integrations/openrouter.md) | `openrouter/google/gemini-3.8-flash` | `instructor[openai]` | `OPENROUTER_API_KEY` |
 
-# Google
-client = instructor.from_provider("google/gemini-3.8-flash")
+<!-- END generated quick starts -->
 
-# Ollama (local)
-client = instructor.from_provider("ollama/llama3.2")
-
-# With API keys directly (no environment variables needed)
-client = instructor.from_provider(
-    "openai/gpt-6-luna", api_key=os.environ["OPENAI_API_KEY"]
-)
-client = instructor.from_provider(
-    "anthropic/claude-haiku-5-5", api_key=os.environ["ANTHROPIC_API_KEY"]
-)
-client = instructor.from_provider("groq/llama-3.1-8b-instant", api_key="gsk_...")
-
-# All use the same API!
-user = client.chat.completions.create(
-    response_model=User,
-    messages=[{"role": "user", "content": "..."}],
-)
-```
+Only the prefix before the first slash selects the provider. For example, `openrouter/google/gemini-3.8-flash` sends the full `google/gemini-3.8-flash` ID to OpenRouter. It needs no Google SDK or Google key. See [all prefixes, defaults and SDK wrappers](docs/concepts/from_provider.md).
 
 ## Production-ready features
 
@@ -179,7 +163,7 @@ class User(BaseModel):
 
 
 # Instructor automatically retries when validation fails
-user = client.chat.completions.create(
+user = client.create(
     response_model=User,
     messages=[{"role": "user", "content": "..."}],
     max_retries=3,
@@ -193,7 +177,7 @@ Stream partial objects as they're generated:
 ```python
 from instructor import Partial
 
-for partial_user in client.chat.completions.create(
+for partial_user in client.create(
     response_model=Partial[User],
     messages=[{"role": "user", "content": "..."}],
     stream=True,
@@ -209,9 +193,6 @@ for partial_user in client.chat.completions.create(
 Extract complex, nested data structures:
 
 ```python
-from typing import List
-
-
 class Address(BaseModel):
     street: str
     city: str
@@ -221,11 +202,11 @@ class Address(BaseModel):
 class User(BaseModel):
     name: str
     age: int
-    addresses: List[Address]
+    addresses: list[Address]
 
 
 # Instructor handles nested objects automatically
-user = client.chat.completions.create(
+user = client.create(
     response_model=User,
     messages=[{"role": "user", "content": "..."}],
 )
@@ -260,7 +241,7 @@ class Product(BaseModel):
     in_stock: bool
 
 
-product = client.chat.completions.create(
+product = client.create(
     response_model=Product,
     messages=[{"role": "user", "content": "iPhone 15 Pro, $999, available now"}],
 )

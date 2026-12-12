@@ -9,7 +9,7 @@ OpenInference can trace the OpenAI SDK calls that Instructor makes. Choose a loc
 
 ## Choose a collector
 
-For **local Phoenix**, start your Phoenix server and install `arize-phoenix-otel` and `openinference-instrumentation-openai` alongside Instructor. This example sends spans to the local HTTP collector.
+For **local Phoenix**, start your Phoenix server and install `arize-phoenix-otel` and `openinference-instrumentation-openai` alongside `instructor[openai]`. This example sends spans to the local HTTP collector.
 
 ```python
 from phoenix.otel import register
@@ -22,7 +22,7 @@ tracer_provider = register(
 )
 ```
 
-For **Arize AX**, install `arize-otel` and `openinference-instrumentation-openai` alongside Instructor. Supply the space ID and API key for the AX project where you want to export spans.
+For **Arize AX**, install `arize-otel` and `openinference-instrumentation-openai` alongside `instructor[openai]`. Supply the space ID and API key for the AX project where you want to export spans.
 
 ```python
 import os

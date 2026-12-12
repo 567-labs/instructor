@@ -1,320 +1,272 @@
-import sys
+"""Distinguish a content envelope from a list of structured tasks."""
+
+import typing
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from enum import Enum
-from typing import Annotated, Any, Literal, Union, List, cast, get_origin, get_args  # noqa: UP035
+from functools import reduce
+from operator import or_
+from typing import Annotated, Any, Literal, NewType
 from uuid import UUID
 
 import pytest
-from pydantic import BaseModel, Field
+from hypothesis import given, settings, strategies as st
+from pydantic import BaseModel, Field, ValidationError
 from pydantic_core import core_schema
+from typing_extensions import NotRequired, TypeAliasType, TypedDict
 
-from instructor.dsl import is_simple_type, Partial
-from instructor.utils.core import prepare_response_model
-
-
-# Basic types tests - using parameterization
-@pytest.mark.parametrize("basic_type", [str, int, float, bool])
-def test_standard_types(basic_type):
-    """Test that standard Python types are identified as simple types."""
-    assert is_simple_type(basic_type), f"Failed for type: {basic_type}"
+from instructor.dsl import Partial, is_simple_type
+from instructor.v2.core.response_model import is_typed_dict, prepare_response_model
+from instructor.v2.dsl.iterable import IterableBase
 
 
-def test_enum_simple():
-    """Test that Enum types are identified as simple types."""
-
-    class Color(Enum):
-        RED = 1
-        GREEN = 2
-        BLUE = 3
-
-    assert is_simple_type(Color), f"Failed for type: {Color}"
+class A(BaseModel):
+    x: int
 
 
-def test_base_model_not_simple():
-    """Test that BaseModel types are NOT identified as simple types."""
-
-    class MyModel(BaseModel):
-        label: str
-
-    assert not is_simple_type(MyModel), "BaseModel should not be a simple type"
+class B(BaseModel):
+    y: str
 
 
-def test_partial_not_simple():
-    """Test that Partial types are NOT identified as simple types."""
-
-    class SampleModel(BaseModel):
-        data: int
-
-    assert not is_simple_type(Partial[SampleModel]), (
-        "Failed for type: Partial[SampleModel]"
-    )
+class C(BaseModel):
+    z: float
 
 
-def test_annotated_simple():
-    """Test that Annotated types are identified as simple types."""
-    new_type = Annotated[int, Field(description="test")]
-
-    assert is_simple_type(new_type), f"Failed for type: {new_type}"
+class Color(Enum):
+    RED = "red"
 
 
-def test_literal_simple():
-    """Test that Literal types are identified as simple types."""
-    new_type = Literal[1, 2, 3]
-
-    assert is_simple_type(new_type), f"Failed for type: {new_type}"
+@dataclass(frozen=True, slots=True)
+class Point:
+    x: int
 
 
-def test_union_simple():
-    """Test that Union types are identified as simple types."""
-    new_type = Union[int, str]
-
-    assert is_simple_type(new_type), f"Failed for type: {new_type}"
-
-
-def test_iterable_not_simple():
-    """Test that Iterable types are NOT identified as simple types."""
-    new_type = Iterable[int]
-
-    assert not is_simple_type(new_type), f"Failed for type: {new_type}"
+class Custom:
+    @classmethod
+    def __get_pydantic_core_schema__(cls, *args):
+        return core_schema.no_info_plain_validator_function(str)
 
 
-def test_list_of_base_model_not_simple():
-    """list[BaseModel] must route through iterable handling."""
-
-    class Item(BaseModel):
-        value: int
-
-    assert not is_simple_type(list[Item])
-    assert not is_simple_type(List[Item])  # noqa: UP006
+class Unsupported:
+    pass
 
 
-def test_list_of_custom_class_not_simple():
-    """A user-defined class is not a union just because ``type`` exposes ``__or__``."""
+class NotTyped(dict):
+    name: str
 
-    class CustomClass:
-        pass
 
-    assert not is_simple_type(list[CustomClass])
+@given(st.integers(-100, 100))
+def test_iterable_members_can_supply_their_own_pydantic_schema(n):
+    model: Any = prepare_response_model(Iterable[Custom])
+    item = {"n": n}
+    assert model.model_validate({"tasks": [item]}).tasks == [str(item)]
+    assert list(model.tasks_from_chunks(['{"tasks":[{"n":', str(n), "}]}"])) == [str(item)]
 
+
+def test_invalid_iterable_member():
+    assert not is_typed_dict(NotTyped)
     with pytest.raises(TypeError, match="iterable elements must have a Pydantic"):
-        prepare_response_model(list[CustomClass])
-
-
-def test_list_of_pydantic_supported_classes_keeps_content_adapter_routing():
-    """Supported scalar schemas retain content-adapter routing."""
-
-    @dataclass
-    class Point:
-        x: int
-        y: int
-
-    class CustomCore:
-        def __init__(self, value: object) -> None:
-            self.value = value
-
-        @classmethod
-        def __get_pydantic_core_schema__(cls, source_type, handler):
-            return core_schema.no_info_plain_validator_function(cls)
-
-    class Color(Enum):
-        RED = "red"
-
-    supported = {
-        "Enum": list[Color],
-        "date": list[date],
-        "Decimal": list[Decimal],
-        "UUID": list[UUID],
-        "dataclass": list[Point],
-        "__get_pydantic_core_schema__": list[CustomCore],
-        "Annotated": list[Annotated[int, Field(gt=0)]],
-        "Literal": list[Literal["one"]],
-        "object": list[object],
-    }
-
-    for name, hint in supported.items():
-        assert is_simple_type(hint), f"{name}: {hint} left the content-adapter path"
-        prepared = cast(type[BaseModel], prepare_response_model(hint))
-        assert prepared is not None, f"{name}: {hint} did not prepare"
-        assert "content" in prepared.model_fields, (
-            f"{name}: {hint} routed to {prepared.__name__} instead of the content adapter"
-        )
-
-
-def test_annotated_model_member_keeps_content_adapter_routing():
-    """Annotated models retain the existing content-adapter schema."""
-
-    class Record(BaseModel):
-        name: str
-
-    hint = list[Annotated[Record, Field()]]
-
-    assert is_simple_type(hint)
-
-    prepared = cast(type[BaseModel], prepare_response_model(hint))
-
-    assert prepared is not None
-    assert "content" in prepared.model_fields
+        prepare_response_model(list[Unsupported])
 
 
 @pytest.mark.parametrize(
-    ("annotation", "payload"),
+    "hint",
     [
-        (list[list[int]], [[1, 2]]),
-        (list[dict[str, int]], [{"value": 1}]),
-        (list[tuple[int, str]], [(1, "one")]),
-        (list[Union[list[int], str]], [[1], "one"]),
+        str,
+        int,
+        float,
+        bool,
+        Color,
+        date,
+        Decimal,
+        UUID,
+        Annotated[int, Field(gt=0)],
+        Literal[1, 2],
+        int | str,
+        dict[str, int],
+        set[int],
+        tuple[int, str],
+        list[Color],
+        list[date],
+        list[Decimal],
+        list[UUID],
+        Point,
+        list[Point],
+        list[Custom],
+        list[object],
+        list[Annotated[A, Field()]],
+        list[Literal["yes"]],
+        list[int | str],
+        typing.List[typing.Union[int, str]],  # noqa: UP006
+        typing.List,  # noqa: UP006
     ],
 )
-def test_nested_generic_annotations_prepare_and_validate(
-    annotation: Any, payload: Any
-) -> None:
-    prepared = cast(type[BaseModel], prepare_response_model(annotation))
-    assert prepared.model_json_schema()["properties"]["content"]["type"] == "array"
-    assert (
-        prepared.model_validate({"content": payload}).model_dump()["content"] == payload
-    )
+def test_content(hint):
+    assert is_simple_type(hint)
+    assert "content" in prepare_response_model(hint).model_fields
 
 
-def test_iterable_of_pydantic_supported_scalar_not_rejected():
-    """``Iterable[int]`` generated a schema before #2629 and must keep doing so."""
-
-    assert not is_simple_type(Iterable[int])
-
-    prepared = cast(type[BaseModel], prepare_response_model(Iterable[int]))
-
-    assert prepared is not None
-    assert "content" not in prepared.model_fields
-
-
-def test_non_type_iterable_member_is_not_simple():
-    """Invalid iterable annotations are not silently wrapped in an adapter."""
-
-    assert not is_simple_type(list[None])
-    assert not is_simple_type(list.__class_getitem__("ForwardRef"))
-
-    with pytest.raises(ValueError, match="must be parameterized"):
-        prepare_response_model(list[None])
+@pytest.mark.parametrize(
+    "hint",
+    [
+        A,
+        Partial[A],
+        Iterable[int],
+        list[A],
+        typing.List[A],  # noqa: UP006
+        list[Unsupported],
+        list[None],
+        list.__class_getitem__("ForwardRef"),
+    ],
+)
+def test_other_shapes(hint):
+    assert not is_simple_type(hint)
 
 
-def test_routing_does_not_depend_on_the_dunder_or_probe():
-    """Both classes expose __or__, but only one has a validation schema."""
-
-    class NotPydantic:
-        pass
-
-    class Color(Enum):
-        RED = "red"
-
-    assert hasattr(NotPydantic, "__or__") and hasattr(Color, "__or__")
-
-    assert is_simple_type(list[Color])
-    assert not is_simple_type(list[NotPydantic])
+@given(st.permutations([A, B, C]), st.integers(2, 3), st.booleans())
+def test_structured_union_names_follow_member_order(members, count, traditional):
+    chosen = tuple(members[:count])
+    hint: Any = typing.Union[chosen] if traditional else reduce(or_, chosen)
+    schema = prepare_response_model(list[hint])
+    names = [m.__name__ for m in chosen]
+    assert issubclass(schema, IterableBase)
+    assert schema.__name__ == "Iterable" + "Or".join(names)
+    wire = schema.model_json_schema()
+    assert set(wire["$defs"]) == set(names)
+    assert set(wire["properties"]) == {"tasks"}
 
 
-def test_list_with_union_pipe_syntax():
-    """Test that list[int | str] is correctly identified as a simple type."""
-    response_model = list[int | str]
-    assert is_simple_type(response_model), (
-        f"list[int | str] should be a simple type in Python {sys.version_info.major}.{sys.version_info.minor}. Instead it was identified as {type(response_model)} with origin {get_origin(response_model)} and args {get_args(response_model)}"
-    )
+@given(st.lists(st.integers(), max_size=8))
+def test_nested_generics(values):
+    """a3137a76, b53afabf. Preserve nested values across collection and union annotations."""
+    for hint, payload in [
+        (list[list[int]], [values]),
+        (list[dict[str, int]], [{"v": v} for v in values]),
+        (list[tuple[int, str]], [(v, "item") for v in values]),
+        (list[list[int] | str], [values, "end"]),
+    ]:
+        model = prepare_response_model(hint)
+        assert model.model_json_schema()["properties"]["content"]["type"] == "array"
+        assert model.model_validate({"content": payload}).model_dump()["content"] == payload
 
 
-def test_list_with_union_typing_syntax():
-    """Test that List[Union[int, str]] is correctly identified as a simple type."""
-    response_model = List[Union[int, str]]  # noqa: UP006
-    assert is_simple_type(response_model), (
-        f"List[Union[int, str]] should be a simple type in Python {sys.version_info.major}.{sys.version_info.minor}"
-    )
+class Std(typing.TypedDict):
+    n: int
 
 
-def test_prepare_response_model_with_list_union():
-    """Test that list[int | str] works correctly as a response model with prepare_response_model."""
-    # This is the type used in the fizzbuzz example
-    response_model = list[int | str]
-
-    # First check that it's correctly identified as a simple type
-    assert is_simple_type(response_model), (
-        f"list[int | str] should be a simple type in Python {sys.version_info.major}.{sys.version_info.minor}"
-    )
-
-    # Then check that prepare_response_model handles it correctly
-    prepared_model = prepare_response_model(response_model)
-    assert prepared_model is not None, (
-        "prepare_response_model should not return None for list[int | str]"
-    )
+class Backport(TypedDict):
+    n: int
 
 
-def test_list_of_model_pipe_union_is_treated_as_iterable():
-    from instructor.v2.dsl.iterable import IterableBase
-
-    class A(BaseModel):
-        x: int
-
-    class B(BaseModel):
-        y: str
-
-    pipe = prepare_response_model(list[A | B])
-    typing_union = prepare_response_model(List[Union[A, B]])  # noqa: UP006
-
-    assert isinstance(typing_union, type) and issubclass(typing_union, IterableBase)
-    assert isinstance(pipe, type) and issubclass(pipe, IterableBase)
-
-    pipe_model = cast(type[BaseModel], pipe)
-    pipe_schema = pipe_model.model_json_schema()
-    assert "tasks" in pipe_schema["properties"]
-    assert "content" not in pipe_schema["properties"]
-    assert set(pipe_schema.get("$defs", {})) == {"A", "B"}
+@pytest.mark.parametrize("row", [Std, Backport])
+@given(st.integers())
+def test_typed_dict_lists_use_the_structured_schema(row, n):
+    form = list[row]
+    assert not is_simple_type(form)
+    model: Any = prepare_response_model(form)
+    assert model is prepare_response_model(form)
+    assert model.model_validate({"tasks": [{"n": n}]}).tasks[0]["n"] == n
 
 
-def test_list_of_model_pipe_union_generates_clean_name():
-    class A(BaseModel):
-        x: int
-
-    class B(BaseModel):
-        y: str
-
-    prepared = prepare_response_model(list[A | B])
-    assert prepared is not None
-
-    assert "|" not in prepared.__name__
-    assert "." not in prepared.__name__
-    assert prepared.__name__ == "IterableAOrB"
+Positive = TypeAliasType("Positive", Annotated[int, Field(gt=0)])
+UserId = NewType("UserId", int)
+Native = getattr(typing, "TypeAliasType", TypeAliasType)("Native", Annotated[int, Field(gt=0)])
 
 
-def test_list_of_model_typing_union_generates_clean_name():
-    """`List[Union[A, B]]` must derive its Iterable name from the union members.
-
-    Both `typing.Union[A, B]` and PEP 604 `A | B` expose ``__name__ == "Union"``, so a
-    naive ``__name__`` lookup collapses every union to ``IterableUnion``. The name should
-    instead be built from the member names (``IterableAOrB``).
-    """
-
-    class A(BaseModel):
-        x: int
-
-    class B(BaseModel):
-        y: str
-
-    prepared = prepare_response_model(List[Union[A, B]])  # noqa: UP006
-    assert prepared is not None
-    assert prepared.__name__ == "IterableAOrB"
+@given(st.integers(min_value=1))
+def test_named_types_preserve_constraints(n):
+    for hint in (UserId, Positive, Native):
+        assert prepare_response_model(hint).model_validate({"content": n}).model_dump() == {"content": n}
+    for item in (Positive, Native):
+        with pytest.raises(ValidationError):
+            prepare_response_model(list[item]).model_validate({"content": [-n]})
 
 
-def test_list_of_model_three_way_union_generates_clean_name():
-    """A union with more than two members joins every member name with ``Or``."""
+K = typing.TypeVar("K")
+V = typing.TypeVar("V")
 
-    class A(BaseModel):
-        x: int
 
-    class B(BaseModel):
-        y: str
+@dataclass(frozen=True, slots=True)
+class Match(typing.Generic[V]):
+    value: V
+    score: Annotated[int, Field(ge=0, le=100)]
 
-    class C(BaseModel):
-        z: float
 
-    prepared = prepare_response_model(list[A | B | C])
-    assert prepared is not None
-    assert prepared.__name__ == "IterableAOrBOrC"
+@given(st.integers(0, 100), st.text(max_size=20))
+def test_nullable_generic_records_keep_their_parameter_and_validation(score, value):
+    model: Any = prepare_response_model(Match[str] | None)
+    assert model is prepare_response_model(Match[str] | None)
+    assert model is not prepare_response_model(Match[int] | None)
+    assert model(content=None).content is None
+    assert model(content={"value": value, "score": score}).content == Match(value, score)
+    with pytest.raises(ValidationError):
+        model(content={"value": value, "score": score + 101})
+
+
+class Row(TypedDict, typing.Generic[K, V]):
+    key: K
+    reversed: tuple[V, K]
+    metadata: NotRequired[dict[str, list[V]]]
+    note: str
+
+
+@given(key=st.integers(), value=st.text(), extras=st.booleans())
+def test_typed_dict_generic_parameters_bind_in_field_order(key, value, extras):
+    hint = Row[int, str]
+    assert is_typed_dict(hint) and not is_simple_type(list[hint])
+    data = {"key": key, "reversed": (value, key), "note": "test"}
+    if extras:
+        data["metadata"] = {"items": [value]}
+    model: Any = prepare_response_model(hint)
+    assert model is prepare_response_model(hint)
+    assert model is not prepare_response_model(Row[str, int])
+    results: Any = prepare_response_model(Iterable[hint])
+    result = results.model_validate({"tasks": [data]}, strict=True).tasks[0]
+    assert result.model_dump(round_trip=True) == data
+    assert ("metadata" in result) == extras
+    with pytest.raises(ValidationError):
+        model.model_validate({**data, "key": value}, strict=True)
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic"])
+@settings(max_examples=32)
+@given(value=st.integers(-1000, 1000), missing=st.booleans())
+async def test_nullable_records_and_frozen_dataclasses_keep_their_native_type(asynchronous, provider, value, missing):
+    """A null value is a validated result. The raw completion is still available."""
+    from instructor import AsyncInstructor, Instructor, Mode, Provider
+    from instructor.cache import AutoCache
+    from instructor.v2.core.patch import patch_v2
+    from tests.coverage._streams import resolve
+
+    def reply(**kwargs):
+        assert "_raw_completion" not in kwargs
+        data = {"content": None if missing else {"x": value}}
+        if provider == "anthropic":
+            from tests.coverage._anthropic import message, tool
+
+            return message(tool(kwargs["tools"][0]["name"], data))
+        from tests.coverage._openai import chat_completion, tool_call
+
+        return chat_completion(tool_calls=[tool_call(kwargs["tools"][0]["function"]["name"], data)])
+
+    async def areply(**kwargs):
+        return reply(**kwargs)
+
+    sdk = Provider(provider)
+    client_type = AsyncInstructor if asynchronous else Instructor
+    client = client_type(None, patch_v2(areply if asynchronous else reply, sdk, Mode.TOOLS), provider=sdk)
+    calls = []
+    client.on("completion:response", calls.append)
+    for hint in (A | None, Point | None) if missing else (A | None, Point | None, Point):
+        cache = AutoCache()
+        calls.clear()
+        for _ in range(2):
+            result, raw = await resolve(client.create_with_completion([], hint, cache=cache), asynchronous)
+            assert len(calls) == 1 and raw.id == calls[0].id
+            if missing:
+                assert result is None
+            else:
+                assert type(result) is (A if hint == A | None else Point)
+                assert result.x == value

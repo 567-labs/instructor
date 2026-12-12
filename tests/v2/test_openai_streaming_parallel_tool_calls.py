@@ -6,32 +6,38 @@ the fragments of every call after the first were silently discarded.
 
 from __future__ import annotations
 
+import json
+
 import pytest
+from hypothesis import given, strategies as st
+from pydantic import BaseModel
 
-from types import SimpleNamespace
-from typing import Any
-
+from instructor import Mode, Provider
+from instructor.v2.core.registry import mode_registry
+from instructor.v2.dsl.iterable import IterableModel
 from instructor.v2.providers.openai.handlers import OpenAIToolsHandler
+from tests.coverage._openai import chat_chunk
+from tests.coverage._streams import collect_chunks, parse_stream
+from tests.v2._answers import User
 
 
-def _delta_chunk(*tool_calls: SimpleNamespace) -> Any:
-    delta = SimpleNamespace(content=None, tool_calls=list(tool_calls))
-    return SimpleNamespace(choices=[SimpleNamespace(delta=delta, finish_reason=None)])
+def _sdk_event(parts, name=None, family="openai"):
+    calls = [
+        dict(index=i, id=f"call-{i}" if name else None, type="function", function=dict(name=name, arguments=text))
+        for i, text in parts
+    ]
+    if family == "mistral":
+        from tests.coverage._mistral import event
 
-
-def _call(index: int, name: str, arguments: str) -> SimpleNamespace:
-    return SimpleNamespace(
-        index=index,
-        id=f"call-{index}",
-        function=SimpleNamespace(name=name, arguments=arguments),
-    )
+        return event(tool_calls=calls)
+    return chat_chunk({"tool_calls": calls})
 
 
 def test_streaming_extractor_keeps_every_tool_call_in_a_chunk() -> None:
     handler = OpenAIToolsHandler()
     chunks = [
-        _delta_chunk(_call(0, "_Foo", '{"name": "A'), _call(1, "_Foo", '{"name": "B')),
-        _delta_chunk(_call(0, "_Foo", 'lice"}'), _call(1, "_Foo", 'ob"}')),
+        _sdk_event([(0, '{"name": "A'), (1, '{"name": "B')], "_Foo"),
+        _sdk_event([(0, 'lice"}'), (1, 'ob"}')], "_Foo"),
     ]
 
     parts = list(handler.extract_streaming_json(iter(chunks)))
@@ -39,30 +45,7 @@ def test_streaming_extractor_keeps_every_tool_call_in_a_chunk() -> None:
     assert parts == ['{"name": "A', 'lice"}', '{"name": "B', 'ob"}']
 
 
-def _sdk_event(parts):
-    from openai.types.chat import ChatCompletionChunk
-
-    calls = [
-        {"index": index, "type": "function", "function": {"arguments": args}}
-        for index, args in parts
-    ]
-    return ChatCompletionChunk.model_validate(
-        {
-            "id": "test",
-            "object": "chat.completion.chunk",
-            "created": 0,
-            "model": "test",
-            "choices": [{"index": 0, "delta": {"tool_calls": calls}}],
-        }
-    )
-
-
-@pytest.mark.asyncio
-async def test_interleaved_sdk_calls_parse_as_separate_items_sync_and_async():
-    from pydantic import BaseModel
-    from instructor.v2.dsl.iterable import IterableModel
-    from instructor.v2.providers.openai.handlers import OpenAIToolsHandler
-
+async def test_interleaved_sdk_calls_parse_as_separate_items_sync_and_async(asynchronous):
     class Item(BaseModel):
         name: str
         tags: list[str] = []
@@ -74,42 +57,33 @@ async def test_interleaved_sdk_calls_parse_as_separate_items_sync_and_async():
     handler = OpenAIToolsHandler()
     model = IterableModel(Item)
     expected = [Item(name="Ada", tags=["a"]), Item(name="Bob", tags=["b"])]
-    assert list(handler.parse_response(iter(chunks), model, stream=True)) == expected
-
-    async def events():
-        for chunk in chunks:
-            yield chunk
-
-    assert [
-        item async for item in handler.parse_response(events(), model, stream=True)
-    ] == expected
-    assert (
-        "".join(handler.extract_streaming_json(iter(chunks), single_model=True))
-        == '{"name":"Ada","tags":["a"]}'
-    )
+    assert await parse_stream(handler, model, iter(chunks), asynchronous, stream=True) == expected
+    parts = await collect_chunks(handler, iter(chunks), asynchronous, single_model=True)
+    assert "".join(parts) == '{"name":"Ada","tags":["a"]}'
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("indices", [(0, 1), (1, 2)])
-async def test_incomplete_call_cannot_consume_another_calls_arguments(indices):
-    from pydantic import BaseModel
+async def test_incomplete_call_cannot_consume_another_calls_arguments(indices, asynchronous):
     from instructor.v2.core.errors import IncompleteOutputException
-    from instructor.v2.dsl.iterable import IterableModel
-
-    class Item(BaseModel):
-        name: str
 
     first, second = indices
     chunk = _sdk_event([(first, '{"name":'), (second, '"cross-call"}')])
-    model = IterableModel(Item)
-    handler = OpenAIToolsHandler()
     with pytest.raises(IncompleteOutputException):
-        list(handler.parse_response(iter([chunk]), model, stream=True))
+        await parse_stream(OpenAIToolsHandler(), IterableModel(User), iter([chunk]), asynchronous, stream=True)
 
-    async def events():
-        yield chunk
 
-    with pytest.raises(IncompleteOutputException):
-        _ = [
-            item async for item in handler.parse_response(events(), model, stream=True)
-        ]
+@pytest.mark.parametrize("family", ["openai", "mistral", "xai"])
+@given(names=st.lists(st.text(max_size=12), min_size=2, max_size=4), cut=st.integers(1, 20))
+async def test_chat_streams_do_not_mix_interleaved_calls(family, asynchronous, names, cut):
+    """ec68a915, 2e393c11. Shared prefixes and reordered deltas belong to different tools."""
+    handler_type = mode_registry.get_handler_class(Provider(family), Mode.TOOLS)
+    assert handler_type
+    handler = handler_type()
+    model = IterableModel(User)
+    docs = [json.dumps({"tasks": [{"name": name}]}) for name in names]
+    heads = [(i, doc[:cut]) for i, doc in enumerate(docs)]
+    tails = [(i, doc if family == "xai" else doc[cut:]) for i, doc in enumerate(docs)]
+    events = [_sdk_event(parts, model.__name__, family) for parts in (heads, tails[::-1])]
+    items = await parse_stream(handler, model, iter(events), asynchronous, stream=True)
+    assert [item.name for item in items] == names
+    assert "".join(await collect_chunks(handler, events, asynchronous, single_model=True)) == docs[0]

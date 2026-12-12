@@ -42,13 +42,15 @@ Use `AsyncDakeraClient` and an async Instructor client. The helper awaits recall
 ```python
 from examples.persistent_memory_dakera.dakera_memory import create_with_memory_async
 
-reply = await create_with_memory_async(
-    async_model,
-    async_memory,
-    Reply,
-    agent_id=authenticated_agent_id,
-    message="What display preference did I mention?",
-)
+
+async def recall(async_model, async_memory, authenticated_agent_id):
+    return await create_with_memory_async(
+        async_model,
+        async_memory,
+        Reply,
+        agent_id=authenticated_agent_id,
+        message="What display preference did I mention?",
+    )
 ```
 
 ## Forget a stored statement

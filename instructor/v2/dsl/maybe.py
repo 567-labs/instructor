@@ -1,74 +1,28 @@
+from typing import Generic, TypeVar, cast
+
 from pydantic import BaseModel, Field, create_model
-from typing import Generic, Optional, TypeVar
+
+from instructor._types import TypeForm
 
 T = TypeVar("T", bound=BaseModel)
 
 
 class MaybeBase(BaseModel, Generic[T]):
-    """
-    Extract a result from a model, if any, otherwise set the error and message fields.
-    """
+    """Extract a result from a model, if any, otherwise set the error and message fields."""
 
-    result: Optional[T]
-    error: bool = Field(default=False)
-    message: Optional[str]
+    result: T | None
+    error: bool = False
+    message: str | None
 
     def __bool__(self) -> bool:
         return self.result is not None
 
 
 def Maybe(model: type[T]) -> type[MaybeBase[T]]:
-    """
-    Create a Maybe model for a given Pydantic model. This allows you to return a model that includes fields for `result`, `error`, and `message` for sitatations where the data may not be present in the context.
-
-    ## Usage
-
-    ```python
-    from pydantic import BaseModel, Field
-    from instructor import Maybe
-
-    class User(BaseModel):
-        name: str = Field(description="The name of the person")
-        age: int = Field(description="The age of the person")
-        role: str = Field(description="The role of the person")
-
-    MaybeUser = Maybe(User)
-    ```
-
-    ## Result
-
-    ```python
-    class MaybeUser(BaseModel):
-        result: Optional[User]
-        error: bool = Field(default=False)
-        message: Optional[str]
-
-        def __bool__(self):
-            return self.result is not None
-    ```
-
-    Parameters:
-        model (Type[BaseModel]): The Pydantic model to wrap with Maybe.
-
-    Returns:
-        MaybeModel (Type[BaseModel]): A new Pydantic model that includes fields for `result`, `error`, and `message`.
-    """
+    """Legacy result/error envelope. For a nullable result, use `model | None`."""
+    optional = cast("TypeForm[T | None]", model | None)
+    result = Field(default=None, description="Correctly extracted result from the model, if any, otherwise None")
+    message = Field(default=None, description="Error message if no result was found, should be short and concise")
     return create_model(
-        f"Maybe{model.__name__}",
-        __base__=MaybeBase,
-        result=(
-            Optional.__getitem__(model),
-            Field(
-                default=None,
-                description="Correctly extracted result from the model, if any, otherwise None",
-            ),
-        ),
-        error=(bool, Field(default=False)),
-        message=(
-            Optional[str],
-            Field(
-                default=None,
-                description="Error message if no result was found, should be short and concise",
-            ),
-        ),
+        f"Maybe{model.__name__}", __base__=MaybeBase, result=(optional, result), message=(str | None, message)
     )

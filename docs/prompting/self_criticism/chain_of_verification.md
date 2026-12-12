@@ -1,6 +1,9 @@
 ---
+title: Check an answer with independent questions
 description: "We get a model to output a baseline response. Next, we independently verify the response by using a model to generate questions and to verify these questions. Lastly, we use a final API call to verify the baseline response with the generated data"
 ---
+
+# Check an answer with independent questions
 
 Chain Of Verification ( CoVe )<sup><a href="https://arxiv.org/pdf/2309.11495">1</a></sup> is a method that allows us to be able to verify our LLM's generated responses. We can do so using the following steps
 
@@ -9,10 +12,11 @@ Chain Of Verification ( CoVe )<sup><a href="https://arxiv.org/pdf/2309.11495">1<
 3. We then independently generate a set of responses to these questions
 4. Lastly, we use a final LLM call to verify the response in light of these new question and answer pairs that we've generated
 
-```python hl_lines="49-52 95-100"
+```python hl_lines="48-51 94-99"
 import instructor
 from pydantic import BaseModel, Field
 import asyncio
+
 client = instructor.from_provider("openai/gpt-6-luna", async_client=True)
 
 
@@ -21,10 +25,8 @@ class QueryResponse(BaseModel):
 
 
 class ValidationQuestions(BaseModel):
-    question: list[str] = Field(
-        description="""A list of questions that need to be
-        answered to validate the response"""
-    )
+    question: list[str] = Field(description="""A list of questions that need to be
+        answered to validate the response""")
 
 
 class ValidationAnswer(BaseModel):
@@ -166,6 +168,6 @@ if __name__ == "__main__":
     """
 ```
 
-### References
+## References
 
 <sup id="ref-1">1</sup>: [Chain-Of-Verification Reduces Hallucination In Large Language Models](https://arxiv.org/pdf/2309.11495)

@@ -1,219 +1,75 @@
-"""Provider-specific tests for xAI v2 client factory.
-
-Note: Common tests (mode normalization, registry, imports, errors) are unified in
-test_client_unified.py. This file only contains xAI-specific helper function tests.
-"""
-
-from __future__ import annotations
+"""These adapter tests also run without the optional xAI SDK."""
 
 from types import SimpleNamespace
 
 import pytest
-from pydantic import BaseModel
+from hypothesis import given, strategies as st
+
+from instructor import Mode, Provider
+from instructor.v2.core.errors import ClientError, ModeError
+from instructor.v2.core.registry import mode_registry
+from instructor.v2.providers.xai import client, handlers
+from instructor.v2.providers.xai.handlers import XAIMDJSONHandler, XAIToolsHandler
+from tests.coverage._streams import collect_chunks, partition
+from tests.v2._answers import Answer
 
 
-class Answer(BaseModel):
-    """Simple answer model for testing."""
-
-    answer: float
-
-
-# ============================================================================
-# Helper Function Tests
-# ============================================================================
+def test_schema_keeps_the_raw_sdk_response():
+    parsed, raw = Answer(answer=42), object()
+    parse = mode_registry.get_handlers(Provider.XAI, Mode.JSON_SCHEMA).response_parser
+    assert parse((raw, parsed), Answer) is parsed and vars(parsed)["_raw_response"] is raw
 
 
-class TestClientHelperFunctions:
-    """Tests for client helper functions."""
-
-    def test_get_model_schema(self):
-        """Test _get_model_schema extracts schema from BaseModel."""
-        from instructor.v2.providers.xai.client import _get_model_schema
-
-        schema = _get_model_schema(Answer)
-
-        assert "properties" in schema
-        assert "answer" in schema["properties"]
-        assert schema["properties"]["answer"]["type"] == "number"
-
-    def test_get_model_schema_with_no_schema_method(self):
-        """Test _get_model_schema returns empty dict for non-models."""
-        from instructor.v2.providers.xai.client import _get_model_schema
-
-        class NoSchema:
-            pass
-
-        schema = _get_model_schema(NoSchema)
-
-        assert schema == {}
-
-    def test_get_model_name(self):
-        """Test _get_model_name extracts model name."""
-        from instructor.v2.providers.xai.client import _get_model_name
-
-        name = _get_model_name(Answer)
-
-        assert name == "Answer"
-
-    def test_get_model_name_with_class(self):
-        """Test _get_model_name extracts name from class."""
-        from instructor.v2.providers.xai.client import _get_model_name
-
-        class CustomModel:
-            pass
-
-        name = _get_model_name(CustomModel)
-        assert name == "CustomModel"
-
-    def test_finalize_parsed_response_with_base_model(self):
-        """Test _finalize_parsed_response attaches raw response to BaseModel."""
-        from instructor.v2.providers.xai.client import _finalize_parsed_response
-
-        parsed = Answer(answer=42.0)
-        raw_response = {"test": "response"}
-
-        result = _finalize_parsed_response(parsed, raw_response)
-
-        assert result is parsed
-        assert hasattr(result, "_raw_response")
-        assert result._raw_response == raw_response
-
-    def test_add_md_json_instructions_prepends_system_message(self):
-        from instructor.v2.providers.xai.client import _add_md_json_instructions
-
-        messages = [{"role": "user", "content": "hello"}]
-
-        result = _add_md_json_instructions(messages, Answer)
-
-        assert result[0]["role"] == "system"
-        assert "Schema:" in result[0]["content"]
-        assert result[1:] == messages
-
-    def test_add_md_json_instructions_appends_to_existing_system_message(self):
-        from instructor.v2.providers.xai.client import _add_md_json_instructions
-
-        messages = [
-            {"role": "system", "content": "Be terse"},
-            {"role": "user", "content": "hello"},
-        ]
-
-        result = _add_md_json_instructions(messages, Answer)
-
-        assert result[0]["content"].startswith("Be terse\n\nReturn your answer as JSON")
-
-    def test_convert_messages_uses_xchat_constructors(self, monkeypatch):
-        from instructor.v2.providers.xai import client as xai_client
-
-        xchat = SimpleNamespace(
-            text=lambda value: ("text", value),
-            user=lambda value: ("user", value),
-            assistant=lambda value: ("assistant", value),
-            system=lambda value: ("system", value),
-            tool_result=lambda value: ("tool", value),
-        )
-        monkeypatch.setattr(xai_client, "xchat", xchat)
-
-        result = xai_client._convert_messages(
-            [
-                {"role": "user", "content": "hi"},
-                {"role": "assistant", "content": "there"},
-                {"role": "system", "content": "rules"},
-                {"role": "tool", "content": "tool output"},
-            ]
-        )
-
-        assert result == [
-            ("user", ("text", "hi")),
-            ("assistant", ("text", "there")),
-            ("system", ("text", "rules")),
-            ("tool", "tool output"),
-        ]
-
-    def test_convert_messages_rejects_non_string_content(self, monkeypatch):
-        from instructor.v2.providers.xai import client as xai_client
-
-        monkeypatch.setattr(
-            xai_client,
-            "xchat",
-            SimpleNamespace(text=lambda value: value, user=lambda value: value),
-        )
-
-        with pytest.raises(ValueError, match="Only string content supported"):
-            xai_client._convert_messages([{"role": "user", "content": ["bad"]}])
-
-    def test_iter_tool_call_arg_deltas_emits_only_new_suffixes(self):
-        from instructor.v2.providers.xai.client import _iter_tool_call_arg_deltas
-
-        def call(tool_id: str, arguments):
-            return SimpleNamespace(
-                id=tool_id,
-                function=SimpleNamespace(arguments=arguments),
-            )
-
-        stream = iter(
-            [
-                (SimpleNamespace(tool_calls=[call("1", '{"a":1')]), None),
-                (SimpleNamespace(tool_calls=[call("1", '{"a":1,"b":2}')]), None),
-                (SimpleNamespace(tool_calls=[call("2", {"ok": True})]), None),
-            ]
-        )
-
-        assert list(_iter_tool_call_arg_deltas(stream)) == [
-            '{"a":1',
-            ',"b":2}',
-            '{"ok": true}',
-        ]
-
-    @pytest.mark.asyncio
-    async def test_aiter_tool_call_arg_deltas_emits_only_new_suffixes(self):
-        from instructor.v2.providers.xai.client import _aiter_tool_call_arg_deltas
-
-        def call(tool_id: str, arguments):
-            return SimpleNamespace(
-                id=tool_id,
-                function=SimpleNamespace(arguments=arguments),
-            )
-
-        async def stream():
-            yield SimpleNamespace(tool_calls=[call("1", '{"a":1')]), None
-            yield SimpleNamespace(tool_calls=[call("1", '{"a":1,"b":2}')]), None
-
-        assert [delta async for delta in _aiter_tool_call_arg_deltas(stream())] == [
-            '{"a":1',
-            ',"b":2}',
-        ]
+@given(st.text(), st.booleans())
+def test_prompt_retains_caller_system_text_and_user_turn(text, system):
+    user = {"role": "user", "content": "answer"}
+    turns = [{"role": "system", "content": text}, user] if system else [user]
+    _, request = XAIMDJSONHandler().prepare_request(Answer, {"messages": turns})
+    head, tail, instruction = request["messages"]
+    assert "```json" in instruction["content"]
+    assert head["role"] == "system" and "Schema:" in head["content"]
+    assert head["content"].startswith((text + "\n\n" if text and system else "") + "Return your answer as JSON")
+    assert tail == user and (not system or turns[0]["content"] == text)
 
 
-# ============================================================================
-# Provider-Specific Tests
-# ============================================================================
-# Note: Common tests (mode normalization, registry, imports, errors) are
-# unified in test_client_unified.py. This file only contains xAI-specific
-# helper function tests.
+@given(st.sampled_from([Mode.TOOLS, Mode.MD_JSON, Mode.JSON_SCHEMA, Mode.PARALLEL_TOOLS]), st.booleans())
+def test_missing_sdk_classes_produce_actionable_errors(mode, missing_sync):
+    """0bf0937f. Loading the module is safe without xai-sdk. Only use requires it."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setitem(vars(client), "SyncClient" if missing_sync else "AsyncClient", None)
+        with pytest.raises(ClientError, match=r"instructor\[xai\]"):
+            client.from_xai(object(), mode=mode)  # ty: ignore[no-matching-overload]
+    with pytest.raises(ModeError):
+        client.from_xai(object(), mode=Mode.ANTHROPIC_JSON)  # ty: ignore[no-matching-overload]
 
 
-# ============================================================================
-# Integration Tests (require xAI SDK but not API key)
-# ============================================================================
+def test_native_chat_constructors_are_replaceable(monkeypatch):
+    def tag(role):
+        return lambda text: (role, text)
+
+    roles = ["user", "assistant", "system"]
+    chat = {role: tag(role) for role in roles}
+    monkeypatch.setattr(handlers, "xchat", SimpleNamespace(**chat, text=tag("text"), tool_result=tag("tool")))
+    messages = [{"role": role, "content": role} for role in [*roles, "tool"]]
+    assert handlers._convert_messages(messages) == [(r, ("text", r)) for r in roles] + [("tool", "tool")]
+    with pytest.raises(ValueError, match="Only string content"):
+        handlers._convert_messages([{"role": "user", "content": []}])
 
 
-@pytest.mark.skipif(
-    True,  # Skip by default since xAI SDK may not be installed
-    reason="xAI SDK not installed",
-)
-class TestXAIClientWithSDK:
-    """Tests that require xAI SDK but not API key."""
+@given(text=st.text(max_size=24), cuts=st.lists(st.integers(0, 100), max_size=10))
+async def test_cumulative_arguments_produce_only_new_suffixes(asynchronous, text, cuts):
+    """Missing, empty and duplicate events must never reset an unfinished native call."""
+    import json
 
-    def test_from_xai_with_invalid_client(self):
-        """Test from_xai raises error with invalid client."""
-        from instructor.v2.providers.xai.client import from_xai
-        from instructor.core.exceptions import ClientError
+    def event(data, ref=None):
+        call = SimpleNamespace(id=ref, function=SimpleNamespace(arguments=data))
+        return SimpleNamespace(tool_calls=[call]), None
 
-        with pytest.raises(ClientError, match="must be an instance"):
-            from_xai("not a client")  # ty: ignore[no-matching-overload]
-
-    def test_from_xai_with_invalid_mode(self):
-        """Test from_xai raises error with invalid mode."""
-
-        # This would require a valid client, so we skip
-        pass
+    parts = [p for p in partition(json.dumps({"text": text}), cuts) if p]
+    prefix = ""
+    events = [event(None)]
+    for part in parts:
+        prefix += part
+        events.extend([event(prefix, "first"), event(""), event(prefix, "second")])
+    events.append(event({"ok": True}))
+    assert await collect_chunks(XAIToolsHandler(), events, asynchronous) == [*parts, '{"ok": true}']

@@ -17,7 +17,9 @@ import subprocess
 import sys
 import time
 import tracemalloc
-from typing import Any, Callable, cast
+from typing import Any, cast
+from collections.abc import Callable
+from types import GenericAlias
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = {"small": (2, 1), "medium": (8, 16), "large": (32, 128)}
@@ -78,7 +80,7 @@ def retained(
     return {"baseline_traced_bytes": baseline, "points": points}
 
 
-def fixture(case: str, chunk_chars: int) -> dict[str, Any]:
+def fixture(case: str, chunk_chars: int, snapshot_interval: int = 1) -> dict[str, Any]:
     from openai.types.chat import (
         ChatCompletion,
         ChatCompletionChunk,
@@ -99,7 +101,8 @@ def fixture(case: str, chunk_chars: int) -> dict[str, Any]:
     width, rows = CASES[case]
     fields: dict[str, Any] = {f"field_{i}": (int, ...) for i in range(width)}
     record = create_model("Record", **fields)
-    model = create_model("Batch", records=(list[record], ...))
+    fields = {"records": (GenericAlias(list, record), ...)}
+    model = create_model("Batch", **fields)
     expected = {
         "records": [
             {f"field_{i}": n * width + i for i in range(width)} for n in range(rows)
@@ -149,7 +152,9 @@ def fixture(case: str, chunk_chars: int) -> dict[str, Any]:
         count = 0
         final = None
         for result in partial.from_streaming_response(
-            iter(chunks), handler.extract_streaming_json
+            iter(chunks),
+            handler.extract_streaming_json,
+            snapshot_interval=snapshot_interval,
         ):
             if first is None:
                 # The parser has yielded a model before this timestamp is taken.
@@ -170,7 +175,9 @@ def fixture(case: str, chunk_chars: int) -> dict[str, Any]:
         count = 0
         final = None
         async for result in partial.from_streaming_response_async(
-            source(), handler.extract_streaming_json_async
+            source(),
+            handler.extract_streaming_json_async,
+            snapshot_interval=snapshot_interval,
         ):
             if first is None:
                 # The parser has yielded a model before this timestamp is taken.
@@ -205,7 +212,7 @@ def fixture(case: str, chunk_chars: int) -> dict[str, Any]:
 
 
 def worker(args: argparse.Namespace) -> dict[str, Any]:
-    f = fixture(args.case, args.chunk_chars)
+    f = fixture(args.case, args.chunk_chars, args.snapshot_interval)
     loop = asyncio.new_event_loop()
     operations = f["operations"]
     stream_async = operations["stream_async"]
@@ -294,6 +301,7 @@ def main() -> None:
     parser.add_argument("--samples", type=positive, default=7)
     parser.add_argument("--iterations", type=positive, default=10)
     parser.add_argument("--warmup", type=positive, default=3)
+    parser.add_argument("--snapshot-interval", type=positive, default=1)
     parser.add_argument("--chunk-chars", type=positive, default=128)
     parser.add_argument("--memory-batches", type=positive, default=6)
     parser.add_argument("--memory-iterations", type=positive, default=100)

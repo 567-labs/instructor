@@ -1,285 +1,271 @@
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, Callable, Generator, Iterable
-from typing import (
-    Any,
-    ClassVar,
-    cast,
-    get_origin,
-    get_args,
-)
 import json
 import re
-import inspect
+from collections.abc import AsyncGenerator, AsyncIterable, Callable, Generator, Iterable
+from dataclasses import dataclass, field
+from types import GenericAlias
+from typing import TYPE_CHECKING, Any, ClassVar, ForwardRef, Generic, TypeVar, cast, get_args, get_origin
 
-from pydantic import BaseModel, Field, create_model
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError, create_model
+from pydantic_core import SchemaValidator, core_schema
 
-from instructor.v2.core.utils import UNION_ORIGINS
+from instructor._types import TypeForm
+from instructor.v2.core.json import _Delimiters
+from instructor.v2.core.utils import UNION_ORIGINS, _per_revision, is_model
+from instructor.v2.dsl import _stream
+from instructor.v2.dsl._stream import _ToolCallStart
+from instructor.v2.dsl.simple_type import AdapterBase, unwrap_adapter
+
+_FRAME_LIMIT = 65_536
+_TASKS_PREFIX = re.compile(r'\{\s*"tasks"\s*:\s*\[')
 
 
-class _ToolCallStart(str):
-    """A text fragment that starts a separate tool call in the string extractor API."""
+def _record_list(model: type[BaseModel]) -> SchemaValidator | None:
+    """Only batch records whose validation cannot invoke application code."""
+    schema = model.__pydantic_core_schema__
+    if schema["type"] != "model" or schema.get("custom_init") or schema.get("post_init"):
+        return None
+    fields = schema["schema"]
+    if fields["type"] != "model-fields" or fields.get("extras_schema") or fields.get("extras_keys_schema"):
+        return None
+    scalars = {"str", "bool", "float", "int", "bytes"}
+    if any(field["schema"]["type"] not in scalars for field in fields["fields"].values()):
+        return None
+    return SchemaValidator(core_schema.list_schema(schema, fail_fast=True, max_length=256))
 
 
-_TASK_BOUNDARY = re.compile(r"[\[\]{}\\]")
+def _records(task: type[BaseModel], chunk: str, options: dict[str, Any]) -> list[Any] | None:
+    # A complete, bounded frame can use native validation. Preserve callbacks and custom parsers.
+    if chunk[-1] == "}" and (match := _TASKS_PREFIX.match(chunk)):
+        chunk = chunk[match.end() - 1 : -1]
+    elif not chunk.startswith("["):
+        return None
+    if (
+        getattr(task.model_validate_json, "__func__", None) is not BaseModel.model_validate_json.__func__
+        or not isinstance(task.__pydantic_validator__, SchemaValidator)
+        or task.__new__ is not object.__new__
+        or hasattr(task, "__del__")
+    ):
+        return None
+    if validator := _per_revision(task, _record_list):
+        try:
+            return validator.validate_json(chunk, **options)
+        except ValidationError:
+            # The incremental parser must yield earlier records and report the original item error.
+            pass
+    return None
 
 
-class _TaskObjects:
-    """Scan object arguments and the items of a tasks array across chunk boundaries."""
+T = TypeVar("T")
 
-    def __init__(self, *, unwrap_tasks: bool = True, depth: int = 0) -> None:
-        self.unwrap_tasks = unwrap_tasks
-        self.depth = depth
-        self.quoted = False
-        self.escaped = False
-        self.in_array = False
-        self.may_unwrap = False
-        self.unwrapped = False
-        # Open braces/brackets left in a tasks wrapper after its array closed.
-        self.wrapper_depth = 0
-        self.buffer: list[str] = []
 
-    def feed(self, chunk: str) -> Generator[tuple[str, int], None, None]:
+@dataclass(slots=True)
+class _Scanner(_Delimiters, Generic[T]):
+    """Scan bare objects or items of a tasks array across arbitrary chunk boundaries."""
+
+    item: Callable[[str, int], T]
+    frame: Callable[[str], list[T] | None] | None = None
+    unwrap_tasks: bool = True
+    require_closed_list: bool = False
+    depth: int = 0
+    wrapper: int = 0
+    in_array: bool = False
+    member: int | None = None
+    buffer: list[str] = field(default_factory=list)
+
+    def feed(self, chunk: str) -> Iterable[T]:
+        if isinstance(chunk, _ToolCallStart):
+            self.finish()
+            self.in_array = self.quoted = self.escaped = False
+            self.wrapper = 0
+            self.buffer.clear()
         if not chunk:
-            return
-
-        # Skip the first character when the previous chunk ended mid-escape.
+            return ()
+        # Most streamed fragments contain a single character or uninterrupted string content.
+        if not self.escaped and (len(chunk) == 1 or self.quoted and '"' not in chunk and "\\" not in chunk):
+            if not self.quoted and chunk in "{}[],":
+                return self._scan(chunk, (0,))
+            if chunk == '"':
+                self.quoted = not self.quoted
+            elif self.quoted and chunk == "\\":
+                self.escaped = True
+            if self.depth or self.in_array:
+                self.buffer.append(chunk)
+            return ()
         pos = 1 if self.escaped else 0
         self.escaped = False
-
-        # Most short fragments stay inside a string or contain no delimiters.
-        # Only quote parity matters in a run without escapes or delimiters.
-        inside_string = self.quoted and '"' not in chunk
-        if "\\" not in chunk and (
-            inside_string
-            or not ("{" in chunk or "}" in chunk or "[" in chunk or "]" in chunk)
+        if (
+            not (self.depth or self.in_array or self.wrapper or self.quoted)
+            and self.frame
+            and 1 < len(chunk) <= _FRAME_LIMIT
+            and chunk.endswith(("]}", "]"))
+            and (records := self.frame(chunk)) is not None
         ):
-            if chunk.count('"', pos) % 2:
-                self.quoted = not self.quoted
-            if self.depth:
-                self.buffer.append(chunk)
-            return
+            return records
+        return self._scan(chunk, self._boundaries(chunk, pos))
 
+    def _open(self, chunk: str, start: int, i: int) -> int:
+        array = chunk[i] == "["
+        if array and self.depth == 1 and self.member is not None:
+            # Read only this top-level key. Earlier fields may themselves contain arrays.
+            prefix = "".join(self.buffer[self.member :]) + chunk[start:i]
+            key, colon, gap = prefix[1:].rpartition(":")
+            if colon and not gap.strip() and json.loads(key) == "tasks":
+                self.depth, self.wrapper = 0, 1
+        if not self.depth:
+            self.buffer.clear()
+            if array and not self.in_array:
+                self.in_array = True
+                return i + 1
+            start = i
+            self.member = 0 if self.unwrap_tasks and not self.in_array else None
+        self.depth += 1
+        return start
+
+    def _scan(self, chunk: str, edges: Iterable[int]) -> Generator[T]:
         start = 0
-        size = len(chunk)
-        while pos < size:
-            index = pos
-            if chunk[pos] not in "{}[]\\":
-                match = _TASK_BOUNDARY.search(chunk, pos)
-                index = size if match is None else match.start()
-                if chunk.count('"', pos, index) % 2:
-                    self.quoted = not self.quoted
-                if index == size:
-                    break
-            char = chunk[index]
-            pos = index + 1
-            if self.quoted and char == "\\":
-                self.escaped = pos == size
-                pos += 1
-            elif not self.quoted:
-                if self.wrapper_depth:
-                    if char in "{[":
-                        self.wrapper_depth += 1
-                    elif char in "}]":
-                        self.wrapper_depth -= 1
-                elif char == "{":
-                    if self.depth == 0:
-                        self.buffer.clear()
-                        start = index
-                        self.may_unwrap = self.unwrap_tasks and not self.in_array
-                    self.depth += 1
-                elif char == "}" and self.depth:
-                    self.depth -= 1
-                    if not self.depth:
-                        self.buffer.append(chunk[start:pos])
-                        yield "".join(self.buffer), pos
-                        self.buffer.clear()
-                elif char == "[":
-                    if not self.depth:
-                        self.in_array = True
-                    elif self.may_unwrap:
-                        self.may_unwrap = False
-                        if self.depth == 1 and re.fullmatch(
-                            r'\{\s*"tasks"\s*:\s*\[',
-                            "".join(self.buffer) + chunk[start:pos],
-                        ):
-                            self.buffer.clear()
-                            self.depth = 0
-                            self.in_array = True
-                            self.unwrapped = True
-                elif char == "]" and not self.depth:
-                    self.in_array = False
-                    if self.unwrapped:
-                        # Ignore the rest of the wrapper object, e.g. sibling keys.
-                        self.unwrapped = False
-                        self.wrapper_depth = 1
-
-        if self.depth:
+        for i in edges:
+            c, pos = chunk[i], i + 1
+            if self.wrapper and not self.in_array:
+                # Sibling fields after the tasks array are not tasks.
+                self.wrapper += (c in "{[") - (c in "}]")
+            elif self.in_array and not self.depth and c in ",]":
+                # Numbers, strings and other scalars need a separator to be unambiguous.
+                self.buffer.append(chunk[start:i])
+                scalar = "".join(self.buffer).strip()
+                self.buffer.clear()
+                if scalar and self.unwrap_tasks:
+                    yield self.item(scalar, i)
+                self.in_array = c != "]"
+                start = pos
+            elif c == "," and self.depth == 1 and self.member is not None:
+                self.buffer.append(chunk[start:i])
+                self.member = len(self.buffer)
+                start = i
+            elif c in "{[":
+                start = self._open(chunk, start, i)
+            elif c in "}]" and self.depth:
+                self.depth -= 1
+                if not self.depth:
+                    self.buffer.append(chunk[start:pos])
+                    yield self.item("".join(self.buffer), pos)
+                    self.buffer.clear()
+                    start = pos
+        if start < len(chunk) and (self.depth or self.in_array):
             self.buffer.append(chunk[start:])
 
     def finish(self) -> None:
-        if self.depth:
+        # Providers can signal a normal stop between items. Raw consumers
+        # can also require a syntactically closed outer list.
+        if (
+            self.depth
+            or any(part.strip() for part in self.buffer)
+            or self.require_closed_list
+            and (self.wrapper or self.in_array)
+        ):
             from instructor.v2.core.errors import IncompleteOutputException
 
-            raise IncompleteOutputException(
-                message="The stream ended inside an unfinished item; the output is incomplete."
-            )
+            raise IncompleteOutputException(message="The stream ended inside an unfinished item or list.")
 
 
-class IterableBase:
-    task_type: ClassVar[type[BaseModel] | None] = None
+class _TaskObjects(_Scanner[tuple[str, int]]):
+    def __init__(self, **options: Any) -> None:
+        super().__init__(lambda item, end: (item, end), **options)
 
-    @classmethod
-    def from_streaming_response(
-        cls,
-        completion: Iterable[Any],
-        stream_extractor: Callable[[Iterable[Any]], Generator[str, None, None]],
-        task_parser: Callable[..., Generator[BaseModel, None, None]] | None = None,
-        **kwargs: Any,
-    ) -> Generator[BaseModel, None, None]:
-        if stream_extractor is None:
-            raise ValueError("stream_extractor is required for streaming responses")
-        try:
-            json_chunks = stream_extractor(completion)
-            parser = task_parser or cls.tasks_from_chunks
-            yield from parser(json_chunks, **kwargs)
-        finally:
-            close = getattr(completion, "close", None)
-            if callable(close):
-                close()
+
+def _frames(chunks: Iterable[str]) -> Iterable[str]:
+    """Coalesce bounded, already buffered text without advancing a live iterator."""
+    if type(chunks) is str:
+        return (chunks,)
+    if (type(chunks) is list or type(chunks) is tuple) and 1 < len(chunks) <= _FRAME_LIMIT:
+        # String subclasses can mark the start of another tool call.
+        if set(map(type, chunks)) == {str} and sum(map(len, chunks)) <= _FRAME_LIMIT:
+            return ("".join(chunks),)
+    return chunks
+
+
+class IterableBase(_stream.Extract[T]):
+    _parser_name = "tasks_from_chunks"
+    task_type: ClassVar[TypeForm[Any] | None] = None
+    _adapter: ClassVar[TypeAdapter[Any] | None] = None
 
     @classmethod
-    async def from_streaming_response_async(
-        cls,
-        completion: AsyncGenerator[Any, None],
-        stream_extractor: Callable[
-            [AsyncGenerator[Any, None]], AsyncGenerator[str, None]
-        ],
-        task_parser: Callable[..., AsyncGenerator[BaseModel, None]] | None = None,
-        **kwargs: Any,
-    ) -> AsyncGenerator[BaseModel, None]:
-        if stream_extractor is None:
-            raise ValueError("stream_extractor is required for streaming responses")
-        try:
-            json_chunks = stream_extractor(completion)
-            parser = task_parser or cls.tasks_from_chunks_async
-            async for item in parser(json_chunks, **kwargs):
-                yield item
-        finally:
-            close = getattr(completion, "aclose", None) or getattr(
-                completion, "close", None
+    def _reader(cls, options: dict[str, Any], require_closed_list: bool) -> _Scanner[T]:
+        task = cls.task_type
+        read = cls.extract_cls_task_type
+        if (
+            is_model(task)
+            and AdapterBase not in task.__mro__
+            and not cls._adapter
+            and getattr(read, "__func__", None) is IterableBase.extract_cls_task_type.__func__
+            and options.keys() <= {"strict", "context"}
+        ):
+            parse = task.model_validate_json
+            return _Scanner(
+                lambda part, _: cast(T, parse(part, **options)),
+                lambda chunk: _records(task, chunk, options),
+                require_closed_list=require_closed_list,
             )
-            if callable(close):
-                result = close()
-                if inspect.isawaitable(result):
-                    await result
+        return _Scanner(lambda part, _: read(part, **options), require_closed_list=require_closed_list)
 
     @classmethod
     async def tasks_from_task_list_chunks_async(
-        cls, json_chunks: AsyncGenerator[str, None], **kwargs: Any
-    ) -> AsyncGenerator[BaseModel, None]:
+        cls, json_chunks: AsyncIterable[str], **kwargs: Any
+    ) -> AsyncGenerator[T]:
         """Process streaming chunks that contain a full tasks list."""
 
         async for chunk in json_chunks:
-            if not chunk:
-                continue
-            json_response = json.loads(chunk)
-            if not json_response["tasks"]:
-                continue
-
-            for item in json_response["tasks"]:
-                obj = cls.extract_cls_task_type(json.dumps(item), **kwargs)
-                yield obj
+            for item in cls.tasks_from_task_list_chunks((chunk,), **kwargs):
+                yield item
 
     @classmethod
-    def tasks_from_task_list_chunks(
-        cls, json_chunks: Iterable[str], **kwargs: Any
-    ) -> Generator[BaseModel, None, None]:
+    def tasks_from_task_list_chunks(cls, json_chunks: Iterable[str], **kwargs: Any) -> Generator[T]:
         """Process streaming chunks that contain a full tasks list."""
         for chunk in json_chunks:
-            if not chunk:
-                continue
-            json_response = json.loads(chunk)
-            if not json_response["tasks"]:
-                continue
-
-            for item in json_response["tasks"]:
-                obj = cls.extract_cls_task_type(json.dumps(item), **kwargs)
-                yield obj
+            if chunk:
+                for item in json.loads(chunk)["tasks"] or ():
+                    yield cls.extract_cls_task_type(json.dumps(item), **kwargs)
 
     @classmethod
     def tasks_from_chunks(
-        cls, json_chunks: Iterable[str], **kwargs: Any
-    ) -> Generator[BaseModel, None, None]:
-        scanner = _TaskObjects()
-        for chunk in json_chunks:
-            if isinstance(chunk, _ToolCallStart):
-                scanner.finish()
-                scanner = _TaskObjects()
-            for task_json, _ in scanner.feed(chunk):
-                yield cls.extract_cls_task_type(task_json, **kwargs)
+        cls, json_chunks: Iterable[str], *, require_closed_list: bool = False, **kwargs: Any
+    ) -> Generator[T]:
+        scanner = cls._reader(kwargs, require_closed_list)
+        for chunk in _frames(json_chunks):
+            yield from scanner.feed(chunk)
         scanner.finish()
 
     @classmethod
     async def tasks_from_chunks_async(
-        cls, json_chunks: AsyncGenerator[str, None], **kwargs: Any
-    ) -> AsyncGenerator[BaseModel, None]:
-        scanner = _TaskObjects()
+        cls, json_chunks: AsyncIterable[str], *, require_closed_list: bool = False, **kwargs: Any
+    ) -> AsyncGenerator[T]:
+        scanner = cls._reader(kwargs, require_closed_list)
         async for chunk in json_chunks:
-            if isinstance(chunk, _ToolCallStart):
-                scanner.finish()
-                scanner = _TaskObjects()
-            for task_json, _ in scanner.feed(chunk):
-                yield cls.extract_cls_task_type(task_json, **kwargs)
+            for item in scanner.feed(chunk):
+                yield item
         scanner.finish()
 
     @classmethod
-    def extract_cls_task_type(
-        cls,
-        task_json: str,
-        **kwargs: Any,
-    ):
-        from instructor.v2.dsl.simple_type import unwrap_adapter
-
-        assert cls.task_type is not None
-        # PEP 604 unions use types.UnionType rather than typing.Union as their origin.
-        if get_origin(cls.task_type) in UNION_ORIGINS:
-            union_members = get_args(cls.task_type)
-            for member in union_members:
-                try:
-                    return unwrap_adapter(
-                        member.model_validate_json(task_json, **kwargs)
-                    )
-                except Exception:
-                    pass
-        else:
-            return unwrap_adapter(
-                cls.task_type.model_validate_json(task_json, **kwargs)
-            )
-        raise ValueError(
-            f"Failed to extract task type with {task_json} for {cls.task_type}"
-        )
-
-    @staticmethod
-    def extract_json(
-        completion: Iterable[Any],
-        stream_extractor: Callable[[Iterable[Any]], Generator[str, None, None]],
-    ) -> Generator[str, None, None]:
-        if stream_extractor is None:
-            raise ValueError("stream_extractor is required for streaming responses")
-        yield from stream_extractor(completion)
-
-    @staticmethod
-    async def extract_json_async(
-        completion: AsyncGenerator[Any, None],
-        stream_extractor: Callable[
-            [AsyncGenerator[Any, None]], AsyncGenerator[str, None]
-        ],
-    ) -> AsyncGenerator[str, None]:
-        if stream_extractor is None:
-            raise ValueError("stream_extractor is required for streaming responses")
-        async for chunk in stream_extractor(completion):
-            yield chunk
+    def extract_cls_task_type(cls, task_json: str, **kwargs: Any) -> T:
+        task = cls.task_type
+        assert task is not None
+        if cls._adapter is not None:
+            return cls._adapter.validate_json(task_json, **kwargs)
+        if isinstance(task, type):
+            return unwrap_adapter(task.model_validate_json(task_json, **kwargs))
+        if isinstance(task, (str, ForwardRef)):
+            # Only the rebuilt model knows the namespace of an originally unresolved task.
+            json.loads(task_json)  # Require one complete value before embedding it.
+            wrapper = cast("type[_Items[T]]", cls)
+            return wrapper.model_validate_json('{"tasks":[' + task_json + "]}", **kwargs).tasks[0]
+        # Try the declared model order for either spelling of a union.
+        for member in get_args(task):
+            try:
+                return unwrap_adapter(member.model_validate_json(task_json, **kwargs))
+            except ValidationError:
+                continue
+        raise ValueError(f"Failed to extract task type for {task}")
 
     @staticmethod
     def get_object(s: str, stack: int) -> tuple[str | None, str]:
@@ -289,106 +275,36 @@ class IterableBase:
         return None, s
 
 
+if TYPE_CHECKING:
+
+    class _Items(BaseModel, IterableBase[T], Generic[T]):
+        tasks: list[T]
+else:
+    _Items = IterableBase
+
+
 def IterableModel(
-    subtask_class: type[BaseModel],
-    name: str | None = None,
-    description: str | None = None,
-) -> type[BaseModel]:
-    # Import at runtime to avoid circular import
+    subtask_class: TypeForm[T], name: str | None = None, description: str | None = None
+) -> type[_Items[T]]:
+    """Build a response schema for a stream of individually validated tasks."""
     from instructor.v2.core.function_calls import ResponseSchema
 
-    """
-    Dynamically create a IterableModel ResponseSchema that can be used to segment multiple
-    tasks given a base class. This creates class that can be used to create a toolkit
-    for a specific task, names and descriptions are automatically generated. However
-    they can be overridden.
-
-    ## Usage
-
-    ```python
-    from pydantic import BaseModel, Field
-    from instructor import IterableModel
-
-    class User(BaseModel):
-        name: str = Field(description="The name of the person")
-        age: int = Field(description="The age of the person")
-        role: str = Field(description="The role of the person")
-
-    MultiUser = IterableModel(User)
-    ```
-
-    ## Result
-
-    ```python
-    class MultiUser(ResponseSchema, MultiTaskBase):
-        tasks: List[User] = Field(
-            default_factory=list,
-            repr=False,
-            description="Correctly segmented list of `User` tasks",
-        )
-
-        @classmethod
-        def from_streaming_response(cls, completion) -> Generator[User]:
-            '''
-            Parse the streaming response and yield a `User` object
-            for each task in the response.
-            '''
-            json_chunks = cls.extract_json(completion, stream_extractor)
-            yield from cls.tasks_from_chunks(json_chunks)
-    ```
-
-    Parameters:
-        subtask_class (Type[ResponseSchema]): The base class to use for the MultiTask
-        name (Optional[str]): The name of the MultiTask class, if None then the name
-            of the subtask class is used as `Multi{subtask_class.__name__}`
-        description (Optional[str]): The description of the MultiTask class, if None
-            then the description is set to `Correct segmentation of `{subtask_class.__name__}` tasks`
-
-    Returns:
-        schema (ResponseSchema): A new class that can be used to segment multiple tasks
-    """
-    if name is not None:
-        task_name = name
-    else:
-        # Handle `Union[A, B]` / `A | B` task types.
-        # Both `typing.Union[A, B]` and PEP 604 `A | B` expose ``__name__ == "Union"``
-        # (and `types.UnionType` normalizes to ``typing.Union`` on modern Python), so we
-        # must detect a union *origin* first and build the name from its members --
-        # otherwise every union collapses to the unhelpful ``IterableUnion``.
-        if get_origin(subtask_class) in UNION_ORIGINS:
-            members = get_args(subtask_class)
-            task_name = "Or".join(getattr(m, "__name__", str(m)) for m in members)
-        else:
-            task_name = getattr(subtask_class, "__name__", None) or str(subtask_class)
-
-    name = f"Iterable{task_name}"
-
-    list_tasks = (
-        list[subtask_class],  # type: ignore
-        Field(
-            default_factory=list,
-            repr=False,
-            description=f"Correctly segmented list of `{task_name}` tasks",
-        ),
+    members = get_args(subtask_class) if get_origin(subtask_class) in UNION_ORIGINS else (subtask_class,)
+    if name is None:
+        name = "Or".join(getattr(member, "__name__", None) or str(member) for member in members)
+    if description is None:
+        description = f"Correct segmentation of `{name}` tasks"
+    collection = cast("TypeForm[list[T]]", GenericAlias(list, subtask_class))
+    tasks = Field(default_factory=list, repr=False, description=f"Correctly segmented list of `{name}` tasks")
+    model = create_model(
+        f"Iterable{name}",
+        __base__=cast(tuple[type[BaseModel], ...], (ResponseSchema, IterableBase)),
+        __doc__=description,
+        tasks=(collection, tasks),
     )
-
-    base_models = cast(tuple[type[BaseModel], ...], (ResponseSchema, IterableBase))
-    new_cls = create_model(
-        name,
-        tasks=list_tasks,
-        __base__=base_models,
-    )
-    new_cls = cast(type[IterableBase], new_cls)
-
-    # set the class constructor BaseModel
-    new_cls.task_type = subtask_class
-
-    new_cls.__doc__ = (
-        f"Correct segmentation of `{task_name}` tasks"
-        if description is None
-        else description
-    )
-    assert issubclass(new_cls, ResponseSchema), (
-        "The new class should be a subclass of ResponseSchema"
-    )
-    return new_cls
+    items = cast("type[_Items[T]]", model)
+    items.task_type = subtask_class
+    # Annotated proxies model methods. Use its own schema to retain validators and discriminators.
+    if not isinstance(subtask_class, (str, ForwardRef)) and not all(map(is_model, members)):
+        items._adapter = TypeAdapter(subtask_class)
+    return items

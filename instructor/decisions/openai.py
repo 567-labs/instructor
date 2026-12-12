@@ -16,10 +16,7 @@ def _text(value: Any) -> str:
 
 
 def request_body(
-    model: str,
-    fields: list[_Field],
-    context: dict[str, Any],
-    native_input: DecisionInput | None = None,
+    model: str, fields: list[_Field], context: dict[str, Any], native_input: DecisionInput | None = None
 ) -> dict[str, Any]:
     questions: list[dict[str, Any]] = []
     for field in fields:
@@ -31,16 +28,12 @@ def request_body(
         }
         if field.kind == "choice":
             question["choices"] = [
-                {
-                    "value": value,
-                    **({"description": _text(meaning)} if meaning is not None else {}),
-                }
+                {"value": value, **({"description": _text(meaning)} if meaning is not None else {})}
                 for value, meaning in source["criteria"].items()
             ]
         elif field.kind == "score":
             question["levels"] = [
-                {"label": str(index), "description": _text(meaning)}
-                for index, meaning in enumerate(source["criteria"])
+                {"label": str(index), "description": _text(meaning)} for index, meaning in enumerate(source["criteria"])
             ]
         elif "criteria" in source:
             # OpenAI predicates have no separate criteria field.
@@ -62,7 +55,7 @@ def answer_envelope(fields: list[_Field], raw: Any) -> dict[str, Any]:
     if len(answers) != len(fields):
         raise ValueError("OpenAI decision answer count does not match questions")
     normalized = {}
-    for field, answer in zip(fields, answers):
+    for field, answer in zip(fields, answers, strict=True):
         if not isinstance(answer, dict) or answer.get("name") != field.name:
             raise ValueError(f"{field.name}: missing or mismatched OpenAI answer name")
         if answer.get("type") == "refusal":

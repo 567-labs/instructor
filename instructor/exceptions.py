@@ -1,54 +1,14 @@
-"""Backward compatibility module for instructor.exceptions imports.
+"""Historical exception imports. Prefer instructor.core."""
 
-.. deprecated:: 1.11.0
-    This module is deprecated. Import exceptions from `instructor.core` instead.
-    For example: `from instructor.core import InstructorRetryException`
-"""
+from instructor._deprecations import warn_deprecated
 
-import warnings
-
-# Show deprecation warning when this module is imported
-warnings.warn(
+warn_deprecated(
     "Importing from 'instructor.exceptions' is deprecated and will be removed in a future version. "
     "Please import from 'instructor.core' instead. "
-    "For example: 'from instructor.core import InstructorRetryException'",
-    DeprecationWarning,
-    stacklevel=2,
+    "Use 'from instructor.core import InstructorRetryException'."
 )
 
-# Explicit re-exports for better IDE support and clarity
-from .core.exceptions import (
-    AsyncValidationError,
-    ClientError,
-    ConfigurationError,
-    FailedAttempt,
-    IncompleteOutputException,
-    InstructorError,
-    InstructorRetryException,
-    ModeError,
-    MultimodalError,
-    ProviderError,
-    ResponseParsingError,
-    TokenBudgetError,
-    TokenBudgetExceeded,
-    TokenUsageUnavailableError,
-    ValidationError,
-)
+from .core.exceptions import *  # noqa: F403
+from .core.exceptions import __all__ as _errors
 
-__all__ = [
-    "AsyncValidationError",
-    "ClientError",
-    "ConfigurationError",
-    "FailedAttempt",
-    "IncompleteOutputException",
-    "InstructorError",
-    "InstructorRetryException",
-    "ModeError",
-    "MultimodalError",
-    "ProviderError",
-    "ResponseParsingError",
-    "TokenBudgetError",
-    "TokenBudgetExceeded",
-    "TokenUsageUnavailableError",
-    "ValidationError",
-]
+__all__ = sorted(_errors)

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from types import GenericAlias
-from typing import Annotated, Any, cast
+from typing import Annotated, Any, cast, get_type_hints
+from unittest.mock import Mock
 
 import pytest
+from hypothesis import given, strategies as st
 from pydantic import Field, ValidationError
 from typing_extensions import NotRequired, ReadOnly, Required, TypedDict
 
@@ -18,58 +20,32 @@ class Answer(ResponseSchema):
     answer: float
 
 
-def test_schema_properties_delegate_to_provider_modules(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    calls: list[tuple[str, type[Answer]]] = []
-
-    def fake_openai_schema(model: type[Answer]) -> dict[str, str]:
-        calls.append(("openai", model))
-        return {"provider": "openai"}
-
-    def fake_anthropic_schema(model: type[Answer]) -> dict[str, str]:
-        calls.append(("anthropic", model))
-        return {"provider": "anthropic"}
-
-    def fake_gemini_schema(model: type[Answer]) -> dict[str, str]:
-        calls.append(("gemini", model))
-        return {"provider": "gemini"}
-
-    monkeypatch.setattr(
-        "instructor.v2.providers.openai.schema.generate_openai_schema",
-        fake_openai_schema,
-    )
-    monkeypatch.setattr(
-        "instructor.v2.providers.anthropic.schema.generate_anthropic_schema",
-        fake_anthropic_schema,
-    )
-    monkeypatch.setattr(
-        "instructor.v2.providers.gemini.schema.generate_gemini_schema",
-        fake_gemini_schema,
-    )
-
-    assert Answer.openai_schema == {"provider": "openai"}
-    assert Answer.anthropic_schema == {"provider": "anthropic"}
-    assert Answer.gemini_schema == {"provider": "gemini"}
-    assert calls == [
-        ("openai", Answer),
-        ("anthropic", Answer),
-        ("gemini", Answer),
-    ]
+@pytest.mark.parametrize("provider", ["openai", "anthropic", "gemini"])
+def test_schema_properties_delegate_to_provider_modules(monkeypatch: pytest.MonkeyPatch, provider: str) -> None:
+    adapter = Mock(return_value={"provider": provider})
+    monkeypatch.setattr(f"instructor.v2.providers.{provider}.schema.generate_{provider}_schema", adapter)
+    assert getattr(Answer, f"{provider}_schema") == adapter.return_value
+    adapter.assert_called_once_with(Answer)
 
 
 @pytest.mark.parametrize(
     ("method_name", "mode", "provider"),
     [
+        ("parse_tools", Mode.TOOLS, Provider.OPENAI),
+        ("parse_functions", Mode.TOOLS, Provider.OPENAI),
+        ("parse_json", Mode.JSON, Provider.OPENAI),
+        ("parse_responses_tools", Mode.RESPONSES_TOOLS, Provider.OPENAI),
+        ("parse_anthropic_tools", Mode.TOOLS, Provider.ANTHROPIC),
+        ("parse_anthropic_json", Mode.JSON, Provider.ANTHROPIC),
         ("parse_genai_structured_outputs", Mode.JSON, Provider.GENAI),
         ("parse_genai_tools", Mode.TOOLS, Provider.GENAI),
         ("parse_cohere_json_schema", Mode.JSON_SCHEMA, Provider.COHERE),
         ("parse_bedrock_json", Mode.MD_JSON, Provider.BEDROCK),
         ("parse_bedrock_tools", Mode.TOOLS, Provider.BEDROCK),
-        ("parse_gemini_json", Mode.MD_JSON, Provider.GEMINI),
+        ("parse_gemini_json", Mode.JSON, Provider.GEMINI),
         ("parse_gemini_tools", Mode.TOOLS, Provider.GEMINI),
         ("parse_vertexai_tools", Mode.TOOLS, Provider.VERTEXAI),
-        ("parse_vertexai_json", Mode.MD_JSON, Provider.VERTEXAI),
+        ("parse_vertexai_json", Mode.JSON, Provider.VERTEXAI),
         ("parse_cohere_tools", Mode.TOOLS, Provider.COHERE),
         ("parse_writer_tools", Mode.TOOLS, Provider.WRITER),
         ("parse_writer_json", Mode.MD_JSON, Provider.WRITER),
@@ -77,62 +53,25 @@ def test_schema_properties_delegate_to_provider_modules(
     ],
 )
 def test_provider_parse_helpers_delegate_to_registry(
-    monkeypatch: pytest.MonkeyPatch,
-    method_name: str,
-    mode: Mode,
-    provider: Provider,
+    monkeypatch: pytest.MonkeyPatch, method_name: str, mode: Mode, provider: Provider
 ) -> None:
-    calls: list[dict[str, Any]] = []
-    sentinel = object()
-
-    def fake_parse_with_registry(
-        cls: type[ResponseSchema],
-        completion: Any,
-        *,
-        mode: Mode,
-        provider: Provider,
-        validation_context: dict[str, Any] | None = None,
-        strict: bool | None = None,
-        warning: str | None = None,
-    ) -> object:
-        calls.append(
-            {
-                "cls": cls,
-                "completion": completion,
-                "mode": mode,
-                "provider": provider,
-                "validation_context": validation_context,
-                "strict": strict,
-                "warning": warning,
-            }
-        )
-        return sentinel
-
-    monkeypatch.setattr(
-        Answer,
-        "_parse_with_registry",
-        classmethod(fake_parse_with_registry),
-    )
-
+    parse = Mock()
+    monkeypatch.setattr(Answer, "_parse_with_registry", classmethod(parse))
     completion = object()
-    kwargs: dict[str, Any] = {"validation_context": {"source": "compat"}}
-    if method_name != "parse_vertexai_tools":
-        kwargs["strict"] = True
-    result = getattr(Answer, method_name)(completion, **kwargs)
-
-    assert result is sentinel
-    assert calls == [
-        {
-            "cls": Answer,
-            "completion": completion,
-            "mode": mode,
-            "provider": provider,
-            "validation_context": {"source": "compat"},
-            "strict": False if method_name == "parse_vertexai_tools" else True,
-            "warning": calls[0]["warning"],
-        }
-    ]
-    assert calls[0]["warning"] is not None
+    context = {"source": "compat"}
+    options = {} if method_name == "parse_vertexai_tools" else {"strict": True}
+    assert getattr(Answer, method_name)(completion, validation_context=context, **options) is parse.return_value
+    warning = parse.call_args.kwargs["warning"]
+    assert method_name in warning and f"provider=Provider.{provider.name}, mode=Mode.{mode.name}" in warning
+    parse.assert_called_once_with(
+        Answer,
+        completion,
+        mode=mode,
+        provider=provider,
+        validation_context=context,
+        strict=bool(options),
+        warning=warning,
+    )
 
 
 class OptionalUser(TypedDict):
@@ -145,111 +84,80 @@ class PartialUser(TypedDict, total=False):
     user_id: Required[int]
 
 
-def test_prepare_response_model_preserves_typed_dict_key_semantics() -> None:
-    model = cast(Any, prepare_response_model(OptionalUser))
-
-    assert model.model_fields["name"].is_required()
-    assert not model.model_fields["age"].is_required()
-    assert model(name="Ada").model_dump(exclude_unset=True) == {"name": "Ada"}
-
-    partial_model = cast(Any, prepare_response_model(PartialUser))
-    assert not partial_model.model_fields["nickname"].is_required()
-    assert partial_model.model_fields["user_id"].is_required()
+def _record_model(hint: Any, as_list: bool) -> Any:
+    annotation: Any = GenericAlias(list, hint) if as_list else hint
+    wrapped = cast(Any, prepare_response_model(annotation))
+    return wrapped.task_type if as_list else wrapped
 
 
-def test_prepare_response_model_preserves_iterable_typed_dict_keys() -> None:
-    iterable_model = cast(Any, prepare_response_model(list[OptionalUser]))
-    task_model = iterable_model.task_type
+@pytest.mark.parametrize("as_list", [False, True])
+@pytest.mark.parametrize(("hint", "data"), [(OptionalUser, {"name": "Ada"}), (PartialUser, {"user_id": 1})])
+def test_prepare_response_model_preserves_typed_dict_key_semantics(as_list, hint, data) -> None:
+    model = _record_model(hint, as_list)
+    assert {k for k, f in model.model_fields.items() if f.is_required()} == data.keys()
+    result = model(**data)
+    assert result.model_dump(exclude_unset=True) == data
+    assert all(result.get(key) == value for key, value in data.items())
+    assert result.get("absent", 1) == 1
 
-    assert task_model.model_fields["name"].is_required()
-    assert not task_model.model_fields["age"].is_required()
-    assert task_model(name="Ada").model_dump(exclude_unset=True) == {"name": "Ada"}
+
+_KEYS = ("label", "_flag", "field_flag", "model_dump", "keys", "get", "items", "values")
+
+
+@given(st.dictionaries(st.sampled_from(_KEYS), st.integers() | st.none()), st.booleans())
+def test_optional_record_reads_match_python_keys(data, as_list):
+    """f530ca0f, 06a49e78. Key reads, attributes and Pydantic iteration survive omitted and reserved names."""
+    hint = cast(Any, TypedDict)("Record", dict.fromkeys(_KEYS, int | None), total=False)
+    record = _record_model(hint, as_list).model_validate(data)
+    assert {k: record[k] for k in _KEYS if k in record} == data
+    assert dict(iter(record)) == record.model_dump()
+    assert ("get", record.get) in record
+    for name in ("get", "keys", "items", "values"):
+        assert getattr(record, name) == data.get(name)
+    assert record.model_dump(round_trip=True) == data
+
+
+_Count = Annotated[int, Field(gt=0, description="Inner count")]
+
+
+class Qualifiers(TypedDict):
+    plain: ReadOnly[int]
+    required_outer: Required[ReadOnly[int]]
+    required_inner: ReadOnly[Required[int]]
+    optional_outer: NotRequired[ReadOnly[int]]
+    optional_inner: ReadOnly[NotRequired[int]]
+    positive: ReadOnly[_Count]
+    bounded: Annotated[ReadOnly[_Count], Field(lt=10, description="A count")]
 
 
 @pytest.mark.parametrize("total", [True, False])
 @pytest.mark.parametrize("as_list", [True, False])
-@pytest.mark.parametrize(
-    ("annotation", "required"),
-    [
-        (ReadOnly[int], None),
-        (Required[ReadOnly[int]], True),
-        (ReadOnly[Required[int]], True),
-        (NotRequired[ReadOnly[int]], False),
-        (ReadOnly[NotRequired[int]], False),
-        (ReadOnly[Annotated[int, Field(gt=0)]], None),
-    ],
-)
-def test_prepare_response_model_preserves_readonly_typed_dict_fields(
-    annotation: Any, required: bool | None, total: bool, as_list: bool
-) -> None:
-    make_typed_dict = cast(Any, TypedDict)
-    record = make_typed_dict("Record", {"value": annotation}, total=total)
-    model = cast(
-        Any,
-        prepare_response_model(
-            cast(type[Any], GenericAlias(list, record)) if as_list else record
-        ),
-    )
-    if as_list:
-        model = model.task_type
-    is_required = total if required is None else required
-
-    assert model.model_fields["value"].is_required() is is_required
+@pytest.mark.parametrize("role,annotation", get_type_hints(Qualifiers, include_extras=True).items())
+@pytest.mark.parametrize("key", ["value", "_id"])
+def test_readonly_fields_preserve_requiredness_and_bounds(role, annotation, total, as_list, key):
+    hint = cast(Any, TypedDict)("Record", {key: annotation}, total=total)
+    model = _record_model(hint, as_list)
+    required = role.startswith("required") or (total and not role.startswith("optional"))
     schema = model.model_json_schema()
-    assert schema["properties"]["value"]["type"] == "integer"
-    assert ("value" in schema.get("required", [])) is is_required
-    assert model.model_validate_json('{"value": 3}').value == 3
-    with pytest.raises(ValidationError):
-        model.model_validate_json('{"value": "invalid"}')
+    field = schema["properties"][key]
+    assert field["type"] == "integer"
+    assert (key in schema.get("required", [])) is required
+    assert next(iter(model.model_fields.values())).is_required() is required
+    valid = model.model_validate({key: 3})
+    assert valid[key] == 3 and valid.model_dump(by_alias=True) == {key: 3}
+    assert model.model_validate_json(valid.model_dump_json(round_trip=True)) == valid
 
-    if is_required:
-        with pytest.raises(ValidationError):
-            model.model_validate_json("{}")
-    else:
-        assert model.model_validate_json("{}").model_dump(exclude_unset=True) == {}
-
-
-def test_prepare_response_model_preserves_readonly_field_metadata() -> None:
-    class Record(TypedDict):
-        value: Annotated[
-            ReadOnly[Annotated[int, Field(gt=0, description="Inner count")]],
-            Field(lt=10, description="A count"),
-        ]
-
-    model = cast(Any, prepare_response_model(Record))
-    schema = model.model_json_schema()["properties"]["value"]
-    assert schema["exclusiveMinimum"] == 0
-    assert schema["exclusiveMaximum"] == 10
-    assert schema["description"] == "A count"
-    assert model.model_validate_json('{"value": 3}').value == 3
-    for value in (0, 10):
-        with pytest.raises(ValidationError):
-            model.model_validate({"value": value})
-
-
-@pytest.mark.parametrize("required", [True, False])
-def test_readonly_underscore_fields_preserve_aliases_and_round_trip(
-    required: bool,
-) -> None:
-    record = cast(Any, TypedDict)(
-        "Record",
-        {"_id": ReadOnly[Annotated[int, Field(gt=0)]]},
-        total=required,
-    )
-    model = cast(Any, prepare_response_model(record))
-    schema = model.model_json_schema()
-    assert schema["properties"]["_id"]["exclusiveMinimum"] == 0
-    assert ("_id" in schema.get("required", [])) is required
-    response = model.model_validate({"_id": 3})
-    assert response.model_dump(by_alias=True) == {"_id": 3}
-    assert (
-        model.model_validate_json(response.model_dump_json(round_trip=True)) == response
-    )
-    with pytest.raises(ValidationError):
-        model.model_validate({"_id": 0})
+    invalid: list[dict] = [{key: "invalid"}]
     if required:
-        with pytest.raises(ValidationError):
-            model.model_validate({})
+        invalid.append({})
     else:
-        omitted = model.model_validate({})
-        assert omitted.model_dump(round_trip=True) == {}
+        assert model.model_validate({}).model_dump(round_trip=True) == {}
+    if role in ("positive", "bounded"):
+        assert field["exclusiveMinimum"] == 0
+        invalid.append({key: 0})
+    if role == "bounded":
+        assert (field["exclusiveMaximum"], field["description"]) == (10, "A count")
+        invalid.append({key: 10})
+    for payload in invalid:
+        with pytest.raises(ValidationError):
+            model.model_validate(payload)

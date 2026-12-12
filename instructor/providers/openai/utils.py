@@ -1,5 +1,1 @@
-"""Compatibility facade for ``instructor.providers.openai.utils``."""
-
-from instructor.providers._compat import make_getattr
-
-__getattr__ = make_getattr("openai", ("handlers", "schema", "multimodal", "templating"))
+from . import _helpers as __getattr__  # noqa: F401

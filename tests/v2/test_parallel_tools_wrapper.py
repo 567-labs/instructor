@@ -1,103 +1,100 @@
-"""Regression tests for PARALLEL_TOOLS through the v2 patch wrapper.
-
-The existing handler-level tests call ``handlers.request_handler(...)`` directly
-and bypass ``patch_v2``; these exercise the wrapper path ``from_openai`` uses.
-"""
-
-from __future__ import annotations
+"""Parallel requests preserve the declared tool set and return calls in provider order."""
 
 from collections.abc import Iterable
-from typing import Any, Union, get_args, get_origin
+from types import SimpleNamespace as Obj
+from typing import Union
 
 import pytest
+from hypothesis import given, settings, strategies as st
+from openai.types.chat import ChatCompletionMessageParam
 from pydantic import BaseModel
 
-from instructor.v2.core.mode import Mode
+from instructor import AsyncInstructor, Instructor, Mode, Provider
 from instructor.v2.core.patch import patch_v2
-from instructor.v2.core.providers import Provider
+from instructor.v2.core.response import handle_response_model
 from tests.coverage._openai import chat_completion, tool_call
 
 
-class A(BaseModel):
-    a: str
+class Word(BaseModel):
+    word: str
 
 
-class B(BaseModel):
-    b: str
+class Count(BaseModel):
+    count: int
 
 
-def _member_types(response_model: Any) -> tuple[type[BaseModel], ...]:
-    inner = get_args(response_model)[0]
-    origin = get_origin(inner)
-    if origin is Union:
-        return get_args(inner)
-    return (inner,)
+mode = Mode.PARALLEL_TOOLS
 
 
-def _parallel_completion(response_model: Any) -> Any:
-    members = _member_types(response_model)
-    payload = {"A": {"a": "alpha"}, "B": {"b": "beta"}}
-    return chat_completion(
-        tool_calls=[
-            tool_call(
-                m.__name__, payload[m.__name__], call_id=f"call_{m.__name__.lower()}"
-            )
-            for m in members
-        ],
-        finish_reason="tool_calls",
-    )
+@pytest.mark.parametrize("hint", [Iterable[Word], Iterable[Union[Word, Count]], Iterable[Word | Count]])
+@settings(max_examples=12)
+@given(order=st.lists(st.booleans(), min_size=1, max_size=8))
+async def test_parallel_round_trip(asynchronous, hint, order):
+    """57f6f027, e919a198, dd382f5f. Repeated and reordered calls each produce one result."""
+    single = hint == Iterable[Word]
+    expected = [Word(word=str(i)) if single or word else Count(count=i) for i, word in enumerate(order)]
+    calls = [tool_call(type(obj).__name__, obj.model_dump(), str(i)) for i, obj in enumerate(expected)]
+    raw = chat_completion(tool_calls=calls, finish_reason="tool_calls")
+    messages: list[ChatCompletionMessageParam] = [{"role": "user", "content": "extract"}]
+    _, request = handle_response_model(hint, mode, messages=messages)
+
+    def send(**kwargs):
+        assert kwargs["tools"] == request["tools"]
+        names = [tool["function"]["name"] for tool in kwargs["tools"]]
+        assert names == (["Word"] if single else ["Word", "Count"])
+        return raw
+
+    async def send_async(**kwargs):
+        return send(**kwargs)
+
+    if asynchronous:
+        remote = AsyncInstructor(None, patch_v2(send_async, Provider.OPENAI, mode), mode=mode)
+        parsed, completion = await remote.create_with_completion(tuple(messages), hint)
+    else:
+        client = Instructor(None, patch_v2(send, Provider.OPENAI, mode), mode=mode)
+        parsed, completion = client.create_with_completion(messages, hint)
+    assert completion is raw
+    assert list(parsed) == expected
 
 
-def _assert_parallel_result(result: Any, response_model: Any) -> None:
-    members = _member_types(response_model)
-    expected_names = [m.__name__ for m in members]
-    items = list(result)
-    assert [type(x).__name__ for x in items] == expected_names
-    assert items[0].a == "alpha"
-    if B in members:
-        assert items[1].b == "beta"
+@given(st.integers(), st.text(max_size=32))
+def test_google_parallel_retry_matches_each_call_and_keeps_signatures(value, text):
+    from google.genai import types
+
+    from instructor.v2.providers.genai.handlers import GenAIParallelToolsHandler
+
+    handler = GenAIParallelToolsHandler()
+    model, request = handler.prepare_request(Iterable[Word | Count], {"messages": []})
+    config = request["config"]
+    assert [f.name for f in config.tools[0].function_declarations] == ["Word", "Count"]
+    assert config.tool_config.function_calling_config.allowed_function_names == ["Word", "Count"]
+    parts = [
+        types.Part(text="plan", thought=True),
+        types.Part(
+            function_call=types.FunctionCall(name="Count", id="a", args={"count": value}), thought_signature=b"sig"
+        ),
+        types.Part(function_call=types.FunctionCall(name="Word", id="b", args={"word": text})),
+    ]
+    content = types.Content(role="model", parts=parts)
+    response = types.GenerateContentResponse(candidates=[types.Candidate(content=content)])
+    assert list(handler.parse_response(response, model)) == [Count(count=value), Word(word=text)]
+    previous, correction = handler.handle_reask(request, response, ValueError("invalid"))["contents"][-2:]
+    assert previous is content and previous.parts[1].thought_signature == b"sig"
+    assert [(p.function_response.name, p.function_response.id) for p in correction.parts] == [
+        ("Count", "a"),
+        ("Word", "b"),
+    ]
+    assert request["contents"] == []
 
 
-@pytest.mark.parametrize(
-    "response_model",
-    [
-        pytest.param(Iterable[A], id="Iterable[A]"),
-        pytest.param(Iterable[Union[A, B]], id="Iterable[Union[A,B]]"),
-    ],
-)
-def test_parallel_tools_sync_wrapper(response_model: Any) -> None:
-    calls: list[dict[str, Any]] = []
+def test_google_parallel_requires_one_nonstreamed_candidate():
+    from instructor.v2.core.errors import ConfigurationError, ResponseParsingError
+    from instructor.v2.providers.genai.handlers import GenAIParallelToolsHandler
 
-    def create(**kwargs: Any) -> Any:
-        calls.append(kwargs)
-        return _parallel_completion(response_model)
-
-    patched = patch_v2(create, Provider.OPENAI, Mode.PARALLEL_TOOLS)
-    result = patched(
-        response_model=response_model,
-        messages=[{"role": "user", "content": "run both"}],
-    )
-
-    assert calls, "create was never called"
-    _assert_parallel_result(result, response_model)
-    tool_names = {t["function"]["name"] for t in calls[0]["tools"]}
-    assert tool_names == {m.__name__ for m in _member_types(response_model)}
-
-
-@pytest.mark.asyncio
-async def test_parallel_tools_async_wrapper() -> None:
-    response_model = Iterable[Union[A, B]]
-    calls: list[dict[str, Any]] = []
-
-    async def create(**kwargs: Any) -> Any:
-        calls.append(kwargs)
-        return _parallel_completion(response_model)
-
-    patched = patch_v2(create, Provider.OPENAI, Mode.PARALLEL_TOOLS)
-    result = await patched(
-        response_model=response_model,
-        messages=[{"role": "user", "content": "run both"}],
-    )
-
-    assert calls, "create was never called"
-    _assert_parallel_result(result, response_model)
+    handler = GenAIParallelToolsHandler()
+    with pytest.raises(ConfigurationError, match="stream=True"):
+        handler.prepare_request(Iterable[Word], {"stream": True})
+    model, _ = handler.prepare_request(Iterable[Word], {})
+    for candidates in ([], [Obj(content=None)], [Obj(), Obj()]):
+        with pytest.raises(ResponseParsingError, match="one Google candidate"):
+            handler.parse_response(Obj(candidates=candidates), model)

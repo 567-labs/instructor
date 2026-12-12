@@ -1,116 +1,64 @@
-import instructor
-from anthropic import AsyncAnthropic
-from pydantic import BaseModel, Field
+"""Add context to overlapping passages for retrieval. Requires instructor[anthropic]."""
 
-# Initialize the Instructor client with prompt caching
-client = instructor.from_anthropic(AsyncAnthropic())
+import asyncio
+
+from anthropic import AsyncAnthropic
+from pydantic import BaseModel
+
+import instructor
 
 
 class SituatedContext(BaseModel):
-    """
-    The context to situate the chunk within the document. The situated context should be as long as the original chunk.
-
-    Example:
-       - original chunk: "The company's revenue grew by 3% over the previous quarter."
-       - situated context: "This chunk is from an SEC filing on ACME corp's performance in Q2 2023; the previous quarter's revenue was $314 million. The company's revenue grew by 3% over the previous quarter."
-    """
-
-    situated_context: str = Field(
-        ..., description="The situated context of the chunk within the document."
-    )
-
-
-async def situate_context(doc: str, chunk: str) -> SituatedContext:
-    response = await client.messages.create(
-        model="claude-haiku-5-5",
-        max_tokens=1024,
-        messages=[
-            {
-                "role": "user",
-                "content": [
-                    {
-                        "type": "text",
-                        "text": """
-                        <document>
-                        {{doc}}
-                        </document>
-                        """,
-                        "cache_control": {"type": "ephemeral"},
-                    },
-                    {
-                        "type": "text",
-                        "text": """
-                        Here is the chunk we want to situate within the whole document
-                        <chunk>
-                        {{chunk}}
-                        </chunk>
-
-                        Please give a short succinct context to situate this chunk within the overall document for the purposes of improving search retrieval of the chunk.
-                        Answer only with the succinct context and nothing else.
-                        """,
-                    },
-                ],
-            }
-        ],
-        response_model=SituatedContext,
-        context={
-            "doc": doc,
-            "chunk": chunk,
-        },
-    )
-    return response
+    situated_context: str
 
 
 def chunking_function(
     doc: str, chunk_size: int = 1000, overlap: int = 200
 ) -> list[str]:
-    """
-    Chunk the document into `chunk_size` character segments with `overlap` overlap.
-    """
+    if not 0 <= overlap < chunk_size:
+        raise ValueError("Require 0 <= overlap < chunk_size")
     chunks = []
-    start = 0
-    while start < len(doc):
-        end = start + chunk_size
-        chunks.append(doc[start:end])
-        start += chunk_size - overlap
+    for start in range(0, len(doc), chunk_size - overlap):
+        chunks.append(doc[start : start + chunk_size])
+        if start + chunk_size >= len(doc):
+            break
     return chunks
-
-
-import asyncio
-
-
-async def process_chunk(doc: str, chunk: str) -> dict[str, str]:
-    """
-    Process a single chunk by situating it within the context of the full document.
-
-    Args:
-    doc (str): The full document text
-    chunk (str): A chunk of the document
-
-    Returns:
-    Dict[str, str]: A dictionary containing the chunk and its situated context
-    """
-    context = await situate_context(doc, chunk)
-    return {"chunk": chunk, "context": context}
 
 
 async def process(
     doc: str, chunk_size: int = 1000, overlap: int = 200
 ) -> list[dict[str, str]]:
-    """
-    Process the document by chunking it and situating each chunk within the context of the full document.
-    Uses asyncio.gather for concurrent processing.
-
-    Args:
-    doc (str): The full document text
-
-    Returns:
-    List[Dict[str, str]]: A list of dictionaries, each containing a chunk and its situated context
-    """
     chunks = chunking_function(doc, chunk_size, overlap)
-    tasks = [process_chunk(doc, chunk) for chunk in chunks]
-    results = await asyncio.gather(*tasks)
-    return results
+    if not chunks:
+        return []
+    async with AsyncAnthropic() as sdk:
+        client = instructor.from_anthropic(
+            sdk, model="claude-haiku-5-5", max_tokens=1024
+        )
+        limit = asyncio.Semaphore(4)
+
+        async def explain(chunk: str) -> dict[str, str]:
+            async with limit:
+                result = await client.create(
+                    response_model=SituatedContext,
+                    system="Briefly place the second passage in the context of the first for search retrieval.",
+                    messages=[
+                        {
+                            "role": "user",
+                            "content": [
+                                {
+                                    "type": "text",
+                                    "text": doc,
+                                    "cache_control": {"type": "ephemeral"},
+                                },
+                                {"type": "text", "text": chunk},
+                            ],
+                        }
+                    ],
+                )
+                return {"chunk": chunk, "context": result.situated_context}
+
+        return await asyncio.gather(*(explain(chunk) for chunk in chunks))
 
 
 if __name__ == "__main__":
@@ -161,17 +109,5 @@ if __name__ == "__main__":
     In conclusion, ACME Corp.'s performance in Q2 2023 has set a solid foundation for continued success. We thank our employees, customers, and shareholders for their ongoing support and look forward to building on this momentum in the quarters to come.
     """
 
-    async def main():
-        import time
-
-        start_time = time.time()
-        processed_chunks = await process(document, chunk_size=800, overlap=200)
-        end_time = time.time()
-        print(f"Time taken: {end_time - start_time} seconds")
-        for i, item in enumerate(processed_chunks):
-            print(f"Chunk {i + 1}:")
-            print(f"Text: {item['chunk']}...")
-            print(f"Context: {item['context']}")
-            print()
-
-    asyncio.run(main())
+    for item in asyncio.run(process(document, chunk_size=800, overlap=200)):
+        print(item["chunk"], item["context"], sep="\n")

@@ -1,26 +1,21 @@
 ---
-title: Repository Overview
-description: Learn the structure of the Instructor repository and the purpose of each major directory.
+title: Instructor repository map
+description: Find the implementation, provider tests, typing checks and documentation for a change.
 ---
 
-# Repository Overview
+# Repository overview
 
-This page explains the layout of the Instructor codebase and what each key directory contains.
+## Directory summary
 
-## Directory Summary
+| Path | Contents |
+| --- | --- |
+| `instructor/` | Public exports, type hints, optional dependencies and older import paths |
+| `instructor/v2/` | Shared runtime, validation, streaming types and provider adapters |
+| `instructor/cli/`, `instructor/batch/` | Command-line tools and provider batch jobs |
+| `instructor/decisions/` | Typed decision clients and question validation |
+| `docs/`, `examples/` | Published guides and runnable examples |
+| `tests/` | Offline contracts, property tests, isolated installs and live tests marked `llm` |
+| `benchmarks/`, `scripts/` | Local measurements and CI tools |
 
-### `instructor/`
-Core library with clients, adapters, and utilities for structured outputs.
-
-### `cli/`
-Command-line interface code used for tasks like job management and usage tracking.
-
-### `docs/`
-Documentation source files for the website built with MkDocs.
-
-### `examples/`
-Practical examples and cookbooks demonstrating how to use Instructor.
-
-### `tests/`
-Test suite and evaluation scripts ensuring the library functions correctly.
-
+See the [architecture guide](architecture.md) for request flow and
+[contributing](contributing.md) for commands.

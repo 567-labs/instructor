@@ -1,68 +1,52 @@
 ---
-title: OpenAI API Usage CLI Guide
-description: Learn how to monitor OpenAI API usage with the CLI tool, including commands for viewing data by model, date, and cost.
+title: Inspect OpenAI usage and costs
+description: Read daily token counts and billed amounts for your organization or a project.
 ---
 
 # Using the OpenAI API Usage CLI
 
-The OpenAI API Usage CLI tool provides functionalities for monitoring your OpenAI API usage, breaking it down by model, date, and cost.
-
-!!! warning "Legacy estimates"
-    This command uses a legacy OpenAI usage endpoint and a static model-price
-    table. It does not reconcile invoices or account for current cache, tool,
-    modality, batch, or service-tier pricing. Model-prefix fallback can also
-    apply the wrong rate to newer model variants. An empty result does not
-    establish zero usage. Use provider billing records for financial reporting.
+Install `instructor[cli]` and supply `OPENAI_ADMIN_KEY` through your secret
+manager. Project API keys cannot query OpenAI's organization reporting APIs.
+The CLI never retries a request with another key.
 
 ## Monitoring API Usage
 
 ### View Usage Options
 
-```sh
-$ instructor usage --help
-
- Usage: instructor usage [OPTIONS] COMMAND [ARGS]...
-
- Check OpenAI API usage data
-
-╭─ Options ───────────────────────────────────────────────────────╮
-│ --help          Show this message and exit.                     │
-╰─────────────────────────────────────────────────────────────────╯
-╭─ Commands ──────────────────────────────────────────────────────╮
-│ list       Displays OpenAI API usage data for the past N days.  │
-╰─────────────────────────────────────────────────────────────────╯
+```bash
+instructor usage list --help
 ```
 
 ### List Usage for Specific Number of Days
 
-To display API usage for the past 3 days, use the following command:
+With only the admin key set, this shows daily
+[completions usage](https://developers.openai.com/api/reference/resources/admin/subresources/organization/subresources/usage/methods/completions/)
+for the organization. The seven UTC days include today. The default is today only.
 
-```sh
-$ instructor usage list --n 3
+```bash
+instructor usage list --n 7
 ```
 
-This will output a table similar to:
+### Limit reporting to a project
 
-```plaintext
-                 Usage Summary by Date, Snapshot, and Cost
-┏━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━┓
-┃ Date       ┃ Snapshot ID               ┃ Total Requests ┃ Total Cost ($) ┃
-┡━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━┩
-│ 2023-09-04 │ gpt-5.4-mini                │             44 │           0.68 │
-│ 2023-09-04 │ gpt-5.4-mini    │            195 │           0.84 │
-│ 2023-09-04 │ text-embedding-ada-002-v2 │            276 │           0.00 │
-│ 2023-09-04 │ gpt-4-32k-0613            │            328 │          49.45 │
-└────────────┴───────────────────────────┴────────────────┴────────────────┘
+When `OPENAI_API_KEY` is set, `--project-id` is required. Unset `OPENAI_API_KEY`
+for organization-wide reporting. Instructor authenticates with the admin key.
+
+```bash
+instructor usage list --n 7 --project-id proj_example
 ```
 
-### List Usage for Today
+### Inspect billed amounts
 
-To display the API usage for today, simply run:
-
-```sh
-$ instructor usage list
+```bash
+instructor usage list --costs --n 7 --project-id proj_example
 ```
 
-# Contributions
+The [Costs API](https://developers.openai.com/api/reference/resources/admin/subresources/organization/subresources/usage/methods/costs)
+reports amounts and currencies by line item. Some billing items may be unassigned
+to a project. Reports can lag recent requests, so an empty result does not
+establish zero use.
 
-We aim to provide a light wrapper around the API rather than offering a complete CLI. Contributions are welcome! Please feel free to make an issue at [jxnl/instructor/issues](https://github.com/jxnl/instructor/issues) or submit a pull request.
+Instructor 2.0 removes the old project-key endpoint and its static price table.
+If you lack admin access, use the [usage dashboard](https://platform.openai.com/usage)
+with your existing permissions.

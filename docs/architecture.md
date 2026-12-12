@@ -1,177 +1,128 @@
 ---
-title: Instructor Architecture Overview
-description: Learn about the internal architecture and design decisions of the Instructor library
+title: Instructor architecture
+description: Follow a structured request from a Python type to a validated result, including routing, caching, retries and streaming.
 ---
 
 # Architecture Overview
 
-This page explains the core execution flow and where to plug in or debug. It highlights the minimal sync/async code paths and how streaming, partial, and parallel modes integrate.
+Instructor uses the requested Python type to describe the output to the
+provider and validate the returned data locally.
+
+## How providers are matched
+
+`from_provider()` looks up the exact prefix before the first slash in
+`ProviderSpec`. That entry names the SDK, wrapper and [default mode](concepts/from_provider.md#supported-providers).
+The factory checks the requested mode before loading the SDK.
+
+For `openrouter/google/gemini-3.8-flash`, it creates an OpenAI client with
+[OpenRouter’s URL and key](integrations/openrouter.md), then calls `from_openrouter`
+with `google/gemini-3.8-flash` intact. The registry selects request, parsing
+and retry handlers by **provider and mode**, here `Provider.OPENROUTER` and
+`Mode.TOOLS`. A URL never selects the provider or its credentials.
+
+### When OpenAI switches endpoints
+
+On a structured `Mode.TOOLS` call, the OpenAI adapter checks the
+[model rule](integrations/model-selection.md#openai-request-defaults)
+and SDK host. A per-call `model=` can select Responses on `api.openai.com`
+or its subdomains. Automatic switches default to `store=False`.
+[Explicit Responses calls](integrations/openai-responses.md) follow the SDK default.
 
 ## High-Level Flow
 
 ```mermaid
-sequenceDiagram
-    autonumber
-    participant U as User Code
-    participant I as Instructor (patched)
-    participant R as Retry Layer (tenacity)
-    participant C as Provider Client
-    participant D as Dispatcher (process_response)
-    participant H as Provider Handler (response/reask)
-    participant M as Pydantic Model
-
-    U->>I: chat.completions.create(response_model=..., **kwargs)
-    Note right of I: patch() wraps create() with cache/templating and retry
-    I->>R: retry_sync/async(func=create, max_retries, strict, mode, hooks)
-    loop attempts
-        R->>C: create(**prepared_kwargs)
-        C-->>R: raw response (provider-specific)
-        R->>D: process_response(_async)(response, response_model, mode, stream)
-        alt Streaming/Partial
-            D->>M: Iterable/Partial.from_streaming_response(_async)
-            D-->>R: Iterable/Partial model (or list of items)
-        else Standard
-            D->>H: provider mode handler (format/parse selection)
-            H-->>D: adjusted response_model/new_kwargs if needed
-            D->>M: response_model.from_response(...)
-            M-->>D: parsed model (with _raw_response attached)
-            D-->>R: model (or adapted simple type)
-        end
-        R-->>I: parsed model
-    end
-    I-->>U: final model (plus _raw_response on instance)
-
-    rect rgb(255,240,240)
-    Note over R,H: On validation/JSON errors → reask path
-    R->>H: handle_reask_kwargs(..., exception, failed_attempts)
-    H-->>R: new kwargs/messages for next attempt
-    end
+flowchart TD
+    A[Client defaults and call options] --> B[Select endpoint and handlers]
+    B --> C[Prepare schema and messages]
+    C --> D{Restorable cache entry?}
+    D -->|Yes| E[Revalidate under current context]
+    D -->|No or cache disabled| F[Call provider]
+    F --> G[Record usage and parse]
+    G -->|Valid| H[Store eligible result]
+    G -->|Recoverable failure| I{Another attempt allowed?}
+    I -->|Yes| J[Prepare correction]
+    J --> F
+    I -->|No| K[Raise with attempt details]
+    G -->|Refusal or incomplete output| K
+    H --> L[Return typed value]
+    E --> L
 ```
 
-Key responsibilities:
-- patch(): wraps the provider `create` with cache lookup/save, templating, strict mode, hooks, and retry.
-- Retry: executes provider call, emits hooks, updates usage, handles validation/JSON errors with reask, and re-attempts.
-- Dispatcher: selects the correct parsing path by `Mode`, handles multimodal message conversion, and attaches `_raw_response` to the returned model.
-- Provider Handlers: provider/mode-specific request shaping and reask preparation.
+Streams return lazy iterators. On routes supporting raw output,
+`response_model=None` returns the SDK response. [Native xAI](integrations/xai.md)
+uses the retry loop only in parallel mode. [Decisions](concepts/decisions.md)
+uses a separate client.
 
 ## Minimal Code Paths
 
 ### Synchronous
+
+To inspect a single provider's prepared request without sending it, resolve
+its handlers directly. This bypasses client defaults and endpoint selection.
+
 ```python
-import openai
-import instructor
 from pydantic import BaseModel
 
-class User(BaseModel):
-    name: str
-    age: int
+from instructor import Mode, Provider
+from instructor.v2.core.registry import mode_registry
 
-client = instructor.from_provider("openai/gpt-6-luna")
 
-model = client.create(
-    model="gpt-6-luna",
-    messages=[{"role": "user", "content": "{'name': 'Ada', 'age': 37}"}],
-    response_model=User,            # triggers schema/tool wiring + parsing
-    max_retries=3,                  # tenacity-backed validation retries
-    strict=True,                    # strict JSON parsing if supported
-)
+class Line(BaseModel):
+    units: int
 
-# Access raw provider response if needed
-raw = model._raw_response
+
+handlers = mode_registry.get_handlers(Provider.OPENAI, Mode.TOOLS)
+_, request = handlers.prepare(Line, {"messages": []}, parallel=False)
+function = request["tools"][0]["function"]
+assert function["name"] == "Line"
+assert function["parameters"]["required"] == ["units"]
 ```
 
 ### Asynchronous
-```python
-import asyncio
-import openai
-import instructor
-from pydantic import BaseModel
 
-class User(BaseModel):
-    name: str
-    age: int
-
-async def main():
-    aclient = instructor.from_provider("openai/gpt-6-luna", async_client=True)
-    model = await aclient.create(
-        model="gpt-6-luna",
-        messages=[{"role": "user", "content": "{\"name\": \"Ada\", \"age\": 37}"}],
-        response_model=User,
-        max_retries=3,
-        strict=True,
-    )
-    print(model)
-
-asyncio.run(main())
-```
+[Async clients](concepts/from_provider.md#async-clients) await the SDK call
+and share the same preparation, parsing and usage accounting.
 
 ## Streaming, Partial, Parallel
 
 ### Streaming Iterable
-- Use `create_iterable(response_model=Model, stream=True implicitly)` via `Instructor.create_iterable`.
-- Returns a generator (sync) or async generator (async) of parsed items.
-- Internally sets `stream=True`, and `IterableBase.from_streaming_response(_async)` assembles items.
 
-```python
-for item in client.create_iterable(messages=..., response_model=MyModel):
-    print(item)
-```
+[Iterable results](concepts/iterable.md) yield validated items as they close.
+Each request owns its parser state. Close the iterator if you stop early.
 
 ### Partial Objects
-- Use `create_partial(response_model=Model)` to receive progressively filled partial models while streaming.
-- Internally wraps the model as `Partial[Model]` and sets `stream=True`.
 
-```python
-for partial in client.create_partial(messages=..., response_model=MyModel):
-    # partial contains fields as they arrive
-    pass
-```
+[Partial snapshots](concepts/partial.md) can change as more text arrives.
+Once delivery starts, errors reach the caller without replaying the stream.
 
 ### Parallel Tools
-- Use `Mode.PARALLEL_TOOLS` and a parallel type hint (e.g., list of models) when you need multiple tool calls in one request.
-- Streaming is not supported in parallel tools mode.
 
-```python
-from instructor.mode import Mode
-
-result = client.create(
-    model="gpt-6-luna",
-    messages=[{"role": "user", "content": "Extract person and event info."}],
-    response_model=[PersonInfo, EventInfo],
-    mode=Mode.PARALLEL_TOOLS,
-)
-```
+[Parallel tools](concepts/parallel.md) match each call to its declared model.
+[Tool names](integrations/deprecations.md#matching-a-tool-reply-to-the-request)
+also matter for single records. Decoded arguments retain JSON validation rules.
 
 ## Hooks and Retry
 
-You can observe and instrument the flow with hooks. Typical events:
-- `completion:kwargs`: just before provider call
-- `completion:response`: after provider call
-- `parse:error`: on validation/JSON errors
-- `completion:last_attempt`: when a retry sequence is about to stop
-- `completion:error`: non-validation completion errors
-
-```python
-from instructor.core.hooks import HookName
-
-client.on(HookName.COMPLETION_KWARGS, lambda **kw: print("KWARGS", kw))
-client.on(HookName.PARSE_ERROR, lambda e: print("PARSE", e))
-```
+Retries keep the handlers that prepared the first attempt.
+[Hooks](concepts/hooks.md) observe attempts and cumulative usage.
+A [token budget](concepts/retrying.md#limit-validation-retry-cost) limits
+additional validation attempts. SDK retries happen within each attempt.
 
 ## Where Multimodal Conversion Happens
 
-- For modes that require it, messages are converted via `processing.multimodal.convert_messages`.
-- Image/Audio/PDF autodetection can be enabled (by specific handlers/modes) and will convert strings/paths/URLs or data URIs into provider-ready payloads.
+During preparation the adapter encodes [media](concepts/multimodal.md)
+for the selected endpoint. Context can render templates before the request
+is keyed for [caching](concepts/caching.md). A cache hit is validated again
+against the current model and context.
 
 ## Error Handling at a Glance
 
-- Validation or JSON decode errors trigger the reask path.
-- Reask handlers (`handle_reask_kwargs`) append/adjust messages with error feedback so the next attempt can correct itself.
-- If all retries fail, `InstructorRetryException` is raised containing `failed_attempts`, the last completion, usage totals, and the create kwargs for reproduction.
+Incomplete output and budget errors stop the retry loop. [Failed attempts](concepts/error_handling.md)
+can contain sensitive inputs or completions. Keep them out of public bug reports.
 
 ## Extensibility Notes
 
-- New providers add utils for response and reask handling and register modes used by the dispatcher.
-- Most JSON/tool patterns are shared; prefer reusing existing handlers where possible.
-- Keep provider-specific logic in provider utils; avoid expanding central dispatcher beyond routing and orchestration.
-
+Declare capabilities in `instructor/v2/core/provider_specs.py`. Keep
+payloads, stream events and correction formats inside the adapter. See
+the [repository map](repository-overview.md) and
+[provider checklist](contributing.md#adding-support-for-new-llm-providers).

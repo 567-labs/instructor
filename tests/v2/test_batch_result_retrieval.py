@@ -3,19 +3,19 @@
 from __future__ import annotations
 
 import json
-import threading
 from collections.abc import Iterator
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, NamedTuple
+from typing import Any
 
 import pytest
 from pydantic import BaseModel
 
 from instructor.batch import BatchProcessor, BatchStatus
 from instructor.batch.models import BatchError, BatchResult, BatchSuccess
+from tests._http_server import QuietHandler, serve
+from tests.coverage._batch import chat
 
 pytestmark = pytest.mark.unit
 
@@ -31,21 +31,21 @@ class BatchEndpoint:
         self.requests: list[str] = []
 
     def json_states(self, path: str, *states: dict[str, Any]) -> None:
-        self.routes[path] = [
-            ("application/json", json.dumps(state).encode()) for state in states
-        ]
+        self.routes[path] = [("application/json", json.dumps(state).encode()) for state in states]
 
-    def jsonl(self, path: str, records: list[dict[str, Any]]) -> None:
-        # Deliberately omit the final newline: separate files still need a boundary.
-        body = "\n".join(json.dumps(record) for record in records).encode()
-        self.routes[path] = [("application/jsonl", body)]
+    def jsonl(self, path: str, records: list[dict[str, Any]], trailer: str = "") -> None:
+        # A missing final newline must not merge records from separate files.
+        body = ("\n".join(json.dumps(record) for record in records) + trailer).encode()
+        self.routes[path] = [
+            ("application/octet-stream" if path.startswith("/v1/files/") else "application/jsonl", body)
+        ]
 
 
 @pytest.fixture
 def endpoint(monkeypatch: pytest.MonkeyPatch) -> Iterator[BatchEndpoint]:
     endpoint = BatchEndpoint()
 
-    class Handler(BaseHTTPRequestHandler):
+    class Handler(QuietHandler):
         def do_GET(self) -> None:
             endpoint.requests.append(self.path)
             replies = endpoint.routes.get(self.path)
@@ -62,39 +62,19 @@ def endpoint(monkeypatch: pytest.MonkeyPatch) -> Iterator[BatchEndpoint]:
             self.end_headers()
             self.wfile.write(body)
 
-        def log_message(self, format: str, *args: Any) -> None:
-            pass
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    endpoint.url = f"http://127.0.0.1:{server.server_port}"
-    for provider in ("OPENAI", "ANTHROPIC"):
-        monkeypatch.setenv(f"{provider}_API_KEY", "local-only-batch-test")
-        monkeypatch.setenv(f"{provider}_BASE_URL", endpoint.url)
-    for variable in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
-        monkeypatch.delenv(variable, raising=False)
-        monkeypatch.delenv(variable.lower(), raising=False)
-    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
-    # The local endpoint advances its scripted batch state on each request.
-    monkeypatch.setattr(
-        import_module("instructor.batch.providers.openai"),
-        "time",
-        SimpleNamespace(sleep=lambda _seconds: None),
-    )
-    thread = threading.Thread(
-        target=server.serve_forever, kwargs={"poll_interval": 0.01}
-    )
-    thread.start()
-    try:
+    with serve(Handler) as url:
+        endpoint.url = url
+        for provider in ("OPENAI", "ANTHROPIC"):
+            monkeypatch.setenv(f"{provider}_API_KEY", "local-only-batch-test")
+            monkeypatch.setenv(f"{provider}_BASE_URL", endpoint.url)
+        # The local endpoint advances its scripted batch state on each request.
+        monkeypatch.setattr(
+            import_module("instructor.batch.providers.openai"), "time", SimpleNamespace(sleep=lambda _seconds: None)
+        )
         yield endpoint
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join()
 
 
-def openai_batch(
-    *, completed: int, failed: int, output_file: str | None, error_file: str | None
-) -> dict[str, Any]:
+def openai_batch(completed: int, failed: int, output_file: str | None, error_file: str | None) -> dict[str, Any]:
     return {
         "id": "batch-local",
         "object": "batch",
@@ -104,444 +84,157 @@ def openai_batch(
         "created_at": 1,
         "completed_at": 2,
         "status": "completed",
-        "request_counts": {
-            "total": completed + failed,
-            "completed": completed,
-            "failed": failed,
-        },
+        "request_counts": {"total": completed + failed, "completed": completed, "failed": failed},
         "output_file_id": output_file,
         "error_file_id": error_file,
     }
 
 
-def openai_success() -> dict[str, Any]:
-    return {
-        "id": "batch_req_success",
-        "custom_id": "successful-request",
-        "error": None,
-        "response": {
-            "status_code": 200,
-            "request_id": "req_success",
-            "body": {
-                "id": "chatcmpl-local",
-                "object": "chat.completion",
-                "created": 1,
-                "model": "local",
-                "choices": [
-                    {
-                        "index": 0,
-                        "message": {"role": "assistant", "content": '{"name":"Ada"}'},
-                        "finish_reason": "stop",
-                    }
-                ],
-            },
-        },
-    }
+_ID = "batch-local"
+_JOB = f"/batches/{_ID}"
+_OK = "/files/output/content"
+_ERR = "/files/error/content"
+_SUCCESS = BatchSuccess(custom_id="success", result=Person(name="Ada"))
+_ROW = dict(custom_id=_SUCCESS.custom_id, **chat(role="assistant", content='{"name":"Ada"}'))
 
 
-def openai_error(custom_id: str, shape: str) -> tuple[dict[str, Any], str, str]:
-    message = f"Invalid request for {custom_id}"
-    record: dict[str, Any] = {"id": f"batch_req_{custom_id}", "custom_id": custom_id}
-    if shape == "top-level":
-        error_type = "batch_request_error"
-        record.update(response=None, error={"code": error_type, "message": message})
-    else:
-        details = {"code": "invalid_parameter", "message": message}
-        if shape == "body-type":
-            details["type"] = "invalid_request_error"
-        error_type = details.get("type", details["code"])
-        record.update(
-            error=None,
-            response={
-                "status_code": 400,
-                "request_id": f"req_{custom_id}",
-                "body": {"error": details},
-            },
-        )
-    return record, error_type, message
-
-
-def assert_retrieve_download_parity(
-    processor: BatchProcessor[Person], tmp_path: Path
-) -> list[BatchResult]:
-    path = tmp_path / "results.jsonl"
-    retrieved = processor.get_results("batch-local", file_path=str(path))
-    downloaded = processor.parse_results(path.read_text(encoding="utf-8"))
-    assert downloaded == retrieved
-    assert [result.custom_id for result in downloaded] == [
-        result.custom_id for result in retrieved
-    ]
-    return retrieved
-
-
-def test_list_openai_batches_keeps_jobs_with_nullable_optional_fields(
-    endpoint: BatchEndpoint,
-) -> None:
-    pending = {
-        "id": "batch-pending",
-        "object": "batch",
-        "endpoint": "/v1/chat/completions",
-        "input_file_id": "file-input",
-        "completion_window": "24h",
-        "created_at": 1,
-        "status": "validating",
-        "request_counts": None,
-        "metadata": None,
-    }
-    completed = openai_batch(
-        completed=1, failed=0, output_file="file-output", error_file=None
-    )
-    completed["metadata"] = {"source": "example"}
-    endpoint.json_states(
-        "/batches?limit=10",
-        {
-            "object": "list",
-            "data": [pending, completed],
-            "has_more": False,
-            "first_id": pending["id"],
-            "last_id": completed["id"],
-        },
-    )
-
-    jobs = BatchProcessor("openai/local", Person).list_batches()
-
-    assert [job.id for job in jobs] == ["batch-pending", "batch-local"]
-    assert jobs[0].status is BatchStatus.PENDING
-    assert jobs[0].request_counts.total is None
-    assert jobs[0].metadata == {}
-    assert jobs[1].status is BatchStatus.COMPLETED
-    assert jobs[1].request_counts.total == 1
-    assert jobs[1].metadata == {"source": "example"}
-    assert endpoint.requests == ["/batches?limit=10"]
-
-
-@pytest.mark.parametrize("shape", ["top-level", "body-type", "body-code"])
-def test_completed_openai_batch_combines_output_and_error_files(
-    endpoint: BatchEndpoint, tmp_path: Path, shape: str
-) -> None:
-    record, error_type, message = openai_error("failed-request", shape)
-    endpoint.json_states(
-        "/batches/batch-local",
-        openai_batch(
-            completed=1, failed=1, output_file="file-output", error_file="file-errors"
-        ),
-    )
-    endpoint.jsonl("/files/file-output/content", [openai_success()])
-    endpoint.jsonl("/files/file-errors/content", [record])
-    processor = BatchProcessor("openai/local", Person)
-
-    results = assert_retrieve_download_parity(processor, tmp_path)
-
-    assert results == [
-        BatchSuccess(custom_id="successful-request", result=Person(name="Ada")),
-        BatchError(
-            custom_id="failed-request",
-            error_type=error_type,
-            error_message=message,
-            raw_data=record,
-        ),
-    ]
-    assert endpoint.requests.count("/files/file-output/content") == 2
-    assert endpoint.requests.count("/files/file-errors/content") == 2
-
-
-@pytest.mark.parametrize("provider", ["openai", "anthropic"])
-def test_completed_all_failed_batch_retains_native_error_records(
-    endpoint: BatchEndpoint, tmp_path: Path, provider: str
-) -> None:
-    expected: list[BatchError] = []
-    records: list[dict[str, Any]] = []
-    for custom_id, shape in (("failed-b", "top-level"), ("failed-a", "body-type")):
-        if provider == "openai":
-            record, error_type, message = openai_error(custom_id, shape)
-            raw_data = record
+@pytest.fixture(params=["memory", "file", "iterator"])
+def retrieve(request, tmp_path: Path, endpoint: BatchEndpoint):
+    def fetch(provider: str = "openai") -> list[BatchResult]:
+        batch = BatchProcessor(f"{provider}/local", Person)
+        if request.param == "memory":
+            return batch.get_results(_ID)
+        path = tmp_path / "batch.jsonl"
+        if request.param == "iterator":
+            rows = batch.iter_results(_ID, str(path))
+            assert not endpoint.requests and not path.exists()
+            results = list(rows)
         else:
-            sdk_types = pytest.importorskip("anthropic.types.messages")
-            error_type = "invalid_request_error"
-            message = f"Invalid request for {custom_id}"
-            record = {
-                "custom_id": custom_id,
-                "result": {
-                    "type": "errored",
-                    "error": {
-                        "type": "error",
-                        "error": {"type": error_type, "message": message},
-                    },
-                },
-            }
-            raw_data = sdk_types.MessageBatchIndividualResponse.model_validate(
-                record
-            ).model_dump(mode="json")
-        records.append(record)
-        expected.append(
-            BatchError(
-                custom_id=custom_id,
-                error_type=error_type,
-                error_message=message,
-                raw_data=raw_data,
-            )
-        )
-    if provider == "openai":
-        batch_path = "/batches/batch-local"
-        result_path = "/files/file-errors/content"
-        state = openai_batch(
-            completed=0, failed=2, output_file=None, error_file="file-errors"
-        )
-    else:
-        batch_path = "/v1/messages/batches/batch-local"
-        result_path = f"{batch_path}/results"
-        state = {
-            "id": "batch-local",
-            "type": "message_batch",
-            "processing_status": "ended",
-            "created_at": "2026-01-01T00:00:00Z",
-            "ended_at": "2026-01-01T00:01:00Z",
-            "expires_at": "2026-01-02T00:00:00Z",
-            "request_counts": {
-                "processing": 0,
-                "succeeded": 0,
-                "errored": 2,
-                "canceled": 0,
-                "expired": 0,
-            },
-            "results_url": endpoint.url + result_path,
-        }
-    endpoint.json_states(batch_path, state)
-    endpoint.jsonl(result_path, records)
-    processor = BatchProcessor(f"{provider}/local", Person)
+            results = batch.get_results(_ID, str(path))
+        assert results == batch.parse_results(path.read_text(encoding="utf-8"))
+        return results
 
-    assert assert_retrieve_download_parity(processor, tmp_path) == expected
-    assert endpoint.requests.count(result_path) == 2
+    return fetch
 
 
-class BatchFileCase(NamedTuple):
-    output: str | None
-    error: str | None
-    counts_known: bool
+def test_list_openai_jobs_keeps_nullable_fields(endpoint: BatchEndpoint):
+    completed = openai_batch(1, 0, "output", None)
+    pending = {**completed, "id": "pending", "status": "validating", "request_counts": None, "metadata": None}
+    completed["metadata"] = {"source": "example"}
+    path = "/batches?limit=10"
+    endpoint.json_states(
+        path, dict(object="list", data=[pending, completed], has_more=False, first_id="pending", last_id=_ID)
+    )
+    jobs = BatchProcessor("openai/local", Person).list_batches()
+    assert [(j.id, j.status, j.request_counts.total, j.metadata) for j in jobs] == [
+        ("pending", BatchStatus.PENDING, None, {}),
+        (_ID, BatchStatus.COMPLETED, 1, {"source": "example"}),
+    ]
+    assert endpoint.requests == [path]
+
+
+def openai_errors() -> Iterator[BatchError]:
+    detail = dict(code="invalid_parameter", message="Bad input")
+
+    def body(error):
+        return dict(error=None, response=dict(status_code=400, request_id="req", body={"error": error}))
+
+    missing = ("extraction_error", "Unknown error")
+    for ref, envelope, kind, message in [
+        ("b", dict(response=None, error=dict(detail, code="batch_request_error")), "batch_request_error", "Bad input"),
+        ("a", body(dict(detail, type="invalid_request_error")), "invalid_request_error", "Bad input"),
+        ("c", body(detail), "invalid_parameter", "Bad input"),
+        ("top", dict(response=None, error="oops"), "openai_error", "oops"),
+        ("list", dict(response=None, error=["malformed"]), *missing),
+        ("bad", dict(response="malformed", error=None), *missing),
+        ("empty", dict(response={"body": []}, error=None), *missing),
+        ("str", body("oops"), "openai_error", "oops"),
+        ("dict", body({}), "openai_error", "Unknown OpenAI error"),
+        ("param", dict(response=None, error={"param": "model"}), "openai_error", "Unknown OpenAI error"),
+    ]:
+        row = dict(id=f"batch_req_{ref}", custom_id=ref, **envelope)
+        yield BatchError(custom_id=ref, error_type=kind, error_message=message, raw_data=row)
 
 
 @pytest.mark.parametrize(
-    "config",
+    "files,counts,late",
     [
-        pytest.param(BatchFileCase("file-output", None, True), id="late-error"),
-        pytest.param(BatchFileCase(None, "file-errors", True), id="late-output"),
-        pytest.param(BatchFileCase(None, None, False), id="unknown-counts"),
+        *((files, counts, None) for files in ("output", "error", "both") for counts in ("known", "missing", "null")),
+        ("both", "known", "output"),
+        ("both", "known", "error"),
+        ("both", "null", "both"),
     ],
 )
-def test_openai_waits_for_expected_result_files(
-    endpoint: BatchEndpoint, tmp_path: Path, config: BatchFileCase
-) -> None:
-    record, error_type, message = openai_error("delayed-failure", "top-level")
-    first = openai_batch(
-        completed=1, failed=1, output_file=config.output, error_file=config.error
-    )
-    ready = openai_batch(
-        completed=1, failed=1, output_file="file-output", error_file="file-errors"
-    )
-    if not config.counts_known:
-        first["request_counts"] = ready["request_counts"] = None
-    endpoint.json_states("/batches/batch-local", first, ready)
-    endpoint.jsonl("/files/file-output/content", [openai_success()])
-    endpoint.jsonl("/files/file-errors/content", [record])
-
-    results = assert_retrieve_download_parity(
-        BatchProcessor("openai/local", Person), tmp_path
-    )
-    assert results == [
-        BatchSuccess(custom_id="successful-request", result=Person(name="Ada")),
-        BatchError(
-            custom_id="delayed-failure",
-            error_type=error_type,
-            error_message=message,
-            raw_data=record,
-        ),
-    ]
-    assert endpoint.requests.count("/batches/batch-local") == 3
-    assert endpoint.requests.count("/files/file-output/content") == 2
-    assert endpoint.requests.count("/files/file-errors/content") == 2
-
-
-@pytest.mark.parametrize("counts", ["missing", "null"])
-@pytest.mark.parametrize("files", ["output", "error", "both"])
-def test_openai_reads_available_files_when_request_counts_are_unknown(
-    endpoint: BatchEndpoint, tmp_path: Path, counts: str, files: str
-) -> None:
-    has_output = files in {"output", "both"}
-    has_error = files in {"error", "both"}
-    record, error_type, message = openai_error("unknown-counts-failure", "top-level")
-    state = openai_batch(
-        completed=int(has_output),
-        failed=int(has_error),
-        output_file="file-output" if has_output else None,
-        error_file="file-errors" if has_error else None,
-    )
+def test_openai_fetches_available_files_in_order(endpoint, retrieve, files, counts, late):
+    errors = list(openai_errors())
+    output = "output" if files != "error" else None
+    error = "error" if files != "output" else None
+    ready = openai_batch(int(bool(output)), len(errors) if error else 0, output, error)
     if counts == "missing":
-        state.pop("request_counts")
-    else:
-        state["request_counts"] = None
-    endpoint.json_states("/batches/batch-local", state)
-    expected: list[BatchResult] = []
-    if has_output:
-        endpoint.jsonl("/files/file-output/content", [openai_success()])
-        expected.append(
-            BatchSuccess(custom_id="successful-request", result=Person(name="Ada"))
-        )
-    if has_error:
-        endpoint.jsonl("/files/file-errors/content", [record])
-        expected.append(
-            BatchError(
-                custom_id="unknown-counts-failure",
-                error_type=error_type,
-                error_message=message,
-                raw_data=record,
-            )
-        )
+        del ready["request_counts"]
+    elif counts == "null":
+        ready["request_counts"] = None
+    missing = {f"{key}_file_id": None for key in ("output", "error") if late in (key, "both")}
+    endpoint.json_states(_JOB, {**ready, **missing}, ready)
+    endpoint.jsonl(_OK, [_ROW])
+    endpoint.jsonl(_ERR, [e.raw_data for e in errors])
+    assert retrieve() == ([_SUCCESS] if output else []) + (errors if error else [])
+    assert endpoint.requests == [_JOB] * (2 if late else 1) + ([_OK] if output else []) + ([_ERR] if error else [])
 
-    results = assert_retrieve_download_parity(
-        BatchProcessor("openai/local", Person), tmp_path
+
+@pytest.mark.parametrize("provider", ["openai", "mistral"])
+@pytest.mark.parametrize("trailer", [None, "", "\n\n"], ids=["empty", "no-newline", "trailing-newlines"])
+def test_shared_file_is_fetched_once_per_operation(endpoint, retrieve, monkeypatch, provider, trailer):
+    job, file = _JOB, _OK
+    state: dict[str, Any] = openai_batch(1, 1, "output", "output")
+    if provider == "mistral":
+        pytest.importorskip("mistralai")
+        from instructor.batch.providers import mistral
+
+        sdk = mistral._load_mistral_client_type()
+        assert sdk is not None
+        monkeypatch.setattr(mistral.MistralProvider, "_client", lambda _: sdk(api_key="local", server_url=endpoint.url))
+        job, file = f"/v1/batch/jobs/{_ID}", "/v1" + _OK
+        state = dict(id=_ID, model="local", endpoint="/v1/chat/completions", created_at=1, object="batch")
+        state.update(status="SUCCESS", input_files=["input"], output_file="output", errors=[])
+        state.update(total_requests=2, completed_requests=2, succeeded_requests=1, failed_requests=1)
+    endpoint.json_states(job, state)
+    error = next(openai_errors())
+    records = [] if trailer is None else [_ROW, error.raw_data]
+    endpoint.jsonl(file, records, trailer=trailer or "")
+    assert retrieve(provider) == ([_SUCCESS, error] if records else [])
+    assert endpoint.requests == [job, file]
+
+
+def test_all_failed_anthropic_rows_preserve_native_errors(endpoint: BatchEndpoint, retrieve):
+    sdk = pytest.importorskip("anthropic.types.messages")
+    job = f"/v1/messages/batches/{_ID}"
+    path = job + "/results"
+    errors, records = [], []
+    for ref in ("b", "a"):
+        kind, message = "invalid_request_error", f"Invalid {ref}"
+        err = dict(type="error", error=dict(type=kind, message=message))
+        row = dict(custom_id=ref, result=dict(type="errored", error=err))
+        raw = sdk.MessageBatchIndividualResponse.model_validate(row).model_dump(mode="json")
+        records.append(row)
+        errors.append(BatchError(custom_id=ref, error_type=kind, error_message=message, raw_data=raw))
+    state = dict(
+        id=_ID,
+        type="message_batch",
+        processing_status="ended",
+        created_at="2026-01-01T00:00:00Z",
+        ended_at="2026-01-01T00:01:00Z",
+        expires_at="2026-01-02T00:00:00Z",
+        request_counts=dict(processing=0, succeeded=0, errored=2, canceled=0, expired=0),
+        results_url=endpoint.url + path,
     )
-
-    assert results == expected
-    assert endpoint.requests.count("/batches/batch-local") == 2
-    assert endpoint.requests.count("/files/file-output/content") == 2 * has_output
-    assert endpoint.requests.count("/files/file-errors/content") == 2 * has_error
-
-
-@pytest.mark.parametrize("contents", ["empty", "no-final-newline", "trailing-newlines"])
-def test_openai_shared_output_and_error_file_is_downloaded_once_per_operation(
-    endpoint: BatchEndpoint, tmp_path: Path, contents: str
-) -> None:
-    state = openai_batch(
-        completed=1, failed=1, output_file="file-shared", error_file="file-shared"
-    )
-    endpoint.json_states("/batches/batch-local", state)
-    record, error_type, message = openai_error("shared-file-failure", "top-level")
-    records = [] if contents == "empty" else [openai_success(), record]
-    path = "/files/file-shared/content"
+    endpoint.json_states(job, state)
     endpoint.jsonl(path, records)
-    if contents == "trailing-newlines":
-        content_type, body = endpoint.routes[path][0]
-        endpoint.routes[path] = [(content_type, body + b"\n\n")]
-
-    results = assert_retrieve_download_parity(
-        BatchProcessor("openai/local", Person), tmp_path
-    )
-
-    expected: list[BatchResult] = []
-    if records:
-        expected = [
-            BatchSuccess(custom_id="successful-request", result=Person(name="Ada")),
-            BatchError(
-                custom_id="shared-file-failure",
-                error_type=error_type,
-                error_message=message,
-                raw_data=record,
-            ),
-        ]
-    assert results == expected
-    assert endpoint.requests.count(path) == 2
+    assert retrieve("anthropic") == errors
+    assert endpoint.requests.count(path) == 1
 
 
-@pytest.mark.parametrize(
-    ("envelope", "error_type", "message"),
-    [
-        (
-            {"error": "provider message", "response": None},
-            "openai_error",
-            "provider message",
-        ),
-        (
-            {"error": ["malformed error"], "response": None},
-            "extraction_error",
-            "Unknown error",
-        ),
-        (
-            {"error": None, "response": "malformed response"},
-            "extraction_error",
-            "Unknown error",
-        ),
-        (
-            {"error": None, "response": {"body": ["malformed body"]}},
-            "extraction_error",
-            "Unknown error",
-        ),
-        (
-            {"error": None, "response": {"body": {"error": "provider message"}}},
-            "openai_error",
-            "provider message",
-        ),
-    ],
-    ids=[
-        "string-error",
-        "list-error",
-        "string-response",
-        "list-body",
-        "string-body-error",
-    ],
-)
-def test_openai_unstructured_error_envelope_preserves_id_and_raw_record(
-    endpoint: BatchEndpoint,
-    tmp_path: Path,
-    envelope: dict[str, Any],
-    error_type: str,
-    message: str,
-) -> None:
-    record = {"custom_id": "malformed-failure", **envelope}
-    endpoint.json_states(
-        "/batches/batch-local",
-        openai_batch(completed=0, failed=1, output_file=None, error_file="file-errors"),
-    )
-    endpoint.jsonl("/files/file-errors/content", [record])
-
-    results = assert_retrieve_download_parity(
-        BatchProcessor("openai/local", Person), tmp_path
-    )
-
-    assert results == [
-        BatchError(
-            custom_id="malformed-failure",
-            error_type=error_type,
-            error_message=message,
-            raw_data=record,
-        )
-    ]
-
-
-@pytest.mark.parametrize(
-    "envelope",
-    [
-        {"error": None, "response": {"body": {"error": {}}}},
-        {"error": {"param": "model"}, "response": None},
-    ],
-    ids=["empty-body-error", "top-error-without-details"],
-)
-def test_openai_error_dictionary_without_details_uses_provider_fallbacks(
-    endpoint: BatchEndpoint, tmp_path: Path, envelope: dict[str, Any]
-) -> None:
-    record = {"custom_id": "missing-details", **envelope}
-    endpoint.json_states(
-        "/batches/batch-local",
-        openai_batch(completed=0, failed=1, output_file=None, error_file="file-errors"),
-    )
-    endpoint.jsonl("/files/file-errors/content", [record])
-
-    results = assert_retrieve_download_parity(
-        BatchProcessor("openai/local", Person), tmp_path
-    )
-
-    assert results == [
-        BatchError(
-            custom_id="missing-details",
-            error_type="openai_error",
-            error_message="Unknown OpenAI error",
-            raw_data=record,
-        )
-    ]
-
-
-def test_list_anthropic_batches_preserves_cancellation_status(
-    endpoint: BatchEndpoint,
-) -> None:
+def test_list_anthropic_batches_preserves_cancellation_status(endpoint: BatchEndpoint) -> None:
     pytest.importorskip("anthropic")
     batch = {
         "id": "msgbatch-canceling",
@@ -552,24 +245,10 @@ def test_list_anthropic_batches_preserves_cancellation_status(
         "ended_at": None,
         "cancel_initiated_at": "2026-10-24T00:00:10Z",
         "results_url": None,
-        "request_counts": {
-            "processing": 2,
-            "succeeded": 1,
-            "errored": 0,
-            "canceled": 0,
-            "expired": 0,
-        },
+        "request_counts": {"processing": 2, "succeeded": 1, "errored": 0, "canceled": 0, "expired": 0},
     }
     path = "/v1/messages/batches?limit=10"
-    endpoint.json_states(
-        path,
-        {
-            "data": [batch],
-            "has_more": False,
-            "first_id": batch["id"],
-            "last_id": batch["id"],
-        },
-    )
+    endpoint.json_states(path, {"data": [batch], "has_more": False, "first_id": batch["id"], "last_id": batch["id"]})
 
     jobs = BatchProcessor("anthropic/local", Person).list_batches()
 

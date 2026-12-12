@@ -1,13 +1,24 @@
-# type: ignore[all]
+"""Render user-supplied templates without editing the original request."""
+
 from __future__ import annotations
-from typing import Any, Callable
+
+from collections.abc import Callable
+from functools import lru_cache
+from importlib import import_module
+from sys import modules
 from textwrap import dedent
-from instructor.v2.core.mode import Mode
-from instructor.v2.core.providers import Provider, provider_from_mode
-from jinja2.sandbox import SandboxedEnvironment
-from jinja2 import StrictUndefined
+from typing import TYPE_CHECKING, Any, TypeVar
 
+from instructor._optional import require
+from instructor.v2.core.messages import copy_blocks, copy_message
+from instructor.v2.core.protocols import Context, Payload
+from instructor.v2.core.providers import Mode, Provider, provider_from_mode
 
+if TYPE_CHECKING:
+    from jinja2 import Template
+
+Render = Callable[[str, Payload], str]
+M = TypeVar("M")
 _TEXT_BLOCK_TYPES = {
     Provider.BEDROCK: ("text", None),
     Provider.OPENAI: ("text", "input_text"),
@@ -15,175 +26,98 @@ _TEXT_BLOCK_TYPES = {
 }
 
 
-def apply_template(text: str, context: dict[str, Any]) -> str:
-    """Apply Jinja2 template to the given text."""
-    return dedent(
-        SandboxedEnvironment(undefined=StrictUndefined)
-        .from_string(text)
-        .render(**context)
-    )
+def _compile(text: str) -> Template:
+    jinja = require("jinja2", "templates")
+    from jinja2.sandbox import SandboxedEnvironment
+
+    return SandboxedEnvironment(undefined=jinja.StrictUndefined).from_string(text)
 
 
-def render_text_blocks(
-    blocks: list[Any],
-    context: dict[str, Any],
-    render: Callable[[str, dict[str, Any]], str],
-    provider: Provider,
-) -> None:
-    """Render text fields in the provider's content-block format."""
+# Cache bounded template source only. Render context and output are per call.
+_short_template = lru_cache(maxsize=64)(_compile)
+
+
+def apply_template(text: str, context: Payload) -> str:
+    if "{{" not in text and "{%" not in text and "{#" not in text:
+        if "\r" not in text and "\n" not in text and not text[:1].isspace():
+            return text
+        # Jinja normalizes line endings and strips one final newline.
+        return dedent(text.replace("\r\n", "\n").replace("\r", "\n").removesuffix("\n"))
+    template = _short_template(text) if len(text) <= 4096 else _compile(text)
+    return dedent(template.render(**context))
+
+
+def render_text_blocks(blocks: list[Any], context: Payload, render: Render, provider: Provider) -> None:
     text_types = _TEXT_BLOCK_TYPES.get(provider, ("text",))
     for block in blocks:
-        if (
-            isinstance(block, dict)
-            and block.get("type") in text_types
-            and isinstance(block.get("text"), str)
-        ):
+        if isinstance(block, dict) and block.get("type") in text_types and isinstance(block.get("text"), str):
             block["text"] = render(block["text"], context)
 
 
-def process_message(
-    message: dict[str, Any], context: dict[str, Any], provider: Provider
-) -> dict[str, Any]:
-    """Process a single message, applying templates to its content."""
-    if provider == Provider.GENAI:
-        from instructor.v2.providers.genai.templating import (
-            process_message as process_genai_message,
-        )
+class _TextField:
+    def __init__(self, key: str):
+        self.key = key
 
-        return process_genai_message(message, context, apply_template)
-
-    # VertexAI Support
-    if (
-        hasattr(message, "parts")
-        and isinstance(message.parts, list)
-        and len(message.parts) > 0
-        and not isinstance(message.parts[0], str)
-    ):
-        from instructor.v2.providers.vertexai.templating import (
-            process_message as process_vertexai_message,
-        )
-
-        return process_vertexai_message(message, context, apply_template)
-
-    # OpenAI format
-    if isinstance(message.get("content"), str):
-        from instructor.v2.providers.openai.templating import (
-            process_message as process_openai_message,
-        )
-
-        return process_openai_message(message, context, apply_template)
-
-    if isinstance(message.get("content"), list):
-        if provider in _TEXT_BLOCK_TYPES:
-            render_text_blocks(message["content"], context, apply_template, provider)
-            return message
-
-        from instructor.v2.providers.anthropic.templating import (
-            process_message as process_anthropic_message,
-        )
-
-        return process_anthropic_message(message, context, apply_template)
-
-    # Gemini Support
-    if isinstance(message.get("parts"), list):
-        from instructor.v2.providers.gemini.templating import (
-            process_message as process_gemini_message,
-        )
-
-        return process_gemini_message(message, context, apply_template)
-
-    # Cohere format
-    if isinstance(message.get("message"), str):
-        from instructor.v2.providers.cohere.templating import (
-            process_message as process_cohere_message,
-        )
-
-        return process_cohere_message(message, context, apply_template)
-
-    return message
-
-
-def _copy_blocks(parts: list[Any]) -> list[Any]:
-    return [part.copy() if isinstance(part, dict) else part for part in parts]
-
-
-def _copy_message_for_templating(message: Any) -> Any:
-    if not isinstance(message, dict):
+    def process_message(self, message: Payload, context: Payload, apply_template: Render) -> Payload:
+        if isinstance(text := message.get(self.key), str):
+            message[self.key] = apply_template(text, context)
         return message
 
-    copied_message = message.copy()
-    for field in ("content", "parts"):
-        parts = copied_message.get(field)
-        if isinstance(parts, list):
-            copied_message[field] = _copy_blocks(parts)
-    return copied_message
+
+def process_message(message: M, context: Payload, provider: Provider) -> M:
+    """Delegate native structures before considering compatible chat formats."""
+    if provider == Provider.GENAI:
+        target = "genai"
+    elif not isinstance(message, dict):
+        if not getattr(message, "parts", None):
+            return message
+        target = "genai"
+    elif isinstance(content := message.get("content"), str):
+        target = "openai"
+    elif isinstance(content, list):
+        if provider in _TEXT_BLOCK_TYPES:
+            render_text_blocks(content, context, apply_template, provider)
+            return message
+        target = "anthropic"
+    elif isinstance(message.get("parts"), list):
+        target = "gemini"
+    elif isinstance(message.get("message"), str):
+        target = "cohere"
+    else:
+        return message
+    path = f"instructor.v2.providers.{target}.templating"
+    adapter = modules.get(path) or import_module(path)
+    return adapter.process_message(message, context, apply_template)
 
 
 def handle_templating(
-    kwargs: dict[str, Any],
-    mode: Mode,  # noqa: ARG001
-    provider: Provider | dict[str, Any] | None = None,
-    context: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """
-    Handle templating for messages using the provided context.
-
-    This function processes messages, applying Jinja2 templating to their content
-    using the provided context. It supports various message formats including
-    OpenAI, Anthropic, Bedrock, Cohere, VertexAI, and Gemini.
-
-    Args:
-        kwargs (Dict[str, Any]): Keyword arguments being passed to the create method.
-        context (Dict[str, Any] | None, optional): Variables to use in templating. Defaults to None.
-
-    Returns:
-        Dict[str, Any]: The processed kwargs with templated content.
-
-    Raises:
-        ValueError: If no recognized message format is found in kwargs.
-    """
+    kwargs: Payload, mode: Mode, provider: Provider | Context = None, context: Context = None
+) -> Payload:
+    """Render the system prompt and the history selected by the request envelope."""
     if context is None and isinstance(provider, dict):
-        context = provider
-        provider = None
-
+        context, provider = provider, None
     if not context:
         return kwargs
-
     if not isinstance(provider, Provider):
         provider = provider_from_mode(mode, Provider.OPENAI)
-
-    new_kwargs = kwargs.copy()
-
-    # Handle Cohere's message field
-    if "message" in new_kwargs:
-        new_kwargs["message"] = apply_template(new_kwargs["message"], context)
-        new_kwargs["chat_history"] = [
-            process_message(_copy_message_for_templating(message), context, provider)
-            for message in new_kwargs.get("chat_history", [])
+    options = kwargs.copy()
+    if isinstance(options, list):
+        return options
+    if "message" in options:
+        options["message"] = apply_template(options["message"], context)
+        key = "chat_history"
+        options.setdefault(key, [])
+    else:
+        key = "messages" if options.get("messages") else "contents"
+        if provider in (Provider.ANTHROPIC, Provider.BEDROCK):
+            system = options.get("system")
+            if isinstance(system, list):
+                options["system"] = copy_blocks(system)
+                render_text_blocks(options["system"], context, apply_template, provider)
+            elif isinstance(system, str):
+                options["system"] = apply_template(system, context)
+    if turns := options.get(key):
+        options[key] = [
+            process_message(copy_message(m) if isinstance(m, dict) else m, context, provider) for m in turns
         ]
-
-        return new_kwargs
-
-    if isinstance(new_kwargs, list):
-        return new_kwargs
-
-    system = new_kwargs.get("system")
-    if provider in (Provider.ANTHROPIC, Provider.BEDROCK):
-        if isinstance(system, list):
-            new_kwargs["system"] = _copy_blocks(system)
-            render_text_blocks(new_kwargs["system"], context, apply_template, provider)
-        elif isinstance(system, str):
-            new_kwargs["system"] = apply_template(system, context)
-
-    message_key = "messages" if new_kwargs.get("messages") else "contents"
-    messages = new_kwargs.get(message_key)
-
-    if not messages:
-        return new_kwargs
-
-    new_kwargs[message_key] = [
-        process_message(_copy_message_for_templating(message), context, provider)
-        for message in messages
-    ]
-
-    return new_kwargs
+    return options

@@ -1,97 +1,34 @@
-"""
-Test that retry mechanism works correctly with JSON mode.
-Specifically tests that JSONDecodeError is properly caught by retry handler.
-
-This is a regression test for issue #1856.
-"""
+"""#1856. Decode and field errors must both reach the validation retry policy."""
 
 import json
-import pytest
 from unittest.mock import Mock
-from pydantic import BaseModel, ValidationError
 
-import instructor
+import pytest
+from hypothesis import given, strategies as st
+from pydantic import ValidationError
+
+from instructor import Mode, patch
 from instructor.core.exceptions import InstructorRetryException
-from instructor.mode import Mode
+from tests.coverage._openai import chat_completion
+from tests.v2._answers import Value
 
 
-class User(BaseModel):
-    name: str
-    age: int
+@given(n=st.integers(), retries=st.integers(0, 6), strict=st.booleans(), malformed=st.booleans())
+def test_retry_history_keeps_every_decode_or_validation_failure(n, retries, strict, malformed):
+    """df8be829. Each unsuccessful request keeps its own completion and failure."""
+    text = json.dumps({"value": n})[:-1] if malformed else json.dumps({"wrong": n})
+    reply = chat_completion(content=text)
+    sdk = Mock()
+    send = sdk.chat.completions.create
+    send.return_value = reply
+    client = patch(sdk, mode=Mode.JSON)
+    with pytest.raises(InstructorRetryException) as failure:
+        client.chat.completions.create(response_model=Value, messages=[], max_retries=retries, strict=strict)
 
-
-def test_json_decode_error_caught_by_retry():
-    """Test that JSON errors are caught by retry handler, not generic Exception handler.
-
-    This is a regression test for issue #1856 where JSONDecodeError was wrapped
-    in ValueError, causing it to be caught by the generic Exception handler instead
-    of the specific validation error handler that calls handle_reask_kwargs.
-
-    Note: In strict mode, Pydantic raises ValidationError with 'Invalid JSON' message.
-    In non-strict mode, json.loads raises JSONDecodeError directly.
-    Both are now properly caught by the retry handler.
-    """
-    mock_response = Mock()
-    mock_response.choices = [Mock()]
-    mock_response.choices[0].message = Mock()
-    mock_response.choices[0].message.content = "invalid json {"
-    mock_response.choices[0].finish_reason = "stop"
-    mock_response.usage = None
-
-    mock_client = Mock()
-    mock_client.chat = Mock()
-    mock_client.chat.completions = Mock()
-    mock_client.chat.completions.create = Mock(return_value=mock_response)
-
-    client = instructor.patch(mock_client, mode=Mode.JSON)
-
-    with pytest.raises(InstructorRetryException) as exc_info:
-        client.chat.completions.create(  # ty: ignore[no-matching-overload] - runtime-patched API
-            model="gpt-4o-mini",
-            response_model=User,
-            messages=[{"role": "user", "content": "test"}],
-            max_retries=2,
-        )
-
-    exception = exc_info.value
-    assert exception.n_attempts == 3
-    assert exception.failed_attempts is not None
-    assert len(exception.failed_attempts) == 3
-
-    for attempt in exception.failed_attempts:
-        assert isinstance(attempt.exception, (json.JSONDecodeError, ValidationError))
-        if isinstance(attempt.exception, ValidationError):
-            assert "Invalid JSON" in str(attempt.exception)
-
-
-def test_validation_error_caught_by_retry():
-    """Test that ValidationError is still caught by retry handler."""
-    mock_response = Mock()
-    mock_response.choices = [Mock()]
-    mock_response.choices[0].message = Mock()
-    mock_response.choices[0].message.content = '{"name": "John"}'
-    mock_response.choices[0].finish_reason = "stop"
-    mock_response.usage = None
-
-    mock_client = Mock()
-    mock_client.chat = Mock()
-    mock_client.chat.completions = Mock()
-    mock_client.chat.completions.create = Mock(return_value=mock_response)
-
-    client = instructor.patch(mock_client, mode=Mode.JSON)
-
-    with pytest.raises(InstructorRetryException) as exc_info:
-        client.chat.completions.create(  # ty: ignore[no-matching-overload] - runtime-patched API
-            model="gpt-4o-mini",
-            response_model=User,
-            messages=[{"role": "user", "content": "test"}],
-            max_retries=2,
-        )
-
-    exception = exc_info.value
-    assert exception.n_attempts == 3
-    assert exception.failed_attempts is not None
-    assert len(exception.failed_attempts) == 3
-
-    for attempt in exception.failed_attempts:
+    error = failure.value
+    attempts = error.failed_attempts or []
+    assert len(attempts) == error.n_attempts == send.call_count == retries + 1
+    for index, attempt in enumerate(attempts, 1):
+        assert attempt.attempt_number == index and attempt.completion is reply
         assert isinstance(attempt.exception, ValidationError)
+        assert attempt.exception.errors()[0]["type"] == ("json_invalid" if malformed else "missing")

@@ -12,7 +12,7 @@ Start by extracting a single record. Then choose a lesson based on the shape of 
 * [**Provider setup**](getting_started/installation.md) - Install a provider SDK and configure your API key
 * [**Your First LLM Extraction**](getting_started/first_extraction.md) - Build your first structured output with OpenAI, Anthropic, or Google LLMs
 * [**Response Models Tutorial**](getting_started/response_models.md) - Master Pydantic models for LLM outputs
-* [**LLM Client Setup**](../concepts/from_provider.md) - Configure Instructor for OpenAI, Anthropic, Gemini, and 15+ LLM providers
+* [**LLM Client Setup**](../concepts/from_provider.md) - Match an OpenAI, Anthropic, Google or OpenRouter model ID to its SDK and credentials
 
 ## LLM Data Extraction Patterns
 

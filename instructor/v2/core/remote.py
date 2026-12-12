@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import ipaddress
 import socket
+from collections.abc import Generator, Sequence
+from contextlib import closing, contextmanager, suppress
+from dataclasses import dataclass
+from io import BytesIO
+from operator import attrgetter
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urljoin, urlsplit
 
 import requests
 from requests.adapters import HTTPAdapter
+from typing_extensions import override
 from urllib3.connection import HTTPConnection, HTTPSConnection
 from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
 from urllib3.exceptions import NewConnectionError
@@ -18,9 +23,11 @@ if TYPE_CHECKING:
     from urllib3._base_connection import BaseHTTPConnection, BaseHTTPSConnection
 
 
-MAX_IMAGE_BYTES = 20 * 1024 * 1024
-MAX_AUDIO_BYTES = 25 * 1024 * 1024
-MAX_PDF_BYTES = 50 * 1024 * 1024
+from .media_http import MAX_AUDIO_BYTES as MAX_AUDIO_BYTES
+from .media_http import MAX_IMAGE_BYTES as MAX_IMAGE_BYTES
+from .media_http import MAX_PDF_BYTES as MAX_PDF_BYTES
+from .media_http import _normalize_media_type
+
 MAX_REDIRECTS = 5
 _CHUNK_SIZE = 64 * 1024
 _REDIRECT_STATUSES = {301, 302, 303, 307, 308}
@@ -28,10 +35,6 @@ _REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 # Known transition formats and the local-use translation prefix (RFC 8215).
 _NAT64_WELL_KNOWN = ipaddress.ip_network("64:ff9b::/96")
 _NAT64_LOCAL_USE = ipaddress.ip_network("64:ff9b:1::/48")
-_IPV4_COMPATIBLE = ipaddress.ip_network("::/96")
-_IPV4_COMPATIBLE_EXCLUDED = frozenset(
-    {ipaddress.IPv6Address("::"), ipaddress.IPv6Address("::1")}
-)
 
 
 class RemoteFetchError(ValueError):
@@ -47,35 +50,14 @@ class RemoteContent:
     url: str
 
 
-def _normalized_content_type(value: str | None) -> str | None:
-    if value is None:
-        return None
-    return value.split(";", 1)[0].strip().lower() or None
-
-
 def _embedded_ipv4(address: ipaddress.IPv6Address) -> tuple[ipaddress.IPv4Address, ...]:
-    """IPv4 addresses an IPv6 transition format carries inside it.
-
-    ``is_global`` judges the wrapper, not the destination, so a transition address
-    embedding a private or link-local IPv4 is reported as globally routable. On a
-    host with NAT64/6to4/Teredo routing the traffic still reaches the embedded IPv4.
-    """
-    embedded: list[ipaddress.IPv4Address] = []
-
-    if address.ipv4_mapped is not None:
-        embedded.append(address.ipv4_mapped)
-    if address.sixtofour is not None:
-        embedded.append(address.sixtofour)
-    if address.teredo is not None:
-        embedded.extend(address.teredo)
-
-    packed = int(address)
-    if address in _NAT64_WELL_KNOWN:
-        embedded.append(ipaddress.IPv4Address(packed & 0xFFFFFFFF))
-    elif address in _IPV4_COMPATIBLE and address not in _IPV4_COMPATIBLE_EXCLUDED:
-        embedded.append(ipaddress.IPv4Address(packed & 0xFFFFFFFF))
-
-    return tuple(embedded)
+    """An apparently public IPv6 address can route to a private IPv4 destination."""
+    if embedded := address.ipv4_mapped or address.sixtofour:
+        return (embedded,)
+    # The compatible range is ::/96, excluding :: and ::1.
+    if address in _NAT64_WELL_KNOWN or 1 < int(address) < 2**32:
+        return (ipaddress.IPv4Address(address.packed[-4:]),)
+    return address.teredo or ()
 
 
 def _validate_public_address(address: str) -> None:
@@ -84,20 +66,22 @@ def _validate_public_address(address: str) -> None:
     except ValueError as exc:
         raise RemoteFetchError(f"Invalid remote address: {address}") from exc
 
-    candidates: tuple[ipaddress.IPv4Address | ipaddress.IPv6Address, ...] = (parsed,)
-    if isinstance(parsed, ipaddress.IPv6Address):
+    public = parsed.is_global and not parsed.is_multicast
+    if public and isinstance(parsed, ipaddress.IPv6Address):
         # RFC 8215 permits arbitrary translation layouts within this local prefix.
-        if parsed in _NAT64_LOCAL_USE:
-            raise RemoteFetchError(
-                f"Remote media URL resolves to a non-public address: {address}"
-            )
-        candidates += _embedded_ipv4(parsed)
+        public = not parsed.is_site_local and parsed not in _NAT64_LOCAL_USE
+        public = public and all(ip.is_global and not ip.is_multicast for ip in _embedded_ipv4(parsed))
+    if not public:
+        raise RemoteFetchError(f"Remote media URL resolves to a non-public address: {address}")
 
-    for candidate in candidates:
-        if not candidate.is_global or candidate.is_multicast:
-            raise RemoteFetchError(
-                f"Remote media URL resolves to a non-public address: {address}"
-            )
+
+def _public_addresses(host: str, port: int | None) -> Sequence[tuple[int, int, int, str, tuple[Any, ...]]]:
+    addresses = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    if not addresses:
+        raise socket.gaierror("No addresses")
+    for *_, address in addresses:
+        _validate_public_address(str(address[0]))
+    return addresses
 
 
 def _validate_public_url(url: str) -> None:
@@ -117,48 +101,21 @@ def _validate_public_url(url: str) -> None:
     try:
         ipaddress.ip_address(parsed.hostname)
     except ValueError:
-        pass
+        try:
+            _public_addresses(parsed.hostname, port or (443 if parsed.scheme == "https" else 80))
+        except socket.gaierror as exc:
+            raise RemoteFetchError(f"Unable to resolve remote media hostname: {parsed.hostname}") from exc
     else:
         _validate_public_address(parsed.hostname)
-        return
-
-    effective_port = port or (443 if parsed.scheme == "https" else 80)
-    try:
-        addresses = {
-            str(sockaddr[0])
-            for _, _, _, _, sockaddr in socket.getaddrinfo(
-                parsed.hostname,
-                effective_port,
-                type=socket.SOCK_STREAM,
-            )
-        }
-    except socket.gaierror as exc:
-        raise RemoteFetchError(
-            f"Unable to resolve remote media hostname: {parsed.hostname}"
-        ) from exc
-
-    if not addresses:
-        raise RemoteFetchError(
-            f"Unable to resolve remote media hostname: {parsed.hostname}"
-        )
-    for address in addresses:
-        _validate_public_address(address)
 
 
 def _response_peer_address(response: requests.Response) -> str | None:
-    """Best-effort extraction of the connected peer from urllib3 internals."""
-    raw: Any = response.raw
-    connection = getattr(raw, "_connection", None)
-    sock = getattr(connection, "sock", None)
-    if sock is None:
-        fp = getattr(raw, "_fp", None)
-        inner_fp = getattr(fp, "fp", None)
-        raw_fp = getattr(inner_fp, "raw", None)
-        sock = getattr(raw_fp, "_sock", None)
-    if sock is None:
-        return None
-    peer = sock.getpeername()
-    return str(peer[0]) if peer else None
+    """Handle both an active urllib3 connection and a socket detached into the response."""
+    for path in ("_connection.sock", "_fp.fp.raw._sock"):
+        with suppress(AttributeError):
+            peer = attrgetter(path)(response.raw).getpeername()
+            return str(peer[0]) if peer else None
+    return None
 
 
 def _validate_connected_peer(response: requests.Response) -> None:
@@ -176,14 +133,8 @@ class _PublicHTTPConnection(HTTPConnection):
         verification. Every new socket (including reconnects) uses this policy.
         """
         try:
-            addresses = socket.getaddrinfo(
-                self.host, self.port, type=socket.SOCK_STREAM
-            )
-            for _, _, _, _, address in addresses:
-                _validate_public_address(str(address[0]))
-
             last_error: OSError | None = None
-            for family, socktype, proto, _, address in addresses:
+            for family, socktype, proto, _, address in _public_addresses(self.host, self.port):
                 sock = socket.socket(family, socktype, proto)
                 try:
                     if isinstance(self.timeout, (int, float)) or self.timeout is None:
@@ -217,19 +168,22 @@ class _PublicHTTPSPool(HTTPSConnectionPool):
 
 
 class _PublicHTTPAdapter(HTTPAdapter):
-    def init_poolmanager(
-        self, connections: int, maxsize: int, block: bool = False, **kwargs: Any
-    ) -> None:
+    def init_poolmanager(self, connections: int, maxsize: int, block: bool = False, **kwargs: Any) -> None:
         super().init_poolmanager(connections, maxsize, block=block, **kwargs)
         # Do not mutate urllib3's process-global pool-class map.
-        self.poolmanager.pool_classes_by_scheme = {
-            "http": _PublicHTTPPool,
-            "https": _PublicHTTPSPool,
-        }
+        self.poolmanager.pool_classes_by_scheme = {"http": _PublicHTTPPool, "https": _PublicHTTPSPool}
+
+
+class _MediaSession(requests.Session):
+    @override
+    def get_redirect_target(self, resp: requests.Response) -> None:
+        # Even with allow_redirects=False, requests reads the entire redirect
+        # body to prepare response.next. Resolve Location ourselves instead.
+        return None
 
 
 def _new_session() -> requests.Session:
-    session = requests.Session()
+    session = _MediaSession()
     # Media URLs must not inherit user credentials or route through ambient proxies.
     session.trust_env = False
     session.mount("http://", _PublicHTTPAdapter())
@@ -238,119 +192,55 @@ def _new_session() -> requests.Session:
     return session
 
 
-def _request_with_redirects(
-    session: requests.Session,
-    method: str,
-    url: str,
-    *,
-    timeout: int | float,
-) -> tuple[requests.Response, str]:
-    current_url = url
-    for _ in range(MAX_REDIRECTS + 1):
-        _validate_public_url(current_url)
-        response = session.request(
-            method,
-            current_url,
-            allow_redirects=False,
-            stream=True,
-            timeout=timeout,
-        )
-        try:
-            _validate_connected_peer(response)
-            if response.status_code not in _REDIRECT_STATUSES:
-                response.raise_for_status()
-                return response, current_url
-
-            location = response.headers.get("Location")
-            if not location:
-                raise RemoteFetchError("Remote media redirect is missing a location")
-            next_url = urljoin(current_url, location)
-            _validate_public_url(next_url)
-            current_url = next_url
-        except Exception:
-            response.close()
-            raise
-        response.close()
-
-    raise RemoteFetchError(f"Remote media URL exceeded {MAX_REDIRECTS} redirects")
+@contextmanager
+def _stream(url: str, timeout: float, *, probe: bool = False) -> Generator[tuple[requests.Response, str]]:
+    """Close every hop without buffering its body, including rejected HEAD requests."""
+    with closing(_new_session()) as session:
+        method = "HEAD" if probe else "GET"
+        while True:
+            target = url
+            for _ in range(MAX_REDIRECTS + 1):
+                _validate_public_url(target)
+                response = session.request(method, target, allow_redirects=False, stream=True, timeout=timeout)
+                with closing(response):
+                    _validate_connected_peer(response)
+                    if method == "HEAD" and response.status_code in (405, 501):
+                        method = "GET"
+                        break
+                    if response.status_code not in _REDIRECT_STATUSES:
+                        response.raise_for_status()
+                        yield response, target
+                        return
+                    location = response.headers.get("Location")
+                    if not location:
+                        raise RemoteFetchError("Remote media redirect is missing a location")
+                    target = urljoin(target, location)
+            else:
+                raise RemoteFetchError(f"Remote media URL exceeded {MAX_REDIRECTS} redirects")
 
 
-def probe_remote_content_type(
-    url: str,
-    *,
-    timeout: int | float = 30,
-) -> str | None:
-    """Return the content type of a safe remote URL without downloading its body."""
-    session = _new_session()
-    response: requests.Response | None = None
-    try:
-        try:
-            response, _ = _request_with_redirects(session, "HEAD", url, timeout=timeout)
-        except requests.HTTPError as exc:
-            if exc.response is None or exc.response.status_code not in {405, 501}:
-                raise
-            response, _ = _request_with_redirects(session, "GET", url, timeout=timeout)
-        return _normalized_content_type(response.headers.get("Content-Type"))
-    finally:
-        if response is not None:
-            response.close()
-        session.close()
+def probe_remote_content_type(url: str, *, timeout: int | float = 30) -> str | None:
+    """Inspect public media without downloading its body."""
+    with _stream(url, timeout, probe=True) as (response, _):
+        return _normalize_media_type(response.headers.get("Content-Type")) or None
 
 
-def fetch_remote_content(
-    url: str,
-    *,
-    max_bytes: int,
-    timeout: int | float = 30,
-) -> RemoteContent:
-    """Fetch public HTTP(S) content while enforcing redirects and decoded size."""
-    if max_bytes <= 0:
-        raise ValueError("max_bytes must be greater than zero")
-
-    session = _new_session()
-    response: requests.Response | None = None
-    try:
-        response, final_url = _request_with_redirects(
-            session,
-            "GET",
-            url,
-            timeout=timeout,
-        )
-        declared_length = response.headers.get("Content-Length")
-        if declared_length is not None:
-            try:
-                parsed_length = int(declared_length)
-            except ValueError as exc:
-                raise RemoteFetchError(
-                    "Remote media response has an invalid Content-Length"
-                ) from exc
-            if parsed_length < 0:
-                raise RemoteFetchError(
-                    "Remote media response has an invalid Content-Length"
-                )
-            if parsed_length > max_bytes:
-                raise RemoteFetchError(
-                    f"Remote media exceeds the {max_bytes}-byte limit"
-                )
-
-        chunks: list[bytes] = []
-        total = 0
+def fetch_remote_content(url: str, *, max_bytes: int, timeout: int | float = 30) -> RemoteContent:
+    """Bound both declared and decoded bytes, even if the server understates the size."""
+    if type(max_bytes) is not int or max_bytes <= 0:
+        raise ValueError("max_bytes must be an integer greater than zero")
+    with _stream(url, timeout) as (response, final_url):
+        declared = response.headers.get("Content-Length", "0").strip(" \t")
+        if not declared.isascii() or not declared.isdecimal():
+            raise RemoteFetchError("Remote media response has an invalid Content-Length")
+        limit_error = f"Remote media exceeds the {max_bytes}-byte limit"
+        length = declared.lstrip("0") or "0"
+        if len(length) > len(str(max_bytes)) or int(length) > max_bytes:
+            raise RemoteFetchError(limit_error)
+        data = BytesIO()
         for chunk in response.iter_content(chunk_size=_CHUNK_SIZE):
-            if not chunk:
-                continue
-            total += len(chunk)
-            if total > max_bytes:
-                raise RemoteFetchError(
-                    f"Remote media exceeds the {max_bytes}-byte limit"
-                )
-            chunks.append(chunk)
-
-        return RemoteContent(
-            content=b"".join(chunks),
-            content_type=_normalized_content_type(response.headers.get("Content-Type")),
-            url=final_url,
-        )
-    finally:
-        if response is not None:
-            response.close()
-        session.close()
+            if data.tell() + len(chunk) > max_bytes:
+                raise RemoteFetchError(limit_error)
+            data.write(chunk)
+        mime = _normalize_media_type(response.headers.get("Content-Type")) or None
+        return RemoteContent(data.getvalue(), mime, final_url)

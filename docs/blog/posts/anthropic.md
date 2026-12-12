@@ -5,7 +5,7 @@ categories:
 - Anthropic
 comments: true
 date: 2024-03-20
-description: Learn how to integrate Anthropic's powerful language models into your projects using Instructor, with step-by-step guidance on installation, client setup, and creating structured outputs with Pydantic models.
+description: Use an Anthropic SDK client you already own and validate a typed Claude response.
 draft: false
 tags:
 - Anthropic
@@ -17,67 +17,41 @@ tags:
 
 # Structured Outputs with Anthropic
 
-A special shoutout to [Shreya](https://twitter.com/shreyaw_) for her contributions to the anthropic support. As of now, all features are operational with the exception of streaming support.
+Thanks to [Shreya](https://twitter.com/shreyaw_) for contributing
+Anthropic support. The original integration used JSON extraction.
+Instructor 2.0 also supports tools, native JSON Schema and streaming
+on compatible models. See the [Claude guide](../../integrations/anthropic.md)
+for the current modes and examples.
 
-For those eager to experiment, simply patch the client with `ANTHROPIC_JSON`, which will enable you to leverage the `anthropic` client for making requests.
+<!-- more -->
 
-```
-pip install instructor[anthropic]
-```
+## Reuse an Anthropic client
 
-!!! warning "Missing Features"
-
-    Just want to acknowledge that we know that we are missing partial streaming and some better re-asking support for XML. We are working on it and will have it soon.
+Install `instructor[anthropic]` and set `ANTHROPIC_API_KEY`. If you already
+own the SDK client, wrap that instance and provide the output limit.
 
 ```python
-from pydantic import BaseModel
-from typing import List
-import anthropic
 import instructor
-
-# Patching the Anthropics client with the instructor for enhanced capabilities
-anthropic_client = instructor.from_anthropic(
-    anthropic.Anthropic(), mode=instructor.Mode.JSON
-)
+from anthropic import Anthropic
+from pydantic import BaseModel
 
 
-class Properties(BaseModel):
+class Customer(BaseModel):
     name: str
-    value: str
+    interests: list[str]
 
 
-class User(BaseModel):
-    name: str
-    age: int
-    properties: List[Properties]
-
-
-user_response = anthropic_client.create(
-    model="claude-3-haiku-20240307",
-    max_tokens=1024,
-    max_retries=0,
-    messages=[
-        {
-            "role": "user",
-            "content": "Create a user for a model with a name, age, and properties.",
-        }
-    ],
-    response_model=User,
-)  # type: ignore
-
-print(user_response.model_dump_json(indent=2))
-"""
-{
-    "name": "John",
-    "age": 25,
-    "properties": [
-        {
-            "name": "favorite_color",
-            "value": "blue"
-        }
-    ]
-}
-"""
+with Anthropic() as sdk:
+    client = instructor.from_anthropic(sdk, model="claude-haiku-5-5")
+    customer = client.create(
+        response_model=Customer,
+        messages=[{"role": "user", "content": "Mina likes astronomy and music."}],
+        max_tokens=1024,
+    )
+    print(customer)
 ```
 
-We're encountering challenges with deeply nested types and eagerly invite the community to test, provide feedback, and suggest necessary improvements as we enhance the anthropic client's support.
+If you want Instructor to create the SDK client, use
+`instructor.from_provider("anthropic/claude-haiku-5-5")`. See
+[provider matching](../../concepts/from_provider.md) and
+[Claude defaults](../../integrations/model-selection.md#claude-request-defaults).

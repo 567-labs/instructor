@@ -1,13 +1,8 @@
-"""
-JSON Completeness Tracker for Partial Streaming.
-
-Tracks which parts of accumulated JSON are "closed" (complete) vs "open" (incomplete).
-Uses jiter for parsing and a simple heuristic: if a value has a next sibling,
-it must be complete (because jiter had to finish parsing it to find the next one).
-"""
+"""Completeness of dotted and indexed JSON paths in streamed snapshots."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from jiter import from_json
@@ -15,98 +10,74 @@ from jiter import from_json
 _CONTAINER_ENDS = {"{": "}", "[": "]"}
 
 
-def is_json_complete(json_str: str) -> bool:
-    """
-    Check if a JSON string represents a complete structure.
+def _parse_prefix(text: str, mode: Any = "trailing-strings", parsed: Any = None) -> tuple[Any, bool]:
+    """Try a complete parse only if the closing delimiter could have arrived."""
+    if not (trimmed := text.strip()):
+        return {}, False
+    raw = text.encode()
+    if trimmed.endswith(_CONTAINER_ENDS.get(trimmed[0], "")):
+        try:
+            return from_json(raw), True
+        except ValueError:
+            pass
+    return (from_json(raw, partial_mode=mode) if parsed is None else parsed), False
 
-    Uses jiter in strict mode - parsing fails if JSON is incomplete.
-    """
-    if not json_str or not json_str.strip():
-        return False
+
+def is_json_complete(json_str: str) -> bool:
     try:
-        from_json(json_str.encode())  # No partial_mode = strict parsing
+        from_json(json_str.encode())
         return True
     except ValueError:
         return False
 
 
+def _location(data: Any, parts: Sequence[str | int], complete: bool) -> tuple[Any, str, bool] | None:
+    """Resolve an exact location and its legacy spelling. Negative indices count from the end."""
+    path = ""
+    for key in parts:
+        if isinstance(data, dict) and isinstance(key, str) and key in data:
+            path = f"{path}.{key}" if path else key
+            complete = complete or key != next(reversed(data))
+            data = data[key]
+        elif isinstance(data, (list, tuple)) and type(key) is int and -len(data) <= key < len(data):
+            index = key if key >= 0 else len(data) + key
+            path += f"[{index}]"
+            complete = complete or index < len(data) - 1
+            data = data[key]
+        else:
+            return None
+    return data, path, complete
+
+
 class JsonCompleteness:
-    """
-    Track completeness of JSON structures during streaming.
-
-    Uses a simple heuristic: if a value has a next sibling in the parsed
-    structure, it must be complete. For the last sibling, we don't know
-    until the parent completes - but that's fine because parent validation
-    will cover it.
-
-    Example:
-        tracker = JsonCompleteness()
-
-        # Incomplete - missing closing brace
-        tracker.analyze('{"name": "Alice", "address": {"city": "NY')
-        tracker.is_path_complete("")  # False - root incomplete
-        tracker.is_path_complete("name")  # True - has next sibling "address"
-        tracker.is_path_complete("address")  # False - last sibling, unknown
-
-        # Complete
-        tracker.analyze('{"name": "Alice"}')
-        tracker.is_path_complete("")  # True - root complete
-    """
+    """In an unfinished container, only its last child could still be open."""
 
     def __init__(self) -> None:
+        self.document_complete = False
         self._complete_paths: set[str] = set()
         self._complete_subtrees: dict[str, list[Any]] = {}
+        self._prefix_lengths: set[int] = set()
         self._shared_json: str | None = None
+        self._data: Any = None
 
     def analyze(self, json_str: str) -> None:
         """Analyze a JSON string and determine completeness of each path."""
         self._analyze(json_str)
 
     def _analyze(self, json_str: str, parsed_partial: Any = None) -> None:
-        """Optionally reuse a trailing-strings parse of this exact input."""
+        self.document_complete = False
         self._shared_json = None
         self._complete_paths.clear()
         self._complete_subtrees.clear()
-
-        if not json_str or not (trimmed := json_str.strip()):
-            return
-
-        # A complete container must end with its closing delimiter. Strip
-        # only for the check so jiter still decides which whitespace is valid.
+        self._prefix_lengths = set()
         try:
-            raw = json_str.encode()
-        except UnicodeEncodeError:
-            return
-        closing = _CONTAINER_ENDS.get(trimmed[0])
-        if closing is None or trimmed.endswith(closing):
-            try:
-                parsed = from_json(raw)
-            except ValueError:
-                pass
-            else:
-                self._mark_complete(parsed, "")
-                return
-
-        # Compute sibling paths before validators see the tree. Most snapshots
-        # need only those paths, so defer parsing a private tree until expansion.
-        if parsed_partial is not None:
-            self._shared_json = json_str
-            self._check_siblings(parsed_partial, "")
-            return
-
-        try:
-            parsed = from_json(raw, partial_mode="trailing-strings")
+            self._data, self.document_complete = _parse_prefix(json_str, parsed=parsed_partial)
         except ValueError:
+            self._data = None
             return
-
-        self._check_siblings(parsed, "")
-
-    def _mark_complete(self, data: Any, path: str) -> None:
-        self._complete_paths.add(path)
-        if isinstance(data, (dict, list)) and data:
-            # Store roots first. Most callers validate the entire completed
-            # model, so they never ask about its descendant paths.
-            self._complete_subtrees.setdefault(path, []).append(data)
+        if not self.document_complete and parsed_partial is not None:
+            self._shared_json = json_str
+        self._walk(self._data, "", self.document_complete, defer=True)
 
     def _expand(self, path: str) -> None:
         if self._shared_json is not None:
@@ -114,68 +85,38 @@ class JsonCompleteness:
             # the original JSON before inspecting any descendants.
             self.analyze(self._shared_json)
         for data in self._complete_subtrees.pop(path, ()):
-            self._mark_all(data, path)
+            self._walk(data, path, complete=True)
 
-    def _mark_all(self, data: Any, path: str) -> None:
-        """Recursively mark path and all children as complete."""
-        self._complete_paths.add(path)
-        if isinstance(data, dict):
-            for key, value in data.items():
-                child_path = f"{path}.{key}" if path else str(key)
-                self._mark_all(value, child_path)
-        elif isinstance(data, list):
-            for i, item in enumerate(data):
-                self._mark_all(item, f"{path}[{i}]")
+    def _walk(self, data: Any, path: str, complete: bool = False, defer: bool = False) -> None:
+        if complete:
+            self._complete_paths.add(path)
+        if not isinstance(data, (dict, list)) or not data:
+            return
+        if complete and defer:
+            self._complete_subtrees.setdefault(path, []).append(data)
+            self._prefix_lengths.add(len(path))
+            return
+        last = len(data) - 1
+        items = data.items() if isinstance(data, dict) else enumerate(data)
+        for index, (key, child) in enumerate(items):
+            if isinstance(key, str):
+                name = f"{path}.{key}" if path else key
+            else:
+                name = f"{path}[{key}]"
+            self._walk(child, name, complete or index < last, defer)
 
-    def _check_siblings(self, data: Any, path: str) -> None:
-        """
-        Check completeness using sibling heuristic.
-
-        If a value has a next sibling, it's complete (jiter had to finish
-        parsing it to find the next sibling). Last sibling is unknown.
-        """
-        if isinstance(data, dict):
-            keys = list(data.keys())
-            for i, key in enumerate(keys):
-                child_path = f"{path}.{key}" if path else str(key)
-                if i < len(keys) - 1:
-                    # Has next sibling → complete
-                    self._mark_complete(data[key], child_path)
-                else:
-                    # Last sibling → recurse to check children
-                    self._check_siblings(data[key], child_path)
-
-        elif isinstance(data, list):
-            for i, item in enumerate(data):
-                child_path = f"{path}[{i}]"
-                if i < len(data) - 1:
-                    # Has next sibling → complete
-                    self._mark_complete(item, child_path)
-                else:
-                    # Last sibling → recurse
-                    self._check_siblings(item, child_path)
-
-    def is_path_complete(self, path: str) -> bool:
-        """
-        Check if the sub-structure at the given path is complete.
-
-        Args:
-            path: Dot-separated path (e.g., "user.address.city", "items[0]")
-                  Use "" for root object.
-
-        Returns:
-            True if the structure at path is complete (closed), False otherwise.
-        """
-        if path in self._complete_paths:
-            return True
-        # Expand only ancestors that can produce this flattened path. An
-        # empty key shares the root path under the legacy path representation.
-        if "" in self._complete_subtrees:
-            self._expand("")
-        end = len(path)
-        while (end := max(path.rfind(".", 0, end), path.rfind("[", 0, end))) > 0:
-            if path[:end] in self._complete_subtrees:
-                self._expand(path[:end])
+    def is_path_complete(self, path: str | tuple[str | int, ...]) -> bool:
+        """Use an exact tuple of keys and indices, or a legacy dotted/indexed string."""
+        if isinstance(path, tuple):
+            if self._shared_json is not None:
+                self.analyze(self._shared_json)
+            match = _location(self._data, path, self.document_complete)
+            return match is not None and match[2]
+        if path not in self._complete_paths:
+            # Bound prefix checks by actual ancestors, even for keys made of punctuation.
+            for n in self._prefix_lengths:
+                if (not n or path[n : n + 1] in (".", "[")) and path[:n] in self._complete_subtrees:
+                    self._expand(path[:n])
         return path in self._complete_paths
 
     def get_complete_paths(self) -> set[str]:
@@ -185,5 +126,5 @@ class JsonCompleteness:
         return self._complete_paths.copy()
 
     def is_root_complete(self) -> bool:
-        """Check if the root JSON structure is complete."""
+        """Legacy empty-path lookup. Use document_complete to distinguish empty keys."""
         return "" in self._complete_paths

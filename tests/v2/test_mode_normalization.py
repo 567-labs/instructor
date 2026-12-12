@@ -1,102 +1,58 @@
-from __future__ import annotations
+"""Every alias resolves only for its provider and warns once on first use."""
 
 import warnings
 
 import pytest
 
-from instructor.mode import Mode
-from instructor.utils.providers import Provider
+from instructor import Mode, Provider
+from instructor.v2.core import mode_registry, normalize_mode
+from instructor.v2.core.mode import DEPRECATED_TO_CORE, reset_deprecated_mode_warnings
+from instructor.v2.core.providers import provider_from_mode
 
-try:
-    from instructor.v2.core import mode_registry, normalize_mode
-except ModuleNotFoundError:
-    # fmt: off
-    pytest.skip("v2 module not available", allow_module_level=True)
-    # fmt: on
+GOOGLE = {Provider.GEMINI, Provider.VERTEXAI, Provider.GENAI, Provider.GENERATIVE_AI}
+GENERIC = {
+    Mode.TOOLS,
+    Mode.JSON,
+    Mode.JSON_SCHEMA,
+    Mode.MD_JSON,
+    Mode.PARALLEL_TOOLS,
+    Mode.RESPONSES_TOOLS,
+    Mode.DECISIONS,
+}
+GATEWAY = {Mode.FUNCTIONS, Mode.TOOLS_STRICT, Mode.JSON_O1, Mode.RESPONSES_TOOLS_WITH_INBUILT_TOOLS}
 
 
-@pytest.mark.parametrize(
-    "mode",
-    [
-        Mode.TOOLS,
-        Mode.JSON,
-        Mode.JSON_SCHEMA,
-        Mode.MD_JSON,
-        Mode.PARALLEL_TOOLS,
-        Mode.RESPONSES_TOOLS,
-    ],
-)
-def test_normalize_mode_passthrough_for_generic_modes(mode: Mode) -> None:
-    """Generic modes should pass through without warnings."""
-    with warnings.catch_warnings(record=True) as caught:
+@pytest.mark.parametrize("mode", Mode)
+def test_route_and_deprecation(mode: Mode, monkeypatch):
+    monkeypatch.setattr("instructor.v2.core.mode._deprecated_modes_warned", set())
+    prefix = mode.name.partition("_")[0]
+    owner = Provider.AZURE_OPENAI if prefix == "AZURE" else Provider.__members__.get(prefix)
+    assert (owner is None) == (mode in GENERIC | GATEWAY)
+    for provider in Provider:
+        assert provider_from_mode(mode, provider) is (owner or provider)
+    with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
-        assert normalize_mode(Provider.OPENAI, mode) == mode
-    assert len(caught) == 0
-
-
-@pytest.mark.parametrize(
-    "provider,legacy_mode",
-    [
-        (Provider.OPENAI, Mode.FUNCTIONS),
-        (Provider.OPENAI, Mode.TOOLS_STRICT),
-        (Provider.OPENAI, Mode.JSON_O1),
-        (Provider.OPENAI, Mode.RESPONSES_TOOLS_WITH_INBUILT_TOOLS),
-        (Provider.ANTHROPIC, Mode.ANTHROPIC_TOOLS),
-        (Provider.ANTHROPIC, Mode.ANTHROPIC_REASONING_TOOLS),
-        (Provider.ANTHROPIC, Mode.ANTHROPIC_JSON),
-        (Provider.ANTHROPIC, Mode.ANTHROPIC_PARALLEL_TOOLS),
-        (Provider.GENAI, Mode.GENAI_TOOLS),
-        (Provider.GENAI, Mode.GENAI_JSON),
-        (Provider.GENAI, Mode.GENAI_STRUCTURED_OUTPUTS),
-        (Provider.GEMINI, Mode.GEMINI_TOOLS),
-        (Provider.GEMINI, Mode.GEMINI_JSON),
-        (Provider.MISTRAL, Mode.MISTRAL_TOOLS),
-        (Provider.MISTRAL, Mode.MISTRAL_STRUCTURED_OUTPUTS),
-        (Provider.COHERE, Mode.COHERE_TOOLS),
-        (Provider.COHERE, Mode.COHERE_JSON_SCHEMA),
-        (Provider.XAI, Mode.XAI_TOOLS),
-        (Provider.XAI, Mode.XAI_JSON),
-        (Provider.FIREWORKS, Mode.FIREWORKS_TOOLS),
-        (Provider.FIREWORKS, Mode.FIREWORKS_JSON),
-        (Provider.CEREBRAS, Mode.CEREBRAS_TOOLS),
-        (Provider.CEREBRAS, Mode.CEREBRAS_JSON),
-        (Provider.WRITER, Mode.WRITER_TOOLS),
-        (Provider.WRITER, Mode.WRITER_JSON),
-        (Provider.BEDROCK, Mode.BEDROCK_TOOLS),
-        (Provider.BEDROCK, Mode.BEDROCK_JSON),
-        (Provider.PERPLEXITY, Mode.PERPLEXITY_JSON),
-        (Provider.VERTEXAI, Mode.VERTEXAI_TOOLS),
-        (Provider.VERTEXAI, Mode.VERTEXAI_JSON),
-        (Provider.VERTEXAI, Mode.VERTEXAI_PARALLEL_TOOLS),
-        (Provider.OPENROUTER, Mode.OPENROUTER_STRUCTURED_OUTPUTS),
-    ],
-)
-def test_legacy_modes_normalize_with_warning(
-    provider: Provider, legacy_mode: Mode
-) -> None:
-    """Provider-specific legacy modes remain accepted through normalization."""
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        assert normalize_mode(provider, legacy_mode) != legacy_mode
-        assert mode_registry.is_registered(provider, legacy_mode)
-    assert len(caught) <= 1
-
-
-@pytest.mark.parametrize(
-    "provider,foreign_mode",
-    [
-        (Provider.OPENAI, Mode.ANTHROPIC_JSON),
-        (Provider.ANTHROPIC, Mode.GENAI_TOOLS),
-        (Provider.GENAI, Mode.VERTEXAI_TOOLS),
-        (Provider.COHERE, Mode.OPENROUTER_STRUCTURED_OUTPUTS),
-    ],
-)
-def test_legacy_modes_do_not_cross_provider_boundaries(
-    provider: Provider, foreign_mode: Mode
-) -> None:
-    """Provider-specific legacy modes should only work for their provider."""
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        assert normalize_mode(provider, foreign_mode) == foreign_mode
-        assert not mode_registry.is_registered(provider, foreign_mode)
-    assert len(caught) == 0
+        if mode in GENERIC:
+            Mode.warn_deprecated_mode(mode)
+            assert mode not in DEPRECATED_TO_CORE
+            for provider in Provider:
+                expected = Mode.JSON if provider in GOOGLE and mode is Mode.MD_JSON else mode
+                assert normalize_mode(provider, mode) is expected
+            assert not seen
+            return
+        if owner:
+            for foreign in set(Provider) - (GOOGLE if owner in GOOGLE else {owner}):
+                assert normalize_mode(foreign, mode) is mode
+                assert not mode_registry.is_registered(foreign, mode)
+            assert not seen
+        provider = owner or Provider.OPENAI
+        canonical = normalize_mode(provider, mode)
+        assert canonical is DEPRECATED_TO_CORE[mode] and canonical in GENERIC
+        assert mode_registry.is_registered(provider, mode)
+        assert [w.category for w in seen] == [DeprecationWarning]
+        assert seen[0].filename == __file__
+        assert f"Use Mode.{canonical.name}" in str(seen[0].message)
+        assert f"Mode.{mode.name} is deprecated" in str(seen[0].message)
+        reset_deprecated_mode_warnings()
+        assert normalize_mode(provider, mode) is canonical
+        assert len(seen) == 2 and str(seen[0].message) == str(seen[1].message)

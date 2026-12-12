@@ -1,5 +1,3 @@
-"""Legacy Bedrock provider path backed by v2."""
+from instructor.providers._compat import legacy_paths
 
-from instructor.providers._compat import make_getattr
-
-__getattr__ = make_getattr("bedrock", ("client", "handlers"))
+__getattr__, _helpers = legacy_paths("bedrock", "handlers")

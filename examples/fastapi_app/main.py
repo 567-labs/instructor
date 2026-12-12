@@ -1,42 +1,53 @@
+"""Serve with uvicorn main:app after installing instructor[openai] and FastAPI."""
+
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
-from instructor import ResponseSchema
-import instructor.dsl as dsl
+from openai import AsyncOpenAI
 from pydantic import BaseModel, Field
 
-app = FastAPI(title="Example Application using instructor")
+import instructor
 
 
 class SearchRequest(BaseModel):
     body: str
 
 
-class SearchQuery(ResponseSchema):
-    title: str = Field(..., description="Question that the query answers")
-    query: str = Field(
-        ...,
-        description="Detailed, comprehensive, and specific query to be used for semantic search",
+class SearchQuery(BaseModel):
+    title: str = Field(description="Question that the query answers")
+    query: str = Field(description="Detailed semantic search query, including synonyms")
+
+
+class SearchResponse(BaseModel):
+    tasks: list[SearchQuery]
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    async with AsyncOpenAI() as sdk:
+        app.state.client = instructor.from_openai(sdk)
+        yield
+
+
+app = FastAPI(lifespan=lifespan)
+
+
+@app.post("/search")
+async def search(request: SearchRequest) -> SearchResponse:
+    return await app.state.client.create(
+        model="gpt-6-luna",
+        messages=[
+            {
+                "role": "system",
+                "content": "Split the request into independent search queries.",
+            },
+            {"role": "user", "content": request.body},
+        ],
+        response_model=SearchResponse,
     )
 
 
-SearchResponse = dsl.MultiTask(
-    subtask_class=SearchQuery,
-    description="Correctly segmented set of search queries",
-)
+if __name__ == "__main__":
+    import json
 
-
-@app.post("/search", response_model=SearchResponse)
-async def search(request: SearchRequest):
-    task = (
-        dsl.ChatCompletion(name="Segmenting Search requests example")
-        | dsl.SystemTask(task="Segment search results")
-        | dsl.TaggedMessage(content=request.body, tag="query")
-        | dsl.TipsMessage(
-            tips=[
-                "Expand query to contain multiple forms of the same word (SSO -> Single Sign On)",
-                "Use the title to explain what the query should return, but use the query to complete the search",
-                "The query should be detailed, specific, and cast a wide net when possible",
-            ]
-        )
-        | SearchRequest
-    )
-    return await task.acreate()
+    print(json.dumps(SearchResponse.model_json_schema(), indent=2))

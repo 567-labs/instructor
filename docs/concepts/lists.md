@@ -1,59 +1,16 @@
 ---
-title: Extract lists
-description: Collect multiple records using Iterable[T] in client.create, or set stream=True to process each record as it arrives.
+title: Extract a list of records
+description: Use list[T] or Iterable[T] to get multiple records from one response, or stream them as they arrive.
 ---
 
-# Extract a list with Iterable[T] {#multi-task-and-streaming}
+# Extract a list {#multi-task-and-streaming}
 
-Pass `response_model=Iterable[User]` to `client.create` to extract several users in one call. With `stream=False` you get the list after the response finishes. Set `stream=True` to iterate over completed users, or use the [`create_iterable` shortcut](iterable.md).
-
-If the collection needs a named field or other metadata, you can define the outer model yourself.
-
-```python
-from typing import List
-from pydantic import BaseModel
-
-
-class User(BaseModel):
-    name: str
-    age: int
-
-
-class Users(BaseModel):
-    users: List[User]
-
-
-print(Users.model_json_schema())
-"""
-{
-    '$defs': {
-        'User': {
-            'properties': {
-                'name': {'title': 'Name', 'type': 'string'},
-                'age': {'title': 'Age', 'type': 'integer'},
-            },
-            'required': ['name', 'age'],
-            'title': 'User',
-            'type': 'object',
-        }
-    },
-    'properties': {
-        'users': {'items': {'$ref': '#/$defs/User'}, 'title': 'Users', 'type': 'array'}
-    },
-    'required': ['users'],
-    'title': 'Users',
-    'type': 'object',
-}
-"""
-```
-
-## Extracting Tasks using Iterable
-
-For a collection of users alone, Instructor builds the wrapper schema for you.
+Use `list[User]` for a collection you want to count, index or slice.
+Instructor builds the array schema, validates the response and returns
+a list of the requested type.
 
 ```python
 import instructor
-from typing import Iterable
 from pydantic import BaseModel
 
 
@@ -62,112 +19,49 @@ class User(BaseModel):
     age: int
 
 
-client = instructor.from_provider(
-    "openai/gpt-6-luna",
-    mode=instructor.Mode.JSON,
-)
-
+client = instructor.from_provider("openai/gpt-6-luna")
 users = client.create(
-    reasoning_effort="none",
-    response_model=Iterable[User],
-    stream=False,
-    messages=[
-        {
-            "role": "user",
-            "content": (
-                "Consider this data: Jason is 10 and John is 30. "
-                "Correctly segment it into entities. "
-                "Make sure the JSON is correct."
-            ),
-        },
-    ],
+    response_model=list[User],
+    messages=[{"role": "user", "content": "John is 30. Mary is 27."}],
 )
-for user in users:
-    print(user)
-    #> name='Jason' age=10
-    #> name='John' age=30
+print([user.name for user in users])
 ```
 
-## Streaming Tasks
+## Extracting tasks using Iterable
 
-Set `stream=True` to process each user as soon as their record is complete. See [handling incomplete streams](iterable.md#stopping-iteration-early) if the response stops mid-record.
+With a synchronous client, `create(Iterable[User], ...)` returns a
+materialized list by default. Import `Iterable` from `collections.abc`. Use
+[`create_with_completion()`](raw_response.md#raw-response-with-a-list-response-model)
+if you need the validated collection and its provider metadata.
+
+To require at least one entry, add a field constraint on an outer
+Pydantic model. Use the same approach when the collection needs a
+named field or other metadata.
 
 ```python
-import instructor
-from typing import Iterable
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
-class User(BaseModel):
-    name: str
-    age: int
-
-
-client = instructor.from_provider(
-    "openai/gpt-6-luna",
-    mode=instructor.Mode.TOOLS,
-)
-
-users = client.create(
-    stream=True,
-    response_model=Iterable[User],
-    messages=[
-        {"role": "system", "content": "You are a perfect entity extraction system"},
-        {"role": "user", "content": "Extract `Jason is 10 and John is 10`"},
-    ],
-    max_completion_tokens=1000,
-)
-
-for user in users:
-    print(user)
-    #> name='Jason' age=10
-    #> name='John' age=10
+class Invoice(BaseModel):
+    items: list[str] = Field(min_length=1)
+    currency: str
 ```
 
-## Asynchronous Streaming
+For several named tools, use [`Mode.PARALLEL_TOOLS`](parallel.md)
+with an `Iterable` of the possible argument types.
 
-With the async client, await `create` and consume the resulting stream with `async for`.
+## Streaming tasks
 
-```python
-import instructor
-from typing import Iterable
-from pydantic import BaseModel
+Use `client.create_iterable(response_model=User, ...)` to process
+complete records as they arrive. The lower-level form is
+`client.create(response_model=Iterable[User], stream=True, ...)`.
+Close the stream when you stop reading and handle
+[incomplete output](iterable.md#stopping-iteration-early).
 
+## Asynchronous streaming
 
-class UserExtract(BaseModel):
-    name: str
-    age: int
-
-
-async def print_iterable_results():
-    client = instructor.from_provider(
-        "openai/gpt-6-luna",
-        async_client=True,
-        mode=instructor.Mode.TOOLS,
-    )
-
-    model = await client.create(
-        response_model=Iterable[UserExtract],
-        max_retries=2,
-        stream=True,
-        messages=[
-            {"role": "user", "content": "Make up two people"},
-        ],
-    )
-    async for m in model:
-        print(m)
-        #> name='Alice' age=30
-        #> name='Bob' age=25
-
-
-import asyncio
-
-asyncio.run(print_iterable_results())
-```
-
-## See Also
-
-- [Streaming Partial](./partial.md) - Stream partially completed objects
-- [Streaming Lists Tutorial](../learning/streaming/lists.md) - Step-by-step list streaming guide
-- [Iterable Patterns](../learning/patterns/list_extraction.md) - List extraction patterns
-- [Raw Response](./raw_response.md) - Access original LLM responses
+Use `async for` directly on `client.create_iterable(...)`. Outside
+parallel mode, `await client.create(Iterable[User], ...)` enables streaming
+automatically. Use `AsyncIterable[User]` for accurate type inference or
+`list[User]` for a materialized list. See the
+[async example](iterable.md#asynchronous-usage).

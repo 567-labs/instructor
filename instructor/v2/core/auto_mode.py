@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel
+from typing import Any
 
-from instructor.v2.core.mode import Mode
-from instructor.v2.core.provider_specs import PROVIDER_SPECS
-from instructor.v2.core.providers import Provider
-from instructor.v2.core.schema_analyzer import SchemaAnalysis, analyze_schema
+from instructor._types import TypeForm
+
+from .provider_specs import PROVIDER_SPECS
+from .providers import Mode, Provider
+from .schema_analyzer import MAX_DEPTH_WARNING, MAX_SIMPLE_SCORE, SchemaAnalysis, _analysis_for
+from .schema_analyzer import analyze_schema as analyze_schema
 
 
 def select_mode(
-    response_model: type[BaseModel],
+    response_model: TypeForm[Any],
     provider: Provider,
     *,
     prefer_strict: bool = True,
@@ -25,23 +27,24 @@ def select_mode(
     """
     spec = PROVIDER_SPECS.get(provider)
     if spec is None or not spec.supported_modes:
-        raise ValueError(
-            f"No structured-output modes are declared for {provider.value}"
-        )
+        raise ValueError(f"No structured-output modes are declared for {provider.value}")
 
+    modes = spec.supported_modes
+    if len(modes) == 1:
+        return modes[0]
     if analysis is None:
-        analysis = analyze_schema(response_model)
+        analysis = _analysis_for(response_model)
     if analysis.has_recursion:
         preference = (Mode.MD_JSON, Mode.JSON, Mode.JSON_SCHEMA, Mode.TOOLS)
-    elif prefer_strict and (analysis.complexity_score > 70 or analysis.max_depth > 4):
+    elif prefer_strict and analysis.recommended_mode == "JSON_SCHEMA":
         preference = (Mode.JSON_SCHEMA, Mode.TOOLS, Mode.MD_JSON, Mode.JSON)
-    elif not prefer_strict and analysis.complexity_score > 70:
+    elif not prefer_strict and analysis.complexity_score > MAX_SIMPLE_SCORE:
         preference = (Mode.MD_JSON, Mode.JSON_SCHEMA, Mode.TOOLS, Mode.JSON)
-    elif prefer_strict or analysis.max_depth > 4:
+    elif prefer_strict or analysis.max_depth > MAX_DEPTH_WARNING:
         preference = (Mode.TOOLS, Mode.JSON_SCHEMA, Mode.MD_JSON, Mode.JSON)
     else:
         preference = (Mode.TOOLS, Mode.MD_JSON, Mode.JSON_SCHEMA, Mode.JSON)
-    return next(
-        (mode for mode in preference if mode in spec.supported_modes),
-        spec.supported_modes[0],
-    )
+    for mode in preference:
+        if mode in modes:
+            return mode
+    return modes[0]

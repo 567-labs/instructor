@@ -1,123 +1,53 @@
 ---
 title: Instructor concepts
-description: Define response models, validate LLM outputs, stream records, and retry failed requests.
+description: Choose a provider, define the answer you want, and limit how many requests an extraction can make.
 ---
 
 # Instructor Concepts
 
-This section explains the core concepts and features of the Instructor library, organized by category to help you find what you need.
+Start with [`from_provider()`](from_provider.md) and a
+[response model](models.md). The provider prefix selects a client and
+default mode. Your Python type defines the shape of the requested answer
+and the checks applied before it is returned.
 
 ## Core Concepts
 
-These are the fundamental concepts you need to understand to use Instructor effectively:
-
-- [Typed decisions](./decisions.md) - Classify content, estimate probabilities, and return scores
-- [Models](./models.md) - Using Pydantic models to define output structures
-- [Patching](./patching.md) - How Instructor patches LLM clients
-- [from_provider](./from_provider.md) - Unified interface for creating clients across all providers
-- [Migration Guide](./migration.md) - Migrating from older patterns to from_provider
-- [Types](./types.md) - Working with different data types in your models
-- [Validation](./validation.md) - Validating LLM outputs against your models
-- [Prompting](./prompting.md) - Creating effective prompts for structured output extraction
-- [Multimodal](./multimodal.md) - Working with Audio Files, Images and PDFs
+- [Choose a provider](from_provider.md), compare [output modes](../modes-comparison.md) or [wrap an existing SDK client](patching.md).
+- [Write a prompt](prompting.md), [render it with context](templating.md) or [include media](multimodal.md).
+- [Upgrade to Instructor 2.0](migration.md) and [migrate deprecated modes](mode-migration.md).
 
 ## Data Handling and Structures
 
-These concepts relate to defining and working with different data structures:
-
-- [Fields](./fields.md) - Working with Pydantic fields and attributes
-- [Lists and Arrays](./lists.md) - Handling lists and arrays in your models
-- [TypedDicts](./typeddicts.md) - Using TypedDict for flexible typing
-- [Union Types](./unions.md) - Working with union types
-- [Enums](./enums.md) - Using enumerated types in your models
-- [Missing](./maybe.md) - Handling missing or optional values
-- [Alias](./alias.md) - Create field aliases
-- [Citation](./citation.md) - Extract and validate citations from source text
+| What you need | Guide |
+| --- | --- |
+| A typed record or a scalar | [Models](models.md), [return types](types.md), [TypedDicts](typeddicts.md), [TypeAdapter](typeadapter.md) |
+| Constraints or alternate names | [Fields](fields.md), [aliases](alias.md) |
+| Several possible shapes or missing data | [Unions](unions.md), [enums](enums.md), [nullable values](maybe.md) |
+| Multiple records or named tool calls | [Lists](lists.md), [parallel tools](parallel.md) |
+| A label, score or probability | [Typed decisions](decisions.md) |
+| A quote you can verify against a source | [Citations](citation.md) |
 
 ## Streaming Features
 
-These features help you work with streaming responses:
-
-- [Stream Partial](./partial.md) - Stream partially completed responses
-- [Stream Iterable](./iterable.md) - Stream collections of completed objects
-- [Raw Response](./raw_response.md) - Access the raw LLM response
+Choose [partial snapshots](partial.md) for a preview of one object, or
+[iterable streaming](iterable.md) to receive complete records one at a time.
 
 ## Error Handling and Validation
 
-These features help you ensure data quality:
-
-- [Retrying](./retrying.md) - Configure automatic retry behavior
-- [Validators](./reask_validation.md) - Define custom validation logic
-- [Hooks](./hooks.md) - Add callbacks for monitoring and debugging
+- Define [validation rules](validation.md) and [feedback for retries](reask_validation.md).
+- Check which [errors](error_handling.md) can end a request or stream.
+- Inspect [hooks](hooks.md), [logs](logging.md) or the [raw completion](raw_response.md).
+- Understand how [request dictionaries](dictionary_operations.md) are reused during retries.
 
 ## Performance Optimization
 
-These features help you optimize performance:
-
-- [Caching](./caching.md) - Cache responses to improve performance
-- [Prompt Caching](./prompt_caching.md) - Cache prompts to reduce token usage
-- [Usage Tokens](./usage.md) - Track token usage
-- [Parallel Tools](./parallel.md) - Run multiple tools in parallel
-- [Dictionary Operations](./dictionary_operations.md) - Performance optimizations for dictionary operations
-
-## Integration Features
-
-These features help you integrate with other technologies:
-
-- [FastAPI](./fastapi.md) - Integrate with FastAPI
-- [Type Adapter](./typeadapter.md) - Use TypeAdapter with Instructor
-- [Templating](./templating.md) - Use templates for dynamic prompts
-- [Distillation](./distillation.md) - Optimize models for production
-
-## Philosophy
-
-- [Philosophy](./philosophy.md) - The guiding principles behind Instructor
-
-## How These Concepts Work Together
-
-Instructor is built around a few key ideas that work together:
-
-1. **Define Structure with Pydantic**: Use Pydantic models to define exactly what data you want.
-2. **Create Clients with from_provider**: Use the unified interface to create clients for any provider.
-3. **Validate and Retry**: Automatically validate responses and retry if necessary.
-4. **Process Streams**: Handle streaming responses for real-time updates.
-
-### Typical Workflow
-
-```mermaid
-sequenceDiagram
-    participant User as Your Code
-    participant Instructor
-    participant LLM as LLM Provider
-
-    User->>Instructor: Define Pydantic model
-    User->>Instructor: Create client with from_provider
-    User->>Instructor: Call create() with response_model
-    Instructor->>LLM: Send structured request
-    LLM->>Instructor: Return LLM response
-    Instructor->>Instructor: Validate against model
-
-    alt Validation Success
-        Instructor->>User: Return validated Pydantic object
-    else Validation Failure
-        Instructor->>LLM: Retry with error context
-        LLM->>Instructor: Return new response
-        Instructor->>Instructor: Validate again
-        Instructor->>User: Return validated object or error
-    end
-```
+- Limit [SDK and validation retries](retrying.md) and track [token usage](usage.md).
+- [Reuse an answer](caching.md) or [reuse a prompt prefix](prompt_caching.md).
+- Submit [batches](batch.md) for independent jobs.
+- Count additional requests made by [LLM validators](semantic_validation.md).
 
 ## What to Read Next
 
-- If you're new to Instructor, start with [Models](./models.md) and [from_provider](./from_provider.md)
-- If you're migrating from older patterns, see the [Migration Guide](./migration.md)
-- If you're having validation issues, check out [Validators](./reask_validation.md) and [Retrying](./retrying.md)
-- For streaming applications, read [Stream Partial](./partial.md) and [Stream Iterable](./iterable.md)
-- To optimize your application, look at [Caching](./caching.md) and [Usage Tokens](./usage.md)
-
-For practical examples of these concepts, visit the [Cookbook](../examples/index.md) section.
-
-!!! see-also "See Also"
-    - [Getting Started Guide](../getting-started.md) - Begin your journey with Instructor
-    - [Examples](../examples/index.md) - Practical implementations of these concepts
-    - [Integrations](../integrations/index.md) - Connect with different LLM providers
+See the [request flow](../architecture.md), [design principles](philosophy.md),
+[provider guides](../integrations/index.md), [FastAPI integration](fastapi.md)
+or [cookbook](../examples/index.md).

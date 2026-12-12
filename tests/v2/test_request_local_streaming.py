@@ -3,52 +3,27 @@
 from __future__ import annotations
 
 import asyncio
-import importlib
-from collections.abc import Callable
+import json
+from collections.abc import Generator
+from contextlib import aclosing
 from typing import Any
 from weakref import WeakKeyDictionary
 
 import pytest
-from anthropic.types import (
-    Message,
-    RawContentBlockDeltaEvent,
-    TextBlock,
-    ToolUseBlock,
-    Usage,
-    TextDelta,
-    InputJSONDelta,
-)
-from openai.types.chat import ChatCompletion, ChatCompletionChunk
+from hypothesis import example, given, settings, strategies as st
 from pydantic import BaseModel, ValidationError, ValidationInfo, field_validator
 
+from instructor import Mode, Provider
+from instructor.v2.core.registry import mode_registry
 from instructor.v2.core.streaming import StreamingModelState
+from instructor.v2.dsl.iterable import IterableModel
+from instructor.v2.dsl.parallel import ParallelBase
 from instructor.v2.dsl.partial import Partial
-from instructor.v2.providers.anthropic.handlers import (
-    AnthropicHandlerBase,
-    AnthropicJSONHandler,
-    AnthropicToolsHandler,
-    AnthropicStructuredOutputsHandler,
-)
-from instructor.v2.providers.mistral.handlers import (
-    MistralHandlerBase,
-    MistralJSONSchemaHandler,
-    MistralToolsHandler,
-    MistralMDJSONHandler,
-)
-from instructor.v2.providers.openai.handlers import (
-    OpenAIJSONHandler,
-    OpenAIToolsHandler,
-    OpenAIMDJSONHandler,
-    OpenAIResponsesToolsHandler,
-    OpenAIJSONSchemaHandler,
-)
-from instructor.v2.providers.xai.handlers import (
-    XAIHandlerBase,
-    XAIJSONSchemaHandler,
-    XAIToolsHandler,
-    XAIMDJSONHandler,
-)
-from instructor.v2.core.mode import Mode
+from instructor.v2.providers.openai.handlers import OpenAIHandlerBase, OpenAIJSONHandler, OpenAIJSONSchemaHandler
+from tests.coverage._openai import chat_chunk, function_response
+from tests.coverage._streams import async_items, chat_events, collect_items
+from tests.coverage._xai import xai_event
+from tests.v2._answers import sdk_response
 
 
 class Person(BaseModel):
@@ -57,202 +32,98 @@ class Person(BaseModel):
     @field_validator("name")
     @classmethod
     def check_context(cls, value: str, info: ValidationInfo) -> str:
-        if info.context and info.context.get("reject"):
+        if info.context and info.context.get("full_name") and " " not in value:
             raise ValueError("Rejected by current request context")
         return value
 
 
-HANDLERS = [
-    OpenAIJSONHandler,
-    OpenAIJSONSchemaHandler,
-    AnthropicJSONHandler,
-    MistralJSONSchemaHandler,
-    XAIJSONSchemaHandler,
-    OpenAIToolsHandler,
-    OpenAIMDJSONHandler,
-    OpenAIResponsesToolsHandler,
-    AnthropicToolsHandler,
-    AnthropicStructuredOutputsHandler,
-    MistralToolsHandler,
-    MistralMDJSONHandler,
-    XAIToolsHandler,
-    XAIMDJSONHandler,
-]
+CHAT = (Mode.TOOLS, Mode.MD_JSON, Mode.JSON_SCHEMA)
+HANDLERS = {
+    mode_registry.get_handler_class(provider, mode): provider
+    for provider, modes in (
+        (Provider.OPENAI, (*CHAT, Mode.JSON, Mode.RESPONSES_TOOLS)),
+        (Provider.ANTHROPIC, (Mode.TOOLS, Mode.JSON, Mode.JSON_SCHEMA)),
+        (Provider.XAI, CHAT),
+        (Provider.MISTRAL, CHAT),
+    )
+    for mode in modes
+}
+assert None not in HANDLERS
+cases = pytest.mark.parametrize("handler_type", list(HANDLERS))
+partial_person = Partial[Person]
 
 
 def payloads(handler: Any, name: str = "Ada") -> tuple[Any, Any]:
     text = Person(name=name).model_dump_json()
-    completion: dict[str, Any] = dict(
-        id="local",
-        model="local",
-        created=0,
-        object="chat.completion",
-        choices=[
-            dict(
-                index=0,
-                finish_reason="stop",
-                message=dict(role="assistant", content=text),
-            )
-        ],
-    )
-    chunk: dict[str, Any] = dict(
-        id="local",
-        model="local",
-        created=0,
-        object="chat.completion.chunk",
-        choices=[dict(index=0, finish_reason=None, delta=dict(content=text))],
-    )
-    tool = dict(
-        id="call_local",
-        type="function",
-        function=dict(name="PartialPerson", arguments=text),
-    )
-    if handler.mode == Mode.TOOLS:
-        completion["choices"][0]["message"] = dict(role="assistant", tool_calls=[tool])
-        chunk["choices"][0]["delta"] = dict(tool_calls=[dict(index=0, **tool)])
-    if isinstance(handler, OpenAIResponsesToolsHandler):
-        from openai.types.responses import (
-            Response,
-            ResponseFunctionToolCall,
-            ResponseFunctionCallArgumentsDeltaEvent,
-        )
-
-        return (
-            Response.model_construct(
-                output=[
-                    ResponseFunctionToolCall(
-                        type="function_call",
-                        call_id="call_local",
-                        name="PartialPerson",
-                        arguments=text,
-                    )
-                ]
-            ),
-            ResponseFunctionCallArgumentsDeltaEvent(
-                type="response.function_call_arguments.delta",
-                item_id="call_local",
-                output_index=0,
-                sequence_number=0,
-                delta=text,
-            ),
-        )
-    if isinstance(handler, AnthropicHandlerBase):
-        return (
-            Message(
-                id="local",
-                model="local",
-                role="assistant",
-                type="message",
-                content=(
-                    [
-                        ToolUseBlock(
-                            type="tool_use",
-                            id="call_local",
-                            name="PartialPerson",
-                            input=dict(name=name),
-                        )
-                    ]
-                    if handler.mode == Mode.TOOLS
-                    else [TextBlock(type="text", text=text)]
-                ),
-                stop_reason="end_turn",
-                usage=Usage(input_tokens=1, output_tokens=1),
-            ),
-            RawContentBlockDeltaEvent(
-                type="content_block_delta",
-                index=0,
-                delta=(
-                    InputJSONDelta(type="input_json_delta", partial_json=text)
-                    if handler.mode == Mode.TOOLS
-                    else TextDelta(type="text_delta", text=text)
-                ),
-            ),
-        )
-    if isinstance(handler, MistralHandlerBase):
-        pytest.importorskip("mistralai")
-        try:
-            from mistralai.client.models import ChatCompletionResponse, CompletionEvent
-        except ImportError:
-            # Mistral 1.x predates the client.models namespace.
-            models = importlib.import_module("mistralai.models")
-            ChatCompletionResponse = models.ChatCompletionResponse
-            CompletionEvent = models.CompletionEvent
-
-        completion["usage"] = dict(prompt_tokens=1, completion_tokens=1, total_tokens=2)
-        return ChatCompletionResponse.model_validate(
-            completion
-        ), CompletionEvent.model_validate(dict(data=chunk))
-    if isinstance(handler, XAIHandlerBase):
-        pytest.importorskip("xai_sdk")
-        from xai_sdk.chat import Response
-        from xai_sdk.proto import chat_pb2
-
-        message = dict(content=text)
-        delta = dict(content=text)
-        if handler.mode == Mode.TOOLS:
-            native_tool = dict(
-                id="call_local", function=dict(name="PartialPerson", arguments=text)
-            )
-            message = dict(tool_calls=[native_tool])
-            delta = dict(tool_calls=[native_tool])
-        return (
-            Response(
-                chat_pb2.GetChatCompletionResponse(
-                    choices=[dict(index=0, message=message)]
-                ),
-                0,
-            ),
-            chat_pb2.GetChatCompletionChunk(choices=[dict(index=0, delta=delta)]),
-        )
-    return ChatCompletion.model_validate(
-        completion
-    ), ChatCompletionChunk.model_validate(chunk)
+    if handler.mode is Mode.MD_JSON and isinstance(handler, OpenAIHandlerBase):
+        text = f"```json\n{text}\n```"
+    provider = HANDLERS[type(handler)]
+    calls = [("PartialPerson", {"name": name})] if handler.mode is Mode.TOOLS else []
+    if handler.mode is Mode.RESPONSES_TOOLS:
+        reply = function_response("local", "PartialPerson", text)
+    else:
+        reply = sdk_response(provider, calls, text=None if calls else text)
+    if provider is Provider.XAI:
+        tool = dict(id="call_local", function=dict(name="PartialPerson", arguments=text))
+        part: dict[str, Any] = dict(tool_calls=[tool]) if calls else dict(content=text)
+        chunk = xai_event(chunk=True, wire=True, **part)
+    else:
+        (chunk,) = chat_events(provider, handler.mode, "PartialPerson", [text])
+    return reply, chunk
 
 
-@pytest.mark.parametrize("handler_type", HANDLERS)
-def test_explicit_nonstream_does_not_consume_another_request_as_stream(
-    handler_type: Any,
-) -> None:
+@cases
+def test_legacy_stream_marker_applies_once_and_only_to_streamable_models(handler_type):
     handler = handler_type()
-    model = Partial[Person]
-    handler.mark_streaming_model(model, True)  # request A prepares, then awaits I/O
+    streamable = (IterableModel(Person), partial_person)
+    for model in (None, Person, *streamable):
+        handler.mark_streaming_model(model, False)
+        assert not handler._consume_streaming_flag(model)
+        handler._register_streaming_from_kwargs(model, {"stream": True})
+    for model in (None, object(), ParallelBase(Person), Person, *streamable):
+        assert handler._consume_streaming_flag(model) == (model in streamable)
+        assert not handler._consume_streaming_flag(model)
+
+
+@cases
+@given(routes=st.lists(st.sampled_from([False, True, None]), max_size=8))
+@example(routes=[False, True, True, None])
+@settings(max_examples=20)
+def test_explicit_and_legacy_stream_routing_on_shared_models(handler_type, routes):
+    """c28bba91. Explicit stream flags win regardless of how concurrent requests finish."""
+    handler = handler_type()
+    model = partial_person
     completion, chunk = payloads(handler)
-    result = handler.parse_response(completion, model, stream=False)  # B finishes first
-    assert isinstance(result, BaseModel)
-    assert result.name == "Ada"
-    assert (
-        list(handler.parse_response(iter([chunk]), model, stream=True))[-1].name
-        == "Ada"
-    )
+    handler.mark_streaming_model(model, True)
+    handler.mark_streaming_model(model, True)
+    for route in routes:
+        if route is None:
+            model, _ = handler.prepare_request(model, {"stream": True, "messages": []})
+            assert list(handler.parse_response(iter([chunk]), model))[-1].name == "Ada"
+        elif route:
+            assert list(handler.parse_response(iter([chunk]), model, stream=True))[-1].name == "Ada"
+        else:
+            assert handler.parse_response(completion, model, stream=False).name == "Ada"
+        assert not handler._consume_streaming_flag(model)
 
 
-@pytest.mark.parametrize("handler_type", HANDLERS)
-def test_two_explicit_streams_and_legacy_sequential_call(handler_type: Any) -> None:
+@cases
+@pytest.mark.parametrize("cancel", [True, False], ids=["cancel", "early-close"])
+async def test_interleaved_streams_are_independent_and_release_the_provider(handler_type, cancel):
     handler = handler_type()
-    model = Partial[Person]
-    _, chunk = payloads(handler)
-    handler.mark_streaming_model(model, True)
-    handler.mark_streaming_model(model, True)
-    for _ in range(2):
-        assert (
-            list(handler.parse_response(iter([chunk]), model, stream=True))[-1].name
-            == "Ada"
-        )
-    handler.mark_streaming_model(model, True)
-    assert list(handler.parse_response(iter([chunk]), model))[-1].name == "Ada"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("handler_type", HANDLERS)
-async def test_async_overlap_cancellation_and_early_close(handler_type: Any) -> None:
-    handler = handler_type()
-    model = Partial[Person]
-    entered = asyncio.Event()
-    release = asyncio.Event()
-    closed = asyncio.Event()
+    entered, release, closed = asyncio.Event(), asyncio.Event(), asyncio.Event()
     completion, chunk = payloads(handler)
 
-    async def source():
+    class Page:
+        closed = False
+
+        async def __aiter__(self):
+            yield payloads(handler, "Grace")[1]
+
+        async def aclose(self):
+            self.closed = True
+
+    async def blocked():
         try:
             entered.set()
             await release.wait()
@@ -260,151 +131,79 @@ async def test_async_overlap_cancellation_and_early_close(handler_type: Any) -> 
         finally:
             closed.set()
 
-    raw = source()
-    handler.mark_streaming_model(model, True)
-    parsed = handler.parse_response(raw, model, stream=True, is_async=True)
-    pending = asyncio.create_task(parsed.__anext__())
-    await asyncio.wait_for(entered.wait(), 2)
-    try:
-        handler.mark_streaming_model(model, True)  # another request fails/cancels
-        assert handler.parse_response(completion, model, stream=False).name == "Ada"
-    finally:
-        pending.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await pending
-    assert closed.is_set()  # cancellation reaches the source currently being awaited
-    await parsed.aclose()
-    await raw.aclose()
-
-    release.set()
-    raw = source()
-    parsed = handler.parse_response(raw, model, stream=True, is_async=True)
-    assert isinstance(await parsed.__anext__(), BaseModel)
-    # Caller owns source lifetime on early termination; no new cleanup contract.
-    await parsed.aclose()
-    await raw.aclose()
-    assert handler.parse_response(completion, model, stream=False).name == "Ada"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("handler_type", HANDLERS)
-async def test_async_streams_overlap_and_keep_payloads_separate(
-    handler_type: Any,
-) -> None:
-    handler = handler_type()
-    model = Partial[Person]
-    gates = [asyncio.Event(), asyncio.Event()]
-
-    async def source(index: int):
-        await gates[index].wait()
-        yield payloads(handler, ["Ada", "Grace"][index])[1]
-
-    async def collect(index: int):
-        raw = source(index)
-        parsed = handler.parse_response(raw, model, stream=True, is_async=True)
+    handler.mark_streaming_model(partial_person, True)
+    async with aclosing(handler.parse_response(blocked(), partial_person, stream=True)) as parsed:
+        pending = asyncio.create_task(anext(parsed))
         try:
-            return [item async for item in parsed]
+            await asyncio.wait_for(entered.wait(), 2)
+            handler.mark_streaming_model(partial_person, True)
+            assert handler.parse_response(completion, partial_person, stream=False).name == "Ada"
+            other = Page()
+            handler.mark_streaming_model(partial_person, True)
+            items = handler.parse_response(other, partial_person, stream=True, is_async=True)
+            assert [item.name async for item in items][-1] == "Grace"
+            assert other.closed and not pending.done()
         finally:
-            await parsed.aclose()
-            await raw.aclose()
-
-    handler.mark_streaming_model(model, True)
-    handler.mark_streaming_model(model, True)
-    first = asyncio.create_task(collect(0))
-    second = asyncio.create_task(collect(1))
-    try:
-        gates[1].set()
-        assert (await asyncio.wait_for(second, 2))[-1].name == "Grace"
-        gates[0].set()
-        assert (await asyncio.wait_for(first, 2))[-1].name == "Ada"
-    finally:
-        for task in [first, second]:
-            if not task.done():
-                task.cancel()
-        await asyncio.gather(first, second, return_exceptions=True)
+            if cancel:
+                pending.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await pending
+                assert closed.is_set()
+            else:
+                release.set()
+                assert (await asyncio.wait_for(pending, 2)).name == "Ada"
+    assert closed.is_set()
+    assert handler.parse_response(completion, partial_person, stream=False).name == "Ada"
 
 
-@pytest.mark.parametrize("handler_type", HANDLERS)
-def test_legacy_prepare_parse_still_infers_stream(handler_type: Any) -> None:
-    handler = handler_type()
-    _, chunk = payloads(handler)
-    model, _ = handler.prepare_request(
-        Partial[Person], {"stream": True, "messages": []}
-    )
-    assert list(handler.parse_response(iter([chunk]), model))[-1].name == "Ada"
-    assert not handler._consume_streaming_flag(model)
+def test_streaming_flag_is_consumed_once_under_interleaving():
+    results = []
 
+    class RacingMarkers(WeakKeyDictionary):
+        def __contains__(self, key):
+            # Simulate a competing pop between a membership test and deletion.
+            found = super().__contains__(key)
+            if found:
+                results.append(self.pop(key) is None)
+            return found
 
-class _InterleavingDict(WeakKeyDictionary[type[Any], None]):
-    """Runs a competing consumer right after the first membership check."""
-
-    def __init__(self, on_check: Callable[[Any], None]) -> None:
-        super().__init__()
-        self._on_check: Callable[[Any], None] | None = on_check
-
-    def __contains__(self, key: object) -> bool:
-        found = super().__contains__(key)
-        hook, self._on_check = self._on_check, None
-        if found and hook is not None:
-            hook(key)
-        return found
-
-
-def test_streaming_flag_is_consumed_once_under_interleaving() -> None:
     state = StreamingModelState()
-    model = Partial[Person]
-    results: list[bool] = []
-    state._streaming_models = _InterleavingDict(
-        lambda key: results.append(state._consume_streaming_flag(key))
-    )
-    state.mark_streaming_model(model, True)
-
-    results.append(state._consume_streaming_flag(model))
-
+    state._streaming_models = RacingMarkers()
+    state.mark_streaming_model(partial_person, True)
+    results.append(state._consume_streaming_flag(partial_person))
     assert results.count(True) == 1
-    assert state._consume_streaming_flag(model) is False
-    assert state._consume_streaming_flag(None) is False
+    assert not state._consume_streaming_flag(partial_person)
+    assert not state._consume_streaming_flag(None)
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("handler_type", HANDLERS)
-async def test_validation_timing_and_retry_remain_provider_owned(
-    handler_type: Any,
-) -> None:
+@cases
+async def test_validation_timing_and_context_are_local_to_the_request(handler_type, asynchronous):
     handler = handler_type()
-    model = Partial[Person]
-    _, chunk = payloads(handler)
-    # Sync and async partial validation both run during iteration.
-    with pytest.raises(ValidationError):
-        list(
-            handler.parse_response(
-                iter([chunk]), model, stream=True, validation_context={"reject": True}
-            )
-        )
 
-    async def source():
-        yield chunk
+    def parse(name, strict):
+        _, chunk = payloads(handler, name)
+        events = async_items([chunk]) if asynchronous else iter([chunk])
+        context = {"full_name": True} if strict else None
+        return handler.parse_response(events, partial_person, stream=True, validation_context=context)
 
-    raw = source()
-    # Async parsing returns a generator; validation remains deferred to iteration.
-    parsed = handler.parse_response(
-        raw, model, stream=True, validation_context={"reject": True}
-    )
-    try:
-        with pytest.raises(ValidationError):
-            [item async for item in parsed]
-    finally:
-        await parsed.aclose()
-        await raw.aclose()
-    assert (
-        list(handler.parse_response(iter([chunk]), model, stream=True))[-1].name
-        == "Ada"
-    )
+    handler.mark_streaming_model(partial_person, True)
+    if asynchronous:
+        deferred = parse("Ada", True)
+        with pytest.raises(ValidationError, match="current request context"):
+            await anext(deferred)
+    else:
+        with pytest.raises(ValidationError, match="current request context"):
+            list(parse("Ada", True))
+    assert not handler._consume_streaming_flag(partial_person)
+    for name, strict in [("Ada", False), ("Ada Lovelace", True)]:
+        result = parse(name, strict)
+        if isinstance(handler, OpenAIHandlerBase) and not asynchronous:
+            assert isinstance(result, Generator)
+        assert (await collect_items(result, asynchronous))[-1] == Person(name=name)
 
 
-@pytest.mark.asyncio
 async def test_same_model_across_providers_and_modes() -> None:
-    model = Partial[Person]
+    model = partial_person
 
     async def run(handler_type: Any, index: int):
         handler = handler_type()
@@ -416,16 +215,41 @@ async def test_same_model_across_providers_and_modes() -> None:
             await asyncio.sleep(0)
             yield chunk
 
-        raw = source()
-        parsed = handler.parse_response(raw, model, stream=True)
-        try:
-            result = [item async for item in parsed]
-            assert result[-1].name == name
-            assert handler.parse_response(completion, model, stream=False).name == name
-        finally:
-            await parsed.aclose()
-            await raw.aclose()
+        parsed = handler.parse_response(source(), model, stream=True)
+        assert [item async for item in parsed][-1].name == name
+        assert handler.parse_response(completion, model, stream=False).name == name
 
-    await asyncio.gather(
-        *(run(handler, index) for index, handler in enumerate(HANDLERS))
-    )
+    await asyncio.gather(*(run(handler, index) for index, handler in enumerate(HANDLERS)))
+
+
+async def test_custom_async_parser_can_require_mode_without_a_sync_parser():
+    class Envelope(BaseModel):
+        @classmethod
+        async def from_streaming_response_async(cls, events, *, stream_extractor, mode):
+            assert mode == Mode.JSON
+            async for text in stream_extractor(events):
+                yield Person.model_validate_json(text)
+
+    handler = OpenAIJSONHandler()
+
+    parsed = handler._parse_streaming_response(Envelope, async_items([payloads(handler)[1]]), None, None)
+    assert [item.name async for item in parsed] == ["Ada"]
+
+
+@given(st.text(max_size=25))
+def test_sync_partial_yields_before_reading_next_chunk_and_closes(name: str) -> None:
+    """6fcf8911. An open string yields immediately, even across escaped character boundaries."""
+    closed = False
+
+    def source():
+        nonlocal closed
+        try:
+            yield chat_chunk({"content": '{"name":' + json.dumps(name)[:-1]})
+            pytest.fail("The stream read the next chunk before the first yield")
+        finally:
+            closed = True
+
+    result = OpenAIJSONSchemaHandler().parse_response(source(), partial_person, stream=True)
+    assert next(result).name == name
+    result.close()
+    assert closed

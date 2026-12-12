@@ -1,7 +1,6 @@
 import pytest
+from examples.medication_adherence.run import SAMPLE_TRANSCRIPT, AdherenceReport
 from pydantic import ValidationError
-
-from examples.medication_adherence.run import AdherenceReport, SAMPLE_TRANSCRIPT
 
 
 def medication(**updates):
@@ -17,8 +16,7 @@ def medication(**updates):
 
 def validate(meds, requests=()):
     return AdherenceReport.model_validate(
-        {"medications": meds, "follow_up_requests": list(requests)},
-        context={"transcript": SAMPLE_TRANSCRIPT},
+        {"medications": meds, "follow_up_requests": list(requests)}, context={"transcript": SAMPLE_TRANSCRIPT}
     )
 
 
@@ -26,11 +24,7 @@ def test_source_quotes_and_explicit_follow_up_request():
     report = validate(
         [
             medication(),
-            {
-                "name": "Medicine B",
-                "mention_quote": "I also take Medicine B.",
-                "reported_status": "unclear",
-            },
+            {"name": "Medicine B", "mention_quote": "I also take Medicine B.", "reported_status": "unclear"},
         ],
         ["Could the pharmacist call me about the refill?"],
     )

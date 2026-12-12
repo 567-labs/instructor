@@ -3,6 +3,8 @@ title: "Self-Ask"
 description: "Self-Ask is a technique which use a single prompt to encourage a model to use the answers to sub-problems to correctly generate the overall solution."
 ---
 
+# Ask follow-up questions
+
 Models can sometimes correctly answer sub-problems but incorrectly answer the overall query. This is known as the *compositionality gap*<sup><a href="https://arxiv.org/abs/2210.03350">1</a></sup>.
 
 How can we encourage a model to use the answers to sub-problems to correctly generate the overall solution?
@@ -16,9 +18,10 @@ Self-Ask is a technique which use a single prompt to:
 
 ## Implementation
 
-```python hl_lines="26-29"
+```python hl_lines="27-30"
 import instructor
 from pydantic import BaseModel, Field
+
 client = instructor.from_provider("openai/gpt-6-luna")
 
 

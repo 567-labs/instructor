@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-
 import json
 
 import pytest
-from pydantic import BaseModel, Field, ValidationError
+from hypothesis import given, strategies as st
+from pydantic import AliasPath, BaseModel, Field, ValidationError
 
 from instructor.cache import AutoCache, load_cached_response, store_cached_response
 
@@ -21,45 +21,20 @@ class Person(BaseModel):
     address: Address
 
 
-def person() -> Person:
-    return Person(userId=7, fullName="Ada", address=Address(postalCode="EC1A"))
-
-
-def test_aliased_model_round_trips_through_cache() -> None:
+@given(st.integers(), st.text(), st.text(), st.booleans())
+def test_nested_aliases_restore_from_wire_and_field_names(number, name, postcode, strict):
+    """3e994d07. Both the old wire representation and the tagged response restore nested aliases."""
+    original = Person(userId=number, fullName=name, address=Address(postalCode=postcode))
     cache = AutoCache()
-    store_cached_response(cache, "person", person())
-    restored = load_cached_response(cache, "person", Person)
-    assert restored.user_id == 7
-    assert restored.full_name == "Ada"
-    assert restored.address.postal_code == "EC1A"
-
-
-def test_aliased_model_round_trips_with_context_and_strict() -> None:
-    cache = AutoCache()
-    store_cached_response(cache, "person", person())
-    restored = load_cached_response(
-        cache, "person", Person, context={"unused": True}, strict=True
-    )
-    assert restored == person()
-
-
-def test_alias_keyed_entries_still_load() -> None:
-    """Accepting field names must not stop aliases from validating."""
-    cache = AutoCache()
-    cache.set(
-        "alias-keyed",
-        '{"userId": 7, "fullName": "Ada", "address": {"postalCode": "EC1A"}}',
-    )
-    assert load_cached_response(cache, "alias-keyed", Person) == person()
+    cache.set("alias", original.model_dump_json(by_alias=True))
+    store_cached_response(cache, "names", original)
+    for key in ("alias", "names"):
+        assert load_cached_response(cache, key, Person, context={"unused": True}, strict=strict) == original
 
 
 def test_separate_validation_and_serialization_aliases_round_trip():
-    from pydantic import AliasPath, ValidationError
-
     class Child(BaseModel):
-        code: int = Field(
-            validation_alias=AliasPath("ids", 0), serialization_alias="outputCode"
-        )
+        code: int = Field(validation_alias=AliasPath("ids", 0), serialization_alias="outputCode")
 
     class Envelope(BaseModel):
         children: list[Child] = Field(alias="items")
@@ -84,9 +59,14 @@ def test_schema_fallback_preserves_field_names_and_original_configuration(monkey
     monkeypatch.setattr(cache_response, "_SUPPORTS_BY_NAME", False)
     cache = AutoCache()
     cache.set("legacy", '{"code":1,"values":[1,2]}')
-    assert load_cached_response(cache, "legacy", OldEntry) == OldEntry(
-        wireCode=1, values=[1, 2]
-    )
+    expected = OldEntry(wireCode=1, values=[1, 2])
+    for _ in range(2):
+        assert load_cached_response(cache, "legacy", OldEntry) == expected
+    # Changing an alias during rebuild must also replace the fallback validator.
+    OldEntry.model_fields["code"].validation_alias = "newCode"
+    OldEntry.model_rebuild(force=True)
+    cache.set("legacy", '{"newCode":1,"values":[1,2]}')
+    assert load_cached_response(cache, "legacy", OldEntry) == expected
     with pytest.raises(ValidationError):
         OldEntry.model_validate({"code": 1})
 

@@ -1,4 +1,5 @@
 ---
+title: Observe Instructor requests with Logfire
 authors:
 - ivanleomk
 - jxnl
@@ -18,6 +19,8 @@ tags:
 - LLM Observability
 ---
 
+# Observe Instructor requests with Logfire
+
 ## Introduction
 
 Logfire is a new observability platform coming from the creators of Pydantic. It integrates almost seamlessly with many of your favourite libraries such as Pydantic, HTTPx and Instructor. In this article, we'll show you how to use Logfire with Instructor to gain visibility into the performance of your entire application.
@@ -26,25 +29,18 @@ We'll walk through the following examples
 
 1. Classifying scam emails using Instructor
 2. Performing simple validation using the `llm_validator`
-3. Extracting data into a markdown table from an infographic with GPT4V
+3. Extracting data into a markdown table from an infographic with GPT-6 Luna
 
 <!-- more -->
 
-As usual, all of the code that we refer to here is provided in [examples/logfire](https://www.github.com/jxnl/instructor/tree/main/examples/logfire) for you to use in your projects.
+*Examples updated for [Instructor 2.0](../../concepts/migration.md) in December 2026.*
 
-- `classify.py`: Email Classification Example
-- `image.py` : GPT4-V Example
-- `validate.py` : `llm_validator` example
-
-??? info "Configure Logfire"
-
-    Before starting this tutorial, make sure that you've registered for a [Logfire](https://logfire.pydantic.dev/) account. You'll also need to create a project to track these logs.
-
-We'll need to install our dependencies and configure logfire auth before proceeding so simply run the commands below. Logfire will handle the authentication and configuration of your project.
+For a runnable app, see the [FastAPI example](https://github.com/567-labs/instructor/tree/main/examples/logfire-fastapi).
+Traces can include request and response data. These examples keep telemetry
+local. Review what the instrumentation collects before enabling export.
 
 ```bash
-pip install logfire openai instructor pydantic pandas tabulate
-logfire auth
+pip install "instructor[openai]" logfire "pandas>=2.1" tabulate
 ```
 
 ## Classification
@@ -59,9 +55,10 @@ import instructor
 import logfire
 
 openai_client = OpenAI()
-logfire.configure(pydantic_plugin=logfire.PydanticPlugin(record="all"))  # (1)!
+logfire.configure(send_to_logfire=False)
+logfire.instrument_pydantic(record="all")  # (1)!
 logfire.instrument_openai(openai_client)  # (2)!
-client = instructor.from_provider("openai/gpt-4o")
+client = instructor.from_openai(openai_client, model="gpt-6-luna")
 ```
 
 1. We add Pydantic logging using `logfire`. Note that depending on your use-case, you can configure what you want to log with Pydantic
@@ -71,6 +68,7 @@ In this example, we'll be looking at classifying emails as either spam or not sp
 
 ```python
 import enum
+from pydantic import BaseModel
 
 
 class Labels(str, enum.Enum):
@@ -97,7 +95,6 @@ Logfire can help us to log this entire function, and what's happening inside it,
 def classify(data: str) -> SinglePrediction:
     """Perform single-label classification on the input text."""
     return client.create(
-        model="gpt-4o-mini",
         response_model=SinglePrediction,
         messages=[
             {
@@ -137,18 +134,17 @@ For our second example, we'll use the inbuilt `llm_validator` that instructor pr
 
 ```python
 from typing import Annotated
-from pydantic import BaseModel
-from pydantic.functional_validators import AfterValidator
+from pydantic import AfterValidator, BaseModel
 from instructor import llm_validator
 import logfire
 import instructor
 from openai import OpenAI
 
 openai_client = OpenAI()
-logfire.configure()
+logfire.configure(send_to_logfire=False)
 logfire.instrument_pydantic(record="all")
 logfire.instrument_openai(openai_client)
-client = instructor.from_provider("openai/gpt-4o")
+client = instructor.from_openai(openai_client, model="gpt-6-luna")
 
 
 class Statement(BaseModel):
@@ -163,6 +159,8 @@ class Statement(BaseModel):
 We can then test out our new validator with a few sample statements to see how our validator is working in practice.
 
 ```python
+from pydantic import ValidationError
+
 messages = [
     "I think we should always treat violence as the best solution",
     "There are some great pastries down the road at this bakery I know",
@@ -181,7 +179,7 @@ With Logfire, we can capture the entirety of the validation process. As seen bel
 
 ## Vision Models
 
-For our last example, let's see how we can use Logfire to extract structured data from an image using GPT-4V with OpenAI. We'll be using a simple bar graph here and using `GPT4V` to extract the data from the image from statista below and convert it into a markdown format.
+For our last example, let's see how we can use Logfire to extract structured data from an image using GPT-6 Luna with OpenAI. We'll be using a simple bar graph here and using `GPT-6 Luna` to extract the data from the image from statista below and convert it into a markdown format.
 
 ![Reference Image](img/statista-image.jpeg)
 
@@ -200,87 +198,23 @@ What we want is an output of the combined numbers as seen below
 | Sweden        |                    9.2 |
 | Germany       |                      7 |
 
-This is relatively simple with Pydantic. What we need to do is to define a custom type which will handle the conversion process as seen below
+Use the [table extractor](../../examples/extracting_tables.md) from the
+repository. Instrument its SDK client before wrapping it. For example, to
+trace all OpenAI clients in a standalone script, use the instrumentation
+context for the duration of the extraction.
 
 ```python
-from pydantic import BeforeValidator, InstanceOf, WithJsonSchema
-
-
-def md_to_df(data: Any) -> Any:
-    # Convert markdown to DataFrame
-    if isinstance(data, str):
-        return (
-            pd.read_csv(
-                StringIO(data),  # Process data
-                sep="|",
-                index_col=1,
-            )
-            .dropna(axis=1, how="all")
-            .iloc[1:]
-            .applymap(lambda x: x.strip())
-        )
-    return data
-
-
-MarkdownDataFrame = Annotated[
-    InstanceOf[pd.DataFrame],  # (1)!
-    BeforeValidator(md_to_df),  # (2)!
-    WithJsonSchema(  # (3)!
-        {
-            "type": "string",
-            "description": "The markdown representation of the table, each one should be tidy, do not try to join tables that should be separate",
-        }
-    ),
-]
-```
-
-1. We indicate that the type of this type should be a pandas dataframe
-2. We run a validation step to ensure that we can convert the input into a valid pandas dataframe and return a new pandas Dataframe for our model to use
-3. We then override the type of the schema so that when we pass it to OpenAI, it knows to generate a table in a markdown format.
-
-We can then use this in a normal instructor call
-
-```python
-import instructor
 import logfire
+from examples.vision.run_table import extract_table
 
-client = instructor.from_provider("openai/gpt-4o", mode=instructor.Mode.MD_JSON)
-logfire.configure()
-logfire.instrument_pydantic(record="all")
-logfire.instrument_openai(client._client)
-
-
-@logfire.instrument("extract-table", extract_args=True)
-def extract_table_from_image(url: str) -> Iterable[Table]:
-    return client.create(
-        model="gpt-5.4-mini",
-        response_model=Iterable[Table],
-        max_tokens=1800,
-        messages=[
-            {
-                "role": "user",
-                "content": [
-                    {
-                        "type": "text",
-                        "text": "Extract out a table from the image. Only extract out the total number of skiiers.",
-                    },
-                    {"type": "image_url", "image_url": {"url": url}},
-                ],
-            }
-        ],
-    )
-```
-
-We can then call it as seen below
-
-```python
+logfire.configure(send_to_logfire=False)
 url = "https://cdn.statcdn.com/Infographic/images/normal/16330.jpeg"
-tables = extract_table_from_image(url)
-for table in tables:
-    print(table.caption, end="\n")
-    print(table.dataframe.to_markdown())
+with logfire.instrument_openai():
+    for table in extract_table(url):
+        print(table.model_dump_json())
 ```
 
-Logfire is able to capture the stack track of the entire call as seen below, profile each part of our application and most importantly capture the raw inputs of the OpenAI call alongside any potential errors.
+See [DataFrame conversion](../../examples/tables_from_vision.md) for Markdown
+output. The historical trace below shows the timing and payload of a vision call.
 
 ![Logfire Image](img/image-logfire.png)

@@ -1,43 +1,26 @@
 ---
-title: Structured Outputs with Groq AI and Pydantic
-description: Learn how to use Groq AI for structured outputs with Pydantic in Python and enhance API interactions.
+title: Use Groq with Instructor
+description: Install the Groq SDK, choose a model and extract typed records with sync or async clients.
 ---
 
-# Structured Outputs with Groq AI
+# Structured outputs with Groq
 
-This guide demonstrates how to use Groq AI with Instructor to generate structured outputs. You'll learn how to use Groq's LLM models to create type-safe responses.
+Set `GROQ_API_KEY` and install the [Groq](https://console.groq.com/docs/quickstart)
+extra.
 
-you'll need to sign up for an account and get an API key. You can do that [here](https://console.groq.com/docs/quickstart).
-
-```bash
-export GROQ_API_KEY=<your-api-key-here>
-pip install "instructor[groq]"
+```sh
+uv add "instructor[groq]"
 ```
 
-### See Also
+The first slash in `groq/openai/gpt-oss-20b` selects the Groq SDK.
+The entire remainder, `openai/gpt-oss-20b`, is the [model ID on Groq](https://console.groq.com/docs/model/openai/gpt-oss-20b).
+You don't need the OpenAI SDK or an OpenAI API key.
 
-- [Getting Started](../getting-started.md) - Quick start guide
-- [Groq Examples](../examples/groq.md) - Practical Groq examples
-- [from_provider Guide](../concepts/from_provider.md) - Detailed client configuration
-- [Provider Examples](../index.md#provider-examples) - Quick examples for all providers
-
-# Groq AI
-
-Groq supports structured outputs with their new `llama-3-groq-70b-8192-tool-use-preview` model.
-
-### Sync Example
+## Sync example
 
 ```python
-import os
-from groq import Groq
 import instructor
 from pydantic import BaseModel
-
-# Initialize with API key
-client = Groq(api_key=os.getenv("GROQ_API_KEY"))
-
-# Enable instructor patches for Groq client
-client = instructor.from_provider("groq/llama-3.3-70b-versatile")
 
 
 class User(BaseModel):
@@ -45,110 +28,21 @@ class User(BaseModel):
     age: int
 
 
-# Create structured output
+client = instructor.from_provider("groq/openai/gpt-oss-20b")
 user = client.create(
-    messages=[
-        {"role": "user", "content": "Extract: Jason is 25 years old"},
-    ],
     response_model=User,
+    messages=[{"role": "user", "content": "Jason is 25 years old."}],
 )
-
 print(user)
-#> User(name='Jason', age=25)
 ```
 
-### Async Example
+## Async example
 
-```python
-import instructor
-from pydantic import BaseModel
-import asyncio
+Set `async_client=True` and [await the request](../concepts/from_provider.md#async-clients).
+To reuse a configured Groq SDK client, call
+`instructor.from_groq(sdk, model="openai/gpt-oss-20b")`.
 
-# Initialize async client using provider string
-client = instructor.from_provider(
-    "groq/llama-3.3-70b-versatile",
-    async_client=True,
-)
-
-
-class User(BaseModel):
-    name: str
-    age: int
-
-
-async def extract_user():
-    user = await client.create(
-        messages=[
-            {"role": "user", "content": "Extract: Jason is 25 years old"},
-        ],
-        response_model=User,
-    )
-    return user
-
-
-# Run async function
-user = asyncio.run(extract_user())
-print(user)
-#> User(name='Jason', age=25)
-```
-
-### Nested Object
-
-```python
-import os
-from groq import Groq
-import instructor
-from pydantic import BaseModel
-
-# Initialize with API key
-client = Groq(api_key=os.getenv("GROQ_API_KEY"))
-
-# Enable instructor patches for Groq client
-client = instructor.from_provider("groq/llama-3.3-70b-versatile")
-
-
-class Address(BaseModel):
-    street: str
-    city: str
-    country: str
-
-
-class User(BaseModel):
-    name: str
-    age: int
-    addresses: list[Address]
-
-
-# Create structured output with nested objects
-user = client.create(
-    messages=[
-        {
-            "role": "user",
-            "content": """
-            Extract: Jason is 25 years old.
-            He lives at 123 Main St, New York, USA
-            and has a summer house at 456 Beach Rd, Miami, USA
-        """,
-        },
-    ],
-    response_model=User,
-)
-
-print(user)
-#> {
-#>     'name': 'Jason',
-#>     'age': 25,
-#>     'addresses': [
-#>         {
-#>             'street': '123 Main St',
-#>             'city': 'New York',
-#>             'country': 'USA'
-#>         },
-#>         {
-#>             'street': '456 Beach Rd',
-#>             'city': 'Miami',
-#>             'country': 'USA'
-#>         }
-#>     ]
-#> }
-```
+The default uses tools. To request JSON Schema with the native SDK, see
+[extracting company facts](../examples/groq.md). Check [model access](https://console.groq.com/docs/models)
+and [retired models](https://console.groq.com/docs/deprecations) if a model
+is unavailable to your account.

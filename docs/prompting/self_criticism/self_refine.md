@@ -3,6 +3,8 @@ title: "Improve With Feedback"
 description: "Self-refine is an approach that uses an LLM to generate an output, provide feedback on the output, and improve the output based on the provided feedback."
 ---
 
+# Revise answers with feedback
+
 How can we provide feedback for an LLM to improve its responses?
 
 Self-refine is an approach that uses an LLM to generate an output, provide feedback on the output, and improve the output based on the provided feedback. This processes repeats until a stopping condition is achieved. The same LLM is used for all three steps.
@@ -22,10 +24,10 @@ graph TD
     linkStyle 1,2,4 stroke:#FFB74D,stroke-width:2px;
 ```
 
-```python hl_lines="102-106"
+```python
 import instructor
 from pydantic import BaseModel, Field
-from typing import Optional
+
 
 class Response(BaseModel):
     code: str
@@ -40,8 +42,8 @@ class Feedback(BaseModel):
 
 class Timestep(BaseModel):
     response: str
-    feedback: Optional[list[str]] = Field(default_factory=list)
-    refined_response: Optional[str] = Field(default="")
+    feedback: list[str] | None = Field(default_factory=list)
+    refined_response: str | None = Field(default="")
 
 
 class History(BaseModel):
@@ -132,78 +134,17 @@ if __name__ == "__main__":
         history.add(response.code, feedback.feedback, refined_response.code)
         response = refined_response
 
-    print(history.history[0].response)
-    """
-    def fibonacci(n):
-        sequence = [0, 1]
-        while len(sequence) < n:
-            sequence.append(sequence[-1] + sequence[-2])
-        return sequence[:n]
+    for step in history.history:
+        print(step.feedback)
 
-    # Example usage:
-    n = 10
-    print(fibonacci(n))
-    """
-    print(history.history[0].feedback)
-    """
-    [
-        'Use a generator to reduce memory consumption for large `n` values and improve speed.',
-        'Enhance readability by adding type hints for input and output.',
-        "Add docstrings to explain the function's purpose and parameters.",
-        "Avoid slicing the list at the end if it's not necessary; instead, ensure the loop condition is precise.",
-    ]
-    """
-    print(history.history[0].refined_response)
-    """
-    def fibonacci(n: int) -> list[int]:
-        """Generate a Fibonacci sequence of length n.
-
-        Args:
-            n (int): The length of the Fibonacci sequence to generate.
-
-        Returns:
-            list[int]: A list containing the Fibonacci sequence of length n.
-        """
-        def fibonacci_generator():
-            a, b = 0, 1
-            for _ in range(n):
-                yield a
-                a, b = b, a + b
-        return list(fibonacci_generator())
-
-    # Example usage:
-    n = 10
-    print(fibonacci(n))
-    """
-    print(f"...process repeated {len(history.history)} times...")
-    #> ...process repeated 3 times...
     print(response.code)
-    """
-    def fibonacci(n: int) -> list[int]:
-        """Generate a Fibonacci sequence of length n.
-
-        Args:
-            n (int): The length of the Fibonacci sequence to generate.
-
-        Returns:
-            list[int]: A list containing the Fibonacci sequence of length n.
-        """
-        if n <= 0:
-            return []
-        sequence = [0] * n
-        if n > 1:
-            sequence[1] = 1
-        for i in range(2, n):
-            sequence[i] = sequence[i-1] + sequence[i-2]
-        return sequence
-
-    # Example usage:
-    n = 10
-    print(fibonacci(n))
-    """
 ```
 
-### References
+If the first answer needs no changes, the history is empty. Otherwise,
+each entry contains the original code, the feedback and the revised code.
+The example prints the result without executing generated code.
+
+## References
 
 <sup id="ref-1">1</sup>: [Self-Refine: Iterative Refinement with Self-Feedback](https://arxiv.org/abs/2303.17651)
 

@@ -1,0 +1,11 @@
+extend = "../.ruff.toml"
+line-length = 120
+
+[lint]
+extend-select = ["C901", "I", "RUF100"]
+
+[lint.isort]
+split-on-trailing-comma = false
+
+[format]
+skip-magic-trailing-comma = true

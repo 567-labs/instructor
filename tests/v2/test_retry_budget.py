@@ -1,485 +1,280 @@
-from __future__ import annotations
+"""A failed extraction may only spend another attempt below its cumulative budget."""
 
-import asyncio
-import builtins
-from collections.abc import Callable
+import sys
+from itertools import accumulate, takewhile
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
-from openai.types import CompletionUsage
-from pydantic import BaseModel, ValidationError
+from hypothesis import given, settings, strategies as st
+from openai.types.responses import ResponseUsage
+from tenacity import AsyncRetrying, Retrying, stop_after_attempt
 
-from instructor import Mode, Provider
-from instructor.v2.core.budget import (
-    _budget_error as budget_error,
-    _validate_token_budget as validate_token_budget,
-)
-from instructor.v2.core.client import (
-    AsyncInstructor,
-    AsyncResponse,
-    Instructor,
-    Response,
-)
-from instructor.v2.core.errors import (
-    InstructorRetryException,
-    TokenBudgetExceeded,
-    TokenUsageUnavailableError,
-)
+from instructor import AsyncInstructor, Instructor, Mode, Provider
+from instructor.v2.core import budget, retry, usage
+from instructor.v2.core.client import AsyncResponse, Response
+from instructor.v2.core.errors import InstructorRetryException, TokenBudgetExceeded, TokenUsageUnavailableError
 from instructor.v2.core.hooks import Hooks
 from instructor.v2.core.patch import patch_v2
-from instructor.v2.core.retry import (
-    _budget_error,
-    _finalize_parsed_response,
-    _usage_snapshot,
-    _usage_total_tokens,
-    _validate_token_budget,
-    retry_async_v2,
-    retry_sync_v2,
-)
-from instructor.v2.core.usage import (
-    _usage_snapshot as usage_snapshot,
-    _usage_total_tokens as usage_total_tokens,
-    has_compatible_usage,
-)
 from instructor.v2.dsl.response_list import ListResponse
+from tests.coverage._openai import function_response, value_reply
+from tests.coverage._streams import resolve
+from tests.v2._answers import Value
+
+MESSAGES = [{"role": "user", "content": "extract"}]
 
 
-class Answer(BaseModel):
-    value: int
+def test_legacy_helpers_refer_to_the_shared_policies():
+    assert retry._budget_error is budget._budget_error
+    assert retry._validate_token_budget is budget._validate_token_budget
+    assert retry._usage_snapshot is usage._usage_snapshot
+    assert retry._usage_total_tokens is usage._usage_total_tokens
 
 
-def test_retry_helper_aliases_preserve_import_compatibility() -> None:
-    assert _budget_error is budget_error
-    assert _validate_token_budget is validate_token_budget
-    assert _usage_snapshot is usage_snapshot
-    assert _usage_total_tokens is usage_total_tokens
+def surfaces(send, asynchronous):
+    client = (AsyncInstructor if asynchronous else Instructor)(None, send)
+    return client, AsyncResponse(client) if isinstance(client, AsyncInstructor) else Response(client)
 
 
-def _validation_error() -> ValidationError:
-    with pytest.raises(ValidationError) as exc_info:
-        Answer.model_validate({"value": "invalid"})
-    return exc_info.value
+async def run(send, limit, *, model=Value, mode=Mode.JSON, retries=3, hooks=None, **options):
+    remote = isinstance(send, AsyncMock)
+    create = retry.retry_async if remote else retry.retry_sync
+    request = {"messages": MESSAGES, **options}
+    pending = create(send, model, (), request, mode=mode, max_retries=retries, hooks=hooks, token_budget=limit)
+    return await resolve(pending, remote)
 
 
-def _response(tokens: int, *, value: int | None) -> SimpleNamespace:
-    return SimpleNamespace(
-        value=value,
-        usage=CompletionUsage(
-            completion_tokens=tokens,
-            prompt_tokens=0,
-            total_tokens=tokens,
-        ),
-    )
-
-
-def _install_handlers(
-    monkeypatch: pytest.MonkeyPatch,
-    parser: Callable[..., Answer],
-    reask: Callable[..., dict[str, Any]],
-) -> None:
-    monkeypatch.setattr(
-        "instructor.v2.core.retry.RegistryValidationMixin.validate_mode_registration",
-        lambda _provider, _mode: None,
-    )
-    monkeypatch.setattr(
-        "instructor.v2.core.retry.mode_registry.get_handlers",
-        lambda _provider, _mode: SimpleNamespace(
-            response_parser=parser,
-            reask_handler=reask,
-        ),
-    )
-
-
-@pytest.fixture(params=("sync", "async"))
-def retry_call(request: pytest.FixtureRequest) -> Callable[..., Answer]:
-    if request.param == "sync":
-        return retry_sync_v2
-
-    def run_async(*, func: Callable[..., Any], **options: Any) -> Answer:
-        async def create(*args: Any, **kwargs: Any) -> Any:
-            return func(*args, **kwargs)
-
-        return asyncio.run(retry_async_v2(func=create, **options))
-
-    return run_async
-
-
-@pytest.mark.parametrize(
-    "with_hooks", [True, False], ids=["with-hooks", "without-hooks"]
-)
-def test_retry_budget_stops_before_reask_at_exact_boundary(
-    monkeypatch: pytest.MonkeyPatch, retry_call: Callable[..., Answer], with_hooks: bool
-) -> None:
-    response = _response(100, value=None)
-    calls: list[str] = []
-    usage_events: list[tuple[int, int]] = []
-    parse_events: list[dict[str, Any]] = []
-    last_attempts: list[tuple[Exception, dict[str, Any]]] = []
-    messages = [{"role": "user", "content": "sample"}]
-
-    def create(**_kwargs: Any) -> SimpleNamespace:
-        calls.append("create")
-        return response
-
-    def parse(**_kwargs: Any) -> Answer:
-        raise _validation_error()
-
-    def reask(**call: Any) -> dict[str, Any]:
-        calls.append("reask")
-        return cast(dict[str, Any], call["kwargs"])
-
-    _install_handlers(monkeypatch, parse, reask)
+@pytest.mark.parametrize("custom", [True, False])
+@pytest.mark.parametrize("with_hooks", [True, False])
+async def test_budget_stop_is_terminal_even_for_custom_policies(asynchronous, custom, with_hooks):
+    response = value_reply("invalid", tokens=100)
+    send = (AsyncMock if asynchronous else Mock)(return_value=response)
+    measured, failed, terminal = Mock(), Mock(), Mock()
     hooks = Hooks()
-    hooks.on(
-        "completion:usage",
-        lambda usage, *, attempt_number: usage_events.append(
-            (cast(CompletionUsage, usage).total_tokens, attempt_number)
-        ),
-    )
-    hooks.on("parse:error", lambda _error, **metadata: parse_events.append(metadata))
-    hooks.on(
-        "completion:last_attempt",
-        lambda error, **metadata: last_attempts.append((error, metadata)),
-    )
-    with pytest.raises(TokenBudgetExceeded) as exc_info:
-        retry_call(
-            func=create,
-            response_model=Answer,
-            provider=Provider.OPENAI,
-            mode=Mode.JSON,
-            context=None,
-            max_retries=3,
-            args=(),
-            kwargs={"messages": messages},
-            strict=True,
-            hooks=hooks if with_hooks else None,
-            token_budget=100,
-        )
-
-    error = exc_info.value
+    hooks.on("completion:usage", measured)
+    hooks.on("parse:error", failed)
+    hooks.on("completion:last_attempt", terminal)
+    policy = AsyncRetrying if asynchronous else Retrying
+    retries = policy(stop=stop_after_attempt(4)) if custom else 3
+    handlers = retry.mode_registry.get_handlers(Provider.OPENAI, Mode.JSON)
+    with patch.object(handlers, "reask_handler") as reask, pytest.raises(TokenBudgetExceeded) as caught:
+        await run(send, 100, retries=retries, hooks=hooks if with_hooks else None)
+    error = caught.value
     assert isinstance(error, InstructorRetryException)
-    assert error.budget == 100
-    assert error.n_attempts == 1
+    assert error.budget == error.total_usage.total_tokens == 100
+    assert error.n_attempts == send.call_count == 1
     assert error.last_completion is response
-    assert error.total_usage.total_tokens == 100
-    assert error.messages == messages
-    assert error.create_kwargs == {"messages": messages}
-    assert error.failed_attempts is not None
-    assert [attempt.completion for attempt in error.failed_attempts] == [response]
-    assert calls == ["create"]
-    metadata = {"attempt_number": 1, "max_attempts": 4, "is_last_attempt": True}
-    assert usage_events == ([(100, 1)] if with_hooks else [])
-    assert parse_events == ([metadata] if with_hooks else [])
-    assert last_attempts == ([(error, metadata)] if with_hooks else [])
+    assert error.messages == MESSAGES and error.create_kwargs == {"messages": MESSAGES}
+    assert error.failed_attempts and [f.completion for f in error.failed_attempts] == [response]
+    reask.assert_not_called()
+    if with_hooks:
+        measured.assert_called_once_with(error.total_usage, attempt_number=1)
+        info = {"attempt_number": 1, "max_attempts": None if custom else 4, "is_last_attempt": True}
+        failed.assert_called_once_with(error.__cause__, **info)
+        terminal.assert_called_once_with(error, **info)
 
 
-def test_retry_budget_returns_valid_response_that_crosses_budget(
-    retry_call: Callable[..., Answer],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    responses = [_response(60, value=None), _response(60, value=7)]
-    provider_calls = 0
-    snapshots: list[tuple[CompletionUsage, int]] = []
+@pytest.mark.parametrize("mode", [Mode.JSON, Mode.RESPONSES_TOOLS])
+@settings(max_examples=16)
+@given(limit=st.integers(1, 1000), excess=st.integers(0, 100))
+async def test_failed_attempt_requires_verifiable_usage_below_the_limit(asynchronous, mode, limit, excess):
+    if mode is Mode.JSON:
+        raw = value_reply("invalid", tokens=limit + excess)
+        cases = [(value_reply("invalid", tokens=n), TokenUsageUnavailableError) for n in (None, -1, -100)]
+    else:
 
-    def create(*_args: Any, **_kwargs: Any) -> SimpleNamespace:
-        nonlocal provider_calls
-        response = responses[provider_calls]
-        provider_calls += 1
-        return response
+        def reply(output):
+            response = function_response("test", "Value", '{"value":"invalid"}')
+            response.usage = ResponseUsage.model_construct(input_tokens=limit, output_tokens=output)
+            return response
 
-    def parse(*, response: SimpleNamespace, **_kwargs: Any) -> Answer:
-        if response.value is None:
-            raise _validation_error()
-        return Answer(value=response.value)
+        raw = reply(excess)
+        # Without a total, both components must be known.
+        cases = [(reply(None), TokenUsageUnavailableError), (reply(0), TokenBudgetExceeded)]
+    assert raw.usage is not None
+    raw.usage.total_tokens = limit - 1
+    cases.append((raw, TokenUsageUnavailableError))
 
-    _install_handlers(
-        monkeypatch,
-        parse,
-        lambda **call: cast(dict[str, Any], call["kwargs"]),
-    )
-    hooks = Hooks()
-
-    def record_usage(usage: Any, *, attempt_number: int) -> None:
-        snapshots.append((cast(CompletionUsage, usage), attempt_number))
-
-    hooks.on("completion:usage", record_usage)
-
-    result = retry_call(
-        func=create,
-        response_model=Answer,
-        provider=Provider.OPENAI,
-        mode=Mode.JSON,
-        context=None,
-        max_retries=3,
-        args=(),
-        kwargs={},
-        strict=True,
-        hooks=hooks,
-        token_budget=100,
-    )
-
-    assert result == Answer(value=7)
-    assert provider_calls == 2
-    assert [usage.total_tokens for usage, _ in snapshots] == [60, 120]
-    assert [attempt for _, attempt in snapshots] == [1, 2]
-    assert snapshots[0][0] is not snapshots[1][0]
-    assert snapshots[0][0].total_tokens == 60
-    assert cast(Any, result)._total_usage.total_tokens == 120
-
-
-def test_retry_budget_fails_closed_when_usage_is_unavailable(
-    retry_call: Callable[..., Answer],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    provider_calls = 0
-    reask_calls = 0
-
-    def create(*_args: Any, **_kwargs: Any) -> SimpleNamespace:
-        nonlocal provider_calls
-        provider_calls += 1
-        return SimpleNamespace(value=None)
-
-    def parse(**_kwargs: Any) -> Answer:
-        raise _validation_error()
-
-    def reask(**call: Any) -> dict[str, Any]:
-        nonlocal reask_calls
-        reask_calls += 1
-        return cast(dict[str, Any], call["kwargs"])
-
-    _install_handlers(monkeypatch, parse, reask)
-
-    with pytest.raises(TokenUsageUnavailableError) as exc_info:
-        retry_call(
-            func=create,
-            response_model=Answer,
-            provider=Provider.OPENAI,
-            mode=Mode.JSON,
-            context=None,
-            max_retries=3,
-            args=(),
-            kwargs={},
-            strict=True,
-            token_budget=100,
-        )
-
-    assert exc_info.value.n_attempts == 1
-    assert provider_calls == 1
-    assert reask_calls == 0
+    handlers = retry.mode_registry.get_handlers(Provider.OPENAI, mode)
+    for response, error in cases:
+        send = (AsyncMock if asynchronous else Mock)(return_value=response)
+        with patch.object(handlers, "reask_handler") as reask, pytest.raises(error) as caught:
+            await run(send, limit, mode=mode)
+        assert caught.value.n_attempts == send.call_count == 1
+        reask.assert_not_called()
 
 
 @pytest.mark.parametrize(
-    ("token_budget", "response_model", "kwargs", "error_type"),
+    "limit,model,stream,exception",
     [
-        (0, Answer, {}, ValueError),
-        (-1, Answer, {}, ValueError),
-        (True, Answer, {}, TypeError),
-        (1.5, Answer, {}, TypeError),
-        (100, None, {}, ValueError),
-        (100, Answer, {"stream": True}, ValueError),
+        (0, Value, False, ValueError),
+        (-1, Value, False, ValueError),
+        (True, Value, False, TypeError),
+        (1.5, Value, False, TypeError),
+        (100, None, False, ValueError),
+        (100, Value, True, ValueError),
     ],
 )
-def test_retry_budget_rejects_unenforceable_configuration_before_provider_call(
-    retry_call: Callable[..., Answer],
-    token_budget: Any,
-    response_model: type[Answer] | None,
-    kwargs: dict[str, Any],
-    error_type: type[Exception],
-) -> None:
-    provider_calls = 0
+async def test_invalid_configuration_is_rejected_before_io(asynchronous, limit, model, stream, exception):
+    send = AsyncMock() if asynchronous else Mock()
+    create = patch_v2(send, Provider.OPENAI, Mode.JSON)
+    with pytest.raises(exception):
+        await run(send, limit, model=model, stream=stream)
+    with pytest.raises(exception):
+        await resolve(create(model, token_budget=limit, stream=stream), asynchronous)
+    for api in surfaces(create, asynchronous):
+        with pytest.raises(exception):
+            await resolve(
+                api.create(response_model=model, messages=[], token_budget=limit, stream=stream), asynchronous
+            )
+    send.assert_not_called()
 
-    def create(*_args: Any, **_kwargs: Any) -> None:
-        nonlocal provider_calls
-        provider_calls += 1
 
-    with pytest.raises(error_type):
-        retry_call(
-            func=create,
-            response_model=response_model,
-            provider=Provider.OPENAI,
-            mode=Mode.JSON,
-            context=None,
-            max_retries=3,
-            args=(),
-            kwargs=kwargs,
-            strict=True,
-            token_budget=token_budget,
+@pytest.mark.parametrize("provider", [Provider.ANTHROPIC, Provider.OPENAI])
+def test_one_complete_usage_record_needs_no_empty_sdk_accumulator(provider):
+    from tests.coverage._anthropic import message, tool
+
+    if provider is Provider.ANTHROPIC:
+        reply, mode = message(tool("Value", {"value": 7})), Mode.TOOLS
+    else:
+        reply, mode = value_reply(7, tokens=18), Mode.JSON
+    create = patch_v2(lambda **_: reply, provider, mode)
+    with patch.object(retry, "_initialize_usage") as initialize:
+        result = create(Value, messages=MESSAGES)
+    initialize.assert_not_called()
+    total = vars(result)["_total_usage"]
+    assert total is not reply.usage and usage._usage_total_tokens(total) == 18
+
+
+async def check_cumulative_usage(asynchronous, charges, limit=None):
+    attempts = [value_reply(7 if i == len(charges) else "bad", tokens=n) for i, n in enumerate(charges, 1)]
+    send = (AsyncMock if asynchronous else Mock)(side_effect=attempts)
+    hooks, events = Hooks(), []
+    hooks.on("completion:usage", lambda current, attempt_number: events.append((attempt_number, current)))
+    if limit is None:
+        create = patch_v2(send, Provider.OPENAI, Mode.JSON)
+        result = await resolve(
+            create(Value, messages=MESSAGES, max_retries=len(charges) - 1, hooks=hooks), asynchronous
         )
+    else:
+        result = await run(send, limit, hooks=hooks)
+        assert result == Value(value=7)
+    assert result.value == 7 and send.call_count == len(charges)
+    totals = accumulate(takewhile(lambda n: n is not None, charges))
+    assert [(n, event.total_tokens) for n, event in events] == list(enumerate(totals, 1))
+    assert len({id(event) for _, event in events}) == len(events)
+    if None in charges:
+        assert getattr(result, "_total_usage", None) is None
+    else:
+        assert result._total_usage.total_tokens == sum(charges)
 
-    assert provider_calls == 0
+
+@settings(max_examples=16)
+@given(limit=st.integers(1, 50), excess=st.integers(0, 50))
+async def test_valid_result_crossing_the_budget_keeps_independent_usage_snapshots(asynchronous, limit, excess):
+    await check_cumulative_usage(asynchronous, [limit - 1, 1 + excess], limit)
 
 
-def test_list_response_preserves_usage_snapshot_across_slices() -> None:
-    raw_response = object()
-    usage = CompletionUsage(
-        completion_tokens=25,
-        prompt_tokens=75,
-        total_tokens=100,
+@settings(max_examples=20)
+@given(charges=st.lists(st.none() | st.integers(0, 1000), min_size=1, max_size=6))
+async def test_only_a_complete_prefix_of_attempts_has_a_known_total(asynchronous, charges):
+    await check_cumulative_usage(asynchronous, charges)
+
+
+@settings(max_examples=24)
+@given(charge=st.integers(1, 10_000), change=st.sampled_from(["before", "after", "reduce", "unchanged"]))
+async def test_response_hooks_cannot_authorize_spending_with_altered_counts(asynchronous, charge, change):
+    reply = value_reply("bad", tokens=charge)
+    assert reply.usage is not None
+    if change == "before":
+        reply.usage.prompt_tokens = 1  # Components exceed the reported total.
+    send = (AsyncMock if asynchronous else Mock)(return_value=reply)
+    events = []
+
+    class Observer(Hooks):
+        def emit_completion_response(self, response):
+            events.append("response")
+            response.usage = value_reply(0, tokens=0 if change == "reduce" else charge).usage
+            assert response.usage is not None
+            response.usage.prompt_tokens = int(change == "after")
+
+        def emit_completion_usage(self, usage, **kwargs):
+            events.append((usage.total_tokens, kwargs["attempt_number"]))
+            usage.completion_tokens = usage.total_tokens = 0
+
+    verified = change == "unchanged"
+    with pytest.raises(TokenBudgetExceeded if verified else TokenUsageUnavailableError):
+        await run(send, charge, hooks=Observer())
+    assert events == (["response", (charge, 1)] if verified else ["response"])
+    send.assert_called_once()
+
+
+@given(st.booleans(), st.integers(1, 1000))
+async def test_the_prepared_request_and_its_parser_stay_together(asynchronous, stream, limit):
+    """An extension can change the wire format but cannot bypass a spending limit."""
+    from dataclasses import replace
+
+    send = (AsyncMock if asynchronous else Mock)(return_value=value_reply(1, tokens=1))
+    handlers = replace(
+        retry.mode_registry.get_handlers(Provider.OPENAI, Mode.JSON),
+        request_handler=lambda response_model, kwargs: (response_model, dict(kwargs, stream=stream)),
+        response_parser=lambda **_: Value(value=2),
     )
-
-    result = _finalize_parsed_response(
-        [Answer(value=1), Answer(value=2)],
-        raw_response,
-        total_usage=usage,
-    )
-
-    assert isinstance(result, ListResponse)
-    assert result.get_total_usage() is not usage
-    assert result.get_total_usage().total_tokens == 100
-    assert result[:1].get_raw_response() is raw_response
-    assert result[:1].get_total_usage().total_tokens == 100
+    create = patch_v2(send, Provider.OPENAI, Mode.JSON)
+    with patch.object(retry.mode_registry, "get_handlers", side_effect=[handlers]):
+        if stream:
+            with pytest.raises(ValueError, match="streaming"):
+                await resolve(create(Value, token_budget=limit), asynchronous)
+            send.assert_not_called()
+        else:
+            assert (await resolve(create(Value, token_budget=limit), asynchronous)).value == 2
 
 
-def test_finalize_updates_existing_list_response_metadata() -> None:
-    raw_response = object()
-    usage = CompletionUsage(
-        completion_tokens=25,
-        prompt_tokens=75,
-        total_tokens=100,
-    )
-    result = ListResponse([Answer(value=1)])
-
-    finalized = _finalize_parsed_response(
-        result,
-        raw_response,
-        total_usage=usage,
-    )
-
-    assert finalized is result
-    assert result[0] == Answer(value=1)
-    assert result.get_raw_response() is raw_response
-    assert result.get_total_usage().total_tokens == 100
-    assert _finalize_parsed_response("plain", raw_response) == "plain"
+async def test_both_client_surfaces_forward_budgets(asynchronous):
+    send = (AsyncMock if asynchronous else Mock)(return_value=Value(value=1))
+    for limit, api in enumerate(surfaces(send, asynchronous), start=10):
+        result = await resolve(api.create(response_model=Value, messages=[], token_budget=limit), asynchronous)
+        assert result.value == 1 and send.call_args.kwargs["token_budget"] == limit
 
 
-def test_anthropic_total_includes_cache_token_fields() -> None:
-    usage = SimpleNamespace(
-        input_tokens=10,
-        output_tokens=20,
-        cache_creation_input_tokens=30,
-        cache_read_input_tokens=40,
-    )
+@pytest.mark.parametrize("existing", [False, True])
+def test_list_results_and_slices_retain_a_snapshot(existing):
+    raw = value_reply(1, tokens=100)
+    items = [Value(value=1), Value(value=2)]
+    source = ListResponse(items) if existing else items
+    result = retry._finalize_parsed_response(source, raw, total_usage=raw.usage)
+    assert isinstance(result, ListResponse) and (result is source) == existing
+    assert result.get_total_usage() is not raw.usage
+    assert raw.usage is not None
+    raw.usage.total_tokens = 7
+    for view in (result, result[:1]):
+        assert view[0] == Value(value=1)
+        assert view.get_raw_response() is raw and view.get_total_usage().total_tokens == 100
+    assert retry._finalize_parsed_response("plain", raw) == "plain"
 
-    assert _usage_total_tokens(usage) == 100
+
+@given(st.lists(st.integers(0, 10**8), min_size=4, max_size=4))
+def test_anthropic_cache_tokens_count_toward_the_budget(parts):
+    """5fb0dce2. Optional cache counters contribute to total usage."""
+    received = SimpleNamespace(input_tokens=parts[0], output_tokens=parts[1])
+    assert usage._usage_total_tokens(received) == sum(parts[:2])
+    received.cache_creation_input_tokens, received.cache_read_input_tokens = parts[2:]
+    assert usage._usage_total_tokens(received) == sum(parts)
 
 
-def test_budget_error_rejects_usage_without_a_token_total() -> None:
-    usage = SimpleNamespace(label="unsupported")
+@given(st.booleans() | st.floats() | st.integers(max_value=-1) | st.text())
+def test_malformed_usage_cannot_reduce_the_budget_total(value: Any):
+    for current in (SimpleNamespace(total_tokens=value), SimpleNamespace(input_tokens=2, output_tokens=value)):
+        assert usage._usage_total_tokens(current) is None
 
-    error = _budget_error(
-        token_budget=100,
-        usage_available=True,
-        total_usage=usage,
-        attempt_number=1,
-        response=object(),
-        kwargs={},
-        failed_attempts=[],
-    )
 
+def test_unknown_usage_is_snapshotted_without_an_sdk(monkeypatch):
+    monkeypatch.setitem(sys.modules, "anthropic.types.usage", None)
+    current = SimpleNamespace(label="unavailable")
+    assert not usage.has_compatible_usage(object(), current)
+    args = (True, current, 1, object(), {}, [])
+    assert budget._budget_error(None, *args) is None
+    error = budget._budget_error(100, *args)
     assert isinstance(error, TokenUsageUnavailableError)
-    assert error.total_usage is not usage
-    assert error.total_usage.label == "unsupported"
-    assert _usage_snapshot(usage) is not usage
-
-
-def test_usage_compatibility_handles_missing_anthropic_dependency(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    real_import = builtins.__import__
-
-    def import_without_anthropic_types(
-        name: str,
-        globals: dict[str, Any] | None = None,
-        locals: dict[str, Any] | None = None,
-        fromlist: tuple[str, ...] = (),
-        level: int = 0,
-    ) -> Any:
-        if name == "anthropic.types":
-            raise ImportError("anthropic is not installed")
-        return real_import(name, globals, locals, fromlist, level)
-
-    monkeypatch.setattr(builtins, "__import__", import_without_anthropic_types)
-
-    assert not has_compatible_usage(SimpleNamespace(), SimpleNamespace())
-
-
-def test_patched_create_validates_budget_before_request_processing() -> None:
-    provider_calls = 0
-
-    def create(*_args: Any, **_kwargs: Any) -> None:
-        nonlocal provider_calls
-        provider_calls += 1
-
-    patched_create = patch_v2(
-        func=create,
-        provider=Provider.OPENAI,
-        mode=Mode.JSON,
-    )
-
-    with pytest.raises(ValueError, match="greater than zero"):
-        patched_create(response_model=Answer, token_budget=0)
-
-    assert provider_calls == 0
-
-
-@pytest.mark.asyncio
-async def test_patched_async_create_validates_budget_before_request_processing() -> (
-    None
-):
-    provider_calls = 0
-
-    async def create(*_args: Any, **_kwargs: Any) -> None:
-        nonlocal provider_calls
-        provider_calls += 1
-
-    patched_create = patch_v2(
-        func=create,
-        provider=Provider.OPENAI,
-        mode=Mode.JSON,
-    )
-
-    with pytest.raises(ValueError, match="greater than zero"):
-        await patched_create(response_model=Answer, token_budget=0)
-
-    assert provider_calls == 0
-
-
-def test_sync_client_surfaces_forward_explicit_budget() -> None:
-    received: list[dict[str, Any]] = []
-
-    def create(**kwargs: Any) -> Answer:
-        received.append(kwargs)
-        return Answer(value=1)
-
-    response = Response(cast(Any, SimpleNamespace(create=create)))
-    instructor = Instructor(client=None, create=create)
-
-    assert (
-        response.create(messages=[], response_model=Answer, token_budget=10).value == 1
-    )
-    assert (
-        instructor.create(messages=[], response_model=Answer, token_budget=20).value
-        == 1
-    )
-    assert [call["token_budget"] for call in received] == [10, 20]
-
-
-@pytest.mark.asyncio
-async def test_async_client_surfaces_forward_explicit_budget() -> None:
-    received: list[dict[str, Any]] = []
-
-    async def create(**kwargs: Any) -> Answer:
-        received.append(kwargs)
-        return Answer(value=1)
-
-    response = AsyncResponse(cast(Any, SimpleNamespace(create=create)))
-    instructor = AsyncInstructor(client=None, create=create)
-
-    assert (
-        await response.create(messages=[], response_model=Answer, token_budget=10)
-    ).value == 1
-    assert (
-        await instructor.create(messages=[], response_model=Answer, token_budget=20)
-    ).value == 1
-    assert [call["token_budget"] for call in received] == [10, 20]
+    assert error.total_usage is not current and error.total_usage == current

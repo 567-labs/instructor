@@ -1,6 +1,9 @@
 ---
+title: Organize intermediate results in a table
 description: "Tab-CoT encourages LLMs to output reasoning as a markdown table, improving the structure and reasoning of its output"
 ---
+
+# Organize intermediate results in a table
 
 By getting language models to output their reasoning as a structured markdown table, we can improve their reasoning capabilities and the quality of their outputs. This is known as Tabular Chain Of Thought (Tab-CoT) <sup><a href="https://arxiv.org/pdf/2305.17812">1</a></sup>.
 
@@ -10,6 +13,7 @@ We can implement this using `instructor` as a response object as seen below to e
 import instructor
 from pydantic import BaseModel, Field
 from textwrap import dedent
+
 client = instructor.from_provider("openai/gpt-6-luna")
 
 
@@ -38,8 +42,7 @@ def generate_structured_reasoning_response(query: str, context: str):
         messages=[
             {
                 "role": "system",
-                "content": dedent(
-                    f"""
+                "content": dedent(f"""
                 <system>
                     <role>expert Question Answering system</role>
                     <instruction>Make sure to output your reasoning in structured reasoning steps before generating a response to the user's query.</instruction>
@@ -52,8 +55,7 @@ def generate_structured_reasoning_response(query: str, context: str):
                 <query>
                     {query}
                 </query>
-                """
-                ),
+                """),
             },
         ],
     )
@@ -117,6 +119,6 @@ This generates the following reasoning step and the correct response of 74.
 | 3    | How many loaves of bread were returned by the grocery store?               |                                                    | 6      |
 | 4    | How many loaves of bread were left after accounting for sales and returns? | 200 (originally baked) - 132 (sold) + 6 (returned) | 74     |
 
-### References
+## References
 
 <sup id="ref-1">1</sup>: [Tab-CoT: Zero-shot Tabular Chain of Thought](https://arxiv.org/pdf/2305.17812)

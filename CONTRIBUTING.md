@@ -1,220 +1,86 @@
 # Contributing to Instructor
 
-Thank you for considering contributing to Instructor! This document provides guidelines and instructions to help you contribute effectively.
-
-## Table of Contents
-
-- [Contributing to Instructor](#contributing-to-instructor)
-  - [Table of Contents](#table-of-contents)
-  - [Code of Conduct](#code-of-conduct)
-  - [Getting Started](#getting-started)
-    - [Environment Setup](#environment-setup)
-    - [Development Workflow](#development-workflow)
-    - [Dependency Management](#dependency-management)
-      - [Using UV](#using-uv)
-      - [Using Poetry](#using-poetry)
-    - [Working with Optional Dependencies](#working-with-optional-dependencies)
-  - [How to Contribute](#how-to-contribute)
-    - [Reporting Bugs](#reporting-bugs)
-    - [Feature Requests](#feature-requests)
-    - [Pull Requests](#pull-requests)
-    - [Writing Documentation](#writing-documentation)
-    - [Contributing to Evals](#contributing-to-evals)
-  - [Code Style Guidelines](#code-style-guidelines)
-    - [Conventional Comments](#conventional-comments)
-    - [Conventional Commits](#conventional-commits)
-      - [Types](#types)
-      - [Examples](#examples)
-  - [Testing](#testing)
-  - [Branch and Release Process](#branch-and-release-process)
-  - [Using Cursor for PR Creation](#using-cursor-for-pr-creation)
-  - [License](#license)
+Start with the [repository map](docs/repository-overview.md) and [request flow](docs/architecture.md).
 
 ## Code of Conduct
 
-By participating in this project, you agree to abide by our code of conduct: treat everyone with respect, be constructive in your communication, and focus on the technical aspects of the contributions.
+Treat people with respect, give constructive feedback and keep discussion focused on the contribution.
 
 ## Getting Started
 
 ### Environment Setup
 
-1. **Fork the Repository**: Click the "Fork" button at the top right of the [repository page](https://github.com/567-labs/instructor).
+<!-- --8<-- [start:setup] -->
+Fork and clone [Instructor](https://github.com/567-labs/instructor). Install
+[uv](https://docs.astral.sh/uv/getting-started/installation/) and run these
+commands from the checkout. Python 3.11 matches the CI job that combines
+branch coverage.
 
-2. **Clone Your Fork**:
-   ```bash
-   git clone https://github.com/YOUR-USERNAME/instructor.git
-   cd instructor
-   ```
+```bash
+uv sync --locked --python 3.11 --extra dev --group lint
+uv run --no-sync pytest -m "not llm" tests/v2/test_registry.py
+uv run --no-sync ruff check instructor tests
+```
 
-3. **Set up Remote**:
-   ```bash
-   git remote add upstream https://github.com/567-labs/instructor.git
-   ```
+Use `uv run --no-sync` to keep the selected environment. See [Testing](#testing)
+for the full offline suite and [Contributing to Evals](#contributing-to-evals) for live tests.
 
-4. **Install UV** (recommended):
-   ```bash
-   # macOS/Linux
-   curl -LsSf https://astral.sh/uv/install.sh | sh
+To run the repository's pre-commit hooks locally, install the pinned tool.
 
-   # Windows PowerShell
-   powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
-   ```
-
-5. **Install Dependencies**:
-   ```bash
-   # Using uv (recommended)
-   uv sync --extra dev --extra docs --extra test-docs
-   
-   # Using poetry
-   poetry install --extras "dev docs test-docs"
-   
-   # For specific providers, add the provider name as an extra
-   # Example: uv sync --extra dev --extra docs --extra test-docs --extra anthropic
-   ```
-
-6. **Set up Pre-commit**:
-   ```bash
-   uv tool install --python 3.11 --with "virtualenv>=21.14.9" "pre-commit==4.7.0"
-   pre-commit install
-   ```
-
-### Development Workflow
-
-1. **Create a Branch**:
-   ```bash
-   git checkout -b feature/your-feature-name
-   ```
-
-2. **Make Your Changes and Commit**:
-   ```bash
-   git add .
-   git commit -m "Your descriptive commit message"
-   ```
-
-3. **Keep Your Branch Updated**:
-   ```bash
-   git fetch upstream
-   git rebase upstream/main
-   ```
-
-4. **Push Changes**:
-   ```bash
-   git push origin feature/your-feature-name
-   ```
+```bash
+uv tool install --python 3.11 --with "virtualenv>=21.14.9" "pre-commit==4.7.0"
+pre-commit install
+```
+<!-- --8<-- [end:setup] -->
 
 ### Dependency Management
 
-We support both UV and Poetry for dependency management. Choose the tool that works best for you:
-
-#### Using UV
-
-UV is a fast Python package installer and resolver. It's recommended for day-to-day development in Instructor.
-
-```bash
-# Install uv
-curl -LsSf https://astral.sh/uv/install.sh | sh
-
-# Install project and development dependencies
-uv sync --extra dev --extra docs
-
-# Add a project dependency and update pyproject.toml plus uv.lock
-uv add new-package
-```
-
-Key UV commands:
-- `uv sync` - Install the project and synchronize the environment with `uv.lock`
-- `uv sync --extra dev` - Install with a selected optional extra
-- `uv add package-name` - Add a project dependency and update the lockfile
-- `uv pip install package-name` - Install only into the current environment without changing project metadata
-- `uv pip compile pyproject.toml -o requirements.txt` - Regenerate the committed requirements export
-- `uv lock --check` - Verify that `uv.lock` matches `pyproject.toml`
-- `uv self update` - Update UV to the latest version
-
-#### Using Poetry
-
-Poetry provides more comprehensive dependency management and packaging.
-
-The development and documentation dependencies are project extras in `pyproject.toml`. Select them with `--extras`.
-
-```bash
-# Install Poetry
-curl -sSL https://install.python-poetry.org | python3 -
-
-# Install dependencies including development deps
-poetry install --extras "dev docs"
-
-# Add a new dependency
-poetry add package-name
-
-# Add a new development dependency
-poetry add --group dev package-name
-```
-
-Key Poetry commands:
-- `poetry shell` - Activate the virtual environment
-- `poetry run python -m pytest` - Run commands within the virtual environment
-- `poetry update` - Update dependencies to their latest versions
+Keep provider SDKs optional. After changing dependencies, run `uv lock`
+and `bash scripts/core_requirements.sh --write`. Review the lockfile and
+core pip requirements together. See the [contributor tools](scripts/README.md)
+for pre-commit checks.
 
 ### Working with Optional Dependencies
 
 <!-- --8<-- [start:provider-support] -->
-Instructor uses optional dependencies to support different LLM providers. Provider clients and handlers live under `instructor/v2/providers/`. To add a new provider:
+Follow the [gateway and native provider checklists](https://github.com/567-labs/instructor/blob/main/instructor/v2/README.md#adding-a-chat-compatible-gateway).
+The [provider manifest](https://github.com/567-labs/instructor/blob/main/instructor/v2/core/provider_specs.py)
+declares prefixes, SDK extras and modes.
 
-1. **Add Dependencies to `pyproject.toml`**: Declare the SDK as a project extra when the integration needs a new package:
+### Fixing an existing adapter
 
-   ```toml
-   [project.optional-dependencies]
-   my-provider = ["my-provider-sdk>=1.0.0,<2.0.0"]
+Reproduce the failure with a synthetic reply. Keep expected hosts, credentials
+and payloads independent of the manifest. Check both the string factory and
+the SDK wrapper in sync and async calls. For shared behavior, add one
+assertion to the handler tests. Run a focused check without an API key.
 
-   ```
+```bash
+uv run --no-sync pytest -q tests/v2/test_handlers_parametrized.py -k anthropic
+```
 
-2. **Add Provider Identity and Client**:
-   - Add a value to `Provider` in `instructor/v2/core/providers.py`; extend `get_provider` if the provider can be detected from its base URL
-   - Implement `from_myprovider` in `instructor/v2/providers/myprovider/client.py`, with sync/async support as applicable
-   - Follow an existing provider package, such as `instructor/v2/providers/perplexity/`
+### Updating supported modes and models
 
-3. **Implement Mode Handlers**:
-   - Add `handlers.py` in the provider package for request preparation, validation retries and response parsing
-   - Register handler classes with `register_mode_handler` from `instructor/v2/core/decorators.py`
-   - Use the supported modes in `instructor/v2/core/mode.py`; do not assume every provider supports every mode
+Update model examples and source links by hand. Regenerate the marked
+tables and exports after changing provider rules. Omit `--write` to check
+for drift. Use the `sdk-tests` group for these checks.
 
-4. **Declare Provider Capabilities**:
-   - Add an entry to `PROVIDER_SPECS` in `instructor/v2/core/provider_specs.py` with the SDK module, aliases, client factory, handler module and supported modes
-   - `HANDLER_SPECS` is derived from this manifest and used by `instructor/v2/core/registry.py` to load handlers lazily
-
-5. **Wire Public Factories and `from_provider`**:
-   - The manifest supplies `PUBLIC_FACTORY_ATTRS` for `instructor/v2/__init__.py`; also update the explicit exports in `instructor/__init__.py`, keeping optional SDK imports lazy
-   - Register the provider builder in `_PROVIDER_BUILDERS` in `instructor/v2/auto_client.py` for `from_provider` support. Its supported aliases come from `ALIAS_TO_PROVIDER`, but the builder mapping must be updated separately
-
-6. **Add Real-API Tests and CI Coverage**:
-   - Add the provider/model, supported mode, credential environment variable and SDK import path to `PROVIDER_CONFIGS` in `tests/llm/shared_config.py`. See `tests/llm/test_core_providers/README.md` for the shared extraction, streaming and validation/retry tests
-   - Add tests in `tests/llm/test_myprovider/` for provider-specific behavior not covered by the shared suite. Use real API calls, not mocked provider responses
-   - Update the credentialed jobs in `.github/workflows/test.yml`. For shared tests, update the appropriate job (such as `core-other`), including secret exports, `PROVIDER_TEST_REQUIREMENTS`, credential skip/run conditions and the initial/retry `pytest -k` filters
-   - For a provider-specific test directory, add a `provider-tests` matrix entry with `name`, `env_key` and `test_path`. Coordinate repository secrets with maintainers; tests skipped for missing credentials or not collected do not establish provider coverage
-
-7. **Document Installation**:
-
-   ```bash
-   uv add "instructor[my-provider]"
-   # or with poetry
-   uv add "instructor[my-provider]"
-   ```
-
-8. **Write Integration Documentation**:
-   - Add a page in `docs/integrations/` with installation, a complete example and supported modes
-   - Add the page to `mkdocs.yml` navigation
+```bash
+uv run --no-sync python -m scripts.provider_reference --write
+uv run --no-sync pytest tests/v2/test_provider_specs.py tests/docs/test_current_provider_guides.py
+```
 <!-- --8<-- [end:provider-support] -->
 
 ## How to Contribute
 
+<!-- --8<-- [start:workflow] -->
 ### Reporting Bugs
 
-If you find a bug, please create an issue on [our issue tracker](https://github.com/567-labs/instructor/issues) with:
+Report bugs on [our issue tracker](https://github.com/567-labs/instructor/issues). Include the following.
 
 1. A clear, descriptive title
-2. A detailed description including:
+2. A description of the failure with these details
    - The `response_model` you are using
-   - The `messages` you are using
+   - Synthetic `messages` that reproduce the problem without exposing private data
    - The `model` you are using
    - Steps to reproduce the bug
    - The expected behavior and what went wrong
@@ -222,7 +88,7 @@ If you find a bug, please create an issue on [our issue tracker](https://github.
 
 ### Feature Requests
 
-For feature requests, please create an issue describing:
+In your feature request, describe the following.
 
 1. The problem your feature would solve
 2. How your solution would work
@@ -233,146 +99,78 @@ For feature requests, please create an issue describing:
 
 1. **Create a Pull Request** from your fork to the main repository.
 2. **Fill out the PR template** with details about your changes.
-3. **Address review feedback** and make requested changes.
+3. Include a regression test and changelog entry for changes in behavior. Address review feedback.
 4. **Wait for CI checks** to pass.
 5. Once approved, a maintainer will merge your PR.
 
 ### Writing Documentation
 
-Documentation improvements are always welcome! Follow these guidelines:
+Use the following checklist when updating a guide.
 
 1. Documentation is written in Markdown format in the `docs/` directory
 2. When creating new markdown files, add them to `mkdocs.yml` under the appropriate section
 3. Follow the existing hierarchy and structure
 4. Use a grade 10 reading level (simple, clear language)
-5. Include working code examples
+5. Include runnable examples with complete imports, the SDK extra, model ID and any required options
 6. Add links to related documentation
 
 ### Contributing to Evals
 
-We encourage contributions to our evaluation tests:
-
-1. Explore existing evals in the [evals directory](https://github.com/567-labs/instructor/tree/main/tests/llm)
-2. Contribute new evals as pytest tests
-3. Evals should test specific capabilities or edge cases of the library or models
-4. Follow the existing patterns for structuring eval tests
+Mark live tests with `pytest.mark.llm`. They can incur charges. Follow the
+[live test guide](https://github.com/567-labs/instructor/blob/main/tests/llm/README.md)
+to preview cases offline, select a provider and opt in to paid Decisions calls.
+In CI, store keys as GitHub secrets. A configured job fails if a required
+case is missing, a request fails or a test skips unexpectedly.
+<!-- --8<-- [end:workflow] -->
 
 ## Code Style Guidelines
 
-We use automated tools to maintain consistent code style:
-
-- **Ruff**: For linting and formatting
-- **ty**: For type checking
-- **Black**: For code formatting (enforced by Ruff)
-
-General guidelines:
-
-- **Typing**: Use strict typing with annotations for all functions and variables
-- **Imports**: Standard lib → third-party → local imports
-- **Models**: Define structured outputs as Pydantic BaseModel subclasses
-- **Naming**: snake_case for functions/variables, PascalCase for classes
-- **Error Handling**: Use custom exceptions from exceptions.py, validate with Pydantic
-- **Comments**: Docstrings for public functions, inline comments for complex logic
+<!-- --8<-- [start:style] -->
+Use Ruff for linting and formatting, and ty for type checks. Preserve the
+return type inferred from `response_model`.
 
 ### Conventional Comments
 
-We use conventional comments in code reviews and commit messages. This helps make feedback clearer and more actionable:
-
-```
-<label>: <subject>
-
-<description>
-```
-
-Labels include:
-- **praise:** highlights something positive
-- **suggestion:** proposes a change or improvement
-- **question:** asks for clarification
-- **nitpick:** minor, trivial feedback that can be ignored
-- **issue:** points out a specific problem that needs to be fixed
-- **todo:** notes something to be addressed later
-- **fix:** resolves an issue
-- **refactor:** suggests reorganizing code without changing behavior
-- **test:** suggests adding or improving tests
-
-Examples:
-```
-suggestion: consider using Pydantic's validator for this check
-This would ensure validation happens automatically when the model is created.
-
-question: why is this approach used instead of async processing?
-I'm wondering if there would be performance benefits.
-
-fix: correct the type hint for the client parameter
-The client should accept OpenAI instances, not strings.
-```
-
-For more details, see the [Conventional Comments specification](https://conventionalcomments.org/).
+Use [Conventional Comments](https://conventionalcomments.org/) to distinguish
+blocking issues from suggestions.
 
 ### Conventional Commits
 
-We follow the [Conventional Commits](https://www.conventionalcommits.org/) specification for commit messages. This helps us generate changelogs and understand the changes at a glance.
-
-The commit message should be structured as follows:
-
-```
-<type>[optional scope]: <description>
-
-[optional body]
-
-[optional footer(s)]
-```
-
-#### Types
-
-- **feat**: A new feature
-- **fix**: A bug fix
-- **docs**: Documentation only changes
-- **style**: Changes that do not affect the meaning of the code (white-space, formatting, etc)
-- **refactor**: A code change that neither fixes a bug nor adds a feature
-- **perf**: A code change that improves performance
-- **test**: Adding missing tests or correcting existing tests
-- **build**: Changes that affect the build system or external dependencies
-- **ci**: Changes to our CI configuration files and scripts
-
-#### Examples
-
-```
-feat(openai): add support for response_format parameter
-
-fix(anthropic): correct tool calling format in Claude client
-
-docs: improve installation instructions for various providers
-
-test(evals): add evaluation for recursive schema handling
-```
-
-Breaking changes should be indicated by adding `!` after the type/scope:
-
-```
-feat(api)!: change parameter order in from_openai factory function
-```
-
-Including a scope is recommended when changes affect a specific part of the codebase (e.g., a specific provider, feature, or component).
+Use [Conventional Commits](https://www.conventionalcommits.org/) for commits
+and PR titles. Mark breaking changes with `!` and explain how to migrate.
+<!-- --8<-- [end:style] -->
 
 ## Testing
 
-Run tests using pytest:
+<!-- --8<-- [start:checks] -->
+For the full offline checks on Python 3.11, use the same three disjoint
+groups as CI. These commands run from the repository root on a POSIX shell.
 
 ```bash
-# Run all tests
-uv run pytest tests/
-
-# Run specific test
-uv run pytest tests/path_to_test.py::test_name
-
-# Skip LLM tests (faster for local development)
-uv run pytest tests/ -k 'not llm and not openai'
-
-# Generate coverage report
-uv run coverage run -m pytest tests/ -k "not docs"
-uv run coverage report
+uv sync --locked --python 3.11 --group sdk-tests --group lint
+uv run --no-sync ruff check .
+uv run --no-sync ruff format --check .
+scripts/check_types.sh
+for group in focused core v2; do
+    COVERAGE_FILE=".coverage.$group" uv run --no-sync python -m scripts.run_unit_tests "$group" || exit 1
+done
+uv run --no-sync coverage combine .coverage.focused .coverage.core .coverage.v2
+uv run --no-sync coverage report --show-missing --fail-under=99
+uv sync --locked --extra dev --extra docs --extra google-genai --extra sqlmodel --extra writer
+uv run --no-sync pytest -Werror::DeprecationWarning -Werror::PendingDeprecationWarning -Werror::FutureWarning tests/docs
+uv run --no-sync mkdocs build --strict
 ```
+
+See the [runtime test map](https://github.com/567-labs/instructor/blob/main/tests/v2/README.md)
+for focused checks. CI also requires 100% statement coverage.
+
+To embed a runnable script, put `--8<-- "examples/path/sample.py"` inside
+a Python fence and format the script with Ruff. See the
+[provider guide template](https://github.com/567-labs/instructor/blob/main/docs/templates/provider_template.md).
+To format a page's inline code offline, run
+`uv run --no-sync pytest tests/docs/test_examples.py -k getting-started --update-examples`.
+Live execution of selected concepts examples requires `--run-doc-examples`.
+<!-- --8<-- [end:checks] -->
 
 ## Branch and Release Process
 
@@ -380,39 +178,27 @@ uv run coverage report
 - Releases are tagged with version numbers
 - We follow [Semantic Versioning](https://semver.org/)
 
+### Deprecation warnings
+
+Check legacy modes with `tests.v2._modes.mode_warning` and deprecated helpers
+with `pytest.warns(DeprecationWarning, match=...)`. Document the replacement
+in the [migration guide](docs/integrations/deprecations.md).
+
 ### Installed-package compatibility
 
 Run `PACKAGE_PYTHON=3.11 tests/packaging/check_package.sh` with uv installed.
 This builds an sdist, builds its wheel, and installs the wheel in a temporary
 environment outside the checkout. It checks dependency consistency, the typing
-marker, public imports and selected legacy aliases, model/schema helpers, real
-OpenAI sync/async client construction without requests, and CLI help with provider
-credentials removed. File and job clients are constructed only when an operation
-needs them.
-Temporary environments are removed on exit; resolved versions appear in the log.
+marker, public imports and selected extras without making provider requests.
 
-The package compatibility workflow has five bounded combinations:
+| Setting | Coverage |
+| --- | --- |
+| `PACKAGE_EXTRAS=profiles` | Core, OpenAI, Anthropic, both SDKs, Vertex AI, CLI and legacy in separate installs |
+| `PACKAGE_EXTRAS=typing` | Type checks for core, OpenAI and OpenRouter, Anthropic, and Google in isolated installs |
+| `PACKAGE_EXTRAS=legacy,google-genai` | The default legacy profile plus Google Gen AI |
+| `PACKAGE_SDK=minimum` | Minimum compatible dependencies, including isolated SDK installs |
 
-| Python | SDK selection | Extras |
-| --- | --- | --- |
-| 3.10 | OpenAI 2.0.0 and Pydantic 2.8.0 (declared floors) | None |
-| 3.10 | Latest compatible | None |
-| 3.11 | Latest compatible | None |
-| 3.14 | Latest compatible | None |
-| 3.11 | Latest compatible | google-genai |
-
-Use `PACKAGE_SDK=minimum` for the floor check, or `PACKAGE_EXTRAS=google-genai`
-for the optional import check. Latest means a fresh resolution within the package
-requirements and the selected Python version, not the lockfile or necessarily the
-newest upstream release. The minimum row pins only OpenAI and Pydantic; their
-transitive dependencies, including the matching pydantic-core, resolve normally.
-Pydantic 2.8 predates Python 3.14, so these are deliberately not a Cartesian matrix.
-
-This is packaging evidence, not provider behavioral certification. Other optional
-extras and their minimum SDK versions, intermediate Python versions, Windows and
-Linux/macOS differences are not exhaustively covered here. CI runs on Linux;
-local runs describe their own platform. No provider requests are made. The existing
-all-extras and provider tests supply separate evidence; declared support is unchanged.
+See the [workflow](.github/workflows/package-compatibility.yml) for Python versions and profiles.
 
 ### GitHub release and PyPI publication are separate
 
@@ -421,7 +207,7 @@ with `publish=true`, using `github.token`. [GitHub suppresses downstream workflo
 runs for release events created with that token](https://docs.github.com/en/actions/concepts/security/github_token).
 Therefore it does **not** trigger `python-publish.yml`, which listens only for
 `release: published`. A successful GitHub release job is not evidence of a PyPI
-upload; check both workflow runs and registry state.
+upload. Check both workflow runs and registry state.
 
 The handoff needs a separately reviewed change that preserves publication approval,
 tested artifact identity, and duplicate-publication protection. Do not create test
@@ -431,29 +217,11 @@ attached artifacts.
 
 ## Using Cursor for PR Creation
 
-Cursor (https://cursor.sh) is a code editor powered by AI that can help you create PRs efficiently. We encourage using Cursor for Instructor development:
-
-1. **Install Cursor**: Download from [cursor.sh](https://cursor.sh/)
-
-2. **Create a Branch**: Start a new branch for your feature using Cursor's Git integration
-
-3. **Use Cursor Rules**: We have Cursor rules that help with standards:
-   - `new-features-planning`: Use when implementing new features
-   - `simple-language`: Follow when writing documentation
-   - `documentation-sync`: Reference when making code changes to keep docs in sync
-
-4. **Generate Code with AI**: Use Cursor's AI assistance to generate code that follows our style
-
-5. **Auto-Create PRs**: Use Cursor's PR creation feature with our template:
-   ```
-   # Create PR using gh CLI
-   gh pr create -t "Your PR Title" -b "Description of changes" -r jxnl,ivanleomk
-   ```
-
-6. **Include Attribution**: Add `This PR was written by [Cursor](https://cursor.sh)` to your PR description
-
-For more details, see our Cursor rules in `.cursor/rules/`.
+Follow the rules in `.cursor/rules/`, review the generated changes and
+run the same checks. If Cursor wrote your pull request, include
+`This PR was written by [Cursor](https://cursor.com)` in the description.
 
 ## License
 
-By contributing to Instructor, you agree that your contributions will be licensed under the project's MIT License. 
+By contributing to Instructor, you agree to license your contributions
+under the project's [MIT License](LICENSE).

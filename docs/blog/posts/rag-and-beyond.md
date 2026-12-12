@@ -33,6 +33,8 @@ So let's kick things off by examining what I like to call the 'Dumb' RAG Model-a
 
 <!-- more -->
 
+*Examples updated for [Instructor 2.0](../../concepts/migration.md) in December 2026.*
+
 ## The 'Dumb' RAG Model
 
 When you ask a question like, "what is the capital of France?" The RAG 'dumb' model embeds the query and searches in some unopinionated search endpoint. Limited to a single method API like `search(query: str) -> List[str]`. This is fine for simple queries, since you'd expect words like 'paris is the capital of france' to be in the top results of say, your wikipedia embeddings.
@@ -102,10 +104,9 @@ Note how we model a rewritten query, range of published dates, and a list of dom
 import instructor
 
 # Enables response_model in the openai client
-client = instructor.from_provider("openai/gpt-5-nano")
+client = instructor.from_provider("openai/gpt-6-luna")
 
 query = client.create(
-    model="gpt-5.4-mini",
     response_model=MetaphorQuery,
     messages=[
         {
@@ -182,10 +183,9 @@ Now we can call this with a simple query like "What do I have today?" and it wil
 import instructor
 
 # Enables response_model in the openai client
-client = instructor.from_provider("openai/gpt-5-nano")
+client = instructor.from_provider("openai/gpt-6-luna")
 
 retrieval = client.create(
-    model="gpt-5.4-mini",
     response_model=Retrieval,
     messages=[
         {"role": "system", "content": "You are Jason's personal assistant."},

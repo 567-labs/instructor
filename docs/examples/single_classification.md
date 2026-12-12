@@ -1,62 +1,34 @@
 ---
-title: Single-Label Text Classification - SPAM Detection Example
-description: Implement single-label text classification with Instructor. Classify text as SPAM or NOT_SPAM with chain-of-thought reasoning.
+title: Assign one label to a message
+description: Classify a message as spam or ordinary mail with a Literal response field.
 ---
 
-# Single-Label Classification
+# Single-label classification
 
-This example demonstrates how to perform single-label classification using the OpenAI API. The example uses the `gpt-6-luna` model to classify text as either `SPAM` or `NOT_SPAM`.
+Install `instructor[openai]` and set `OPENAI_API_KEY`. The two
+examples in the schema describe how to apply the labels.
 
 ```python
-from pydantic import BaseModel, Field
 from typing import Literal
-import instructor
 
-# Apply the patch to the OpenAI client
-# enables response_model keyword
-client = instructor.from_provider("openai/gpt-6-luna")
+import instructor
+from pydantic import BaseModel
 
 
 class ClassificationResponse(BaseModel):
-    """
-    A few-shot example of text classification:
+    """'Claim your free prize' is SPAM. 'Lunch at noon?' is NOT_SPAM."""
 
-    Examples:
-    - "Buy cheap watches now!": SPAM
-    - "Meeting at 3 PM in the conference room": NOT_SPAM
-    - "You've won a free iPhone! Click here": SPAM
-    - "Can you pick up some milk on your way home?": NOT_SPAM
-    - "Increase your followers by 10000 overnight!": SPAM
-    """
-
-    label: Literal["SPAM", "NOT_SPAM"] = Field(
-        ...,
-        description="The predicted class label.",
-    )
+    label: Literal["SPAM", "NOT_SPAM"]
 
 
-def classify(data: str) -> ClassificationResponse:
-    """Perform single-label classification on the input text."""
-    return client.create(
-        model="gpt-6-luna",
-        response_model=ClassificationResponse,
-        messages=[
-            {
-                "role": "user",
-                "content": f"Classify the following text: <text>{data}</text>",
-            },
-        ],
-    )
-
-
-if __name__ == "__main__":
-    for text, label in [
-        ("Hey Jason! You're awesome", "NOT_SPAM"),
-        ("I am a nigerian prince and I need your help.", "SPAM"),
-    ]:
-        prediction = classify(text)
-        assert prediction.label == label
-        print(f"Text: {text}, Predicted Label: {prediction.label}")
-        #> Text: Hey Jason! You're awesome, Predicted Label: NOT_SPAM
-        #> Text: I am a nigerian prince and I need your help., Predicted Label: SPAM
+client = instructor.from_provider("openai/gpt-6-luna")
+prediction = client.create(
+    response_model=ClassificationResponse,
+    messages=[{"role": "user", "content": "Can you pick up milk on your way home?"}],
+)
+print(prediction.label)
 ```
+
+The schema constrains which labels can come back. Measure how often
+the model assigns the right one before filtering messages. See
+[choosing a classification schema](classification.md).

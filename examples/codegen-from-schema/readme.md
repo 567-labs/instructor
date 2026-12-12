@@ -1,35 +1,20 @@
-# FastAPI Code Generator
+# Generate a FastAPI extraction endpoint
 
-## Overview
+Install `uv pip install "instructor[openai,templates]" fastapi uvicorn`.
+Set `OPENAI_API_KEY` and run `uvicorn run:app` from this directory.
+The sample accepts a model ID and `template_variables.biography` at
+`POST /api/v1/extract_person`. Leave out `temperature` to use the model
+default. Each request makes a provider call.
 
-Generates FastAPI application code from API path, task name, JSON schema path, and Jinja2 prompt template. Also creates a `models.py` file for Pydantic models.
+To generate your own app, install `datamodel-code-generator>=0.108`. Use a
+trusted JSON Schema and prompt. The schema title and task name must be
+Python identifiers. Run the generator in an empty directory because it
+writes `models.py` and `run.py` in the current directory.
 
-## Dependencies
-
-- FastAPI
-- Pydantic
-- Jinja2
-- datamodel-code-generator
-
-## Functions
-
-### `create_app(api_path: str, task_name: str, json_schema_path: str, prompt_template: str) -> str`
-
-Main function to generate FastAPI application code.
-
-## Usage
-
-Run the script with required parameters.
-
-Example:
-
-```python
-fastapi_code = create_app(
-    api_path="/api/v1/extract_person",
-    task_name="extract_person",
-    json_schema_path="./input.json",
-    prompt_template="Extract the person from the following: {{biography}}",
-)
+```bash
+mkdir output && cd output
+python ../create_fastapi_app.py
 ```
 
-Outputs FastAPI application code to `./run.py` and a Pydantic model to `./models.py`.
+The `create_app` helper generates the models and returns the endpoint
+source. Generation does not require credentials or call an LLM.

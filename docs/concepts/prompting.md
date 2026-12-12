@@ -1,319 +1,110 @@
 ---
-title: Prompt Engineering Best Practices
-description: Learn prompt engineering tips for using Pydantic and Instructor effectively.
+title: Write prompts for structured extraction
+description: Use Python types to express known constraints, ask for evidence where it matters and avoid unnecessary output.
 ---
 
-# General Tips for Prompt Engineering
+# Write prompts for structured extraction
 
-When using Instructor and Pydantic, make your models self-descriptive, modular, and flexible while keeping data integrity.
+Put the task and source material in the messages. Put field names,
+types, allowed values and constraints in the response model.
+Instructor supplies the schema in the [selected mode](../modes-comparison.md).
+You usually don't need to repeat the schema in the prompt.
 
-- Modularity: Design self-contained components for reuse
-- Self-description: Use Pydantic's `Field` for clear field descriptions
-- Optionality: Use Python's `Optional` type for nullable fields and set defaults
-- Standardization: Use enumerations for fields with fixed values; include a fallback option
-- Dynamic data: Use key-value pairs for arbitrary properties and limit list lengths
-- Entity relationships: Define explicit identifiers and relationship fields
-- Contextual logic: Optionally add a "chain of thought" field in reusable components for extra context
+## Literals
 
-## Modular Chain of Thought {#chain-of-thought}
-
-Use chain of thought to improve data quality. You can add it to specific components rather than making it global.
-
-```python hl_lines="4 5"
-from pydantic import BaseModel, Field
-
-
-class Role(BaseModel):
-    chain_of_thought: str = Field(
-        ..., description="Think step by step to determine the correct title"
-    )
-    title: str
-
-
-class UserDetail(BaseModel):
-    age: int
-    name: str
-    role: Role
-```
-
-## Utilize Optional Attributes
-
-Use Python's Optional type and set a default value to prevent undesired defaults like empty strings.
-
-```python hl_lines="6"
-from typing import Optional
-from pydantic import BaseModel, Field
-
-
-class UserDetail(BaseModel):
-    age: int
-    name: str
-    role: Optional[str] = Field(default=None)
-```
-
-## Handling Errors Within Function Calls
-
-Create a wrapper class to hold either the result of an operation or an error message. This lets you stay within a function call even if an error occurs, improving error handling without breaking the code flow.
+Use `Literal` for a short set of labels or an [enum](enums.md)
+if other parts of your application reuse those labels. Give the
+model a valid way to handle missing evidence.
 
 ```python
-from pydantic import BaseModel, Field
-from typing import Optional
-
-
-class UserDetail(BaseModel):
-    age: int
-    name: str
-    role: Optional[str] = Field(default=None)
-
-
-class MaybeUser(BaseModel):
-    result: Optional[UserDetail] = Field(default=None)
-    error: bool = Field(default=False)
-    message: Optional[str]
-
-    def __bool__(self):
-        return self.result is not None
-```
-
-With the `MaybeUser` class, you can either receive a `UserDetail` object in result or get an error message in message.
-
-### Simplification with the Maybe Pattern
-
-Simplify this using Instructor to create the `Maybe` pattern dynamically from any `BaseModel`.
-
-```python
-import instructor
-from pydantic import BaseModel
-
-
-class UserDetail(BaseModel):
-    age: int
-    name: str
-
-
-MaybeUser = instructor.Maybe(UserDetail)
-```
-
-This lets you quickly create a Maybe type for any class.
-
-## Tips for Enumerations
-
-Use Enums for standardized fields to prevent data misalignment. Always include an "Other" option as a fallback so the model can signal uncertainty.
-
-```python hl_lines="7 12"
-from enum import Enum, auto
-from pydantic import BaseModel, Field
-
-
-class Role(Enum):
-    PRINCIPAL = auto()
-    TEACHER = auto()
-    STUDENT = auto()
-    OTHER = auto()
-
-
-class UserDetail(BaseModel):
-    age: int
-    name: str
-    role: Role = Field(
-        description="Correctly assign one of the predefined roles to the user."
-    )
-```
-
-## Literals {#literals}
-
-If you're having a hard time with `Enum` an alternative is to use `Literal`
-
-```python hl_lines="4"
 from typing import Literal
-from pydantic import BaseModel
 
-
-class UserDetail(BaseModel):
-    age: int
-    name: str
-    role: Literal["PRINCIPAL", "TEACHER", "STUDENT", "OTHER"]
-```
-
-If you'd like to improve performance more you can reiterate the requirements in the field descriptions or in the docstrings.
-
-## Reiterate Long Instructions
-
-For complex attributes, repeat the instructions in the field's description.
-
-```python hl_lines="5 11"
 from pydantic import BaseModel, Field
 
 
-class Role(BaseModel):
-    """
-    Extract the role based on the following rules ...
-    """
-
-    instructions: str = Field(
-        ...,
-        description="Restate the instructions and rules to correctly determine the title.",
-    )
-    title: str
-
-
-class UserDetail(BaseModel):
-    age: int
-    name: str
-    role: Role
-```
-
-## Handle Arbitrary Properties
-
-When you need to extract undefined attributes, use a list of key-value pairs.
-
-```python hl_lines="10"
-from typing import List
-from pydantic import BaseModel, Field
-
-
-class Property(BaseModel):
-    key: str
-    value: str
-
-
-class UserDetail(BaseModel):
-    age: int
-    name: str
-    properties: List[Property] = Field(
-        ..., description="Extract any other properties that might be relevant."
+class Ticket(BaseModel):
+    topic: Literal["billing", "shipping", "other"]
+    order_id: str | None = Field(
+        default=None, description="Exact order ID if the customer supplied one"
     )
 ```
 
-## Limiting the Length of Lists
+Here, `"other"` means the issue falls outside the two named topics.
+A null `order_id` means the input didn't supply an ID. If the
+entire record may be absent, use [`Ticket | None`](maybe.md).
 
-When dealing with lists of attributes, especially arbitrary properties, manage the length. Use prompting and enumeration to limit the list length and keep a manageable set of properties.
+## Ask for evidence when you need it {#chain-of-thought}
 
-```python hl_lines="2 9"
-from typing import List
-from pydantic import BaseModel, Field
+For an auditable answer, request a short quote or source ID and
+[check that it exists](reask_validation.md#using-context-for-dynamic-validation).
+A plausible explanation alone cannot establish that the answer is
+correct. Leave out explanation fields your application won't use.
 
+## Handle arbitrary properties
 
-class Property(BaseModel):
-    index: str = Field(..., description="Monotonically increasing ID")
-    key: str
-    value: str
-
-
-class UserDetail(BaseModel):
-    age: int
-    name: str
-    properties: List[Property] = Field(
-        ...,
-        description="Numbered list of arbitrary extracted properties, should be less than 6",
-    )
-```
-
-### Using Tuples for Simple Types
-
-For simple types, tuples can be a more compact alternative to custom classes, especially when the properties don't require additional descriptions.
-
-```python hl_lines="4"
-from typing import List, Tuple
-from pydantic import BaseModel, Field
-
-
-class UserDetail(BaseModel):
-    age: int
-    name: str
-    properties: List[Tuple[int, str]] = Field(
-        ...,
-        description="Numbered list of arbitrary extracted properties, should be less than 6",
-    )
-```
-
-## Advanced Arbitrary Properties
-
-For multiple users, use consistent key names when extracting properties.
+When the provider requires fixed field names, use a list of key/value
+records for variable attributes. Describe the data you expect and use
+Pydantic constraints for bounds.
 
 ```python
-from typing import List
-from pydantic import BaseModel
-
-
-class UserDetail(BaseModel):
-    id: int
-    age: int
-    name: str
-
-
-class UserDetails(BaseModel):
-    """
-    Extract information for multiple users.
-    Use consistent key names for properties across users.
-    """
-
-    users: List[UserDetail]
-```
-
-This refined guide should offer a cleaner and more organized approach to structure engineering in Python.
-
-## Defining Relationships Between Entities
-
-When relationships exist between entities, define them explicitly in the model. The following example shows how to define relationships between users by adding an id and a friends field:
-
-```python hl_lines="2 5 8"
-from typing import List
 from pydantic import BaseModel, Field
 
 
-class UserDetail(BaseModel):
-    id: int = Field(..., description="Unique identifier for each user.")
-    age: int
+class Property(BaseModel):
+    key: str
+    value: str
+
+
+class Product(BaseModel):
     name: str
-    friends: List[int] = Field(
-        ...,
-        description="Correct and complete list of friend IDs, representing relationships between users.",
-    )
-
-
-class UserRelationships(BaseModel):
-    users: List[UserDetail] = Field(
-        ...,
-        description="Collection of users, correctly capturing the relationships among them.",
+    properties: list[Property] = Field(
+        max_length=5, description="Up to five specifications stated in the catalog"
     )
 ```
 
-## Reusing Components with Different Contexts
+If you know the names ahead of time, define those fields directly.
+A field description guides the model. Constraints and validators
+enforce the checks when the response arrives.
 
-You can reuse the same component for different contexts within a model. In this example, the TimeRange component is used for both work_time and leisure_time.
+## Defining relationships between entities
 
-```python hl_lines="9 10"
+When several records refer to one another, ask for stable IDs.
+Check that referenced IDs exist and resolve names in Python. This
+avoids repeated names and inconsistent spellings in the response.
+
+See [entity resolution](../examples/entity_resolution.md) for a
+worked example. For a known set of categories and scores, consider
+[Decisions](decisions.md).
+
+## Reusing components with different contexts
+
+Use a nested model for repeated structures. A description on each
+field can distinguish its role without duplicating the type.
+
+```python
+from datetime import date
+
 from pydantic import BaseModel, Field
 
 
-class TimeRange(BaseModel):
-    start_time: int = Field(..., description="The start time in hours.")
-    end_time: int = Field(..., description="The end time in hours.")
+class DateRange(BaseModel):
+    start: date
+    end: date
 
 
-class UserDetail(BaseModel):
-    id: int = Field(..., description="Unique identifier for each user.")
-    age: int
-    name: str
-    work_time: TimeRange = Field(
-        ..., description="Time range during which the user is working."
-    )
-    leisure_time: TimeRange = Field(
-        ..., description="Time range reserved for leisure activities."
-    )
+class Booking(BaseModel):
+    reservation: DateRange = Field(description="Dates the reservation covers")
+    free_cancellation: DateRange | None = None
 ```
 
-Sometimes, a component like TimeRange may need context or additional logic to work well. Adding a "chain of thought" field within the component can help understand or optimize the time range allocations.
+Use a [model validator](validation.md#custom-validators) for rules
+that relate fields, such as requiring `end >= start`.
 
-```python hl_lines="2"
-from pydantic import BaseModel, Field
+## Keep requests small
 
-
-class TimeRange(BaseModel):
-    chain_of_thought: str = Field(
-        ..., description="Step by step reasoning to get the correct time range"
-    )
-    start_time: int = Field(..., description="The start time in hours.")
-    end_time: int = Field(..., description="The end time in hours.")
-```
+- Reuse stable instructions and place changing inputs last when
+  [provider prompt caching](prompt_caching.md) is available.
+- When a rule can be checked or a value computed locally, keep that
+  work in Python. Check how often custom validators cause retries.
+- Compare accuracy and [token usage](usage.md) on representative
+  inputs before adding more instructions or examples.

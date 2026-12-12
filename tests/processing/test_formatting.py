@@ -1,206 +1,78 @@
-from __future__ import annotations
+"""Templates may edit text only. Signed history and attachments are opaque."""
+
+from copy import deepcopy
 
 import pytest
+from hypothesis import given, strategies as st
 from jinja2.exceptions import SecurityError
-from instructor.templating import handle_templating
+from pydantic import BaseModel, SecretStr
+
 from instructor import Mode
+from instructor.templating import handle_templating
 
 
-def test_handle_insecure_template():
-    with pytest.raises(SecurityError):
-        kwargs = {
+def turns(text):
+    return [
+        {
             "messages": [
-                {
-                    "role": "user",
-                    "content": "{{ self.__init__.__globals__.__builtins__.__import__('os').system('ls') }} {{ variable }}",
-                }
+                {"role": "user", "content": text},
+                {"role": "assistant", "content": [{"type": "text", "text": text}]},
             ]
-        }
-        context = {"variable": "test"}
-        handle_templating(kwargs, Mode.TOOLS, context)
+        },
+        {"message": text, "chat_history": [{"message": text}]},
+        {"contents": [{"role": "user", "parts": [text, text]}]},
+    ]
 
 
-def test_handle_templating_with_context():
-    kwargs = {"messages": [{"role": "user", "content": "Hello {{ name }}!"}]}
-    context = {"name": "Alice"}
-
-    result = handle_templating(kwargs, Mode.TOOLS, context)
-
-    assert result == {"messages": [{"role": "user", "content": "Hello Alice!"}]}
-
-
-def test_handle_templating_without_context():
-    kwargs = {"messages": [{"role": "user", "content": "Hello {{ name }}!"}]}
-
-    result = handle_templating(kwargs, Mode.TOOLS)
-
-    assert result == kwargs
+@given(st.text(alphabet="雪😀abc123{}", max_size=18))
+def test_rendering_never_reinterprets_values_or_changes_messages(name):
+    for request, rendered in zip(turns("Hello {{ name }}!"), turns(f"Hello {name}!"), strict=True):
+        before = deepcopy(request)
+        assert handle_templating(request, Mode.TOOLS) == before
+        assert handle_templating(request, Mode.TOOLS, {"name": name}) == rendered
+        assert request == before
 
 
-def test_handle_templating_with_anthropic_format():
-    kwargs = {
-        "messages": [
-            {"role": "user", "content": [{"type": "text", "text": "Hello {{ name }}!"}]}
-        ]
-    }
-    context = {"name": "Bob"}
-
-    result = handle_templating(kwargs, Mode.TOOLS, context)
-
-    assert result == {
-        "messages": [
-            {"role": "user", "content": [{"type": "text", "text": "Hello Bob!"}]}
-        ]
-    }
-
-
-def test_handle_templating_with_mixed_content():
-    kwargs = {
-        "messages": [
-            {"role": "user", "content": "Hello {{ name }}!"},
-            {
-                "role": "assistant",
-                "content": [{"type": "text", "text": "Nice to meet you, {{ name }}!"}],
-            },
-        ]
-    }
-    context = {"name": "Charlie"}
-
-    result = handle_templating(kwargs, Mode.TOOLS, context)
-
-    assert result == {
-        "messages": [
-            {"role": "user", "content": "Hello Charlie!"},
-            {
-                "role": "assistant",
-                "content": [{"type": "text", "text": "Nice to meet you, Charlie!"}],
-            },
-        ]
-    }
-
-
-def test_handle_templating_with_secret_context():
-    from pydantic import BaseModel, SecretStr
-
-    class UserContext(BaseModel):
-        name: str
+def test_sandbox_blocks_private_attributes_but_allows_explicit_secret_access():
+    class User(BaseModel):
         address: SecretStr
 
-    kwargs = {
-        "messages": [
-            {
-                "role": "user",
-                "content": "{{ user.name }}'s address is '{{ user.address.get_secret_value() }}'",
-            }
-        ]
-    }
-    context = {
-        "user": UserContext(
-            name="Jason", address=SecretStr("123 Secret St, Hidden City")
-        )
-    }
-
-    result = handle_templating(kwargs, Mode.TOOLS, context)
-
-    assert result == {
-        "messages": [
-            {
-                "role": "user",
-                "content": "Jason's address is '123 Secret St, Hidden City'",
-            }
-        ]
-    }
-
-    # Ensure the original SecretStr is not exposed when rendered
-    assert str(context["user"].address) == "**********"
-
-
-def test_handle_templating_with_cohere_format():
-    kwargs = {
-        "message": "Hello {{ name }}!",
-        "chat_history": [{"message": "Previous message to {{ name }}"}],
-    }
-    context = {"name": "David"}
-
-    result = handle_templating(kwargs, Mode.TOOLS, context)
-
-    assert result == {
-        "message": "Hello David!",
-        "chat_history": [{"message": "Previous message to David"}],
-    }
-
-
-def test_handle_templating_with_gemini_format():
-    kwargs = {
-        "contents": [
-            {"role": "user", "parts": ["Hello {{ name }}!", "How are you {{ name }}?"]}
-        ]
-    }
-    context = {"name": "Eve"}
-
-    result = handle_templating(kwargs, Mode.TOOLS, context)
-
-    assert result == {
-        "contents": [{"role": "user", "parts": ["Hello Eve!", "How are you Eve?"]}]
-    }
-
-
-def test_handle_templating_with_genai_multimodal_parts():
-    """Non-text Parts (images/URIs) have text=None and must pass through untouched.
-
-    Regression test for #2253: apply_template was being called with None,
-    crashing Jinja2 with "Can't compile non template nodes".
-    """
-    from google.genai import types
-
-    text_part = types.Part.from_text(text="Describe {{ subject }}")
-    image_part = types.Part.from_uri(
-        file_uri="gs://example/cat.png", mime_type="image/png"
-    )
-    content = types.Content(role="user", parts=[text_part, image_part])
-
-    kwargs = {"contents": [content]}
-    context = {"subject": "this image"}
-
-    result = handle_templating(kwargs, Mode.GENAI_TOOLS, context)
-
-    processed = result["contents"][0]
-    assert processed.parts[0].text == "Describe this image"
-    assert processed.parts[1].text is None
-    assert processed.parts[1].file_data.file_uri == "gs://example/cat.png"
+    user = User(address=SecretStr("Hidden City"))
+    with pytest.raises(SecurityError):
+        handle_templating(turns("{{ self.__init__.__globals__.__builtins__ }}")[0], Mode.TOOLS, {"user": user})
+    message = turns("{{ user.address.get_secret_value() }}")[0]
+    assert handle_templating(message, Mode.TOOLS, {"user": user}) == turns("Hidden City")[0]
+    assert str(user.address) == "**********"
 
 
 @pytest.mark.parametrize("thought", [True, False, None])
-@pytest.mark.parametrize("text", ["The previous response.", ""])
-def test_handle_templating_preserves_genai_text_part_metadata(
-    thought: bool | None, text: str
-) -> None:
+@given(
+    signature=st.binary(max_size=24),
+    text=st.sampled_from(["", "reply", "{{ missing }}", "https://example.test/img.png"]),
+)
+def test_genai_preserves_signed_parts_and_attachments(thought, signature, text):
+    """#2253. Image parts have no text. Signed model text must survive verbatim."""
     from google.genai import types
 
-    history = types.Content(
-        role="model",
-        parts=[
-            types.Part(
-                text=text,
-                thought=thought,
-                thought_signature=b"previous-response-signature",
-            )
-        ],
-    )
-    user = types.Content(
-        role="user",
-        parts=[types.Part.from_text(text="Describe {{ subject }}")],
-    )
-    original_history = history.model_dump()
-    original_user = user.model_dump()
+    from instructor.v2.providers.genai import multimodal
 
-    result = handle_templating(
-        {"contents": [history, user]},
-        Mode.GENAI_TOOLS,
-        {"subject": "this image"},
-    )
+    signed = types.Part(text=text, thought=thought, thought_signature=signature)
+    image = types.Part.from_uri(file_uri="gs://example/cat.png", mime_type="image/png")
+    original = [
+        types.ModelContent(parts=[signed]),
+        types.Content(role="user", parts=[types.Part(text="Describe {{ subject }}"), image]),
+    ]
+    before = deepcopy(original)
+    with pytest.MonkeyPatch.context() as patch:
 
-    assert result["contents"][0].model_dump() == original_history
-    assert result["contents"][1].parts[0].text == "Describe this image"
-    assert history.model_dump() == original_history
-    assert user.model_dump() == original_user
+        def reject_fetch(source):
+            assert source == "Describe {{ subject }}"
+            return source
+
+        patch.setattr(multimodal, "autodetect_media", reject_fetch)
+        contents = multimodal.extract_multimodal_content(original)
+    history, user = handle_templating({"contents": contents}, Mode.GENAI_TOOLS, {"subject": "this image"})["contents"]
+    assert isinstance(history, types.ModelContent)
+    assert history == before[0] and user.parts[1] == image
+    assert user.parts[0].text == "Describe this image"
+    assert original == before

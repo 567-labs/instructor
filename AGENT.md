@@ -1,34 +1,28 @@
-# AGENT.md
+# Repository guidance
 
 ## Commands
-- Install: `uv pip install -e ".[dev]"` or `poetry install --with dev`
-- Run tests: `uv run pytest tests/`
-- Run single test: `uv run pytest tests/path_to_test.py::test_name`
-- Skip LLM tests: `uv run pytest tests/ -k 'not llm and not openai'`
-- Temp deps for a run: `uv run --with <pkg>[==version] <command>` (example: `uv run --with pytest-asyncio --with anthropic pytest tests/...`)
-- Type check: `uv run ty check`
-- Lint: `uv run ruff check instructor examples tests`
-- Format: `uv run ruff format instructor examples tests`
-- Build docs: `uv run mkdocs serve` (local) or `./build_mkdocs.sh` (production)
-- Waiting: use `sleep <seconds>` for explicit pauses (e.g., CI waits) or to let external processes finish
+
+Use the [contributor setup](CONTRIBUTING.md#environment-setup) and
+[offline CI checks](CONTRIBUTING.md#testing). Run a single test with
+`uv run --no-sync pytest -m "not llm" path/to/test.py::test_name`.
+Run `scripts/check_types.sh` for the supported Python range.
 
 ## Architecture
-- **Core**: `instructor/` - Pydantic-based structured outputs for LLMs
-- **Base classes**: `Instructor` and `AsyncInstructor` in `client.py`
-- **Providers**: Client files (`client_*.py`) for OpenAI, Anthropic, Gemini, Cohere, etc.
-- **Factory pattern**: `from_provider()` for automatic provider detection
-- **DSL**: `dsl/` directory with Partial, Iterable, Maybe, Citation extensions
-- **Key modules**: `patch.py` (patching), `process_response.py` (parsing), `function_calls.py` (schemas)
-- **GenAI request ownership**: `_clone_kwargs` copies nested `generation_config` before either mode handler merges and translates sampling options. Keep caller-owned configurations reusable; regression tests are in `tests/v2/test_genai_config_reuse.py`.
 
-## Code Style
-- **Typing**: Strict type annotations, use `BaseModel` for structured outputs
-- **Imports**: Standard lib → third-party → local
-- **Formatting**: Ruff with Black conventions
-- **Error handling**: Custom exceptions from `exceptions.py`, Pydantic validation
-- **Naming**: `snake_case` functions/variables, `PascalCase` classes
-- **No mocking**: Tests use real API calls
-- **Client creation**: Always use `instructor.from_provider("provider_name/model_name")` instead of provider-specific methods like `from_openai()`, `from_anthropic()`, etc.
+See the [request flow](docs/architecture.md), [runtime ownership
+map](instructor/v2/README.md) and [test map](tests/v2/README.md).
+Keep SDK imports lazy, options local to each request and provider payloads
+inside the adapter. Preserve nested GenAI configuration across calls.
+The relevant regression tests live in `tests/v2/test_genai_config_reuse.py`.
+
+## Code style
+
+- Use strict annotations and preserve the type inferred from `response_model`.
+- Use Ruff for imports, formatting and the SDK complexity limit.
+- Prefer `instructor.from_provider("provider/model")` for new examples.
+  Show SDK factories when an example wraps a caller-owned client.
+- Test deterministic contracts offline. Tests marked `llm` must exercise
+  real provider calls and report skipped cases separately.
 
 ## Pull Request (PR) Formatting
 
@@ -95,6 +89,9 @@ Group entries under: `Security`, `Fixed`, `Added`, `Changed`, `Deprecated`, `Rem
 Do not add changelog entries for docs-only or example-only changes unless they fix something user-visible.
 
 ## Release Process
+
+Check the [release and publication safeguards](CONTRIBUTING.md#github-release-and-pypi-publication-are-separate).
+A workflow-created release can suppress the downstream publication event.
 
 Steps to publish a new version (e.g. `v1.15.0`):
 

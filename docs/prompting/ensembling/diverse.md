@@ -1,6 +1,9 @@
 ---
+title: Score answers from diverse prompts
 description: "Diverse creates multiple prompts for a given problem before performing self-consistency for each. It then generates multiple reaosning paths before choosing the best final response"
 ---
+
+# Score answers from diverse prompts
 
 Diverse Verifier On Reasoning Step (DiVeRSe)<sup><a href="https://aclanthology.org/2023.acl-long.291/">1</a></sup> is a prompting technique which provides two main improvements
 
@@ -18,6 +21,7 @@ from typing import Literal
 from textwrap import dedent
 import asyncio
 from collections import defaultdict
+
 client = instructor.from_provider("openai/gpt-6-luna", async_client=True)
 
 
@@ -46,8 +50,7 @@ async def generate_response(query: str, examples: list[str]):
         messages=[
             {
                 "role": "user",
-                "content": dedent(
-                    f"""
+                "content": dedent(f"""
                 You are a world class AI that excels at answering
                 user queries in a succinct and accurate manner.
 
@@ -58,8 +61,7 @@ async def generate_response(query: str, examples: list[str]):
                 <examples>
                 {formatted_examples}
                 </examples>
-                """
-                ),
+                """),
             }
         ],
         response_model=Response,
@@ -74,8 +76,7 @@ async def score_response(query: str, response: Response) -> tuple[Response, Grad
             messages=[
                 {
                     "role": "user",
-                    "content": dedent(
-                        f"""
+                    "content": dedent(f"""
                 You are a world class AI that excels at grading
                 responses to a user query in a succinct and clear
                 manner.
@@ -87,8 +88,7 @@ async def score_response(query: str, response: Response) -> tuple[Response, Grad
                 <response>
                 {response}
                 </response>
-                """
-                    ),
+                """),
                 }
             ],
             response_model=Grading,
@@ -180,6 +180,6 @@ if __name__ == "__main__":
     #> 5
 ```
 
-### References
+## References
 
 <sup id="ref-1">1</sup>: [Making Language Models Better Reasoners with Step-Aware Verifier](https://aclanthology.org/2023.acl-long.291/)

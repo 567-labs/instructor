@@ -1,13 +1,6 @@
-import os
-
 from pydantic import BaseModel
 
-from instructor import Mode, from_mistral
-
-try:
-    from mistralai.client import Mistral
-except ImportError:
-    from mistralai import Mistral
+import instructor
 
 
 class UserDetails(BaseModel):
@@ -15,19 +8,6 @@ class UserDetails(BaseModel):
     age: int
 
 
-# enables `response_model` in chat call
-client = Mistral(api_key=os.environ.get("MISTRAL_API_KEY"))
-instructor_client = from_mistral(
-    client=client,
-    model="mistral-large-latest",
-    mode=Mode.TOOLS,
-    max_tokens=1000,
-)
-
-resp = instructor_client.create(
-    response_model=UserDetails,
-    messages=[{"role": "user", "content": "Jason is 10"}],
-    temperature=0,
-)
-
-print(resp)
+if __name__ == "__main__":
+    client = instructor.from_provider("mistral/mistral-small-latest")
+    print(client.create(UserDetails, [{"role": "user", "content": "Jason is 10"}]))

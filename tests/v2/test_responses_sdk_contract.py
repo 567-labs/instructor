@@ -3,27 +3,23 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import json
-from inspect import isawaitable
-import threading
 from typing import Any
 
-from tests import openai_http as httpx
 import openai
+import pytest
 from openai.types.responses import Response, ResponseFunctionToolCall
 from openai.types.responses.response import IncompleteDetails
 from pydantic import BaseModel
-import pytest
 
 import instructor
-from instructor.v2.core.client import AsyncInstructor
 from instructor import Mode
-from instructor.core.exceptions import (
-    IncompleteOutputException,
-    InstructorRetryException,
-)
 from instructor.cache import AutoCache
+from instructor.core.exceptions import IncompleteOutputException, InstructorRetryException
+from instructor.v2.core.client import AsyncInstructor
+from tests import openai_http as httpx
+from tests._http_server import QuietHandler, serve
+from tests.coverage._openai import function_response
+from tests.coverage._streams import resolve
 
 
 class Answer(BaseModel):
@@ -32,76 +28,57 @@ class Answer(BaseModel):
 
 
 @pytest.fixture
-def responses_endpoint(
-    request: pytest.FixtureRequest,
-) -> Iterator[tuple[str, list[dict[str, Any]]]]:
+def responses_endpoint(request: pytest.FixtureRequest) -> Iterator[tuple[str, list[dict[str, Any]]]]:
     calls: list[dict[str, Any]] = []
     status, reason = getattr(request, "param", ("completed", None))
-    response = Response(
-        id="resp_local",
-        created_at=1,
-        model="local-contract",
-        object="response",
+    response = function_response(
+        "local-contract",
+        "Answer",
+        '{"value":42}',
         status=status,
-        incomplete_details=IncompleteDetails(reason=reason)
-        if status == "incomplete"
-        else None,
+        incomplete_details=IncompleteDetails(reason=reason) if status == "incomplete" else None,
         metadata={"trace": "local-contract"},
-        output=[
-            ResponseFunctionToolCall(
-                type="function_call",
-                call_id="call_local",
-                name="Answer",
-                arguments='{"value":42}',
-            )
-        ],
-        parallel_tool_calls=False,
-        tool_choice="auto",
-        tools=[],
     )
 
-    class Handler(BaseHTTPRequestHandler):
+    class Handler(QuietHandler):
         def do_POST(self) -> None:
-            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            request = self.read_json()
             calls.append({"path": self.path, "body": request})
-            bad_request = request["model"] == "reject"
-            body = (
-                json.dumps(
-                    {
-                        "error": {
-                            "message": "invalid local model",
-                            "type": "invalid_request_error",
-                            "code": "model_not_found",
-                        }
-                    }
-                )
-                if bad_request
-                else response.model_dump_json()
-            ).encode()
-            self.send_response(400 if bad_request else 200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("x-request-id", "req_local")
-            self.end_headers()
-            self.wfile.write(body)
+            headers = {"x-request-id": "req_local"}
+            if request["model"] == "reject":
+                error = {"message": "invalid local model", "type": "invalid_request_error", "code": "model_not_found"}
+                self.send_json({"error": error}, 400, **headers)
+            else:
+                self.send_json(response.model_dump(mode="json"), **headers)
 
-        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002, ARG002
-            pass
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield f"http://127.0.0.1:{server.server_port}/v1", calls
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join()
+    with serve(Handler) as url:
+        yield url + "/v1", calls
 
 
-def assert_response_contract(
-    result: Any, calls: list[dict[str, Any]], raw: bool
-) -> None:
+@pytest.fixture
+async def request_answer(responses_endpoint, asynchronous):
+    url, calls = responses_endpoint
+    async with httpx.connected(url, asynchronous) as sdk:
+        client = instructor.from_openai(sdk, mode=Mode.RESPONSES_TOOLS)
+        assert isinstance(client, AsyncInstructor) == asynchronous
+
+        async def create(*, raw=False, model="local-contract", **kwargs):
+            result = client.responses.create(
+                model=model,
+                messages=[{"role": "user", "content": "answer"}],
+                response_model=None if raw else Answer,
+                max_retries=1,
+                **kwargs,
+            )
+            return await resolve(result, asynchronous)
+
+        yield create, calls
+
+
+@pytest.mark.parametrize("raw", [False, True])
+async def test_wire_contract(request_answer, raw):
+    create, calls = request_answer
+    result = await create(raw=raw, max_tokens=100)
     if raw:
         assert isinstance(result, Response)
         assert result.id == "resp_local"
@@ -120,57 +97,15 @@ def assert_response_contract(
         assert "tools" not in body
     else:
         assert body["tool_choice"] == {"type": "function", "name": "Answer"}
-        assert (
-            body["tools"][0]["parameters"]["properties"]["value"]["type"] == "integer"
-        )
+        assert body["tools"][0]["parameters"]["properties"]["value"]["type"] == "integer"
         assert "function" not in body["tools"][0]
 
 
-@pytest.mark.parametrize("raw", [False, True])
-def test_sync_responses_sdk_contract(responses_endpoint, raw: bool) -> None:
-    url, calls = responses_endpoint
-    with openai.OpenAI(
-        api_key="local-only",
-        base_url=url,
-        max_retries=0,
-        http_client=httpx.Client(trust_env=False),
-    ) as sdk:
-        client = instructor.from_openai(sdk, mode=Mode.RESPONSES_TOOLS)
-        result = client.responses.create(
-            model="local-contract",
-            messages=[{"role": "user", "content": "answer"}],
-            response_model=None if raw else Answer,
-            max_tokens=100,
-            max_retries=1,
-        )
-    assert_response_contract(result, calls, raw)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("raw", [False, True])
-async def test_async_responses_sdk_contract(responses_endpoint, raw: bool) -> None:
-    url, calls = responses_endpoint
-    async with openai.AsyncOpenAI(
-        api_key="local-only",
-        base_url=url,
-        max_retries=0,
-        http_client=httpx.AsyncClient(trust_env=False),
-    ) as sdk:
-        client = instructor.from_openai(sdk, mode=Mode.RESPONSES_TOOLS)
-        assert isinstance(client, AsyncInstructor)
-        pending = client.responses.create(
-            model="local-contract",
-            messages=[{"role": "user", "content": "answer"}],
-            response_model=None if raw else Answer,
-            max_tokens=100,
-            max_retries=1,
-        )
-        assert isawaitable(pending)
-        result = await pending
-    assert_response_contract(result, calls, raw)
-
-
-def assert_sdk_error(error: InstructorRetryException, calls) -> None:
+async def test_sdk_error_preserves_request_id_and_code(request_answer):
+    create, calls = request_answer
+    with pytest.raises(InstructorRetryException) as caught:
+        await create(model="reject")
+    error = caught.value
     assert len(calls) == 1
     assert calls[0]["path"] == "/v1/responses"
     assert error.n_attempts == 1
@@ -181,51 +116,7 @@ def assert_sdk_error(error: InstructorRetryException, calls) -> None:
     assert cause.code == "model_not_found"
 
 
-def test_sync_responses_preserves_sdk_error(responses_endpoint) -> None:
-    url, calls = responses_endpoint
-    with openai.OpenAI(
-        api_key="local-only",
-        base_url=url,
-        max_retries=0,
-        http_client=httpx.Client(trust_env=False),
-    ) as sdk:
-        client = instructor.from_openai(sdk, mode=Mode.RESPONSES_TOOLS)
-        with pytest.raises(InstructorRetryException) as caught:
-            client.responses.create(
-                model="reject",
-                messages=[{"role": "user", "content": "answer"}],
-                response_model=Answer,
-                max_retries=1,
-            )
-    assert_sdk_error(caught.value, calls)
-
-
-@pytest.mark.asyncio
-async def test_async_responses_preserves_sdk_error(responses_endpoint) -> None:
-    url, calls = responses_endpoint
-    async with openai.AsyncOpenAI(
-        api_key="local-only",
-        base_url=url,
-        max_retries=0,
-        http_client=httpx.AsyncClient(trust_env=False),
-    ) as sdk:
-        client = instructor.from_openai(sdk, mode=Mode.RESPONSES_TOOLS)
-        assert isinstance(client, AsyncInstructor)
-        with pytest.raises(InstructorRetryException) as caught:
-            pending = client.responses.create(
-                model="reject",
-                messages=[{"role": "user", "content": "answer"}],
-                response_model=Answer,
-                max_retries=1,
-            )
-            assert isawaitable(pending)
-            await pending
-    assert_sdk_error(caught.value, calls)
-
-
-def assert_incomplete_response(
-    error: IncompleteOutputException, reason: str | None
-) -> None:
+def assert_incomplete_response(error: IncompleteOutputException, reason: str | None) -> None:
     response = error.last_completion
     assert isinstance(response, Response)
     assert response.status == "incomplete"
@@ -248,123 +139,21 @@ def assert_incomplete_response(
     ],
     indirect=["responses_endpoint"],
 )
-def test_sync_incomplete_responses_are_not_cached(
-    responses_endpoint, reason: str | None
-) -> None:
-    url, calls = responses_endpoint
+async def test_incomplete_responses_are_not_cached(request_answer, reason):
+    create, calls = request_answer
     cache = AutoCache()
-    with openai.OpenAI(
-        api_key="local-only",
-        base_url=url,
-        max_retries=0,
-        http_client=httpx.Client(trust_env=False),
-    ) as sdk:
-        client = instructor.from_openai(sdk, mode=Mode.RESPONSES_TOOLS)
-        for attempt in range(2):
-            with pytest.raises(IncompleteOutputException) as caught:
-                client.responses.create(
-                    model="local-contract",
-                    messages=[{"role": "user", "content": "answer"}],
-                    response_model=Answer,
-                    cache=cache,
-                    max_retries=1,
-                )
-            assert_incomplete_response(caught.value, reason)
-            assert len(calls) == attempt + 1
-            assert calls[-1]["path"] == "/v1/responses"
+    for attempt in range(2):
+        with pytest.raises(IncompleteOutputException) as caught:
+            await create(cache=cache)
+        assert_incomplete_response(caught.value, reason)
+        assert len(calls) == attempt + 1
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "responses_endpoint,reason",
-    [
-        (("incomplete", "max_output_tokens"), "max_output_tokens"),
-        (("incomplete", "content_filter"), "content_filter"),
-        (("incomplete", None), None),
-    ],
-    indirect=["responses_endpoint"],
-)
-async def test_async_incomplete_responses_are_not_cached(
-    responses_endpoint, reason: str | None
-) -> None:
-    url, calls = responses_endpoint
+async def test_completed_responses_keep_defaults_and_cache(request_answer):
+    create, calls = request_answer
     cache = AutoCache()
-    async with openai.AsyncOpenAI(
-        api_key="local-only",
-        base_url=url,
-        max_retries=0,
-        http_client=httpx.AsyncClient(trust_env=False),
-    ) as sdk:
-        client = instructor.from_openai(sdk, mode=Mode.RESPONSES_TOOLS)
-        assert isinstance(client, AsyncInstructor)
-        for attempt in range(2):
-            with pytest.raises(IncompleteOutputException) as caught:
-                pending = client.responses.create(
-                    model="local-contract",
-                    messages=[{"role": "user", "content": "answer"}],
-                    response_model=Answer,
-                    cache=cache,
-                    max_retries=1,
-                )
-                assert isawaitable(pending)
-                await pending
-            assert_incomplete_response(caught.value, reason)
-            assert len(calls) == attempt + 1
-            assert calls[-1]["path"] == "/v1/responses"
-
-
-def test_sync_completed_responses_keep_defaults_and_cache(responses_endpoint) -> None:
-    url, calls = responses_endpoint
-    cache = AutoCache()
-    with openai.OpenAI(
-        api_key="local-only",
-        base_url=url,
-        max_retries=0,
-        http_client=httpx.Client(trust_env=False),
-    ) as sdk:
-        client = instructor.from_openai(sdk, mode=Mode.RESPONSES_TOOLS)
-        results = [
-            client.responses.create(
-                model="local-contract",
-                messages=[{"role": "user", "content": "answer"}],
-                response_model=Answer,
-                cache=cache,
-                max_retries=1,
-            )
-            for _ in range(2)
-        ]
-    assert len(calls) == 1
-    for result in results:
+    for _ in range(2):
+        result = await create(cache=cache)
         assert isinstance(result, Answer)
         assert result.model_dump() == {"value": 42, "label": "default-label"}
-
-
-@pytest.mark.asyncio
-async def test_async_completed_responses_keep_defaults_and_cache(
-    responses_endpoint,
-) -> None:
-    url, calls = responses_endpoint
-    cache = AutoCache()
-    async with openai.AsyncOpenAI(
-        api_key="local-only",
-        base_url=url,
-        max_retries=0,
-        http_client=httpx.AsyncClient(trust_env=False),
-    ) as sdk:
-        client = instructor.from_openai(sdk, mode=Mode.RESPONSES_TOOLS)
-        assert isinstance(client, AsyncInstructor)
-        results = []
-        for _ in range(2):
-            pending = client.responses.create(
-                model="local-contract",
-                messages=[{"role": "user", "content": "answer"}],
-                response_model=Answer,
-                cache=cache,
-                max_retries=1,
-            )
-            assert isawaitable(pending)
-            results.append(await pending)
     assert len(calls) == 1
-    for result in results:
-        assert isinstance(result, Answer)
-        assert result.model_dump() == {"value": 42, "label": "default-label"}

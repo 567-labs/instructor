@@ -1,13 +1,18 @@
-> Please use conventional commits to describe your changes. For example, `feat: add new feature` or `fix: fix a bug`. If you are unsure, leave the title as `...` and AI will handle it.
+## What changed?
 
-## Describe your changes
+Describe the behavior before and after the change. Link the issue or a
+related PR if available.
 
-...
+## How can a reviewer reproduce it?
 
-## Issue ticket number and link
+Provide the smallest synthetic input and the command for its offline test.
+Include the provider, mode and SDK version when relevant. Omit credentials
+and private payloads.
 
-## Checklist before requesting a review
+## Checks
 
-- [ ] I have performed a self-review of my code
-- [ ] If it is a core feature, I have added thorough tests.
-- [ ] If it is a core feature, I have added documentation.
+- [ ] The regression case fails before the fix and passes afterward.
+- [ ] I checked other callers of the changed code and reported any skipped checks.
+- [ ] I updated the documentation and changelog for user-visible changes.
+
+For provider declarations, run `uv run --no-sync python -m scripts.provider_reference --write`.

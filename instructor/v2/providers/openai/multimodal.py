@@ -2,108 +2,47 @@
 
 from __future__ import annotations
 
-import base64
-from typing import Any
-
+import instructor as api
+from instructor._types import Payload
+from instructor.v2.core.media_http import MAX_PDF_BYTES, _encode, fetch_remote_content, inline_data, is_http_url
+from instructor.v2.core.mode import RESPONSES_MODES as RESPONSES_MODES
 from instructor.v2.core.mode import Mode
-from instructor.v2.core.remote import MAX_PDF_BYTES, fetch_remote_content
-
-RESPONSES_MODES = {Mode.RESPONSES_TOOLS, Mode.RESPONSES_TOOLS_WITH_INBUILT_TOOLS}
 
 
-def image_to_openai(image: Any, mode: Mode) -> dict[str, Any]:
-    image_type = "input_image" if mode in RESPONSES_MODES else "image_url"
-    if (
-        isinstance(image.source, str)
-        and image.source.startswith(("http://", "https://"))
-        and not image.is_base64(image.source)
-    ):
-        if mode in RESPONSES_MODES:
-            return {"type": "input_image", "image_url": image.source}
-        return {"type": image_type, "image_url": {"url": image.source}}
-    if image.data or image.is_base64(str(image.source)):
-        data = image.data or str(image.source).split(",", 1)[1]
-        if mode in RESPONSES_MODES:
-            return {
-                "type": "input_image",
-                "image_url": f"data:{image.media_type};base64,{data}",
-            }
-        return {
-            "type": image_type,
-            "image_url": {"url": f"data:{image.media_type};base64,{data}"},
-        }
-    raise ValueError("Image data is missing for base64 encoding.")
+def image_to_openai(image: api.Image, mode: Mode) -> Payload:
+    url = image.source if is_http_url(image.source) else f"data:{image.media_type};base64,{inline_data(image)}"
+    if mode in RESPONSES_MODES:
+        return {"type": "input_image", "image_url": url}
+    return {"type": "image_url", "image_url": {"url": url}}
 
 
-def audio_to_openai(audio: Any, mode: Mode) -> dict[str, Any]:
+def audio_to_openai(audio: api.Audio, mode: Mode) -> Payload:
     if mode in RESPONSES_MODES:
         raise ValueError("OpenAI Responses doesn't support audio")
 
     # Chat Completions accepts only WAV or MP3. Reject other formats instead of
     # sending mislabeled bytes that the API cannot decode.
-    media_type = (getattr(audio, "media_type", "") or "").lower()
-    format_by_media_type = {
-        "audio/mp3": "mp3",
-        "audio/mpeg": "mp3",
-        "audio/mpga": "mp3",
-        "audio/wav": "wav",
-        "audio/x-wav": "wav",
-    }
-    if media_type not in format_by_media_type:
-        raise ValueError(
-            f"Unsupported OpenAI audio format: {media_type or 'unknown'}. "
-            "Expected WAV or MP3."
-        )
-
-    return {
-        "type": "input_audio",
-        "input_audio": {
-            "data": audio.data,
-            "format": format_by_media_type[media_type],
-        },
-    }
+    mime = (getattr(audio, "media_type", "") or "").lower()
+    if mime in {"audio/mp3", "audio/mpeg", "audio/mpga"}:
+        fmt = "mp3"
+    elif mime in {"audio/wav", "audio/x-wav"}:
+        fmt = "wav"
+    else:
+        raise ValueError(f"Unsupported OpenAI audio format: {mime or 'unknown'}. Expected WAV or MP3.")
+    return {"type": "input_audio", "input_audio": {"data": audio.data, "format": fmt}}
 
 
-def pdf_to_openai(pdf: Any, mode: Mode) -> dict[str, Any]:
-    input_file_type = "input_file" if mode in RESPONSES_MODES else "file"
-    if (
-        isinstance(pdf.source, str)
-        and pdf.source.startswith(("http://", "https://"))
-        and not pdf.data
-    ):
-        response = fetch_remote_content(
-            pdf.source,
-            max_bytes=MAX_PDF_BYTES,
-            timeout=30,
-        )
-        data = base64.b64encode(response.content).decode("utf-8")
-        if mode in RESPONSES_MODES:
-            return {
-                "type": input_file_type,
-                "filename": pdf.source,
-                "file_data": f"data:{pdf.media_type};base64,{data}",
-            }
-        return {
-            "type": input_file_type,
-            "file": {
-                "filename": pdf.source,
-                "file_data": f"data:{pdf.media_type};base64,{data}",
-            },
-        }
-    if pdf.data or pdf.is_base64(str(pdf.source)):
-        data = pdf.data or str(pdf.source).split(",", 1)[1]
-        filename = pdf.source if isinstance(pdf.source, str) else str(pdf.source)
-        if mode in RESPONSES_MODES:
-            return {
-                "type": input_file_type,
-                "filename": filename,
-                "file_data": f"data:{pdf.media_type};base64,{data}",
-            }
-        return {
-            "type": input_file_type,
-            "file": {
-                "filename": filename,
-                "file_data": f"data:{pdf.media_type};base64,{data}",
-            },
-        }
-    raise ValueError("PDF data is missing for base64 encoding.")
+def pdf_to_openai(pdf: api.PDF, mode: Mode) -> Payload:
+    source = pdf.source
+    if not pdf.data and is_http_url(source):
+        data = _encode(fetch_remote_content(source, max_bytes=MAX_PDF_BYTES, timeout=30).content)
+    else:
+        data = inline_data(pdf, "PDF data is missing for base64 encoding.")
+    name = source if isinstance(source, str) else source.name
+    # Preserve short names. A data URI can contain megabytes, and signed URLs contain secrets.
+    if len(name) > 255 or (is_http_url(name) and ("?" in name or "#" in name or "@" in name)):
+        name = "document.pdf"
+    file = {"filename": name, "file_data": f"data:{pdf.media_type};base64,{data}"}
+    if mode in RESPONSES_MODES:
+        return {"type": "input_file", **file}
+    return {"type": "file", "file": file}

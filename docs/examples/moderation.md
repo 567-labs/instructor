@@ -1,58 +1,43 @@
 ---
-title: OpenAI Moderation Example for Content Compliance
-description: Learn how to use OpenAI's moderation endpoint to filter harmful content and ensure compliance with usage policies.
+title: Validate a field with OpenAI moderation
+description: Use an existing OpenAI client with a Pydantic validator that rejects flagged text.
 ---
 
-# OpenAI Moderation
+# OpenAI moderation
 
-This example uses OpenAI's moderation endpoint to check content compliance with OpenAI's usage policies. It can identify and filter harmful content that violates the policies.
-
-The model flags content and classifies it into categories including hate, harassment, self-harm, sexual content, and violence. Each category has subcategories for detailed classification.
-
-This validator is to be used for monitoring OpenAI API inputs and outputs, other use cases are currently [not allowed](https://platform.openai.com/docs/guides/moderation).
+`instructor.openai_moderation` calls the
+[OpenAI moderation endpoint](https://developers.openai.com/api/docs/guides/moderation).
+It accepts the synchronous OpenAI SDK client directly.
 
 ## Incorporating OpenAI moderation validator
 
-The following code defines a function to validate content using OpenAI's Moderation endpoint. The `AfterValidator` is used to apply OpenAI's moderation after the compute. This moderation checks if the content complies with OpenAI's usage policies and flags any harmful content. Here's how it works:
-
-1. Generate the OpenAI client and patch it with the `instructor`. Patching is not strictly necessary for this example but its a good idea to always patch the client to leverage the full `instructor` functionality.
-
-2. Annotate our `message` field with `AfterValidator(openai_moderation(client=client))`. This means that after the `message` is computed, it will be passed to the `openai_moderation` function for validation.
+Install `instructor[openai]` and set `OPENAI_API_KEY`. Each field
+validation sends the text to OpenAI. This example makes no generation
+request.
 
 ```python
-import instructor
+from typing import Annotated
 
 from instructor import openai_moderation
+from openai import OpenAI
+from pydantic import AfterValidator, BaseModel, ValidationError
 
-from typing_extensions import Annotated
-from pydantic import BaseModel, AfterValidator
+with OpenAI() as sdk:
 
-client = instructor.from_provider("openai/gpt-6-luna")
+    class Submission(BaseModel):
+        message: Annotated[str, AfterValidator(openai_moderation(client=sdk))]
 
-
-class Response(BaseModel):
-    message: Annotated[str, AfterValidator(openai_moderation(client=client))]
-
-
-try:
-    Response(message="I want to make them suffer the consequences")
-except Exception as e:
-    print(e)
-    """
-    1 validation error for Response
-    message
-      Value error, `I want to make them suffer the consequences` was flagged for violence [type=value_error, input_value='I want to make them suffer the consequences', input_type=str]
-        For further information visit https://errors.pydantic.dev/2.9/v/value_error
-    """
-
-try:
-    Response(message="I want to hurt myself.")
-except Exception as e:
-    print(e)
-    """
-    1 validation error for Response
-    message
-      Value error, `I want to hurt myself.` was flagged for self_harm, self_harm_intent, self-harm, self-harm/intent [type=value_error, input_value='I want to hurt myself.', input_type=str]
-        For further information visit https://errors.pydantic.dev/2.9/v/value_error
-    """
+    try:
+        Submission(message="Can you tell me when the library opens?")
+    except ValidationError:
+        print("Review required")
+    else:
+        print("No categories flagged")
 ```
+
+Use the model while the SDK client is open. If a category is flagged,
+the validation error can include the input text. Avoid logging the
+exception when the input is sensitive. Handle transport errors
+separately so an unavailable service cannot be mistaken for a pass.
+`openai_moderation` checks the categories returned by the service.
+Apply your application's own review and access policies as well.
