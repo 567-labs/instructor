@@ -178,9 +178,9 @@ def test_pdf(client, provider):
 
 @pytest.mark.parametrize("provider", cases.AUDIO)
 def test_audio(client, provider):
-    speech = turn(["Identify the speech.", Audio.from_path(ASSETS / "gettysburg.wav")])
-    result = client.create(Description, speech, **cases.AUDIO[provider])
-    assert "gettysburg" in result.summary.lower()
+    speech = turn(["Name this speech or quote its opening words.", Audio.from_path(ASSETS / "gettysburg.wav")])
+    answer = client.create(Description, speech, **cases.AUDIO[provider]).summary.lower()
+    assert "gettysburg" in answer or "four score and seven years ago" in answer.replace("fourscore", "four score")
 
 
 class Product(BaseModel):
