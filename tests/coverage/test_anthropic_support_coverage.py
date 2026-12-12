@@ -51,12 +51,22 @@ async def test_anthropic_factory_binds_the_requested_endpoint(asynchronous, beta
         await resolve(sdk.close(), asynchronous)
 
 
-@pytest.mark.parametrize("host", ["bedrock", "vertex"])
-async def test_anthropic_wraps_hosted_messages(host, asynchronous, own_sdk):
+@pytest.mark.parametrize("host", ["bedrock", "bedrock-signed", "vertex"])
+async def test_anthropic_wraps_hosted_messages(host, asynchronous, own_sdk, monkeypatch):
     expected = {"name": "Jason", "age": 25}
+    signed = host == "bedrock-signed"
+    if signed:
+        pytest.importorskip("boto3")
+        monkeypatch.delenv("AWS_BEARER_TOKEN_BEDROCK", raising=False)
 
     def reply(request):
-        assert request.url.path == path and request.headers["authorization"] == "Bearer unit"
+        assert request.url.path == path
+        auth = request.headers["authorization"]
+        if signed:
+            assert auth.startswith("AWS4-HMAC-SHA256 Credential=unit/") and "/us-east-1/bedrock/aws4_request" in auth
+            assert request.headers["x-amz-security-token"] == "session"
+        else:
+            assert auth == "Bearer unit"
         assert json.loads(request.content)["tools"][0]["name"] == "User"
         result = message(tool("User", expected), stop_reason="tool_use")
         return sdk_httpx.Response(200, json=result.model_dump(exclude_none=True))
@@ -64,10 +74,18 @@ async def test_anthropic_wraps_hosted_messages(host, asynchronous, own_sdk):
     http = sdk_httpx.AsyncClient if asynchronous else sdk_httpx.Client
     client = http(transport=sdk_httpx.MockTransport(reply), trust_env=False)
     url = "https://anthropic.invalid"
-    if host == "bedrock":
+    if host != "vertex":
         path = "/model/claude-local/invoke"
         bedrock = anthropic.AsyncAnthropicBedrock if asynchronous else anthropic.AnthropicBedrock
-        sdk = bedrock(aws_region="us-east-1", api_key="unit", base_url=url, http_client=client)
+        sdk = bedrock(
+            aws_region="us-east-1",
+            api_key=None if signed else "unit",
+            aws_access_key="unit" if signed else None,
+            aws_secret_key="unit" if signed else None,
+            aws_session_token="session" if signed else None,
+            base_url=url,
+            http_client=client,
+        )
     else:
         path = "/projects/unit/locations/us-east5/publishers/anthropic/models/claude-local:rawPredict"
         vertex = anthropic.AsyncAnthropicVertex if asynchronous else anthropic.AnthropicVertex

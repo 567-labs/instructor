@@ -6,6 +6,7 @@ import socket
 from collections.abc import Iterable
 from functools import partial
 from typing import Any, Union
+from unittest.mock import patch
 
 import pytest
 from hypothesis import example, given, strategies as st
@@ -147,9 +148,6 @@ async def test_cache_isolation_across_requests_and_sdk_changes(local_provider, a
         assert len(calls) == before + (not hit)
         assert not {"cache", "context", "cache_namespace"} & calls[-1][2].keys()
 
-    with pytest.raises(ValueError, match="async validators are not supported"):
-        await resolve(first.create(Nested, messages, stream=True), asynchronous)
-    assert not calls
     await ask()
     await ask(hit=True)
     await ask(second)
@@ -182,11 +180,17 @@ def test_markers_fail_closed(model):
         prepare_response_model(model)
 
 
-def test_cache_rejects_marked_model():
+async def test_cache_rejects_marked_model(local_provider, asynchronous):
+    (client, _), calls = local_provider
     cache = AutoCache()
-    cache.set("key", '{"value":1}')
-    with pytest.raises(ValueError, match="async validators are not supported"):
-        load_cached_response(cache, "key", Marked)
+    with patch.object(cache, "get", return_value='{"value":1}') as lookup:
+        with pytest.raises(ValueError, match="async validators are not supported"):
+            load_cached_response(cache, "key", Marked)
+        for stream in (False, True):
+            with pytest.raises(ValueError, match="async validators are not supported"):
+                await resolve(client.create(Nested, messages, cache=cache, stream=stream), asynchronous)
+        lookup.assert_not_called()
+    assert not calls
 
 
 @pytest.mark.parametrize("connection", [remote._PublicHTTPConnection, remote._PublicHTTPSConnection])

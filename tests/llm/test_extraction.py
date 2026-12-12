@@ -34,8 +34,7 @@ async def test_current_documented_model(provider, make_client) -> None:
         "Superseded receipt RF-004: USD 29.00, purchase order PO-77. "
         "Corrected receipt RF-042: CAD 42.50. No purchase order was issued."
     )
-    model = cases.DOCUMENTED[provider]
-    spec = cases.SPECS[provider]
+    model, spec = cases.DOCUMENTED[provider], cases.SPECS[provider]
     client = await make_client(model=model)
     assert f"{provider}/{client.default_model}" == model
     assert client.provider is spec.client_provider and client.mode is spec.default_mode(client.default_model)
@@ -161,8 +160,9 @@ class Receipt(BaseModel):
 
 @pytest.mark.parametrize("provider", cases.VISION)
 def test_image(client):
-    result = client.create(Description, turn(["Describe the scene.", Image.from_path(ASSETS / "image.jpg")]))
-    assert result.summary.strip()
+    photo = turn(["Name the fruit and the color of its leaves.", Image.from_path(ASSETS / "image.jpg")])
+    answer = client.create(Description, photo).summary.lower()
+    assert "green" in answer and ("blueberry" in answer or "blueberries" in answer)
 
 
 @pytest.mark.parametrize("provider", cases.VISION)
