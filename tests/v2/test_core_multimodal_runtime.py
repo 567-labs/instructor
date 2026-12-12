@@ -27,6 +27,24 @@ def test_convert_contents_uses_responses_text_shape() -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    ("scheme", "mode"),
+    [("HTTP", Mode.TOOLS), ("HtTpS", Mode.RESPONSES_TOOLS)],
+)
+def test_convert_contents_preserves_case_insensitive_image_urls(
+    scheme: str, mode: Mode
+) -> None:
+    url = f"{scheme}://example.com/Picture.png?signature=AbC"
+    image = Image.from_url(url)
+
+    expected = (
+        {"type": "input_image", "image_url": url}
+        if mode == Mode.RESPONSES_TOOLS
+        else {"type": "image_url", "image_url": {"url": url}}
+    )
+    assert convert_contents(image, mode) == [expected]
+
+
 def test_convert_contents_routes_pdf_to_mistral(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

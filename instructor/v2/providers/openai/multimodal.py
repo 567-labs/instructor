@@ -15,7 +15,7 @@ def image_to_openai(image: Any, mode: Mode) -> dict[str, Any]:
     image_type = "input_image" if mode in RESPONSES_MODES else "image_url"
     if (
         isinstance(image.source, str)
-        and image.source.startswith(("http://", "https://"))
+        and image.source.lower().startswith(("http://", "https://"))
         and not image.is_base64(image.source)
     ):
         if mode in RESPONSES_MODES:
