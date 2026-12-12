@@ -97,7 +97,7 @@ elif provider == "anthropic":
     )
     data = response.content[0].input
 elif provider == "google":
-    # ... different API again
+    ...  # Google-specific API call omitted
 
 # With Instructor: One API for all providers
 client = instructor.from_provider("openai/gpt-6-luna")
