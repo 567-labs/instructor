@@ -832,10 +832,13 @@ def _build_perplexity(
                 "Set it with `export PERPLEXITY_API_KEY=<your-api-key>` or pass it as a kwarg api_key=<your-api-key>"
             )
 
+        base_url = kwargs.pop("base_url", "https://api.perplexity.ai")
+        sdk_options = _take_openai_sdk_options(kwargs)
+
         client = (
-            openai.AsyncOpenAI(api_key=api_key, base_url="https://api.perplexity.ai")
+            openai.AsyncOpenAI(api_key=api_key, base_url=base_url, **sdk_options)
             if async_client
-            else openai.OpenAI(api_key=api_key, base_url="https://api.perplexity.ai")
+            else openai.OpenAI(api_key=api_key, base_url=base_url, **sdk_options)
         )
         result = from_perplexity(
             client, model=model_name, **_with_requested_mode(kwargs, mode)
