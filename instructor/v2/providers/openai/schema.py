@@ -88,28 +88,23 @@ def make_strict_schema(schema: dict[str, Any]) -> dict[str, Any]:
         # already use. Traverse schema keywords only, leaving metadata intact.
         if isinstance(schema, bool):
             return
+        schema_type = schema.get("type")
+        is_object = schema_type == "object" or (
+            isinstance(schema_type, list) and "object" in schema_type
+        )
         properties = schema.get("properties")
         additional = schema.get("additionalProperties")
         if (
             isinstance(additional, dict)
             or (additional is True and not properties)
-            or (
-                schema.get("type") == "object"
-                and "properties" not in schema
-                and additional is None
-            )
+            or (is_object and "properties" not in schema and additional is None)
             or schema.get("patternProperties")
         ):
             raise ValueError(
                 "Arbitrary mapping schemas are not supported by OpenAI "
                 "strict mode; use a model with named fields or pass strict=False"
             )
-        schema_type = schema.get("type")
-        if (
-            schema_type == "object"
-            or (isinstance(schema_type, list) and "object" in schema_type)
-            or isinstance(properties, dict)
-        ):
+        if is_object or isinstance(properties, dict):
             schema["additionalProperties"] = False
         if isinstance(properties, dict):
             schema["required"] = list(properties)
