@@ -194,6 +194,21 @@ def test_strict_mapping_fields_are_rejected_without_losing_value_schema(
     assert MappingDocument.model_json_schema() == original
 
 
+@pytest.mark.parametrize("types", [["object", "null"], ["null", "object"]])
+def test_nullable_mapping_requires_non_strict_mode(types: list[str]) -> None:
+    source = {"type": "object", "properties": {"values": {"type": types}}}
+    original = deepcopy(source)
+    request = request_for(custom_model(source))
+
+    with pytest.raises(ValueError, match="mapping.*OpenAI.*strict"):
+        request.to_openai_format()
+
+    request.strict = False
+    output = request.to_openai_format()["body"]["response_format"]["json_schema"]
+    assert output["schema"] == original
+    assert source == original
+
+
 def test_schema_valued_additional_properties_with_named_fields_is_rejected() -> None:
     source = {
         "type": "object",
