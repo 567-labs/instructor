@@ -24,6 +24,7 @@ async def check_clients(sync: anthropic.Anthropic, remote: anthropic.AsyncAnthro
     assert_type(v2.from_anthropic(sync), Instructor)
     assert_type(provider.from_anthropic(remote), AsyncInstructor)
     client = from_anthropic(sync)
+    from_anthropic(sync, validation_feedback="compactt")  # ty: ignore[no-matching-overload]
     turns: list[anthropic.types.MessageParam] = [{"role": "user", "content": "lookup"}]
     assert_type(client.create(Answer, turns), Answer)
     assert_type(client, Instructor)

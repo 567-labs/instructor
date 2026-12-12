@@ -7,6 +7,7 @@ import shlex
 from collections.abc import Iterator
 from itertools import groupby
 from pathlib import Path
+from runpy import run_path
 from textwrap import dedent
 
 import pytest
@@ -70,31 +71,6 @@ def test_guide_imports() -> None:
         assert names <= imports, f"{path} uses {sorted(names - imports)} without an import"
 
 
-def check_example_api(node: ast.AST, path: Path) -> None:
-    match node:
-        case ast.Call(func=ast.Attribute(attr="from_openai"), args=[], keywords=[]):
-            pytest.fail(f"{path} must pass an SDK client to from_openai")
-        case ast.ImportFrom(module="pydantic", names=names):
-            assert DEPRECATED_PYDANTIC.isdisjoint(name.name for name in names), path
-        case ast.Call(func=ast.Name(id="Field"), keywords=keywords):
-            old = {"min_items", "max_items", "example", "allow_mutation", "regex"}
-            assert not old.intersection(k.arg for k in keywords), path
-        case ast.Attribute(
-            attr="applymap" | "parse_obj" | "parse_raw" | "schema_json" | "__fields__" | "utcnow" | "utcfromtimestamp"
-        ):
-            pytest.fail(f"{path} uses {node.attr}")
-        case ast.Constant(value=str(value)) if value.rsplit("/", 1)[-1] in RETIRED_MODELS:
-            pytest.fail(f"{path} recommends an obsolete model ID {value}")
-        case ast.Attribute(value=ast.Name(id="asyncio"), attr="iscoroutinefunction"):
-            pytest.fail(f"{path} should use inspect.iscoroutinefunction")
-        case ast.Attribute(value=ast.Name(id="YouTubeTranscriptApi"), attr="get_transcript" | "list_transcripts"):
-            pytest.fail(f"{path} should use YouTubeTranscriptApi().fetch() or .list()")
-        case ast.Call(func=ast.Name(id="eval" | "exec")):
-            pytest.fail(f"{path} must not execute generated code")
-        case ast.FunctionDef():
-            check_validators(node, path)
-
-
 def check_validators(node: ast.FunctionDef, path: Path) -> None:
     for call in node.decorator_list:
         if not isinstance(call, ast.Call):
@@ -102,9 +78,8 @@ def check_validators(node: ast.FunctionDef, path: Path) -> None:
         name = ast.unparse(call.func).rsplit(".", 1)[-1]
         if name in {"field_validator", "model_validator"}:
             assert node.name != "model_validate", (path, node.name)
-        if name == "model_validator" and any(
-            k.arg == "mode" and isinstance(k.value, ast.Constant) and k.value.value == "after" for k in call.keywords
-        ):
+        mode = next((kw.value for kw in call.keywords if kw.arg == "mode"), None)
+        if name == "model_validator" and isinstance(mode, ast.Constant) and mode.value == "after":
             assert node.args.args[0].arg != "cls", (path, node.name)
 
 
@@ -125,6 +100,7 @@ def check_provider(call: ast.Call, factory: str, path: Path) -> None:
     options = {k.arg: k.value for k in call.keywords}
     match call.args[0] if call.args else options.get("model"):
         case _ if factory in FACTORIES:
+            assert factory != "from_openai" or call.args or call.keywords, f"{path} must pass an SDK client"
             prefix, name = FACTORIES[factory].aliases[0], ""
         case ast.Constant(value=str(model)) | ast.JoinedStr(values=[ast.Constant(value=str(model))]):
             prefix, name = split_model(model)
@@ -155,7 +131,7 @@ def check_provider(call: ast.Call, factory: str, path: Path) -> None:
 
 def test_documented_providers_and_modes(capsys):
     for path, source in example_sources(blog=True):
-        if path.name == "error_handling.md" and "invalid-format" in source:
+        if path == Path("docs/concepts/error_handling.md") and "invalid-format" in source:
             exec(compile(source, str(path), "exec"), {})
             errors = capsys.readouterr().out
             assert "provider/model-name" in errors and "perplexity" in errors
@@ -168,44 +144,51 @@ def test_documented_providers_and_modes(capsys):
 
 def test_current_examples_avoid_retired_apis():
     legacy = {m.name for m in DEPRECATED_TO_CORE if m is not Mode.TOOLS_STRICT}  # Still native on Bedrock.
+    retired = {
+        "Mode": legacy,
+        "instructor.Mode": legacy,
+        "asyncio": {"iscoroutinefunction"},
+        "YouTubeTranscriptApi": {"get_transcript", "list_transcripts"},
+        "openai": {"ChatCompletion", "Completion", "Embedding"},
+        "pydantic": DEPRECATED_PYDANTIC,
+    }
+    old_field_options = {"min_items", "max_items", "example", "allow_mutation", "regex"}
+    attributes = {"applymap", "parse_obj", "parse_raw", "schema_json", "__fields__", "utcnow", "utcfromtimestamp"}
+    modules = {"instructor.exceptions", "instructor.hooks", "vertexai.generative_models", "google.generativeai"}
     public = {
         "instructor": {*instructor.__all__, *FACTORIES, "__version__", *(p.stem for p in Path("instructor").iterdir())}
         - RETIRED_APIS,
-        "dsl": set(dsl.__all__),
-        "instructor.dsl": set(dsl.__all__),
+        "dsl": dsl.__all__,
+        "instructor.dsl": dsl.__all__,
     }
-    imports = {"instructor.exceptions", "instructor.hooks", "vertexai.generative_models", "google.generativeai"}
-    retired = imports | RETIRED_APIS
     for path, source in example_sources():
         for node in ast.walk(ast.parse(source, filename=str(path), feature_version=(3, 10))):
-            check_example_api(node, path)
-            if isinstance(node, ast.Attribute):
-                owner = ast.unparse(node.value)
-                if owner in ("Mode", "instructor.Mode"):
-                    assert node.attr not in legacy, (path, node.attr)
-                if owner in public:
-                    assert node.attr in public[owner], (path, node.attr)
-                if owner == "openai":
-                    assert node.attr not in {"ChatCompletion", "Completion", "Embedding"}, (path, node.attr)
-            elif isinstance(node, ast.ImportFrom):
-                assert node.module not in imports, (path, node.module)
-            elif isinstance(node, ast.alias):
-                assert node.name not in retired, (path, node.name)
-            elif isinstance(node, ast.keyword):
-                assert node.arg != "validation_context", path
+            match node:
+                case ast.Attribute(value=value, attr=name):
+                    owner = ast.unparse(value)
+                    assert name not in attributes and name not in retired.get(owner, ()), (path, owner, name)
+                    assert owner not in public or name in public[owner], (path, owner, name)
+                case ast.ImportFrom(module=str(module), names=names):
+                    assert module not in modules, (path, module)
+                    assert retired.get(module, set()).isdisjoint(n.name for n in names), (path, module)
+                case ast.alias(name=name):
+                    assert name not in modules and name not in RETIRED_APIS, (path, name)
+                case ast.keyword(arg="validation_context"):
+                    pytest.fail(f"{path} should pass context instead of validation_context")
+                case ast.Constant(value=str(value)) if value.rsplit("/", 1)[-1] in RETIRED_MODELS:
+                    pytest.fail(f"{path} recommends an obsolete model ID {value}")
+                case ast.FunctionDef():
+                    check_validators(node, path)
+                case ast.Call(func=ast.Name(id=name), keywords=options):
+                    assert name not in ("eval", "exec"), f"{path} must not execute generated code"
+                    assert name != "Field" or old_field_options.isdisjoint(k.arg for k in options), path
 
 
 def test_generated_endpoint_matches_the_checked_example():
-    from runpy import run_path
-
     root = Path("examples/codegen-from-schema")
     render = run_path(str(root / "create_fastapi_app.py"))["render_app"]
-    code = render(
-        "api/v1/extract_person",
-        "extract_person",
-        "ExtractPerson",
-        "Extract the person from the following: {{biography}}",
-    )
+    prompt = "Extract the person from the following: {{biography}}"
+    code = render("api/v1/extract_person", "extract_person", "ExtractPerson", prompt)
     assert ast.dump(ast.parse(code)) == ast.dump(ast.parse((root / "run.py").read_text()))
     with pytest.raises(ValueError, match="identifier"):
         render("/x", "class", "Record", "")
@@ -219,20 +202,17 @@ def test_documented_python(example: CodeExample, eval_example: EvalExample, pyte
         target_version="py38" if "blog" in example.path.parts else "py310",
         ruff_ignore=["F821"] if expanded is example else [],
     )
+    ast.parse(expanded.source, filename=str(example), feature_version=(3, 10))
+    # Snippet directives are read-only and never run, even on a live concepts page.
     if expanded is not example:
-        # A guide update must never replace a snippet directive with a copy of the file.
-        eval_example.lint(expanded)
-        return
-    ast.parse(example.source, filename=str(example), feature_version=(3, 10))
+        return eval_example.lint(expanded)
     if eval_example.update_examples:
         eval_example.format(example)
     else:
         eval_example.lint(example)
     if example.path in LIVE_CONCEPTS and pytestconfig.getoption("run_doc_examples"):
-        if eval_example.update_examples:
-            eval_example.run_print_update(example)
-        else:
-            eval_example.run(example)
+        run = eval_example.run_print_update if eval_example.update_examples else eval_example.run
+        run(example)
 
 
 def test_standalone_examples_defer_provider_setup():

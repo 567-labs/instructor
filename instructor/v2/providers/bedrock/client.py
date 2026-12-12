@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from typing import Any, TypeAlias, overload
 
+from typing_extensions import Unpack
+
 import instructor as api
 from instructor import _optional as optional
 from instructor.v2.core.providers import Mode, Provider
-from instructor.v2.providers._clients import Async, Sync, bind, check_type, client_exports, require_sdk
+from instructor.v2.providers._clients import Async, Options, Sync, bind, check_type, client_exports, require_sdk
 
 _Client: TypeAlias = "optional.bedrock.BaseClient"
 
@@ -16,13 +18,13 @@ __getattr__ = client_exports(globals(), BaseClient="botocore.client:BaseClient")
 
 @overload
 def from_bedrock(
-    client: _Client, mode: Mode | None = ..., async_client: Sync = False, model: str | None = None, **kw: Any
+    client: _Client, mode: Mode | None = ..., async_client: Sync = ..., model: str | None = None, **kw: Unpack[Options]
 ) -> api.Instructor: ...
 
 
 @overload
 def from_bedrock(
-    client: _Client, mode: Mode | None = ..., async_client: Async = ..., model: str | None = None, **kw: Any
+    client: _Client, mode: Mode | None = ..., async_client: Async = ..., model: str | None = None, **kw: Unpack[Options]
 ) -> api.AsyncInstructor: ...
 
 

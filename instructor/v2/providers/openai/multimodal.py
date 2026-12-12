@@ -38,7 +38,7 @@ def pdf_to_openai(pdf: api.PDF, mode: Mode) -> Payload:
         data = _encode(fetch_remote_content(source, max_bytes=MAX_PDF_BYTES, timeout=30).content)
     else:
         data = inline_data(pdf, "PDF data is missing for base64 encoding.")
-    name = str(source)
+    name = source if isinstance(source, str) else source.name
     # Preserve short names. A data URI can contain megabytes, and signed URLs contain secrets.
     if len(name) > 255 or (is_http_url(name) and ("?" in name or "#" in name or "@" in name)):
         name = "document.pdf"

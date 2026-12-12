@@ -18,13 +18,13 @@ from pydantic import ValidationError
 from instructor import Mode, Provider
 from instructor.processing import handle_reask_kwargs
 from instructor.processing.function_calls import response_schema
-from instructor.v2.core.errors import ConfigurationError
+from instructor.v2.core.errors import ConfigurationError, ResponseParsingError
 from instructor.v2.core.handler import ModeHandler
 from instructor.v2.core.provider_specs import PROVIDER_SPECS
 from instructor.v2.core.registry import mode_registry, normalize_mode
-from tests.coverage._bedrock import text_response, tool_response
-from tests.coverage._openai import chat_completion, function_response, tool_call
-from tests.v2._answers import Answer as DefaultAnswer
+from tests._models import turn
+from tests.coverage._openai import chat_completion, function_response
+from tests.v2._answers import Answer as DefaultAnswer, Person, sdk_response
 
 pytestmark = pytest.mark.filterwarnings("error::DeprecationWarning")
 PAIRS = [(p, m) for p, spec in PROVIDER_SPECS.items() for m in spec.supported_modes]
@@ -85,44 +85,17 @@ def _response_model(mode: Mode, target: type[DefaultAnswer] = _SCHEMA) -> Any:
     return GenericAlias(Iterable, target) if mode == Mode.PARALLEL_TOOLS else target
 
 
-def _response(provider: Provider, mode: Mode, payload: dict[str, Any], *, limited: bool = False) -> Any:
+def _response(provider: Provider, mode: Mode, payload: dict[str, Any], *, limited=False, name="Answer") -> Any:
     is_tool = mode in {Mode.TOOLS, Mode.TOOLS_STRICT, Mode.PARALLEL_TOOLS}
     text = json.dumps(payload)
     if mode == Mode.RESPONSES_TOOLS:
-        return function_response("test", "Answer", text, status="incomplete" if limited else "completed")
+        return function_response("test", name, text, status="incomplete" if limited else "completed")
     if mode == Mode.MD_JSON:
         text = f"```json\n{text}\n```"
-    if provider == Provider.ANTHROPIC:
-        pytest.importorskip("anthropic")
-        from anthropic.types import TextBlock
-
-        from tests.coverage._anthropic import message, tool
-
-        block = tool("Answer", payload) if is_tool else TextBlock(type="text", text=text)
-        return message(block, stop_reason="max_tokens" if limited else "end_turn")
-    if provider == Provider.BEDROCK:
-        body = tool_response(payload) if is_tool else text_response(text)
-        return dict(body, stopReason="max_tokens" if limited else "end_turn")
-    if provider is Provider.GENAI:
-        pytest.importorskip("google.genai")
-        from google.genai import types
-
-        part = (
-            types.Part.from_function_call(name="Answer", args=payload) if is_tool else types.Part.from_text(text=text)
-        )
-        reason = types.FinishReason.MAX_TOKENS if limited else types.FinishReason.STOP
-        return types.GenerateContentResponse(
-            candidates=[types.Candidate(content=types.Content(parts=[part]), finish_reason=reason)]
-        )
-    if provider in (Provider.COHERE, Provider.XAI):
-        end = "MAX_TOKENS" if provider == Provider.COHERE else "REASON_MAX_LEN"
-        call = SimpleNamespace(parameters=payload) if provider == Provider.COHERE else tool_call("Answer", payload)
-        return SimpleNamespace(text=text, tool_calls=[call] if is_tool else [], finish_reason=end if limited else None)
-    return chat_completion(
-        content=None if is_tool else text,
-        tool_calls=[tool_call("Answer", payload)] if is_tool else [],
-        finish_reason="length" if limited else None,
-    )
+    if provider is Provider.COHERE:
+        tools = [SimpleNamespace(parameters=payload)] if is_tool else []
+        return SimpleNamespace(text=text, tool_calls=tools, finish_reason="MAX_TOKENS" if limited else None)
+    return sdk_response(provider, [(name, payload)] if is_tool else [], text=None if is_tool else text, limited=limited)
 
 
 @wire_cases
@@ -131,9 +104,7 @@ def test_prepare_request(provider, mode, typed):
     require_request_sdk(provider, mode)
     handlers = mode_registry.get_handlers(provider, mode)
     prepare = handlers.request_handler
-    messages = [{"role": "user", "content": "What is 2+2?"}]
-    if provider is Provider.COHERE:
-        messages.clear()
+    messages = [] if provider is Provider.COHERE else turn("What is 2+2?")
     kwargs: dict[str, Any] = {"messages": messages}
     if typed and mode in (Mode.TOOLS, Mode.PARALLEL_TOOLS) and provider not in (Provider.GENAI, Provider.BEDROCK):
         kwargs["tool_choice"] = {"type": "any"} if provider is Provider.ANTHROPIC else "none"
@@ -154,6 +125,66 @@ def test_prepare_request(provider, mode, typed):
             assert result["messages"] is not messages
         handlers.reask_handler(result, _response(provider, mode, {}), ValueError("answer is required"))
         assert kwargs == original
+
+
+@pytest.mark.parametrize(
+    "provider", [Provider.OPENAI, Provider.MISTRAL, Provider.WRITER, Provider.XAI, Provider.COHERE]
+)
+@pytest.mark.parametrize("mode", [Mode.TOOLS, Mode.MD_JSON, Mode.JSON_SCHEMA])
+@pytest.mark.parametrize("history", [False, True])
+def test_nested_request_and_validated_reply(provider, mode, history):
+    require_request_sdk(provider, mode)
+    handler = mode_registry.get_handlers(provider, mode)
+    options: dict[str, Any] = dict(max_tokens=500, temperature=0.7)
+    if history and provider is Provider.COHERE:
+        options.update(message="question", chat_history=[{"role": "user", "message": "hello"}])
+    else:
+        prefix = [{"role": "system", "content": "Be helpful."}] if history else []
+        options["messages"] = [*prefix, *turn("question")]
+    before = deepcopy(options)
+    assert handler.request_handler(None, options) == (None, before)
+    model, request = handler.request_handler(Person, options)
+    assert options == before and model is not None and issubclass(model, Person)
+    assert (request["max_tokens"], request["temperature"]) == (500, 0.7)
+    match provider, mode:
+        case Provider.COHERE, Mode.JSON_SCHEMA:
+            assert request["response_format"] == {"type": "json_object", "schema": Person.model_json_schema()}
+        case Provider.COHERE, Mode.TOOLS:
+            prompt, _ = request["chat_history" if history else "messages"]
+            assert all(
+                p in prompt["message" if history else "content"] for p in ("Extract a valid Person", "address", "age")
+            )
+        case Provider.COHERE, Mode.MD_JSON:
+            prompt = request["message"] if history else request["messages"][-1]["content"]
+            assert all(p in prompt for p in ("question", "markdown code block", "Schema:"))
+        case Provider.XAI, Mode.JSON_SCHEMA:
+            assert model is Person
+            assert request["_xai_json_schema"] == {"name": "Person", "schema": Person.model_json_schema()}
+        case _, Mode.JSON_SCHEMA:
+            fmt = request["response_format"]
+            schema = fmt["json_schema"]["schema"]
+            assert fmt["type"] == "json_schema" and schema["$defs"]["Address"]["required"] == ["city"]
+            assert schema["required"] == (
+                list(Person.model_fields) if provider is Provider.OPENAI else ["name", "address"]
+            )
+        case _, Mode.TOOLS:
+            if provider is Provider.XAI:
+                spec = request["_xai_tool"]
+            else:
+                (tool,) = request["tools"]
+                assert tool["type"] == "function"
+                spec = tool["function"]
+            assert spec["name"] == "Person"
+            assert sorted(spec["parameters"]["required"]) == ["address", "name"]
+            assert spec["parameters"]["properties"].keys() == {"name", "address", "tags", "age"}
+        case _, Mode.MD_JSON:
+            system = request["messages"][0]
+            assert system["role"] == "system" and "json_schema" in system["content"]
+            assert system["content"].startswith("Be helpful.\n\n") == history and '"age"' in system["content"]
+    answer = Person.model_validate({"name": "Ada", "age": 37, "address": {"city": "London"}})
+    reply = _response(provider, mode, answer.model_dump(), name="Person")
+    result = handler.response_parser(reply, model, strict=True)
+    assert isinstance(result, Person) and result.model_dump() == answer.model_dump()
 
 
 def parse(provider, mode, reply, target=_SCHEMA, **options):
@@ -237,3 +268,41 @@ def test_sdk_variants_preserve_context(provider, mode, value, strict):
         assert isinstance(result, DefaultAnswer) and result.answer == value * 3
         if provider is not Provider.COHERE:  # Cohere attaches the completion in the public retry loop.
             assert vars(result)["_raw_response"] is reply
+
+
+@pytest.mark.parametrize("provider", [Provider.MISTRAL, Provider.WRITER, Provider.XAI])
+@pytest.mark.parametrize("mode", [Mode.TOOLS, Mode.MD_JSON, Mode.JSON_SCHEMA])
+def test_direct_reask_with_and_without_tool_calls(provider, mode):
+    handler = mode_registry.get_handlers(provider, mode)
+    content = '{"answer":"bad"}'
+    if provider is Provider.XAI:
+        errors = {
+            Mode.TOOLS: "No tool calls returned",
+            Mode.MD_JSON: "Could not extract JSON",
+            Mode.JSON_SCHEMA: "Could not parse",
+        }
+        with pytest.raises(ValueError, match=errors[mode]):
+            handler.response_parser(SimpleNamespace(), DefaultAnswer)
+    elif mode is Mode.TOOLS:
+        reply = chat_completion(content=content if provider is Provider.MISTRAL else None)
+        message = "No tool calls found" if provider is Provider.MISTRAL else "No tool calls in Writer"
+        with pytest.raises(ResponseParsingError, match=message) as error:
+            handler.response_parser(reply, DefaultAnswer)
+        assert error.value.raw_response is reply
+        assert error.value.mode == (mode.name if provider is Provider.MISTRAL else mode.value)
+    for tools in [False, True] if mode is Mode.TOOLS else [False]:
+        turns = turn("extract")
+        kwargs = {"messages": turns}
+        raw = sdk_response(provider, [("Answer", {"answer": "bad"})] if tools else [], text=content)
+        result = handler.reask_handler(kwargs, raw, ValueError("bad score"))
+        assert result is not kwargs
+        if provider is Provider.XAI:  # Public retries isolate this shared legacy list.
+            assert result["messages"] is turns
+            roles = ["assistant", "user"] if mode is Mode.TOOLS else ["user"]
+        else:
+            assert len(turns) == 1
+            roles = ["assistant", "tool" if tools else "user"]
+        assert [row["role"] for row in result["messages"]] == ["user", *roles]
+        feedback = result["messages"][-1]["content"]
+        hint = "Correct your JSON" if provider is Provider.WRITER and mode is not Mode.TOOLS else "Validation Error"
+        assert hint in feedback and "bad score" in feedback

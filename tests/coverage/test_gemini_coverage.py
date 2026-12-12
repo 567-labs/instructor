@@ -7,24 +7,12 @@ from unittest.mock import Mock
 import pytest
 from google.genai import types
 from hypothesis import example, given, settings, strategies as st
-from pydantic import BaseModel
 
 from instructor.v2.dsl.partial import PartialBase
 from instructor.v2.providers.gemini import templating
 from instructor.v2.providers.genai import utils
 from instructor.v2.providers.genai.handlers import GenAIStructuredOutputsHandler, GenAIToolsHandler
-
-
-class Answer(BaseModel):
-    """A small structured answer returned by Gemini."""
-
-    value: int
-
-
-def test_incomplete_genai_turns_reject_missing_keys():
-    for turn in ({"role": "user"}, {"content": "hi"}, {}):
-        with pytest.raises(AssertionError, match="role and content"):
-            utils.convert_to_genai_messages([turn])
+from tests._models import Answer, turn
 
 
 @given(st.permutations(["string", "boolean", "integer", "number"]), st.lists(st.text(max_size=16), max_size=8))
@@ -41,16 +29,19 @@ def test_google_flattens_only_optional_unions(kinds, labels):
 
 
 @pytest.mark.parametrize(
-    ("message", "error"),
+    "message,error,reason",
     [
-        ({"role": "unknown", "content": "hi"}, "role: unknown"),
-        ({"role": "user", "content": [object()]}, "content item type"),
-        ({"role": "user", "content": 42}, "content type"),
-        (42, "message type"),
+        ({}, AssertionError, "role and content"),
+        ({"role": "user"}, AssertionError, "role and content"),
+        ({"content": "hi"}, AssertionError, "role and content"),
+        ({"role": "unknown", "content": "hi"}, ValueError, "Unsupported role: unknown"),
+        ({"role": "user", "content": [object()]}, ValueError, "Unsupported content item type"),
+        ({"role": "user", "content": 42}, ValueError, "Unsupported content type"),
+        (42, ValueError, "Unsupported message type"),
     ],
 )
-def test_genai_rejects_invalid_messages(message, error):
-    with pytest.raises(ValueError, match="Unsupported " + error):
+def test_genai_rejects_invalid_messages(message, error, reason):
+    with pytest.raises(error, match=reason):
         utils.convert_to_genai_messages([message])
 
 
@@ -60,9 +51,7 @@ def test_genai_rejects_invalid_messages(message, error):
 def test_genai_prepares_raw_and_streaming_requests(tools, limit, explicit):
     """187517bf, d670d1b6, ee7c522f. Raw calls omit a schema. Streaming wraps the model and keeps native settings."""
     prepare = utils.handle_genai_tools if tools else utils.handle_genai_structured_outputs
-    options: dict[str, Any] = dict(
-        messages=[dict(role="user", content="hello")], generation_config={"max_tokens": limit}
-    )
+    options: dict[str, Any] = dict(messages=turn("hello"), generation_config={"max_tokens": limit})
     if explicit:
         options["messages"].append(dict(role="system", content="history"))
         options["system"] = "explicit"
@@ -96,21 +85,6 @@ def test_genai_tools_preserve_native_models_and_raw_conversion_hook(monkeypatch)
     _, prepared = utils.handle_genai_tools(Answer, {})
     assert isinstance(prepared["config"].tools[0], types.Tool)
     assert isinstance(prepared["config"].tool_config, types.ToolConfig)
-
-
-def test_legacy_reask_uses_the_current_tool_protocol():
-    call = types.FunctionCall(name="Answer", args={"value": "wrong"})
-    model_content = types.Content(role="model", parts=[types.Part(function_call=call)])
-    response = SimpleNamespace(candidates=[SimpleNamespace(content=model_content)])
-    reasked = utils.reask_genai_tools(
-        {"contents": [types.Content(role="user", parts=[types.Part.from_text(text="hi")])]},
-        response,
-        ValueError("value must be an integer"),
-    )
-    assert reasked["contents"][1] is model_content
-    function_response = reasked["contents"][2].parts[0].function_response
-    assert function_response.name == "Answer"
-    assert "value must be an integer" in function_response.response["error"]
 
 
 def test_gemini_templating_updates_text_parts_and_preserves_media_parts() -> None:

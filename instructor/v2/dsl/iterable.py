@@ -5,7 +5,7 @@ import re
 from collections.abc import AsyncGenerator, AsyncIterable, Callable, Generator, Iterable
 from dataclasses import dataclass, field
 from types import GenericAlias
-from typing import TYPE_CHECKING, Any, ClassVar, Generic, TypeVar, cast, get_args, get_origin
+from typing import TYPE_CHECKING, Any, ClassVar, ForwardRef, Generic, TypeVar, cast, get_args, get_origin
 
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError, create_model
 from pydantic_core import SchemaValidator, core_schema
@@ -254,6 +254,11 @@ class IterableBase(_stream.Extract[T]):
             return cls._adapter.validate_json(task_json, **kwargs)
         if isinstance(task, type):
             return unwrap_adapter(task.model_validate_json(task_json, **kwargs))
+        if isinstance(task, (str, ForwardRef)):
+            # Only the rebuilt model knows the namespace of an originally unresolved task.
+            json.loads(task_json)  # Require one complete value before embedding it.
+            wrapper = cast("type[_Items[T]]", cls)
+            return wrapper.model_validate_json('{"tasks":[' + task_json + "]}", **kwargs).tasks[0]
         # Try the declared model order for either spelling of a union.
         for member in get_args(task):
             try:
@@ -300,6 +305,6 @@ def IterableModel(
     items = cast("type[_Items[T]]", model)
     items.task_type = subtask_class
     # Annotated proxies model methods. Use its own schema to retain validators and discriminators.
-    if not all(map(is_model, members)):
+    if not isinstance(subtask_class, (str, ForwardRef)) and not all(map(is_model, members)):
         items._adapter = TypeAdapter(subtask_class)
     return items

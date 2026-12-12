@@ -9,7 +9,7 @@ Use `create_partial()` to update a preview while one record arrives.
 Each snapshot describes the same object. To receive a sequence of
 completed records, use [`create_iterable()`](iterable.md).
 
-## Understanding partial responses
+## Understanding Partial Responses
 
 Install `instructor[openai]` and set `OPENAI_API_KEY` for this example.
 
@@ -57,7 +57,7 @@ select an inner object if the outer one was cut off. For incremental
 updates, choose a [supported mode](../modes-comparison.md) that streams
 field values.
 
-## Reduce local processing
+## Reduce Local Processing
 
 Pass `snapshot_interval=8` to `create_partial()` to emit the first
 nonempty fragment immediately, then build a snapshot after at least eight
@@ -94,7 +94,7 @@ is incomplete. Ordinary defaults and zero-argument factories such as
 Instructor also handles incomplete `Literal` and enum values.
 `PartialLiteralMixin` is deprecated and can be removed from your models.
 
-## Asynchronous streaming
+## Asynchronous Streaming
 
 `create_partial()` returns an async generator directly. Use
 `contextlib.aclosing` if you might stop reading early.

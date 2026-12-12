@@ -44,15 +44,13 @@ await `client.create(...)`.
 
 ## Choose how Cohere returns JSON
 
-The default `Mode.TOOLS` places the schema in the conversation and reads
-JSON from the assistant's text. It supports `create_partial` and
-`create_iterable` streaming. To send a native `response_format` on a
-model that supports JSON Schema, use `Mode.JSON_SCHEMA` for a
-non-streaming call. Instructor validates the result in either mode.
+The default `Mode.TOOLS` puts the schema in the prompt and reads JSON
+from the reply. It supports `create_partial` and `create_iterable` streaming.
+For a non-streaming call on a model with native schema support, use
+`Mode.JSON_SCHEMA` and explicitly ask for JSON in your message.
 
-Cohere may log that `response_format.schema` is experimental. This notice
-comes from the SDK and does not mean your request failed. The factory
-forwards Cohere's `log_warning_experimental_features` client option.
+Cohere may log that `response_format.schema` is experimental.
+The SDK's `log_warning_experimental_features` option controls these notices.
 
 ## Using Cohere SDK directly
 

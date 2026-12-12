@@ -8,7 +8,7 @@ from typing import Literal
 import pytest
 
 from instructor import Mode, Provider
-from instructor.v2.auto_client import _PROVIDER_BUILDERS, supported_providers
+from instructor.v2.auto_client import supported_providers
 from instructor.v2.core.mode import DEPRECATED_TO_CORE
 from instructor.v2.core.openai_endpoints import OPENAI_ENDPOINTS, endpoint_providers
 from instructor.v2.core.provider_specs import ALIAS_TO_PROVIDER, PROVIDER_SPECS
@@ -18,7 +18,7 @@ from tests.v2._modes import mode_warning
 
 def test_manifest_and_compatibility_queries_agree() -> None:
     assert PROVIDER_SPECS[Provider.ANTHROPIC].legacy_modes[Mode.ANTHROPIC_REASONING_TOOLS] is Mode.TOOLS
-    assert set(supported_providers) == set(ALIAS_TO_PROVIDER) == set(_PROVIDER_BUILDERS)
+    assert set(supported_providers) == set(ALIAS_TO_PROVIDER)
     assert len(ALIAS_TO_PROVIDER) == sum(len(spec.aliases) for spec in PROVIDER_SPECS.values())
     declared = {(p, m) for p, spec in PROVIDER_SPECS.items() for m in spec.supported_modes}
     assert set(mode_registry.list_modes()) == declared

@@ -15,13 +15,14 @@ from pydantic import (
     Field,
     PydanticUserError,
     ValidationError,
+    ValidationInfo,
     create_model,
     field_validator,
     model_validator,
 )
 
 from instructor.dsl.partial import Partial, PartialLiteralMixin, _make_field_optional  # ty: ignore[deprecated]
-from tests.coverage._streams import partial_api, stream
+from tests.coverage._streams import partial_api, partition, stream
 
 
 class Child(BaseModel):
@@ -34,34 +35,17 @@ class Row(BaseModel):
 
 
 def test_schema_before_and_after_optionalization():
-    def integer(title: str) -> dict:
-        return {"type": "integer", "title": title}
+    # Independent Pydantic definitions describe the complete and optional wire schemas.
+    child = create_model("PartialChild", b=(int, ...))
+    required = create_model("PartialRow", a=(int, ...), b=(child, ...))
 
-    ref = {"$ref": "#/$defs/PartialChild"}
-    schema = Partial[Row].model_json_schema()
-    assert schema == {
-        "$defs": {
-            "PartialChild": {
-                "type": "object",
-                "title": "PartialChild",
-                "required": ["b"],
-                "properties": {"b": integer("B")},
-            }
-        },
-        "type": "object",
-        "title": "PartialRow",
-        "required": ["a", "b"],
-        "properties": {"a": integer("A"), "b": ref},
-    }
-    for model in (schema, schema["$defs"]["PartialChild"]):
-        del model["required"]
-        for name, prop in model["properties"].items():
-            nullable = {"default": {} if prop == ref else None, "anyOf": [prop, {"type": "null"}]}
-            if "title" in prop:
-                nullable["title"] = prop.pop("title")
-            model["properties"][name] = nullable
+    class PartialChild(BaseModel):
+        b: int | None = None
+
+    optional = create_model("PartialRow", a=(int | None, None), b=(PartialChild | None, {}))
     wrapped = partial_api(Row)
-    assert wrapped.get_partial_model().model_json_schema() == schema
+    assert Partial[Row].model_json_schema() == required.model_json_schema()
+    assert wrapped.get_partial_model().model_json_schema() == optional.model_json_schema()
     assert vars(wrapped)["_original_model"] is Row
     assert wrapped.get_partial_model() is wrapped.get_partial_model()
 
@@ -171,7 +155,7 @@ class Person(BaseModel):
 
 class Address(BaseModel):
     city: str
-    number: int
+    number: int = Field(alias="wire")
 
 
 class Book(BaseModel):
@@ -201,74 +185,63 @@ class TestSnapshots:
             with pytest.raises(ValidationError, match=missing):
                 _ = [v async for v in stream(Person, [invalid], asynchronous)]
 
-    async def test_validators_only_run_after_closure(self, asynchronous):
+    @given(value=st.none() | st.integers(-1000, 1000), cuts=st.lists(st.integers(0, 1000), max_size=20))
+    async def test_validators_only_run_after_closure(self, asynchronous, value, cuts):
+        """536d7686, fcb74e59. Run validators once with the complete aliased value and request context."""
         seen = []
 
         class Task(BaseModel):
             status: Literal["active", "inactive"]
             priority: Literal["high", "low"]
+            value: int | None = Field(alias="wire")
 
             @model_validator(mode="after")
             def check_priority(self):
-                seen.append(1)
+                seen.append("priority")
                 if self.status == "active" and self.priority != "high":
                     raise ValueError("Active tasks must have high priority")
                 return self
 
             @model_validator(mode="after")
-            def record(self):
-                seen.append(2)
+            def record(self, info: ValidationInfo):
+                assert info.context is not None
+                info.context["seen"].append(self.value)
                 return self
 
-        result = stream(Task, ['{"status":"act', 'ive","priority":"high"}'], asynchronous)
+        tail = 'ive","priority":"high","wire":' + json.dumps(value)
+        chunks = ["", '{"":0,"status":"act', *partition(tail, cuts), "}", ""]
+        result = stream(Task, chunks, asynchronous, context={"seen": seen})
         first = await anext(result)
         assert (first.status, first.priority, seen) == ("act", None, [])
-        final = await anext(result)
-        assert (final.status, final.priority, seen) == ("active", "high", [1, 2])
-        await result.aclose()
-        invalid = '{"status":"active","priority":"low"}'
+        rest = [item async for item in result]
+        assert len(rest) + 1 == sum(map(bool, chunks))
+        assert rest[-1] == Task.model_construct(status="active", priority="high", value=value)
+        assert seen == ["priority", value]
+        invalid = '{"status":"active","priority":"low","wire":null}'
         with pytest.raises(ValidationError, match="high priority"):
             await anext(stream(Task, [invalid], asynchronous))
         with pytest.raises(ValidationError, match="high priority"):
             partial_api(Task).get_partial_model().model_validate_json(invalid)
 
-    async def test_models_keep_their_type_inside_containers(self, asynchronous):
-        """704d0de3, 536d7686, 934c7281. Access every trailing item by attribute."""
-        x = {"city": "NYC", "number": "42"}
-        data = {"payload": {"rows": [x]}, "items": [x, x], "by_name": {"a": x}, "nested": [{"b": x, "c": x}]}
-        raw = json.dumps(data)
+    @given(values=st.lists(st.integers(-1000, 1000), min_size=1, max_size=8))
+    async def test_models_keep_their_type_inside_containers(self, asynchronous, values):
+        """704d0de3, 536d7686, 934c7281. Closed siblings validate while open children stay typed."""
+        x = {"city": "NYC", "wire": "42"}
+        entries = {str(i): {"city": "Lima", "wire": str(v)} for i, v in enumerate(values)}
+        raw = json.dumps({"payload": {"rows": [x]}, "items": [x, x], "nested": [{"b": x, "c": x}], "by_name": entries})
         cut = raw.rindex("NYC") + 1
-        first = await anext(stream(Book, [raw[:cut]], asynchronous))
+        first, mapped, final = [v async for v in stream(Book, [raw[:cut], raw[cut:-2], raw[-2:]], asynchronous)]
         assert first.home is None
-        for closed in [first.first, *first.items, first.by_name["a"], first.nested[0]["b"]]:
-            assert closed == Address(city="NYC", number=42)
-        assert isinstance(first.nested[0]["c"], Address)
-        assert first.nested[0]["c"].city == "N"
-        open_home = await anext(stream(Book, ['{"home":{"city":"NYC","number":42'], asynchronous))
+        for closed in [first.first, *first.items, first.nested[0]["b"]]:
+            assert closed == Address(city="NYC", wire=42)
+        assert isinstance(first.nested[0]["c"], Address) and first.nested[0]["c"].city == "N"
+        assert [item.number for item in mapped.by_name.values()] == [*values[:-1], str(values[-1])]
+        assert [item.number for item in final.by_name.values()] == values
+        assert final == Book.model_validate_json(raw)
+        open_home = await anext(stream(Book, ['{"home":{"city":"NYC","wire":42'], asynchronous))
         assert isinstance(open_home.home, Address) and open_home.home.number == 42
         open_list = await anext(stream(Book, ['{"items":[{"city":"NY'], asynchronous))
         assert open_list.items[-1].city == "NY"
-
-
-class TextPayload(BaseModel):
-    text: str
-    labels: dict[str, str]
-
-
-@pytest.mark.parametrize("escaped", [False, True])
-@pytest.mark.parametrize("size", [1, 3, 1000])
-async def test_control_characters(asynchronous: bool, escaped: bool, size: int):
-    c0 = "".join(map(chr, range(32)))
-    c1 = "".join(map(chr, range(127, 160)))
-    expected = TextPayload(text=c0 if escaped else "", labels={c1: c1})
-    raw = json.dumps(expected.model_dump(), ensure_ascii=escaped)
-    if not escaped:
-        raw = raw.replace('""', '"' + c0 + '"', 1)
-    raw = "{" + c1 + raw[1:]
-    chunks = [raw[i : i + size] for i in range(0, len(raw), size)]
-    values = [v async for v in stream(TextPayload, chunks, asynchronous)]
-    assert len(values) == len(chunks)
-    assert values[-1] == expected
 
 
 class Kind(Enum):

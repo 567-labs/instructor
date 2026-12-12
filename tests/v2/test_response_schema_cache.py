@@ -78,9 +78,12 @@ def test_literal_bool_and_int_keep_distinct_wire_types():
     assert models == [prepare_response_model(value) for value in values]
 
 
-def test_generic_cache_does_not_freeze_annotated_metadata():
+@pytest.mark.parametrize("record", [False, True])
+def test_generic_cache_does_not_freeze_annotated_metadata(record):
     spec = Field(description="before")
     hint: Any = list[Annotated[int, spec]]
+    if record:
+        hint = cast(Any, TypedDict)("Row", {"content": hint})
     first = prepare_response_model(hint)
     spec.description = "after"
     second = prepare_response_model(hint)
@@ -127,6 +130,12 @@ def test_rebuilding_the_input_invalidates_its_wrapper():
     class Editable(BaseModel):
         value: int
 
+    row = cast(Any, TypedDict)("Row", {"values": list[Editable]})
+    hints: list[Any] = [row, list[Editable | User], dict[str, Editable]]
+    originals = [prepare_response_model(hint) for hint in hints]
+    assert originals == [prepare_response_model(hint) for hint in hints]
+    Editable.model_rebuild(force=True)
+    assert all(prepare_response_model(hint) is not original for hint, original in zip(hints, originals, strict=True))
     first = response_schema(Editable)
     Editable.model_fields["value"].annotation = str
     Editable.model_rebuild(force=True)
@@ -184,7 +193,12 @@ def test_nested_typed_dict_edits_invalidate_the_outer_schema(value):
 
     outer = cast(Any, TypedDict)("Outer", {"payload": Inner})
     before = prepare_response_model(outer)
+    numeric: Any = prepare_response_model(Inner)
+    assert numeric is prepare_response_model(Inner)
+    assert numeric.model_validate({"value": value}).value == value
     Inner.__annotations__["value"] = str
+    textual: Any = prepare_response_model(Inner)
+    assert textual is not numeric and textual.model_validate({"value": str(value)}).value == str(value)
     after = prepare_response_model(outer)
     assert before is not after
     payload = {"payload": {"value": str(value)}}

@@ -24,33 +24,34 @@ class Price(BaseModel):
 
 
 budgets = st.one_of(st.none(), st.integers(-1, 32768))
+modes = pytest.mark.parametrize("mode", [Mode.TOOLS, Mode.JSON])
+models = pytest.mark.parametrize("model", [Price, None])
 
 
-@pytest.mark.parametrize("object_config", [False, True])
+@pytest.mark.parametrize("config", [dict, SimpleNamespace, types.GenerateContentConfig])
 @example(configured=None, override=None, pinned=False)
 @example(configured=1024, override=2048, pinned=True)
 @given(configured=budgets, override=budgets, pinned=st.booleans())
-def test_config_precedence(object_config, configured, override, pinned):
+def test_config_precedence(config, configured, override, pinned):
     """b31ffee1, 00493462, 5ac647fc, 125ae734. Keep labels and honor explicit thinking budgets, including zero."""
-    user = {"automatic_function_calling": True, "labels": {"env": "prod"}, "cached_content": "caches/user"}
+    native = config is types.GenerateContentConfig
+    thinking = types.ThinkingConfig if native else dict
+    automatic = types.AutomaticFunctionCallingConfig(disable=False) if native else True
+    user = {"automatic_function_calling": automatic, "labels": {"env": "prod"}, "cached_content": "caches/user"}
     if configured is not None:
-        user["thinking_config"] = {"thinking_budget": configured}
-    kwargs: dict[str, Any] = {"config": SimpleNamespace(**user) if object_config else user}
+        user["thinking_config"] = thinking(thinking_budget=configured)
+    kwargs: dict[str, Any] = {"config": config(**user)}
     if override is not None:
-        kwargs["thinking_config"] = {"thinking_budget": override}
+        kwargs["thinking_config"] = thinking(thinking_budget=override)
     original = deepcopy(kwargs)
     base = {"labels": {"key": "base"}, "cached_content": "caches/base"} if pinned else {}
-    expected = dict(base or user)
+    expected = {**user, **base}
     result = utils.update_genai_kwargs(kwargs, base)
     assert kwargs == original
-    assert result["automatic_function_calling"] is True
-    for key in ("labels", "cached_content"):
-        assert result[key] == expected[key]
-    budget = configured if override is None else override
-    if budget is None:
-        assert "thinking_config" not in result
-    else:
-        assert result["thinking_config"] == {"thinking_budget": budget}
+    if override is not None:
+        expected["thinking_config"] = thinking(thinking_budget=override)
+    assert result == expected
+    assert type(result["automatic_function_calling"]) is type(automatic)
 
 
 @given(st.integers(0, 10), st.booleans(), st.text(max_size=24))
@@ -79,27 +80,41 @@ def test_generation_aliases_preserve_values_without_mutating_the_source(n, optio
     )
 
 
-@pytest.mark.parametrize("mode", [Mode.TOOLS, Mode.JSON])
-@pytest.mark.parametrize("model", [Price, None])
+@modes
+@models
 @pytest.mark.parametrize("source", ["native", "dict", "top"])
-@settings(max_examples=12)
-@example(cache=None, temp=0)
-@given(cache=st.one_of(st.none(), st.integers(0, 10000)), temp=st.integers(0, 10))
-def test_request_owns_its_schema_but_never_changes_reusable_options(mode, model, source, cache, temp):
-    """e72ac077, 5b9a641a, 142be680 and #2366. Keep thinking and labels in the native config."""
+@settings(max_examples=18)
+@example(None, 0, 25, 16, "none")
+@example(None, 30, 0, 64, "list")
+@given(
+    st.none() | st.integers(0, 10000),
+    st.integers(0, 100),
+    st.integers(0, 100),
+    st.integers(1, 500),
+    st.sampled_from(["none", "list", "mapping"]),
+)
+def test_request_owns_its_schema_but_never_changes_reusable_options(
+    mode, model, source, cache, temp, override, tokens, safety
+):
+    """e72ac077, 5b9a641a, 142be680, f539bf2b, 00493462 and #2366. Options and sampling overrides are request-local."""
     resource = None if cache is None else f"caches/{cache}"
     config: dict[str, Any] = {"labels": {"cost-center": "123"}}
     options: dict[str, Any] = {
         "messages": [{"role": "system", "content": "rules"}, {"role": "user", "content": "quote"}],
-        "generation_config": {"temperature": temp / 10, "seed": 0},
+        "generation_config": {"temperature": temp / 100, "seed": 0, "max_tokens": tokens},
         "thinking_config": {"thinking_budget": temp},
         "n": 1,
         "stop": ["END"],
-        "max_tokens": 16,
         "top_p": 0.7,
         "presence_penalty": 0.1,
         "frequency_penalty": 0.2,
     }
+    entry = types.SafetySetting(category="HARM_CATEGORY_HARASSMENT", threshold="BLOCK_ONLY_HIGH")
+    if safety != "none":
+        options["safety_settings"] = [entry] if safety == "list" else {entry.category: entry.threshold}
+    if source == "native":
+        config["max_output_tokens"] = tokens + 1
+        options["thinking_config"] = types.ThinkingConfig(thinking_budget=temp)
     if source == "top":
         options["cached_content"] = resource
     else:
@@ -109,19 +124,23 @@ def test_request_owns_its_schema_but_never_changes_reusable_options(mode, model,
     options["config"] = types.GenerateContentConfig(**config) if source == "native" else config
     before = deepcopy(options)
     prepare = mode_registry.get_handlers(Provider.GENAI, mode).request_handler
-    for overrides in ({"temperature": 0.25}, {}):
+    for overrides in ({"temperature": override / 100, "max_tokens": 16}, {}):
         schema, result = prepare(model, options | overrides)
         assert options == before
         assert set(result) == {"contents", "config"}
-        assert len(result["contents"]) == 1
-        turn = result["contents"][0]
+        (turn,) = result["contents"]
         assert (turn.role, turn.parts[0].text) == ("user", "quote")
         native = result["config"]
+        assert isinstance(native, types.GenerateContentConfig)
+        if model is None:
+            assert schema is None and native.response_schema is None
+        assert native.safety_settings == (None if safety == "none" else [entry])
         assert native.thinking_config.thinking_budget == temp
         assert native.cached_content == resource and native.labels == config["labels"]
         assert native.system_instruction == ("rules\n\n" if resource is None else None)
-        assert native.temperature == overrides.get("temperature", temp / 10)
-        assert (native.seed, native.candidate_count, native.max_output_tokens) == (0, 1, 16)
+        assert native.temperature == overrides.get("temperature", temp / 100)
+        assert (native.seed, native.candidate_count) == (0, 1)
+        assert native.max_output_tokens == config.get("max_output_tokens", overrides.get("max_tokens", tokens))
         assert (native.top_p, native.presence_penalty, native.frequency_penalty) == (0.7, 0.1, 0.2)
         assert native.stop_sequences == ["END"]
         if mode == Mode.TOOLS and model is not None and resource is None:
@@ -153,14 +172,13 @@ def test_nested_unions_and_decimal_remain_representable(depth):
         assert [item["type"] for item in fields[field]["anyOf"]] == [numeric, "string"]
 
 
-@pytest.mark.parametrize("mode", ["raw", "json", "tools"])
+@modes
+@models
 @pytest.mark.parametrize("native", [False, True])
 @given(st.integers(0, 100), st.integers(0, 1000), st.booleans())
 @settings(max_examples=16)
-def test_safety_and_generation_options_survive_adding_a_response_model(mode, native, sample, budget, null_override):
+def test_native_contents_preserve_configured_safety_and_sampling(mode, model, native, sample, budget, null_override):
     """5debbd70, 8b8f48a7. Never replace a caller threshold with a weaker default."""
-    from instructor.v2.providers.genai.handlers import GenAIStructuredOutputsHandler, GenAIToolsHandler
-
     category = types.HarmCategory.HARM_CATEGORY_HARASSMENT
     limit = types.HarmBlockThreshold.BLOCK_LOW_AND_ABOVE
     threshold = types.SafetySetting(category=category, threshold=limit)
@@ -177,8 +195,7 @@ def test_safety_and_generation_options_survive_adding_a_response_model(mode, nat
     if null_override:
         kwargs["safety_settings"] = None
     original = deepcopy(kwargs)
-    handler = GenAIToolsHandler() if mode == "tools" else GenAIStructuredOutputsHandler()
-    _, request = handler.prepare_request(None if mode == "raw" else Price, kwargs)
+    _, request = mode_registry.get_handlers(Provider.GENAI, mode).request_handler(model, kwargs)
     assert kwargs == original
     assert request["contents"] == turns
     config = request["config"]

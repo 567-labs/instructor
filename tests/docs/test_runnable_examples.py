@@ -2,8 +2,9 @@
 
 import json
 import re
+import sqlite3
 import sys
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from pathlib import Path
 from runpy import run_path
 from types import SimpleNamespace
@@ -11,8 +12,10 @@ from typing import Any
 from unittest.mock import Mock
 
 import pytest
+from examples.task_planner import task_planner_topological_sort as planner
 from examples.task_planner.task_planner_topological_sort import Task, TaskPlan
 from hypothesis import example, given, strategies as st
+from openai import OpenAI
 from pydantic import ValidationError
 from pytest_examples import find_examples
 
@@ -30,31 +33,27 @@ def test_batch_example_prepares_local_rows(provider, monkeypatch, capsys):
 
 
 async def test_cache_example_sends_one_request():
-    example = run_path("examples/caching/run.py")
+    from examples.caching.run import UserDetail, extract_twice
+
     calls = []
-    user = example["UserDetail"](name="Mina", age=32)
+    user = UserDetail(name="Mina", age=32)
     async with connected("https://example.invalid", False, chat_reply(calls, user)) as sdk:
-        result = example["extract_twice"](sdk)
-        assert isinstance(result, type(user)) and result.model_dump() == user.model_dump()
+        assert isinstance(sdk, OpenAI)
+        result = extract_twice(sdk)
+        assert isinstance(result, UserDetail) and result.model_dump() == user.model_dump()
     assert len(calls) == 1
 
 
 async def test_citation_example_keeps_source_text_and_treats_patterns_literally(monkeypatch):
-    example = run_path("examples/citation_with_extraction/citation_fuzzy_match.py")
-    ask = example["ask_ai"]
+    from examples.citation_with_extraction import citation_fuzzy_match as citation
+
     question, source = "Where did Mina study?", "Mina studied at Waterloo."
-    generated = example["QuestionAnswer"](
-        question=question,
-        answer=[
-            {"statement": "at Waterloo", "substring_quotes": ["Waterlo0"]},
-            {"statement": "elsewhere", "substring_quotes": [".*"]},
-        ],
-    )
+    typo = citation.Fact(statement="at Waterloo", substring_quotes=["Waterlo0"])
+    pattern = citation.Fact(statement="elsewhere", substring_quotes=[".*"])
+    generated = citation.QuestionAnswer(question=question, answer=[typo, pattern])
     async with connected("https://example.invalid", False, chat_reply([], generated)) as sdk:
-        monkeypatch.setitem(ask.__globals__, "OpenAI", lambda: nullcontext(sdk))
-        assert ask(question, source).model_dump()["answer"] == [
-            {"statement": "at Waterloo", "substring_quotes": ["Waterloo"]}
-        ]
+        monkeypatch.setattr(citation, "OpenAI", lambda: nullcontext(sdk))
+        assert citation.ask_ai(question, source).answer == [typo.model_copy(update={"substring_quotes": ["Waterloo"]})]
 
 
 async def test_language_comparison_sends_the_same_ten_passages(monkeypatch):
@@ -75,25 +74,20 @@ async def test_language_comparison_sends_the_same_ten_passages(monkeypatch):
 
 
 @given(st.text(), st.integers(-2, 20), st.integers(-2, 20))
-def test_passages_cover_the_document_without_a_redundant_final_request(text, size, overlap):
+def test_passages_cover_the_document_without_a_redundant_final_request(text: str, size: int, overlap: int):
     from examples.situate_context.run import chunking_function
 
     if not 0 <= overlap < size:
         with pytest.raises(ValueError):
             chunking_function(text, size, overlap)
         return
-    parts = chunking_function(text, size, overlap)
-    if not text:
-        assert not parts
-        return
-    assert len(parts) == max(1, (len(text) - overlap - 1) // (size - overlap) + 1)
-    assert all(len(p) == size for p in parts[:-1])
-    assert len(parts) == 1 or len(parts[-1]) > overlap
-    assert parts[0] + "".join(p[overlap:] for p in parts[1:]) == text
+    # After the first chunk, each overlapping window must add at least one character.
+    starts = range(0, max(1, len(text) - overlap), size - overlap) if text else []
+    assert chunking_function(text, size, overlap) == [text[i : i + size] for i in starts]
 
 
 @given(st.lists(st.integers(0, 10), min_size=1, max_size=12))
-def test_reranker_requires_original_ids_and_preserves_input_order_for_ties(scores):
+def test_reranker_requires_original_ids_and_preserves_input_order_for_ties(scores: list[int]):
     from examples.reranker.run import RerankedResults
 
     labels = [dict(chunk_id=str(i), relevancy=v, reason="sample") for i, v in enumerate(scores)]
@@ -107,7 +101,7 @@ def test_reranker_requires_original_ids_and_preserves_input_order_for_ties(score
 
 @given(st.lists(st.integers(0, 255), min_size=1, max_size=8))
 @example([0, 1, 1, 6])
-async def test_planner_executes_shared_prerequisites_once(masks):
+async def test_planner_executes_shared_prerequisites_once(masks: list[int]):
     tasks = tuple(
         Task(id=i, task=str(i), subtasks=tuple(j for j in range(i) if mask & (1 << j))) for i, mask in enumerate(masks)
     )
@@ -124,14 +118,12 @@ async def test_planner_executes_shared_prerequisites_once(masks):
 
 
 @pytest.mark.parametrize("edges", [[], [(0, []), (0, [])], [(0, [1])], [(0, [1]), (1, [0])]])
-def test_planner_rejects_invalid_dependencies_during_validation(edges):
+def test_planner_rejects_invalid_dependencies_during_validation(edges: list[tuple[int, list[int]]]):
     with pytest.raises(ValidationError):
         TaskPlan.model_validate({"task_graph": [dict(id=i, task=str(i), subtasks=deps) for i, deps in edges]})
 
 
 async def test_planner_reads_the_validated_schedule(monkeypatch):
-    from examples.task_planner import task_planner_topological_sort as planner
-
     tasks = (Task(id=2, task="Combine", subtasks=(1,)), Task(id=1, task="Look up"))
     async with connected("https://example.invalid", False, chat_reply([], TaskPlan(task_graph=tasks))) as sdk:
         monkeypatch.setattr(planner, "OpenAI", lambda: nullcontext(sdk))
@@ -139,7 +131,7 @@ async def test_planner_reads_the_validated_schedule(monkeypatch):
 
 
 @given(st.integers(-(10**6), 10**6), st.integers(-(10**6), 10**6), st.integers(1, 10**6))
-def test_arithmetic_operations_have_exact_inverses(start, offset, divisor):
+def test_arithmetic_operations_have_exact_inverses(start: int, offset: int, divisor: int):
     from examples.calculation.run import Calculation
 
     steps = [("add", offset), ("divide", divisor), ("multiply", divisor), ("subtract", offset)]
@@ -149,23 +141,19 @@ def test_arithmetic_operations_have_exact_inverses(start, offset, divisor):
 
 @pytest.mark.parametrize(("page", "answer"), [("program_of_thought", 300), ("faithful_cot", 7)])
 async def test_arithmetic_examples_accept_only_bounded_operations(page, answer, monkeypatch):
-    from examples.calculation import run
+    from examples.calculation import run as arithmetic
 
     source = Path("docs/prompting/decomposition", page + ".md").read_text()
     (data,) = re.findall(r"```json\n(.*?)\n```", source, re.S)
-    plan = run.Calculation.model_validate_json(data)
+    plan = arithmetic.Calculation.model_validate_json(data)
     async with connected("https://example.invalid", False, chat_reply([], plan)) as sdk:
-        monkeypatch.setattr(run, "OpenAI", lambda: nullcontext(sdk))
-        assert run.translate("Calculate").evaluate() == answer
-    for steps in (
-        [{"op": "divide", "value": 0}],
-        [{"op": "exec", "value": 1}],
-        [{"op": "add", "value": "1"}],
-        [{"op": "add", "value": 10**6 + 1}],
-        [{"op": "add", "value": 1}] * 17,
-    ):
+        monkeypatch.setattr(arithmetic, "OpenAI", lambda: nullcontext(sdk))
+        assert arithmetic.translate("Calculate").evaluate() == answer
+    for op, value in (("divide", 0), ("exec", 1), ("add", "1"), ("add", 10**6 + 1)):
         with pytest.raises(ValidationError):
-            run.Calculation.model_validate({"start": 1, "steps": steps})
+            arithmetic.Calculation.model_validate(dict(start=1, steps=[dict(op=op, value=value)]))
+    with pytest.raises(ValidationError):
+        arithmetic.Calculation.model_validate(dict(start=1, steps=[dict(op="add", value=1)] * 17))
 
 
 def test_sql_example_keeps_database_id_out_of_the_prompt():
@@ -180,19 +168,16 @@ def test_sql_example_keeps_database_id_out_of_the_prompt():
     assert scope["stored"].name == "Nova" and scope["hero_id"] == 1
 
 
-def guide(name, monkeypatch=None, module=None, **exports):
-    """Load one documented example, substituting only its optional integration."""
-    if monkeypatch is not None:
-        monkeypatch.setitem(sys.modules, module, SimpleNamespace(**exports))
+def guide(name: str) -> dict[str, Any]:
     (example,) = find_examples(Path("docs/examples", name + ".md"))
-    result = {"__name__": name}
-    exec(compile(example.source, str(example.path), "exec"), result)
-    return result
+    scope: dict[str, Any] = {"__name__": name}
+    exec(compile(example.source, str(example.path), "exec"), scope)
+    return scope
 
 
 @given(st.text(max_size=80), st.integers(1, 5))
 @example("intro\ntext\n", 2)
-def test_document_sections_preserve_every_line(text, size):
+def test_document_sections_preserve_every_line(text: str, size: int):
     doc = guide("document_segmentation")["StructuredDocument"]
     lines = text.split("\n")
     n = len(lines)
@@ -221,7 +206,8 @@ def test_scrubbing_keeps_the_longest_literal_and_does_not_rescan_labels():
 
 
 def test_entity_labels_escape_all_model_text(monkeypatch):
-    scope = guide("entity_resolution", monkeypatch, "graphviz", Digraph=Mock())
+    monkeypatch.setitem(sys.modules, "graphviz", SimpleNamespace(Digraph=Mock()))
+    scope = guide("entity_resolution")
     prop = dict(key="<&>", value="", resolved_absolute_value="<&>")
     entity = scope["Entity"](id=1, entity_title="<&>", subquote_string=[], properties=[prop], dependencies=[])
     assert scope["generate_html_label"](entity).count("&lt;&amp;&gt;") == 3
@@ -229,7 +215,8 @@ def test_entity_labels_escape_all_model_text(monkeypatch):
 
 async def test_tracing_binds_the_original_async_client(monkeypatch):
     wrap = Mock(side_effect=lambda client: client)
-    scope = guide("batch_classification_langsmith", monkeypatch, "langsmith.wrappers", wrap_openai=wrap)
+    monkeypatch.setitem(sys.modules, "langsmith.wrappers", SimpleNamespace(wrap_openai=wrap))
+    scope = guide("batch_classification_langsmith")
     labels = scope["Labels"](topics=["email"])
     calls = []
     async with connected("https://example.invalid", True, chat_reply(calls, labels)) as sdk:
@@ -241,8 +228,8 @@ async def test_tracing_binds_the_original_async_client(monkeypatch):
 
 
 def test_clip_indices_are_bounded_by_the_supplied_transcript(monkeypatch):
-    scope = guide("youtube_clips", monkeypatch, "youtube_transcript_api", YouTubeTranscriptApi=Mock())
-    clip = scope["Clip"]
+    monkeypatch.setitem(sys.modules, "youtube_transcript_api", SimpleNamespace(YouTubeTranscriptApi=Mock()))
+    clip = guide("youtube_clips")["Clip"]
     data = {"title": "Introduction", "first": 0, "last": 2}
     assert clip.model_validate(data, context={"count": 3}).last == 2
     with pytest.raises(ValidationError, match="caption"):
@@ -250,7 +237,7 @@ def test_clip_indices_are_bounded_by_the_supplied_transcript(monkeypatch):
 
 
 @given(st.lists(st.text(max_size=12), min_size=1, max_size=10))
-def test_vision_examples_validate_shape_and_references(labels):
+def test_vision_examples_validate_shape_and_references(labels: list[str]):
     from examples.vision.run_table import Table
     from examples.vision.slides import Competitor
 
@@ -284,10 +271,7 @@ async def test_ad_drafts_only_receive_their_own_product(monkeypatch):
 
 @given(st.text(max_size=128))
 @example("' OR 1=1 --")
-def test_lookup_values_cannot_change_sql(text):
-    import sqlite3
-    from contextlib import closing
-
+def test_lookup_values_cannot_change_sql(text: str):
     from examples.safer_sql_example.safe_sql import SQL
 
     query = SQL(field="name", value=text)

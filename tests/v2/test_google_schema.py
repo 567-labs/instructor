@@ -29,6 +29,7 @@ class Task(BaseModel):
 class Order(BaseModel):
     tasks: list[Task]
     price: Decimal
+    current: Task | None = None
 
 
 def test_nested_enums_defaults_and_decimal_are_projected_without_changing_the_schema():
@@ -38,6 +39,7 @@ def test_nested_enums_defaults_and_decimal_are_projected_without_changing_the_sc
     assert schema == original and "$defs" in schema and "$defs" not in result
     assert result["required"] == ["tasks", "price"]
     assert [a["type"] for a in result["properties"]["price"]["anyOf"]] == ["number", "string"]
+    assert result["properties"]["current"] == {**result["properties"]["tasks"]["items"], "nullable": True}
     assert result["properties"]["tasks"] == {
         "type": "array",
         "items": {
@@ -93,9 +95,10 @@ def test_1964_union_order_is_preserved_and_only_a_nullable_pair_collapses(choice
         assert field == {"anyOf": variants}
 
 
+@pytest.mark.parametrize("project", [convert, make_strict_schema], ids=["google", "openai"])
 @given(st.text(max_size=32), st.integers(0, 4))
 @example("a~1/%20", 0)
-def test_local_references_keep_array_positions_overrides_and_literal_examples(label, index):
+def test_local_references_keep_array_positions_overrides_and_literal_examples(project, label, index):
     token = quote(label.replace("~", "~0").replace("/", "~1"))
     ref = {"$ref": f"#/$defs/{token}/anyOf/{index}"}
     target = {"type": "string", "description": "fallback"}
@@ -104,10 +107,10 @@ def test_local_references_keep_array_positions_overrides_and_literal_examples(la
         "properties": {"unit": dict(ref, description=label)},
         "example": ref,
     }
-    for result in (convert(schema), make_strict_schema(schema)):
-        assert result["properties"]["unit"] == {"type": "string", "description": label}
-        assert result["example"] == ref
-    assert target["description"] == "fallback"
+    original = deepcopy(schema)
+    result = project(schema)
+    assert result["properties"]["unit"] == {"type": "string", "description": label}
+    assert result["example"] == ref and schema == original
 
 
 @pytest.mark.parametrize("token", ["-1", "00", "+0", "-", "2", "1"])

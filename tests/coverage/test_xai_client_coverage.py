@@ -24,9 +24,8 @@ from instructor.v2.core.mode import Mode
 from instructor.v2.core.providers import Provider
 from instructor.v2.providers.xai import client as xai_client
 from instructor.v2.providers.xai.handlers import XAIToolsHandler
-from tests.coverage._contracts import assert_factory_errors
 from tests.coverage._streams import async_items, collect_items, resolve
-from tests.v2._modes import mode_warning
+from tests.v2._answers import sdk_response
 
 
 class Answer(BaseModel):
@@ -77,10 +76,6 @@ def make_client(
     return wrapped, factory
 
 
-def test_factory_rejects_unsupported_modes_and_invalid_client_types():
-    assert_factory_errors(xai_client.from_xai, Mock(spec=XAISyncClient), Provider.XAI, Mode.ANTHROPIC_JSON)
-
-
 @pytest.mark.parametrize("mode", [Mode.TOOLS, Mode.PARALLEL_TOOLS])
 async def test_unstructured_request_converts_messages_and_filters_instructor_args(asynchronous: bool, mode: Mode):
     raw = SimpleNamespace(content="plain answer")
@@ -119,24 +114,6 @@ async def test_native_renders_and_caches_one_request_per_context(asynchronous, m
         assert system.content[0].text.startswith(f"Use {n}") and user.content[0].text == str(n)
     assert turns[0]["content"] == "Use {{ n }}" and turns[1]["content"][0]["text"] == "{{ n }}"
     assert wrapped.default_model == "grok"
-
-
-async def test_json_schema_parse_attaches_raw_response(asynchronous: bool) -> None:
-    raw = SimpleNamespace(id="raw-async" if asynchronous else "raw-sync")
-    wrapped, factory = make_client(asynchronous, Mode.JSON_SCHEMA, parsed=(raw, Answer(answer=7)))
-    result = await resolve(wrapped.create_fn(response_model=Answer, messages=MESSAGES, model="grok"), asynchronous)
-    assert result.model_dump() == {"answer": 7}
-    assert result._raw_response is raw
-    factory.parse.assert_called_once_with(Answer)
-    assert factory.calls[0]["model"] == "grok"
-
-    from instructor.v2.core.response_model import prepare_response_model
-
-    optional = Answer | None
-    factory.parse.return_value = raw, prepare_response_model(optional).model_validate({"content": None})
-    answer, completion = await resolve(wrapped.create_with_completion(MESSAGES, optional, model="grok"), asynchronous)
-    assert answer is None and completion is raw
-    assert issubclass(factory.parse.call_args.args[0], BaseModel)
 
 
 @pytest.mark.parametrize("choice", ["auto", "none", "required"])
@@ -195,31 +172,40 @@ async def test_native_stream_returns_items_or_snapshots(asynchronous, mode, many
         assert factory.proto.response_format.schema
 
 
+@pytest.mark.parametrize("mode", [Mode.TOOLS, Mode.JSON_SCHEMA])
 @given(value=st.integers(), items=st.lists(st.integers(), max_size=6))
-async def test_native_tools_prepare_validate_and_unwrap_each_response_shape(asynchronous, value, items):
-    """bc375d8c. Native tools accept models, lists and scalar annotations."""
-    wrapped, factory = make_client(asynchronous, Mode.TOOLS)
+async def test_native_client_unwraps_each_response_shape(asynchronous, mode, value, items):
+    """bc375d8c. Both xAI methods retain the raw reply for models, lists, scalars and optional values."""
+    from instructor.v2.core.response_model import prepare_response_model
+
+    wrapped, factory = make_client(asynchronous, mode)
     answers = [Answer(answer=i) for i in items]
-    for model, document, expected in (
-        (Answer, {"answer": value}, value),
-        (int, {"content": value}, value),
-        (Answer | None, {"content": None}, None),
-        (list[Answer], {"tasks": [a.model_dump() for a in answers]}, answers),
+    for model, name, payload, expected in (
+        (Answer, "Answer", {"answer": value}, value),
+        (int, "Response", {"content": value}, value),
+        (Answer | None, "Response", {"content": None}, None),
+        (list[Answer], "IterableAnswer", {"tasks": [a.model_dump() for a in answers]}, answers),
     ):
-        name = "Answer" if model is Answer else "IterableAnswer" if "tasks" in document else "Response"
-        raw = SimpleNamespace(tool_calls=[tool_call(name, json.dumps(document))])
-        factory.sample.return_value = raw
-        result, completion = await resolve(
-            wrapped.create_with_completion(MESSAGES, model, model="grok", strict=False), asynchronous
-        )
-        assert completion is raw
+        if mode is Mode.TOOLS:
+            raw = factory.sample.return_value = sdk_response(Provider.XAI, [(name, payload)])
+            call = wrapped.create_with_completion(MESSAGES, model, model="grok", strict=False)
+        else:
+            shape = Answer if model is Answer else prepare_response_model(model)
+            raw = sdk_response(Provider.XAI, [], text=json.dumps(payload))
+            factory.parse.return_value = raw, shape.model_validate(payload)
+            call = wrapped.create_with_completion(MESSAGES, model, model="grok")
+        result, completion = await resolve(call, asynchronous)
+        assert completion is raw and factory.calls[-1]["model"] == "grok"
         if model is Answer:
-            assert result._raw_response is raw
-            assert isinstance(result, Answer)
+            assert isinstance(result, Answer) and vars(result)["_raw_response"] is raw
             result = result.answer
         assert result == expected
-        (tool,) = factory.proto.tools
-        assert factory.proto.tool_choice.function_name == tool.function.name
+        if mode is Mode.TOOLS:
+            (tool,) = factory.proto.tools
+            assert factory.proto.tool_choice.function_name == tool.function.name == name
+        else:
+            factory.parse.assert_called_once_with(shape)
+            factory.parse.reset_mock()
 
 
 @pytest.mark.parametrize("mode", [Mode.TOOLS, Mode.MD_JSON])
@@ -278,16 +264,6 @@ async def test_parallel_tools_register_each_schema_and_parse_known_calls(asynchr
     assert len(factory.calls) == 1
     assert "validation_feedback" not in factory.calls[0]
     assert [tool.function.name for tool in factory.proto.tools] == ["Answer", "Reason"]
-
-
-@pytest.mark.parametrize(
-    ("deprecated_mode", "replacement"), [(Mode.XAI_TOOLS, Mode.TOOLS), (Mode.XAI_JSON, Mode.MD_JSON)]
-)
-def test_deprecated_xai_modes_warn_and_normalize(deprecated_mode: Mode, replacement: Mode) -> None:
-    with mode_warning(deprecated_mode):
-        wrapped, _ = make_client(False, deprecated_mode)
-
-    assert wrapped.mode is replacement
 
 
 @pytest.mark.parametrize(

@@ -8,7 +8,8 @@ from typing import Any
 
 import pytest
 from hypothesis import example, given, settings, strategies as st
-from openai.types.responses import ResponseReasoningItem
+from openai.types.chat import ChatCompletion
+from openai.types.responses import Response, ResponseReasoningItem
 
 from instructor import Mode, from_openai
 from instructor.batch import BatchJob, BatchProcessor, BatchRequest
@@ -17,6 +18,7 @@ from instructor.v2.core.errors import IncompleteOutputException, ResponseParsing
 from instructor.v2.providers.openai.handlers import _ResponsesSchema
 from tests import openai_http as http
 from tests._models import turn as prompt
+from tests.coverage._openai import chat_completion, function_response, tool_call
 from tests.coverage._streams import collect_chunks, collect_items, partition, resolve
 from tests.v2._answers import Value
 
@@ -25,15 +27,11 @@ BASE = "https://local.invalid/v1"
 REASON = {"id": "rs_1", "type": "reasoning", "summary": [], "encrypted_content": "opaque"}
 
 
-def message(text, phase="final_answer"):
-    return dict(
-        type="message",
-        id="msg_" + phase,
-        role="assistant",
-        phase=phase,
-        status="completed",
-        content=[dict(type="output_text", annotations=[], text=text)],
-    )
+def message(text, phase="final_answer", *, refused=False):
+    content = [dict(type="output_text", annotations=[], text=text)]
+    if refused:
+        content.append(dict(type="refusal", refusal="declined"))
+    return dict(type="message", id="msg_" + phase, role="assistant", phase=phase, status="completed", content=content)
 
 
 def output(*items, status="completed"):
@@ -53,6 +51,18 @@ async def exchange(asynchronous, *replies, host=BASE, model="offline", mode=Mode
     async with http.connected(host, asynchronous, send) as sdk:
         yield from_openai(sdk, model=model, mode=mode), calls
     assert len(calls) == len(replies)
+
+
+@pytest.mark.parametrize("mode", [Mode.TOOLS, Mode.RESPONSES_TOOLS])
+async def test_create_with_completion_without_model_returns_raw_completion(asynchronous, mode):
+    chat = mode is Mode.TOOLS
+    path = "/v1/chat/completions" if chat else "/v1/responses"
+    reply = chat_completion(content="hello").model_dump() if chat else output(message("hello"))
+    async with exchange(asynchronous, reply, mode=mode, path=path) as (client, calls):
+        call = client.create_with_completion(messages=prompt("hi"), response_model=None, model="local")
+        result, raw = await resolve(call, asynchronous)
+    assert result is raw and isinstance(raw, ChatCompletion if chat else Response)
+    assert "tools" not in calls[0]
 
 
 @pytest.mark.parametrize("server_state", [False, True])
@@ -108,10 +118,8 @@ async def test_native_retry_and_replay_across_sdk_boundary(asynchronous, server_
 @pytest.mark.parametrize("mode", [Mode.TOOLS, Mode.RESPONSES_TOOLS])
 @pytest.mark.parametrize("status", ["failed", "cancelled", "incomplete", "refused"])
 async def test_unsuccessful_responses_are_terminal_and_keep_payload(asynchronous, mode, status):
-    reply = message('{"value":42}')
-    if status == "refused":
-        reply["content"].append(dict(type="refusal", refusal="declined"))
-        status = "completed"
+    reply = message('{"value":42}', refused=status == "refused")
+    status = "completed" if status == "refused" else status
 
     async with exchange(asynchronous, output(reply, status=status), mode=mode) as (client, _):
         with pytest.raises(IncompleteOutputException) as failure:
@@ -177,11 +185,7 @@ async def test_empty_or_interrupted_text_stream_is_never_a_success(asynchronous,
 @given(st.integers(), st.booleans())
 async def test_terminal_failure_invalidates_valid_text_deltas(asynchronous, value, refused):
     answer = json.dumps({"value": value})
-    final = output(message(answer))
-    if refused:
-        final["output"][0]["content"].append(dict(type="refusal", refusal="declined"))
-    else:
-        final["status"] = "failed"
+    final = output(message(answer, refused=refused), status="completed" if refused else "failed")
     events = [
         SimpleNamespace(type="response.output_text.delta", output_index=0, delta=answer),
         SimpleNamespace(type="response.completed", response=final),
@@ -234,8 +238,6 @@ async def test_sdk_sse_extraction_and_stream_cleanup(asynchronous, many):
 @given(number=st.integers())
 async def test_same_chat_call_selects_the_supported_protocol(asynchronous, model, effort, route, number):
     """8dfec89c. Send messages to a chat-capable endpoint for both kinds of client."""
-    from tests.coverage._openai import chat_completion, function_response, tool_call
-
     arguments = json.dumps({"value": number})
     path = "/v1/chat/completions" if route == "chat" else "/v1/responses"
     if route == "schema":

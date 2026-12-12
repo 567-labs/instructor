@@ -31,7 +31,7 @@ install() {
 profiles=("${PACKAGE_EXTRAS:-legacy}")
 case "${profiles[0]}" in
     profiles) profiles=("" openai anthropic openai,anthropic vertexai cli legacy) ;;
-    typing) profiles=("" openai anthropic) ;;
+    typing) profiles=("" openai anthropic vertexai) ;;
 esac
 
 check=(.venv/bin/python -I -Werror::DeprecationWarning -Werror::PendingDeprecationWarning -Werror::FutureWarning)
@@ -54,6 +54,7 @@ for extras in "${profiles[@]}"; do
         "") consumer=lean_core ;;
         openai) consumer=test_installed_package ;;
         anthropic) consumer=anthropic_only ;;
+        vertexai) consumer=google_only ;;
         *) consumer="" ;;
     esac
     if [[ -n "$consumer" ]]; then

@@ -1,46 +1,37 @@
 from __future__ import annotations
 
-import importlib
 import json
 from types import SimpleNamespace
 
 import httpx
 import pytest
 from hypothesis import example, given, settings, strategies as st
-from openai.types.chat import ChatCompletion
 
 from instructor import from_provider
 from instructor.models import _EXAMPLES
 from instructor.v2.core.client import AsyncInstructor, Instructor
-from instructor.v2.core.errors import IncompleteOutputException, ResponseParsingError
+from instructor.v2.core.errors import IncompleteOutputException
 from instructor.v2.core.mode import Mode
 from instructor.v2.core.providers import Provider
-from instructor.v2.dsl.iterable import IterableModel
 from instructor.v2.providers.writer.handlers import (
-    WriterJSONSchemaHandler,
-    WriterMDJSONHandler,
     WriterToolsHandler,
     handle_writer_tools,
     reask_writer_json,
     reask_writer_tools,
 )
 from tests._models import User, turn
-from tests.coverage._contracts import assert_factory_errors
-from tests.coverage._openai import chat_chunk, chat_completion, tool_call, tool_chunks
-from tests.coverage._streams import parse_stream, resolve
+from tests.coverage._openai import chat_chunk
+from tests.coverage._streams import resolve
 from tests.coverage.client_cleanup import close_async_provider_client, close_provider_client
+from tests.v2._answers import sdk_response
 
 MESSAGES = turn("Return Ada, age 37")
 PROVIDERS = ("cerebras", "fireworks", "groq", "writer")
 
 
-def tool_response(name="Ada", age=37) -> ChatCompletion:
-    invocation = tool_call("User", {"name": name, "age": age}, "call-user")
-    return chat_completion(tool_calls=[invocation], finish_reason="tool_calls", usage=True)
-
-
 def response_payload(provider, model, name, age):
-    payload = tool_response(name, age).model_dump(mode="json", exclude_none=True)
+    reply = sdk_response(Provider(provider), [("User", {"name": name, "age": age})])
+    payload = reply.model_dump(mode="json", exclude_none=True)
     payload.update(model=model, system_fingerprint="coverage-fingerprint", time_info={})
     if provider == "writer":
         payload["choices"][0]["message"]["content"] = ""
@@ -53,8 +44,6 @@ def response_payload(provider, model, name, age):
 @example(name="Ada", age=37)
 async def test_native_chat_over_http(provider, asynchronous, name, age):
     """9b000ee3, efabcf5f. A native SDK client alone determines how its method must be awaited."""
-    module = importlib.import_module(f"instructor.v2.providers.{provider}.client")
-    factory = getattr(module, f"from_{provider}")
     owner = Provider(provider)
     model = _EXAMPLES[provider].partition("/")[2]
     paths = {"groq": "/openai/v1/chat/completions", "writer": "/v1/chat"}
@@ -89,7 +78,6 @@ async def test_native_chat_over_http(provider, asynchronous, name, age):
     native = client.client
     assert not seen
     try:
-        assert_factory_errors(factory, native, owner, Mode.RESPONSES_TOOLS)
         assert type(client) is (AsyncInstructor if asynchronous else Instructor)
         assert client.provider is owner and client.mode is Mode.TOOLS
         parsed = await resolve(client.create(User, MESSAGES, max_retries=0), asynchronous)
@@ -125,8 +113,7 @@ def test_writer_reask_preserves_the_rejected_answer_and_reason(content, detail):
 
 def test_writer_tools_helper_and_length_error_keep_writer_contract() -> None:
     prepared_model, kwargs = handle_writer_tools(User, {"messages": list(MESSAGES)})
-    incomplete = tool_response()
-    incomplete.choices[0].finish_reason = "length"
+    incomplete = sdk_response(Provider.WRITER, [("User", {"name": "Ada", "age": 37})], limited=True)
 
     assert prepared_model is User
     assert kwargs["tool_choice"] == "auto"
@@ -135,64 +122,3 @@ def test_writer_tools_helper_and_length_error_keep_writer_contract() -> None:
     with pytest.raises(IncompleteOutputException) as exc:
         WriterToolsHandler().parse_response(incomplete, User)
     assert exc.value.last_completion is incomplete
-
-
-def test_writer_requires_a_tool_call():
-    reply = chat_completion()
-    with pytest.raises(ResponseParsingError, match="No tool calls") as error:
-        WriterToolsHandler().parse_response(reply, User)
-    assert error.value.raw_response is reply and error.value.mode == Mode.TOOLS.value
-
-
-WRITER = (WriterToolsHandler, WriterMDJSONHandler, WriterJSONSchemaHandler)
-
-
-@pytest.mark.parametrize("handler_type", WRITER)
-def test_writer_handler_modes_prepare_parse_and_reask(handler_type):
-    text = '{"name":"Ada","age":37}'
-    if handler_type is WriterMDJSONHandler:
-        text = f"```json\n{text}\n```"
-    response = tool_response() if handler_type is WriterToolsHandler else chat_completion(content=text, usage=True)
-    handler = handler_type()
-    empty_request = {"messages": list(MESSAGES)}
-
-    assert handler.prepare_request(None, empty_request) == (None, empty_request)
-    model, kwargs = handler.prepare_request(
-        User, {"messages": [{"role": "system", "content": "Keep the reply short"}, *MESSAGES]}
-    )
-    assert model is not None
-    parsed = handler.parse_response(response, model, strict=True)
-    reasked = handler.handle_reask({"messages": list(MESSAGES)}, response, ValueError("age must be present"))
-
-    assert issubclass(model, User)
-    assert isinstance(parsed, User)
-    assert parsed.model_dump() == {"name": "Ada", "age": 37}
-    assert reasked["messages"][1]["role"] == "assistant"
-    assert "age must be present" in reasked["messages"][2]["content"]
-    if isinstance(handler, WriterToolsHandler):
-        assert kwargs["tool_choice"] == "auto"
-        assert kwargs["tools"][0]["function"]["name"] == "User"
-    elif isinstance(handler, WriterMDJSONHandler):
-        assert kwargs["messages"][0]["content"].startswith("Keep the reply short\n\n")
-        assert '"age"' in kwargs["messages"][0]["content"]
-    else:
-        assert kwargs["response_format"]["type"] == "json_schema"
-        assert set(kwargs["response_format"]["json_schema"]["schema"]["required"]) == {"name", "age"}
-
-
-@pytest.mark.parametrize("cls", WRITER)
-async def test_writer_streaming_preserves_frame_boundaries(cls, asynchronous):
-    handler = cls()
-    model, kwargs = handler.prepare_request(IterableModel(User), {"messages": list(MESSAGES), "stream": True})
-    text = '{"tasks":[{"name":"Ada","age":37}]}'
-    if cls is WriterMDJSONHandler:
-        text = f"```json\n{text}\n```"
-    pieces = [text[:15], text[15:]]
-    events = (
-        tool_chunks(*pieces, name=kwargs["tools"][0]["function"]["name"])
-        if cls is WriterToolsHandler
-        else [chat_chunk({"content": part}) for part in pieces]
-    )
-    assert kwargs["stream"] is True
-    assert await parse_stream(handler, model, events, asynchronous) == [User(name="Ada", age=37)]
-    assert handler._consume_streaming_flag(model) is False

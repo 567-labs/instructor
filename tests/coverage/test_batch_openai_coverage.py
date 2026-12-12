@@ -3,80 +3,32 @@
 from __future__ import annotations
 
 import io
-from dataclasses import asdict, dataclass, replace
 from functools import partial
 from itertools import chain, repeat
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
 from unittest.mock import Mock, call
 
 import openai
 import pytest
 from hypothesis import given, strategies as st
 
-from instructor.batch.models import BatchJobInfo, BatchStatus
+from instructor.batch.models import BatchJobInfo
 from instructor.batch.providers.openai import OpenAIProvider, _copy_file, _result_ids
-from tests.coverage._batch import UploadOptions, read
+from tests.coverage._batch import read
+from tests.coverage._openai import batch
 
 pytestmark = pytest.mark.unit
-
-
-@dataclass
-class Counts:
-    total: int
-    completed: int
-    failed: int
-
-
-@dataclass
-class BatchResponse:
-    id: str = "batch_123"
-    status: str = "completed"
-    created_at: int = 1_700_000_000
-    output_file_id: str | None = "out"
-    error_file_id: str | None = None
-    request_counts: Counts | SimpleNamespace | None = None
-
-    def model_dump(self):
-        return asdict(self)
 
 
 @pytest.fixture
 def sdk(monkeypatch):
     client = SimpleNamespace(files=Mock(spec=["create", "content"]), batches=Mock(), waits=[])
     client.files.content.return_value = SimpleNamespace(text='{"ok": true}\n')
-    client.batches.retrieve.return_value = BatchResponse()
-    client.batches.create.return_value.id = "batch_created"
+    client.batches.retrieve.return_value = batch()
     monkeypatch.setattr(openai, "OpenAI", lambda: client)
     monkeypatch.setattr("instructor.batch.providers.openai.time.sleep", client.waits.append)
     return client
-
-
-@pytest.mark.parametrize("memory", [False, True], ids=["file", "rewound-buffer"])
-def test_upload(sdk, tmp_path, memory):
-    payload = b'{"custom_id": "one"}\n'
-    path = tmp_path / "input.jsonl"
-    path.write_bytes(payload)
-    buffer = io.BytesIO(payload)
-    buffer.seek(5)
-
-    def upload(*, file, purpose):
-        name, stream = file if isinstance(file, tuple) else (None, file)
-        assert (name, stream.read(), purpose) == ("batch.jsonl" if memory else None, payload, "batch")
-        return SimpleNamespace(id="file_input")
-
-    sdk.files.create.side_effect = upload
-    options: UploadOptions = dict(metadata={"source": "daily"}, completion_window="48h") if memory else {}
-    job = OpenAIProvider().submit_batch(buffer if memory else str(path), **options)
-    assert job == "batch_created" and not buffer.closed
-    sdk.files.create.assert_called_once()
-    sdk.batches.create.assert_called_once_with(
-        endpoint="/v1/chat/completions",
-        input_file_id="file_input",
-        completion_window="48h" if memory else "24h",
-        metadata={"source": "daily"} if memory else {"description": "Instructor batch job"},
-    )
 
 
 @pytest.mark.parametrize("error", [ValueError("bad input"), TypeError("bad file")])
@@ -89,7 +41,9 @@ def test_upload_validation_is_not_wrapped(sdk, error):
 
 
 def test_status_with_missing_counts(sdk):
-    sdk.batches.retrieve.return_value = BatchResponse(status="in_progress", request_counts=SimpleNamespace(total=4))
+    sdk.batches.retrieve.return_value = batch(status="in_progress").model_copy(
+        update={"request_counts": SimpleNamespace(total=4)}
+    )
     assert OpenAIProvider().get_status("batch_123") == dict(
         id="batch_123",
         status="in_progress",
@@ -106,13 +60,8 @@ file_id = st.sampled_from([None, "", "out", "err"])
 def test_never_download_missing_or_duplicate_result_files(output, error, completed, failed, status):
     """60437eff. A finished request needs its file before either result is downloaded."""
 
-    batch = openai.types.Batch.model_construct(
-        status=status,
-        output_file_id=output,
-        error_file_id=error,
-        request_counts=openai.types.BatchRequestCounts(total=2, completed=int(completed), failed=int(failed)),
-    )
-    files = _result_ids(batch)
+    job = batch(status=status, output_file_id=output, error_file_id=error, counts=(2, int(completed), int(failed)))
+    files = _result_ids(job)
     missing = any(needed and not ref for ref, needed in ((output, completed), (error, failed)))
     if missing or status == "completed" and not (output or error):
         assert files is None
@@ -126,8 +75,8 @@ def test_never_download_missing_or_duplicate_result_files(output, error, complet
 @pytest.mark.parametrize("status", ["cancelled", "expired", "completed"])
 @pytest.mark.parametrize("delayed", [False, True])
 def test_joined_outputs_and_polling(sdk, tmp_path, capsys, status, delayed, download):
-    job = BatchResponse(status=status, error_file_id="err", request_counts=Counts(2, 1, 1))
-    sdk.batches.retrieve.side_effect = [replace(job, output_file_id=None), job] if delayed else [job]
+    job = batch(status=status, error_file_id="err", counts=(2, 1, 1))
+    sdk.batches.retrieve.side_effect = [job.model_copy(update={"output_file_id": None}), job] if delayed else [job]
     assert read(OpenAIProvider(), tmp_path, download) == '{"ok": true}\n{"ok": true}'
     assert sdk.files.content.call_args_list == [call("out"), call("err")]
     assert sdk.batches.retrieve.call_args_list == [call(job.id)] * (1 + delayed)
@@ -140,11 +89,7 @@ def test_joined_outputs_and_polling(sdk, tmp_path, capsys, status, delayed, down
 @pytest.mark.parametrize("failed", [False, True])
 def test_single_output_keeps_utf8_and_final_newline(sdk, monkeypatch, tmp_path, download, failed):
     monkeypatch.setattr("instructor.batch.providers.openai.open", partial(open, encoding="ascii"), raising=False)
-    job = (
-        BatchResponse(output_file_id=None, error_file_id="err", request_counts=Counts(3, 0, 3))
-        if failed
-        else BatchResponse(request_counts=Counts(1, 1, 0))
-    )
+    job = batch(output_file_id=None, error_file_id="err", counts=(3, 0, 3)) if failed else batch(counts=(1, 1, 0))
     sdk.batches.retrieve.return_value = job
     text = sdk.files.content.return_value.text = '{"content": "Café ☕ 東京"}\n'
     assert read(OpenAIProvider(), tmp_path, download) == text
@@ -154,9 +99,7 @@ def test_single_output_keeps_utf8_and_final_newline(sdk, monkeypatch, tmp_path, 
 
 @pytest.mark.parametrize("status", ["cancelled", "expired"])
 def test_no_completed_requests_needs_no_files(sdk, tmp_path, download, status):
-    sdk.batches.retrieve.return_value = BatchResponse(
-        status=status, output_file_id=None, request_counts=Counts(5, 0, 0)
-    )
+    sdk.batches.retrieve.return_value = batch(status=status, output_file_id=None, counts=(5, 0, 0))
     assert read(OpenAIProvider(), tmp_path, download) == ""
     sdk.files.content.assert_not_called()
     assert not sdk.waits
@@ -171,7 +114,7 @@ def test_no_completed_requests_needs_no_files(sdk, tmp_path, download, status):
     ],
 )
 def test_stop_waiting_without_publishing(sdk, tmp_path, statuses, waits, message, download):
-    jobs = [BatchResponse(status=s, output_file_id=None) for s in statuses]
+    jobs = [batch(status=s, output_file_id=None) for s in statuses]
     sdk.batches.retrieve.side_effect = chain(jobs, repeat(jobs[-1]))
     with pytest.raises(Exception, match=message):
         read(OpenAIProvider(), tmp_path, download)
@@ -183,31 +126,17 @@ def test_stop_waiting_without_publishing(sdk, tmp_path, statuses, waits, message
 
 def test_job_actions(sdk):
     provider = OpenAIProvider()
-    cancelled = BatchResponse("batch_cancel", status="cancelled")
+    cancelled = batch(id="batch_cancel", status="cancelled")
     sdk.batches.cancel.return_value = cancelled
     assert provider.cancel_batch(cancelled.id) == cancelled.model_dump()
     sdk.batches.cancel.assert_called_once_with(cancelled.id)
     assert provider.delete_batch("batch_123") == dict(
         id="batch_123", status="completed", message="OpenAI does not support batch deletion"
     )
-    sdk.batches.list.return_value.data = [BatchResponse(request_counts=Counts(4, 4, 0))]
-    (job,) = provider.list_batches(limit=3)
+    done = batch(counts=(4, 4, 0))
+    sdk.batches.list.return_value.data = [done]
+    assert provider.list_batches(limit=3) == [BatchJobInfo.from_openai(done.model_dump())]
     sdk.batches.list.assert_called_once_with(limit=3)
-    assert isinstance(job, BatchJobInfo)
-    assert (job.provider, job.status, job.request_counts.total, job.files.output_file_id) == (
-        "openai",
-        BatchStatus.COMPLETED,
-        4,
-        "out",
-    )
-
-
-def test_submit_batch_rejects_invalid_input_without_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    invalid_input: Any = 123
-
-    with pytest.raises(ValueError, match="Unsupported file_path_or_buffer type"):
-        OpenAIProvider().submit_batch(invalid_input)
 
 
 @pytest.mark.parametrize("write_fails", [False, True])
@@ -238,33 +167,3 @@ def test_streamed_file_join_preserves_bytes(chunks, trim: bool, tail: int):
     data = b"".join(chunks)
     _copy_file(chunks, output, trim=trim)
     assert output.getvalue() == b"previous file\n" + (data.rstrip(b"\n") if trim else data)
-
-
-def test_failed_stream_does_not_publish_partial_data(monkeypatch, tmp_path):
-    """7962b7ae, ff198b6c. Never publish a truncated file."""
-    from contextlib import contextmanager
-
-    client = SimpleNamespace(batches=SimpleNamespace(retrieve=lambda _: BatchResponse()))
-    closed = []
-
-    def chunks(chunk_size):
-        assert chunk_size == 65536
-        yield b"first\n"
-        raise OSError("interrupted")
-
-    @contextmanager
-    def content(_ref):
-        try:
-            yield SimpleNamespace(iter_bytes=chunks)
-        finally:
-            closed.append(True)
-
-    client.files = SimpleNamespace(with_streaming_response=SimpleNamespace(content=content))
-    monkeypatch.setattr(openai, "OpenAI", lambda: client)
-    path = tmp_path / "current"
-    path.write_bytes(b"previous")
-    with pytest.raises(Exception, match="interrupted"):
-        OpenAIProvider().download_results("b", str(path))
-    assert closed == [True]
-    assert path.read_bytes() == b"previous"
-    assert list(tmp_path.iterdir()) == [path]

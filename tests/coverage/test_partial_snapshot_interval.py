@@ -2,42 +2,42 @@
 
 import json
 from collections.abc import AsyncGenerator, Generator
-from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from hypothesis import given, strategies as st
 from pydantic import BaseModel
 
-from instructor import AsyncInstructor, Instructor, Mode, Partial, Provider
+from instructor import AsyncInstructor, Instructor, Mode, Provider
 from instructor.v2.core.errors import IncompleteOutputException
 from instructor.v2.core.patch import patch_v2
 from instructor.v2.dsl.iterable import _ToolCallStart
-from tests.coverage._streams import stream
+from tests.coverage._openai import chat_chunk, value_reply
+from tests.coverage._streams import async_items, collect_items, partial_api, stream
 
 
 class Result(BaseModel):
     value: str
 
 
-partial = cast(Any, Partial[Result])
+partial = partial_api(Result)
 
 
 @given(st.text(max_size=40), st.integers(1, 64))
-async def test_grouping_preserves_selected_snapshots(text: str, interval: int) -> None:
+async def test_grouping_preserves_selected_snapshots(asynchronous, text: str, interval: int) -> None:
     chunks = list(json.dumps({"value": text}))
     baseline = list(partial.model_from_chunks(chunks))
     expected = baseline[::interval]
     if (len(chunks) - 1) % interval:
         expected.append(baseline[-1])
 
-    for asynchronous in (False, True):
-        assert [v async for v in stream(Result, chunks, asynchronous, snapshot_interval=interval)] == expected
+    assert [v async for v in stream(Result, chunks, asynchronous, snapshot_interval=interval)] == expected
     assert expected[-1].value == text
 
 
 @given(st.integers(1, 64))
-async def test_tool_boundaries_and_truncation_flush_before_error(interval: int) -> None:
+async def test_tool_boundaries_and_truncation_flush_before_error(asynchronous, interval: int) -> None:
     def source() -> Generator[str, None, None]:
         yield '{"value":"a'
         yield 'b"}'
@@ -45,15 +45,13 @@ async def test_tool_boundaries_and_truncation_flush_before_error(interval: int) 
         yield 'd"}'
         raise IncompleteOutputException()
 
-    for asynchronous in (False, True):
-        result = []
-        with pytest.raises(IncompleteOutputException):
-            async for value in stream(Result, source(), asynchronous, snapshot_interval=interval):
-                result.append(value.value)
-        assert result == ["a", "ab", "c", "cd"]
+    result = []
+    with pytest.raises(IncompleteOutputException):
+        async for value in stream(Result, source(), asynchronous, snapshot_interval=interval):
+            result.append(value.value)
+    assert result == ["a", "ab", "c", "cd"]
 
 
-@pytest.mark.parametrize("asynchronous", [False, True])
 async def test_long_stream_bounds_work_and_counts_pending_input(asynchronous, monkeypatch):
     """#3185. The final fragment flushes below the growth threshold. Empty updates cost no space."""
     prefix = '{"value":"' + "a" * 8192
@@ -66,50 +64,33 @@ async def test_long_stream_bounds_work_and_counts_pending_input(asynchronous, mo
         _ = [v async for v in stream(Result, [*chunks, " "], asynchronous, snapshot_interval=1000)]
 
 
-def events(**kwargs: Any) -> Generator[Any, None, None]:
-    assert "snapshot_interval" not in kwargs
-    assert kwargs["stream"]
-    for chunk in ('{"value":"a', "b", "c", 'd"}'):
-        yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=chunk))])
-
-
-def test_cadence_is_local_to_the_request() -> None:
-    client = Instructor(
-        client=None, create=patch_v2(func=events, mode=Mode.JSON, provider=Provider.OPENAI), mode=Mode.JSON
-    )
+async def test_cadence_is_local_to_the_request(asynchronous):
+    chunks = [chat_chunk({"content": value}) for value in ('{"value":"a', "b", "c", 'd"}')]
+    sources = [async_items(chunks) if asynchronous else (c for c in chunks) for _ in range(3)]
+    send = (AsyncMock if asynchronous else Mock)(side_effect=sources)
+    create = patch_v2(func=send, mode=Mode.JSON, provider=Provider.OPENAI)
+    client = (AsyncInstructor if asynchronous else Instructor)(None, create, Mode.JSON)
     slow = client.create_partial(Result, [], snapshot_interval=2)
-    assert next(slow).value == "a"
-    assert [v.value for v in client.create_partial(Result, [])] == ["a", "ab", "abc", "abcd"]
-    assert [v.value for v in slow] == ["abc", "abcd"]
-    assert not hasattr(Result, "__instructor_snapshot_interval__")
-
-
-async def test_async_cadence_and_early_close() -> None:
-    closed = []
-
-    async def create(**kwargs: Any) -> AsyncGenerator[Any, None]:
-        async def stream() -> AsyncGenerator[Any, None]:
-            try:
-                for chunk in events(**kwargs):
-                    yield chunk
-            finally:
-                closed.append(True)
-
-        return stream()
-
-    client = AsyncInstructor(
-        client=None, create=patch_v2(func=create, mode=Mode.JSON, provider=Provider.OPENAI), mode=Mode.JSON
-    )
     short = client.create_partial(Result, [], snapshot_interval=32)
-    assert (await anext(short)).value == "a"
-    assert [v.value async for v in client.create_partial(Result, [], snapshot_interval=2)] == ["a", "abc", "abcd"]
-    await short.aclose()
-    assert len(closed) == 2
+    for result in (slow, short):
+        assert isinstance(result, AsyncGenerator) == asynchronous
+        first = await anext(result) if isinstance(result, AsyncGenerator) else next(result)
+        assert first.value == "a"
+    fast = await collect_items(client.create_partial(Result, []), asynchronous)
+    assert [item.value for item in fast] == ["a", "ab", "abc", "abcd"]
+    assert [item.value for item in await collect_items(slow, asynchronous)] == ["abc", "abcd"]
+    if isinstance(short, AsyncGenerator):
+        await short.aclose()
+    else:
+        short.close()
+    assert all(getattr(s, "ag_frame" if asynchronous else "gi_frame") is None for s in sources)
+    assert all(call.kwargs["stream"] and "snapshot_interval" not in call.kwargs for call in send.call_args_list)
+    assert not hasattr(Result, "__instructor_snapshot_interval__")
 
 
 @pytest.mark.parametrize("interval", [0, -1, True, None, 1.5, "2"])
 def test_invalid_cadence_is_rejected_before_call(interval: Any) -> None:
-    client = Instructor(client=None, create=events)
+    client = Instructor(client=None, create=Mock(side_effect=AssertionError))
     with pytest.raises(ValueError, match="snapshot_interval"):
         client.create_partial(Result, [], snapshot_interval=interval)
 
@@ -123,22 +104,14 @@ def test_handler_replacement_only_affects_later_requests(monkeypatch: pytest.Mon
     key = (Provider.OPENAI, Mode.JSON)
     original = mode_registry.get_handlers(*key)
 
-    def replacement(**_: Any) -> Result:
-        return Result(value="replacement")
+    updated = replace(original, response_parser=Mock(return_value=Result(value="replacement")))
 
-    def prepare(**kwargs: Any) -> Any:
-        monkeypatch.setitem(mode_registry._handlers, key, replace(original, response_parser=cast(Any, replacement)))
-        return original.request_handler(**kwargs)
+    def prepare(response_model, kwargs):
+        monkeypatch.setitem(mode_registry._handlers, key, updated)
+        return original.request_handler(response_model, kwargs)
 
-    def create(**_: Any) -> Any:
-        return SimpleNamespace(
-            choices=[SimpleNamespace(finish_reason="stop", message=SimpleNamespace(content='{"value":"original"}'))]
-        )
-
-    monkeypatch.setitem(mode_registry._handlers, key, replace(original, request_handler=cast(Any, prepare)))
-    client = Instructor(
-        client=None, create=patch_v2(func=create, mode=Mode.JSON, provider=Provider.OPENAI), mode=Mode.JSON
-    )
+    monkeypatch.setitem(mode_registry._handlers, key, replace(original, request_handler=prepare))
+    client = Instructor(None, patch_v2(Mock(return_value=value_reply("original")), *key), mode=Mode.JSON)
     assert client.create(Result, []).value == "original"
     assert client.create(Result, []).value == "replacement"
 

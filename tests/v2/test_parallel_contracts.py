@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections import deque
 from collections.abc import Generator, Iterable
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import AsyncExitStack, contextmanager
+from contextlib import contextmanager
 from datetime import date
 from typing import Any, cast
 
@@ -19,9 +19,9 @@ from instructor.v2.core.registry import mode_registry
 from instructor.v2.core.retry import retry_async_v2, retry_sync_v2
 from instructor.v2.dsl.parallel import VertexAIParallelModel
 from tests._http_server import QuietHandler, serve
-from tests.coverage._openai import chat_completion, tool_call
+from tests.coverage._openai import chat_completion
 from tests.coverage._streams import resolve
-from tests.coverage._xai import xai_event
+from tests.v2._answers import sdk_response
 
 
 class Contract(BaseModel):
@@ -57,32 +57,6 @@ class Untitled(Contract):
         return schema
 
 
-def sdk_response(provider: Provider, calls: list[tuple[str, Any]], *, wire: bool = False) -> Any:
-    if provider is Provider.VERTEXAI:
-        gm = pytest.importorskip("google.genai.types")
-        parts = [{"function_call": {"name": name, "args": {"value": v}}} for name, v in calls]
-        return gm.GenerateContentResponse.model_validate(
-            {"candidates": [{"content": {"role": "model", "parts": parts}}]}
-        )
-    if provider is Provider.ANTHROPIC:
-        from tests.coverage._anthropic import message, tool
-
-        blocks = [tool(name, {"value": v}, f"call_{i}") for i, (name, v) in enumerate(calls)]
-        result = message(*blocks, stop_reason="tool_use")
-        return result.model_dump(mode="json") if wire else result
-    tools = [tool_call(name, {"value": v}, f"call_{i}") for i, (name, v) in enumerate(calls)]
-    if provider is Provider.XAI:
-        return xai_event(wire=wire, tool_calls=[{"id": t.id, "function": t.function.model_dump()} for t in tools])
-    response = chat_completion(tool_calls=tools, usage=True)
-    if wire:
-        return response.model_dump(mode="json")
-    if provider is Provider.MISTRAL:
-        from tests.coverage._mistral import models
-
-        return models.ChatCompletionResponse.model_validate(response.model_dump())
-    return response
-
-
 def parse(provider, mode, response, model=Contract, strict=True):
     target = cast(Any, Iterable)[model]
     if provider is Provider.VERTEXAI:
@@ -94,18 +68,12 @@ class Event(BaseModel):
     value: date
 
 
+@pytest.mark.parametrize("provider", [Provider.GENAI, Provider.ANTHROPIC, Provider.BEDROCK])
 @given(st.dates())
-def test_decoded_tool_arguments_keep_strict_json_semantics(day):
-    from tests.coverage._bedrock import tool_response
-
-    calls = [("Event", day.isoformat())]
-    for provider, response in (
-        (Provider.GENAI, sdk_response(Provider.VERTEXAI, calls)),
-        (Provider.ANTHROPIC, sdk_response(Provider.ANTHROPIC, calls)),
-        (Provider.BEDROCK, tool_response({"value": day.isoformat()}, "Event")),
-    ):
-        parse_one = mode_registry.get_handlers(provider, Mode.TOOLS).response_parser
-        assert parse_one(response, Event, strict=True).value == day
+def test_decoded_tool_arguments_keep_strict_json_semantics(provider, day):
+    reply = sdk_response(provider, [("Event", day.isoformat())])
+    parse_one = mode_registry.get_handlers(provider, Mode.TOOLS).response_parser
+    assert parse_one(reply, Event, strict=True).value == day
 
 
 @pytest.mark.parametrize("provider,mode", CASES)
@@ -179,17 +147,18 @@ def xai_service(requests, replies) -> Generator[str, None, None]:
             server.stop(0).wait()
 
 
-async def bind(stack: AsyncExitStack, provider: Provider, mode: Mode, url: str, asynchronous: bool) -> tuple[Any, Any]:
+async def bind(own_sdk, provider: Provider, mode: Mode, url: str, asynchronous: bool) -> tuple[Any, Any]:
     if provider is Provider.XAI:
         module = pytest.importorskip("xai_sdk.aio.client" if asynchronous else "xai_sdk.sync.client")
-        return instructor.from_xai(module.Client(api_key="local-only", api_host=url, timeout=5), mode), None
+        sdk = await own_sdk(module.Client(api_key="local-only", api_host=url, timeout=5))
+        return instructor.from_xai(sdk, mode), None
     if provider is Provider.MISTRAL:
         import httpx
 
         from instructor.v2.providers.mistral.client import Mistral
 
-        client = stack.enter_context(httpx.Client(trust_env=False))
-        async_client = await stack.enter_async_context(httpx.AsyncClient(trust_env=False))
+        client = await own_sdk(httpx.Client(trust_env=False))
+        async_client = await own_sdk(httpx.AsyncClient(trust_env=False))
         sdk = Mistral(api_key="local-only", server_url=url, client=client, async_client=async_client)
         return instructor.from_mistral(
             sdk, mode, use_async=asynchronous
@@ -198,11 +167,7 @@ async def bind(stack: AsyncExitStack, provider: Provider, mode: Mode, url: str, 
     sdk_module = pytest.importorskip(provider.value)
     name = "OpenAI" if provider is Provider.OPENAI else "Anthropic"
     cls = getattr(sdk_module, "Async" + name if asynchronous else name)
-    sdk = cls(api_key="local-only", base_url=url, max_retries=0)
-    if asynchronous:
-        await stack.enter_async_context(sdk)
-    else:
-        stack.enter_context(sdk)
+    sdk = await own_sdk(cls(api_key="local-only", base_url=url, max_retries=0))
     if provider is Provider.OPENAI:
         return instructor.from_openai(sdk, mode), sdk.chat.completions.create
     return instructor.from_anthropic(sdk, mode), sdk.messages.create
@@ -210,16 +175,15 @@ async def bind(stack: AsyncExitStack, provider: Provider, mode: Mode, url: str, 
 
 @pytest.mark.parametrize("provider,mode", [c for c in CASES if c[0] is not Provider.VERTEXAI])
 @pytest.mark.parametrize("fault", ["unknown", "exhaust", "empty"])
-async def test_parallel_retries_through_real_sdks(provider, mode, asynchronous, fault):
+async def test_parallel_retries_through_real_sdks(provider, mode, asynchronous, fault, own_sdk):
     good = [("extract_contract", True)]
     exhaust = fault == "exhaust"
     bad = sdk_response(provider, [] if fault == "empty" else [*good, ("Unknown", True)], wire=True)
     replies = deque([bad, bad if exhaust else sdk_response(provider, good, wire=True)])
     requests = []
     serve_local = xai_service if provider is Provider.XAI else http_service
-    async with AsyncExitStack() as stack:
-        url = stack.enter_context(serve_local(requests, replies))
-        wrapped, endpoint = await bind(stack, provider, mode, url, asynchronous)
+    with serve_local(requests, replies) as url:
+        wrapped, endpoint = await bind(own_sdk, provider, mode, url, asynchronous)
         options = dict(messages=[{"role": "user", "content": "Extract"}], model="local-model", max_tokens=64)
         context = {"invert": True}
 
@@ -244,9 +208,7 @@ async def test_parallel_retries_through_real_sdks(provider, mode, asynchronous, 
                 failures and len(failures) == 2 and all(isinstance(f.exception, ResponseParsingError) for f in failures)
             )
         else:
-            items = list(await call())
-            assert len(items) == 1
-            item = items[0]
+            (item,) = await call()
             assert item.model_dump() == {"value": False}
             if provider is Provider.XAI:
                 assert item._raw_response.id == "local"

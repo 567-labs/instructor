@@ -6,17 +6,18 @@ from collections.abc import Awaitable, Callable
 from inspect import isawaitable
 from operator import attrgetter
 from types import FunctionType
-from typing import TYPE_CHECKING, Any, Literal, ParamSpec, Protocol, TypeVar, cast, overload
+from typing import Any, ParamSpec, Protocol, TypeVar, cast, overload
 
+from typing_extensions import Unpack
+
+import instructor as api
+from instructor._factory import Async as Async
+from instructor._factory import Sync as Sync
 from instructor._optional import sdk_attribute
-
-if TYPE_CHECKING:
-    from instructor.v2.core.client import AsyncInstructor, Instructor
+from instructor._types import RequestOptions as Options
 from instructor.v2.core.provider_specs import PROVIDER_SPECS
 from instructor.v2.core.providers import Mode, Provider
 
-Sync = Literal[False]
-Async = Literal[True]
 S = TypeVar("S", contravariant=True)
 A = TypeVar("A", contravariant=True)
 
@@ -36,11 +37,6 @@ def client_exports(namespace: dict[str, Any], **bindings: str | Callable[[], Any
         binding = bindings[name]
         return binding() if callable(binding) else sdk_attribute(binding)
 
-    # reload() reuses the old namespace. A standalone script has no lookup hook.
-    for name in bindings:
-        namespace.pop(name, None)
-        if not namespace.get("__package__"):
-            namespace[name] = lookup(name)
     return lookup
 
 
@@ -70,7 +66,7 @@ def bind(
     asynchronous: bool,
     defaults: dict[str, Any],
     **options: Any,
-) -> Instructor | AsyncInstructor:
+) -> api.Instructor | api.AsyncInstructor:
     from instructor.v2.core.client import AsyncInstructor, Instructor
     from instructor.v2.core.registry import require_mode
 
@@ -84,10 +80,14 @@ def bind(
 
 class SDKFactory(Protocol[S, A]):
     @overload
-    def __call__(self, client: S, mode: Mode = ..., model: str | None = None, **kwargs: Any) -> Instructor: ...
+    def __call__(
+        self, client: S, mode: Mode = ..., model: str | None = None, **kwargs: Unpack[Options]
+    ) -> api.Instructor: ...
 
     @overload
-    def __call__(self, client: A, mode: Mode = ..., model: str | None = None, **kwargs: Any) -> AsyncInstructor: ...
+    def __call__(
+        self, client: A, mode: Mode = ..., model: str | None = None, **kwargs: Unpack[Options]
+    ) -> api.AsyncInstructor: ...
 
 
 def name_factory(factory: FunctionType, provider: Provider) -> None:
@@ -102,7 +102,9 @@ def sdk_factory(
     classes: Callable[[], tuple[type[S] | None, type[A] | None]],
     resolve: Callable[[Any], Any] = attrgetter("chat.completions.create"),
 ) -> SDKFactory[S, A]:
-    def factory(client: Any, mode: Mode = Mode.TOOLS, model: str | None = None, **kwargs: Any):
+    def factory(
+        client: Any, mode: Mode = Mode.TOOLS, model: str | None = None, **kwargs: Any
+    ) -> api.Instructor | api.AsyncInstructor:
         from instructor.v2.core.client import AsyncInstructor, Instructor
         from instructor.v2.core.patch import patch_v2
         from instructor.v2.core.registry import require_mode

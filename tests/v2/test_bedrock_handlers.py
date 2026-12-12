@@ -18,7 +18,7 @@ from tests.v2._answers import Address
 
 
 class Message(BaseModel):
-    text: str
+    text: str = Field(alias="wire")
 
 
 class Profile(BaseModel):
@@ -88,6 +88,7 @@ def test_raw_requests_preserve_converse_blocks_and_normalize_once(mode, text):
 
 
 @pytest.mark.parametrize("mode", TOOLS)
+@example(model="other", config={"toolChoice": {"auto": {}}}, thinking=None)
 @given(
     model=st.sampled_from(
         [
@@ -104,7 +105,7 @@ def test_raw_requests_preserve_converse_blocks_and_normalize_once(mode, text):
     ),
 )
 def test_explicit_tool_choice_wins_over_model_defaults(mode, model, config, thinking):
-    """55414302, 87d36cc7, 9a6eb1d5. The model and thinking settings only affect defaults."""
+    """55414302, 87d36cc7, 9a6eb1d5, adbb5f5f. The model and thinking settings only affect defaults."""
     fields = {"thinking": {"type": thinking}} if thinking else {}
     default = FORCED if model == "other" and thinking in (None, "disabled") else {"auto": {}}
     tools = prepare(mode, Answer, model=model, toolConfig=config, additionalModelRequestFields=fields)["toolConfig"]
@@ -171,15 +172,20 @@ def test_tool_selection_and_retry_cover_every_invocation(extras, value):
     assert all(r["status"] == "error" and "try again" in r["content"][0]["text"] for r in results)
 
 
-@example("first\nsecond", True, [])
-@given(st.text(max_size=42), st.booleans(), st.lists(st.integers(0, 150), max_size=10))
-def test_reasoning_before_plain_or_fenced_json(text, fenced, cuts):
+@example("first\nsecond", True, [], "decoy")
+@given(st.text(max_size=42), st.booleans(), st.lists(st.integers(0, 150), max_size=10), st.text(max_size=32))
+def test_reasoning_before_plain_or_fenced_json(text, fenced, cuts, before):
     """394fe2a3, aea93656. Ignore reasoning blocks and decoy JSON in think tags."""
-    value = json.dumps({"text": text})
+    value = json.dumps({"wire": text})
     payload = f"```json\n{value}\n```" if fenced else value
-    prefix = '<think>Discard {"text":"decoy"}\nand {oops}.</think>\n'
-    reply = response({"reasoningContent": {}}, *({"text": part} for part in partition(prefix + payload, cuts)))
-    assert handler(Mode.MD_JSON).response_parser(reply, Message).text == text
+    reasoning = {"reasoningContent": {"reasoningText": {"text": before}}}
+    fragments = partition('<think>Discard {"wire":"decoy"}\nand {oops}.</think>\n' + payload, cuts)
+    earlier = json.dumps({"wire": before})
+    # Two independent blocks select the first answer. A single block selects its final JSON.
+    for parts, expected in ((fragments, text), ([earlier + "\n" + payload], text), ([earlier, payload], before)):
+        reply = response(reasoning, *({"text": part} for part in parts))
+        result = handler(Mode.MD_JSON).response_parser(reply, Message)
+        assert isinstance(result, Message) and result.text == expected
 
 
 @pytest.mark.parametrize("mode", NATIVE)
@@ -209,7 +215,7 @@ CONSTRAINTS = {
 
 @pytest.mark.parametrize("mode", NATIVE)
 @pytest.mark.parametrize("keyword", CONSTRAINTS)
-@settings(max_examples=8)
+@settings(max_examples=18)
 @given(bound=st.integers(2, 100))
 def test_only_schema_positions_reject_constraints(mode, keyword, bound):
     """ea7e9cde, 80f744be, 94850802. A property can itself be called minItems."""
@@ -221,8 +227,13 @@ def test_only_schema_positions_reject_constraints(mode, keyword, bound):
         strict_schema(mode, outer)
     assert f"`{keyword}`" in str(exc.value)
     assert "$.$defs.Bounded.properties.value" in str(exc.value)
-    record = create_model("Named", **cast(dict[str, Any], {keyword: (str, ...)}))
-    assert keyword in strict_schema(mode, record)["properties"]
+    custom = create_model("Custom", value=(list[int], Field(json_schema_extra={keyword: bound})))
+    with pytest.raises(ConfigurationError, match=keyword):
+        strict_schema(mode, custom)
+    named = create_model("Named", **cast(dict[str, Any], {keyword: (str, ...)}))
+    aliased = create_model("Aliased", value=(str, Field(alias=keyword)))
+    for record in (named, aliased):
+        assert keyword in strict_schema(mode, record)["properties"]
 
 
 def test_locked_sdk_exposes_native_converse_shapes():

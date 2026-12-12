@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from typing import Any, Union, overload
 
+from typing_extensions import Unpack
+
 import instructor as api
 from instructor import _optional as sdk
 from instructor.v2.core.providers import Mode, Provider
-from instructor.v2.providers._clients import bind, check_type, client_exports, require_sdk
+from instructor.v2.providers._clients import Options, bind, check_type, client_exports, require_sdk
 
 _Sync = Union["sdk.anthropic.Anthropic", "sdk.anthropic.AnthropicBedrock", "sdk.anthropic.AnthropicVertex"]
 _Async = Union[
@@ -20,13 +22,13 @@ __getattr__ = client_exports(globals(), anthropic="anthropic")
 
 @overload
 def from_anthropic(
-    client: _Sync, mode: Mode = Mode.TOOLS, beta: bool = False, model: str | None = None, **kwargs: Any
+    client: _Sync, mode: Mode = ..., beta: bool = ..., model: str | None = None, **kw: Unpack[Options]
 ) -> api.Instructor: ...
 
 
 @overload
 def from_anthropic(
-    client: _Async, mode: Mode = Mode.TOOLS, beta: bool = False, model: str | None = None, **kwargs: Any
+    client: _Async, mode: Mode = ..., beta: bool = ..., model: str | None = None, **kw: Unpack[Options]
 ) -> api.AsyncInstructor: ...
 
 

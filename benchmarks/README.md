@@ -1,42 +1,6 @@
 # Local performance baseline
 
-## Comparing 2.0 with a local revision
-
-Use one environment with both SDKs and the original runtime dependencies.
-The comparison runs each revision in its own interpreter and alternates the
-order between samples.
-
-```sh
-uv sync --locked --extra legacy --extra anthropic
-baseline=$(mktemp -d)
-git archive main instructor | tar -x -C "$baseline"
-uv run --no-sync python benchmarks/instructor_2.py "$baseline" --output comparison.json
-```
-
-The table shows medians in microseconds per operation. The JSON includes every
-sample and the package versions. Import and factory lookup start with a fresh
-interpreter and exclude process startup. Client construction loads the SDK.
-The chat and messages cases replay one fresh, validated SDK object per call.
-They include request preparation, usage accounting, and response validation.
-The HTTP case additionally runs the real SDK through a local mock transport.
-The runner collects cycles before priming each warm client and stream workload
-and keeps garbage collection enabled throughout those measurements. The 14
-history and option microbenchmarks use Python’s `timeit`. Combination indices
-mean plain text (0), native blocks (1) or an absent prompt (2). None of the cases measures
-network or model latency.
-
-The partial stream cases keep every snapshot of a two-field object sent one
-character at a time, with plain and escaped JSON strings. The iterable case
-parses 60 objects from a single chunk and from eight- and one-character chunks.
-It reports already buffered replies and lazy iterators separately. The compilation
-test builds independent partial types with seven layers of distinct parents
-that share the same child model.
-The batch case writes 200 JSONL requests to memory. Run on an idle machine
-and check the returned values before comparing speedups.
-
-## Fixed schema and stream workloads
-
-Install the OpenAI extra for the SDK fixtures.
+Install `instructor[openai]` for the SDK fixtures and run from a checkout.
 
 ```sh
 python scripts/benchmark_local.py --output /tmp/instructor-benchmark.json
@@ -147,4 +111,5 @@ the commands above. Include measured revisions, environment and settings when
 sharing results in a PR; do not commit generated one-run data.
 
 Existing `scripts/benchmark_import.py` remains useful for a broader lazy-import
-inventory. Use the local stream benchmarks above for performance comparisons.
+inventory. `examples/partial_streaming/benchmark.py` is a provider-backed example
+whose results include network/model latency; it is not a local baseline.

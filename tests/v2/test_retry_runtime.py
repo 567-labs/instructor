@@ -5,21 +5,21 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Generator
 from typing import Any
 from unittest import TestCase
-from unittest.mock import Mock, call, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, call, patch
 
 import pytest
 from hypothesis import example, given, strategies as st
 from pydantic import ValidationError
-from tenacity import AsyncRetrying, AttemptManager, RetryError, Retrying, retry_if_exception_type, stop_after_attempt
+from tenacity import AsyncRetrying, RetryError, Retrying, retry_if_exception_type, stop_after_attempt
 
 from instructor import Mode, Partial, Provider
 from instructor.v2.core import retry
 from instructor.v2.core.errors import IncompleteOutputException, InstructorRetryException, ResponseParsingError
 from instructor.v2.core.hooks import HookName, Hooks
 from instructor.v2.dsl.response_list import ListResponse
+from tests.coverage._streams import resolve
 from tests.v2._answers import Value as Answer
 
 
@@ -43,7 +43,7 @@ class Trial:
     def __init__(self, asynchronous: bool):
         self.asynchronous = asynchronous
         self.policy = AsyncRetrying if asynchronous else Retrying
-        self.send = Mock()
+        self.send = (AsyncMock if asynchronous else Mock)(return_value=object())
         self.parse = Mock(return_value=Answer(value=42))
         self.reask = Mock(side_effect=self.correct)
         self.update = Mock()
@@ -57,9 +57,6 @@ class Trial:
     def correct(self, kwargs: dict[str, Any], **_):
         return {**kwargs, "messages": [*kwargs["messages"], turn(f"retry-{self.parse.call_count}")]}
 
-    async def async_send(self, *args: Any, **kw: Any) -> Any:
-        return self.send(*args, **kw)
-
     async def run(self, retries: Any = 1, *, model: type[Answer] | None = Answer, **options: Any) -> Any:
         request = {"messages": self.messages, **options}
         parsers = Mock(response_parser=self.parse, reask_handler=self.reask)
@@ -69,15 +66,14 @@ class Trial:
             patch.object(retry, "_initialize_usage", return_value=self.usage),
             patch.object(retry, "update_total_usage", self.update),
         ):
-            if self.asynchronous:
-                return await retry.retry_async_v2(self.async_send, *args)
-            return retry.retry_sync_v2(self.send, *args)
+            run = retry.retry_async_v2 if self.asynchronous else retry.retry_sync_v2
+            return await resolve(run(self.send, *args), self.asynchronous)
 
 
-@pytest.fixture(params=[False, True], ids=["sync", "async"])
-def trial(request: pytest.FixtureRequest, caplog: pytest.LogCaptureFixture) -> Trial:
+@pytest.fixture
+def trial(asynchronous, caplog: pytest.LogCaptureFixture) -> Trial:
     caplog.set_level(logging.DEBUG, logger="instructor.v2.retry")
-    return Trial(request.param)
+    return Trial(asynchronous)
 
 
 def test_initialization_and_list_result() -> None:
@@ -106,8 +102,7 @@ async def test_only_a_sync_partial_stream_prefetches_and_owns_the_iterator(trial
 
 
 async def test_unstructured_calls_skip_the_parser(trial: Trial) -> None:
-    raw = object()
-    trial.send.return_value = raw
+    raw = trial.send.return_value
     assert await trial.run(model=None, extra=1) is raw
     trial.send.assert_called_once_with("prefix", messages=trial.messages, extra=1)
     trial.parse.assert_not_called()
@@ -117,8 +112,7 @@ async def test_unstructured_calls_skip_the_parser(trial: Trial) -> None:
 async def test_parser_receives_context_flags_and_original_response(
     trial: Trial, stream: bool | None, caplog: pytest.LogCaptureFixture
 ) -> None:
-    raw = object()
-    trial.send.return_value = raw
+    raw = trial.send.return_value
     result = await trial.run() if stream is None else await trial.run(stream=stream)
     assert result.value == 42 and result._raw_response is raw
     assert trial.send.call_args.kwargs["messages"][0] is not trial.messages[0]
@@ -150,20 +144,6 @@ async def test_parse_errors_trigger_one_correction(trial: Trial, error: Exceptio
     trial.events[HookName.PARSE_ERROR].assert_called_once_with(error, **metadata(1, 2, False))
     trial.events[HookName.COMPLETION_ERROR].assert_not_called()
     trial.events[HookName.COMPLETION_LAST_ATTEMPT].assert_not_called()
-
-
-@pytest.mark.parametrize("retries,timeout", [(0, None), (3, 0), (-1, None)])
-async def test_expired_policy_still_makes_the_first_attempt(
-    trial: Trial, retries: int, timeout: int | None, caplog: pytest.LogCaptureFixture
-) -> None:
-    trial.parse.side_effect = invalid()
-    trial.send.return_value = object()
-    with patch.object(retry, "monotonic", return_value=42), pytest.raises(InstructorRetryException) as exc:
-        await trial.run(retries, timeout=timeout)
-    assert trial.send.call_count == exc.value.n_attempts == 1
-    assert exc.value.last_completion is trial.send.return_value
-    assert "Validation error on attempt 1" in caplog.text
-    assert "Max retries exceeded. Total attempts: 1" in caplog.text
 
 
 @given(st.booleans(), st.integers(0, 3), st.sampled_from(["plain", "reraise", "wrap", "callback"]))
@@ -211,19 +191,26 @@ async def test_sdk_validation_failures_have_no_completion(trial: Trial, caplog: 
         assert f"bad-{i}" not in caplog.text
 
 
-@given(st.booleans(), st.integers(1, 5), st.booleans())
-@example(False, 1, False)
-@example(True, 3, True)
-async def test_exhaustion_retains_every_attempt(asynchronous: bool, n: int, callback: bool) -> None:
+@given(st.integers(-1, 4), st.sampled_from(["count", "deadline", "callback"]))
+@example(0, "count")
+@example(-1, "count")
+@example(3, "deadline")
+@example(2, "callback")
+async def test_exhaustion_retains_every_attempt(asynchronous: bool, retries: int, stop: str) -> None:
     """71765b13, 9eebba28, 3c01abce, e8731bc6, 9c0c867c, dc786a9c. Retain attempts and log failures safely."""
     trial = Trial(asynchronous)
+    max_calls = max(0, retries) + 1
+    n = 1 if stop == "deadline" else max_calls
+    limit = None if stop == "callback" else max_calls
+    options = {"timeout": 0} if stop == "deadline" else {}
     responses = [object() for _ in range(n)]
     errors = [invalid(i) for i in range(n)]
     trial.send.side_effect = responses
     trial.parse.side_effect = errors
-    policy = trial.policy(stop=stop_after_attempt(n), retry_error_callback=lambda _: None) if callback else n - 1
+    policy = trial.policy(stop=stop_after_attempt(n), retry_error_callback=lambda _: None) if limit is None else retries
     with TestCase().assertLogs(retry.logger, logging.DEBUG) as logs, pytest.raises(InstructorRetryException) as caught:
-        await trial.run(policy)
+        with patch.object(retry, "monotonic", return_value=42):
+            await trial.run(policy, model=Answer, **options)
     [failure] = (r for r in logs.records if r.levelno == logging.ERROR)
     assert failure.getMessage() == f"Max retries exceeded. Total attempts: {n} (ValidationError)"
     assert all("bad-" not in line for line in logs.output)
@@ -235,7 +222,7 @@ async def test_exhaustion_retains_every_attempt(asynchronous: bool, n: int, call
     assert error.n_attempts == trial.parse.call_count == trial.send.call_count == n
     assert error.last_completion is responses[-1] and error.total_usage is trial.usage
     assert error.messages == [turn("first"), *(turn(f"retry-{i}") for i in range(1, n + 1))]
-    assert error.create_kwargs == {"messages": error.messages}
+    assert error.create_kwargs == {"messages": error.messages, **options}
     attempts = error.failed_attempts
     assert attempts is not None and len(attempts) == n
     assert trial.update.call_args_list == [call(response=r, total_usage=trial.usage) for r in responses]
@@ -246,12 +233,10 @@ async def test_exhaustion_retains_every_attempt(asynchronous: bool, n: int, call
         assert attempt.completion is responses[i - 1]
         assert attempt.exception is errors[i - 1]
         assert trial.reask.call_args_list[i - 1].kwargs["exception"] is attempt.exception
-        calls.append(call(attempt.exception, **metadata(i, None if callback else n, i == n and not callback)))
+        calls.append(call(attempt.exception, **metadata(i, limit, i == n and limit is not None)))
     assert trial.events[HookName.PARSE_ERROR].call_args_list == calls
     trial.events[HookName.COMPLETION_ERROR].assert_not_called()
-    trial.events[HookName.COMPLETION_LAST_ATTEMPT].assert_called_once_with(
-        errors[-1], **metadata(n, None if callback else n, True)
-    )
+    trial.events[HookName.COMPLETION_LAST_ATTEMPT].assert_called_once_with(errors[-1], **metadata(n, limit, True))
 
 
 @pytest.mark.parametrize("stage", ["send", "parse"])
@@ -269,19 +254,12 @@ async def test_truncation_and_cancellation_are_terminal(trial: Trial, stage: str
     trial.events[HookName.COMPLETION_ERROR].assert_not_called()
 
 
-class EmptyPolicy(Retrying):
-    def __iter__(self) -> Generator[AttemptManager, None, None]:
-        yield from ()
-
-
-class EmptyAsyncPolicy(AsyncRetrying):
-    async def __anext__(self) -> Any:
-        raise StopAsyncIteration
-
-
 async def test_empty_policy_preserves_request(trial: Trial, caplog: pytest.LogCaptureFixture) -> None:
+    policy = MagicMock(spec=trial.policy)
+    iterator = policy.__aiter__ if trial.asynchronous else policy.__iter__
+    iterator.return_value = []
     with pytest.raises(InstructorRetryException) as caught:
-        await trial.run(EmptyAsyncPolicy() if trial.asynchronous else EmptyPolicy())
+        await trial.run(policy)
     error = caught.value
     assert error.args[0] == "Unknown error" and error.n_attempts == 0 and error.last_completion is None
     assert error.failed_attempts == [] and error.total_usage is trial.usage
@@ -309,15 +287,11 @@ async def test_default_attempts_stop_at_success_limit_or_deadline(retries, failu
 
 
 async def test_default_schedule_yields_to_the_event_loop_between_attempts(monkeypatch):
-    sleep = asyncio.sleep
-
-    async def checkpoint(delay):
-        assert delay == 0
-        await sleep(delay)
-
+    checkpoint = AsyncMock(wraps=asyncio.sleep)
     monkeypatch.setattr(asyncio, "sleep", checkpoint)
     completed = []
     async for index in retry._schedule(range(3)):
         assert len(completed) == index
         asyncio.get_running_loop().call_soon(completed.append, index)
     assert completed == [0, 1, 2]
+    assert checkpoint.await_args_list == [call(0)] * 3

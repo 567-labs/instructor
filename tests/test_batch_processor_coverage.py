@@ -15,12 +15,12 @@ from pydantic import BaseModel
 
 import instructor.batch.processor as processor_module
 from instructor import from_provider
-from instructor.batch import BatchJob, BatchRequest, RequestBody
+from instructor.batch import BatchRequest, RequestBody
 from instructor.batch.models import BatchError, BatchSuccess
 from instructor.batch.processor import BatchProcessor
 from instructor.batch.providers import BatchProvider
 from instructor.v2.core.errors import ConfigurationError
-from tests.coverage._batch import Person, blocks, chat
+from tests.coverage._batch import Person, blocks, chat, parse_legacy
 
 pytestmark = pytest.mark.unit
 
@@ -29,7 +29,7 @@ class DefaultedResult(BaseModel):
     status: str = "ok"
 
 
-def openai_result(custom_id: str, content: str) -> str:
+def chat_result(custom_id: str, content: str) -> str:
     return json.dumps(dict(custom_id=custom_id, **chat(content=content)))
 
 
@@ -74,32 +74,34 @@ def test_bulk_rows_match_file_and_rewound_buffer_appends(family, texts, temperat
     records = list(map(json.loads, expected.splitlines()))
     memory = io.BytesIO()
     with TemporaryDirectory() as folder:
-        path = str(Path(folder) / "batch.jsonl")
+        path = Path(folder, "batch.jsonl")
         for ref, messages, row in zip(ids, turns, records, strict=True):
             request = BatchRequest(
                 custom_id=ref, messages=messages, model="test-model", response_model=Person, **options
             )
             memory.seek(0)
             request.save_to_file(memory, family)
-            request.save_to_file(path, family)
-            assert row["custom_id"] == ref
-            if family == "anthropic":
-                body = row["params"]
-                assert "tools" in body
-                assert ("temperature" in body) == (temperature is not None)
-            else:
-                body = row["body"]
-                assert "response_format" in body and "temperature" in body
-            assert body["messages"] == messages and body["max_tokens"] == 321
-            assert body.get("temperature") == temperature
-            if family != "mistral":
-                assert body["model"] == "test-model"
+            request.save_to_file(str(path), family)
+            assert row == getattr(request, f"to_{family}_format")()
+            body = row.pop("params" if family == "anthropic" else "body")
             if family == "openai":
-                assert (row["method"], row["url"]) == ("POST", "/v1/chat/completions")
-        assert memory.getvalue() == Path(path).read_bytes() == expected
-        Path(path).write_bytes(b"replace me")
-        assert processor.create_batch_from_messages(turns, path, custom_ids=ids, **options) == path
-        assert Path(path).read_bytes() == expected
+                assert (row.pop("method"), row.pop("url")) == ("POST", "/v1/chat/completions")
+            assert row == {"custom_id": ref}
+            if family != "mistral":
+                assert body.pop("model") == "test-model"
+            expected_body = dict(messages=messages, **options)
+            if family == "anthropic":
+                (tool,) = body.pop("tools")
+                assert body.pop("tool_choice") == {"type": "tool", "name": tool["name"]}
+                if temperature is None:
+                    del expected_body["temperature"]
+            else:
+                assert body.pop("response_format")["type"] == "json_schema"
+            assert body == expected_body
+        assert memory.getvalue() == path.read_bytes() == expected
+        path.write_bytes(b"replace me")
+        assert processor.create_batch_from_messages(turns, str(path), custom_ids=ids, **options) == str(path)
+        assert path.read_bytes() == expected
 
 
 def test_new_file_and_buffer_report_row_count_and_use_defaults(capsys, tmp_path):
@@ -115,7 +117,8 @@ def test_new_file_and_buffer_report_row_count_and_use_defaults(capsys, tmp_path)
 
 
 @pytest.mark.parametrize("family", ["openai", "anthropic"])
-def test_invalid_destinations_fail_before_upload(family):
+def test_invalid_destinations_fail_before_upload(family, monkeypatch):
+    monkeypatch.delenv(f"{family.upper()}_API_KEY", raising=False)
     request = BatchRequest(custom_id="a", messages=[], response_model=Person, model="test")
     invalid: Any = 32
     with pytest.raises(ValueError, match="Unsupported file_path_or_buffer"):
@@ -146,7 +149,7 @@ def test_sdk_is_bound_once_on_first_remote_operation(monkeypatch, tmp_path):
     load = create_autospec(processor_module.get_provider, return_value=sdk)
     monkeypatch.setattr(processor_module, "get_provider", load)
     person = Person(name="Ada", age=36)
-    sdk.retrieve_results.return_value = openai_result("one", person.model_dump_json())
+    sdk.retrieve_results.return_value = chat_result("one", person.model_dump_json())
     sdk.download_results.side_effect = lambda _, path: Path(path).write_text(sdk.retrieve_results.return_value)
     batch = BatchProcessor("openai/local", Person)
     buffer = batch.create_batch_from_messages([[]])
@@ -175,13 +178,14 @@ def test_sdk_is_bound_once_on_first_remote_operation(monkeypatch, tmp_path):
     load.assert_called_once_with("openai")
 
 
+@pytest.mark.parametrize("family", ["openai", "mistral"])
 @given(st.text(), st.integers())
 @example("name", 0)
-def test_malformed_rows_do_not_erase_other_outcomes(name, age):
+def test_malformed_rows_do_not_erase_other_outcomes(family, name, age):
     person = Person(name=name, age=age)
     bad = {"name": name, "age": "unknown"}
-    rows = [openai_result("ok", person.model_dump_json()), "  ", openai_result("invalid", json.dumps(bad)), "not-json"]
-    ok, invalid, broken = BatchProcessor("openai/local", Person).parse_results("\n".join(rows))
+    rows = [chat_result("ok", person.model_dump_json()), "  ", chat_result("invalid", json.dumps(bad)), "not-json"]
+    ok, invalid, broken = BatchProcessor(f"{family}/local", Person).parse_results("\n".join(rows))
     assert ok == BatchSuccess(custom_id="ok", result=person)
     assert isinstance(invalid, BatchError) and invalid.custom_id == "invalid"
     assert invalid.error_type == "parsing_error" and invalid.raw_data == bad
@@ -190,27 +194,16 @@ def test_malformed_rows_do_not_erase_other_outcomes(name, age):
     assert broken.error_type == "json_parse_error" and broken.raw_data == {"raw_line": "not-json"}
 
 
-@pytest.mark.parametrize("shape", ["openai", "mistral", "tool_use", "text"])
-@given(ref=st.text(), truncated=st.booleans())
-def test_token_limit_overrides_valid_empty_objects(shape, ref, truncated):
-    if shape in ("openai", "mistral"):
-        family = shape
-        row = chat(content="{}")
-        row["response"]["body"]["choices"][0]["finish_reason"] = "length" if truncated else "stop"
-    else:
-        family = "anthropic"
-        item = {"type": "tool_use", "input": {}} if shape == "tool_use" else {"type": "text", "text": "{}"}
-        row = blocks({"type": "image"}, {"type": "text", "text": "not json"}, item)
-        row["result"]["type"] = "succeeded"
-        row["result"]["message"]["stop_reason"] = "max_tokens" if truncated else "end_turn"
-    row["custom_id"] = ref
-    (parsed,) = BatchProcessor(f"{family}/local", DefaultedResult).parse_results(json.dumps(row))
-    if truncated:
-        assert not parsed.success and parsed.custom_id == ref
-        assert parsed.error_type == "incomplete_output" and "max_tokens" in parsed.error_message
-        assert parsed.raw_data == row
-    else:
-        assert parsed == BatchSuccess(custom_id=ref, result=DefaultedResult())
+@pytest.mark.parametrize("item", [{"type": "tool_use", "input": {}}, {"type": "text", "text": "{}"}])
+def test_anthropic_skips_bad_text_but_honors_token_limits(item):
+    row = blocks({"type": "image"}, {"type": "text", "text": "not json"}, item)
+    row["result"]["type"] = "succeeded"
+    processor = BatchProcessor("anthropic/local", DefaultedResult)
+    row["result"]["message"]["stop_reason"] = "end_turn"
+    assert processor.parse_results(json.dumps(row)) == [BatchSuccess(custom_id="unknown", result=DefaultedResult())]
+    row["result"]["message"]["stop_reason"] = "max_tokens"
+    (short,) = processor.parse_results(json.dumps(row))
+    assert not short.success and short.error_type == "incomplete_output" and short.raw_data == row
 
 
 @pytest.mark.parametrize("family", ["anthropic", "openai", "mistral"])
@@ -231,7 +224,9 @@ def test_errors_win_over_valid_content_and_do_not_hide_other_rows(family, text, 
             ({"result": {"type": "error", "error": {"error": detail}}}, detail["type"], text),
             ({"result": {"type": "error", "error": text}}, generic, text),
             ({"result": dict(result, type="errored", error={"error": {"message": text}})}, generic, text),
-            ({"result": {"type": "succeeded", "message": {"content": []}}}, *missing),
+            ({}, *missing),
+            *[({"result": dict(result, message=m)}, *missing) for m in (None, {"content": "bad"}, {"content": []})],
+            ({"result": dict(result, message={"content": [{"type": "image"}]})}, *missing),
             *(({"result": dict(result, type=state)}, *missing) for state in ("canceled", "expired")),
             ({"error": {"error": numeric}}, "429", str(numbers)),
         ]
@@ -239,7 +234,10 @@ def test_errors_win_over_valid_content_and_do_not_hide_other_rows(family, text, 
         success = chat(content="{}")
         body = success["response"]["body"]
         failures = [
+            (chat(content="not json"), *missing),
+            ({"response": {"body": {"choices": []}}}, *missing),
             ({"error": text, "response": None}, generic, text),
+            ({"response": None, "error": detail}, detail["type"], text),
             ({"error": {"code": "expired", "message": text}}, "expired", text),
             ({"response": {"body": dict(body, error=detail)}}, detail["type"], text),
             ({"response": {"status_code": 400, "body": {"error": text}}}, generic, text),
@@ -253,19 +251,12 @@ def test_errors_win_over_valid_content_and_do_not_hide_other_rows(family, text, 
         rows.append(row)
         errors.append(BatchError(custom_id=ref, error_type=kind, error_message=reason, raw_data=row))
     content = "\n".join(map(json.dumps, [*rows, dict(success, custom_id="ok")]))
-    assert BatchJob.parse_from_string(content, DefaultedResult) == ([DefaultedResult()], rows)
+    assert parse_legacy(content, DefaultedResult) == ([DefaultedResult()], rows)
     expected = [*errors, BatchSuccess(custom_id="ok", result=DefaultedResult())]
     assert BatchProcessor(f"{family}/test", DefaultedResult).parse_results(content) == expected
 
 
-def test_unreadable_or_unknown_batch_envelopes(monkeypatch):
-    batch = BatchProcessor("anthropic/local", Person)
-    for message in [None, {"content": "invalid"}, {"content": [{"type": "image"}]}]:
-        assert batch._extract_from_response({"result": {"type": "succeeded", "message": message}}) is None
-    assert batch._extract_from_response({}) is None
-    assert (
-        BatchProcessor("openai/local", Person)._extract_from_response({"response": {"body": {"choices": []}}}) is None
-    )
+def test_unknown_provider_cannot_encode_or_extract(monkeypatch):
     with pytest.raises(ValueError, match="Unsupported provider"):
         BatchProcessor("other/local", Person)
     monkeypatch.setattr(processor_module, "get_provider", lambda _: object())
@@ -335,20 +326,18 @@ def test_one_pass_input_cannot_invalidate_checked_ids(size):
     assert [json.loads(line)["custom_id"] for line in rows] == expected
 
 
-def test_an_unreadable_line_never_hides_the_next_row(tmp_path):
+def test_an_unreadable_line_never_hides_the_next_row():
     person = Person(name="Ada", age=36)
     broken = "  " + "[" * 5000
-    source = "\r\n".join([broken, openai_result("ok", person.model_dump_json())])
-    path = tmp_path / "batch.jsonl"
-    path.write_bytes(source.encode())
+    source = "\r\n".join([broken, chat_result("ok", person.model_dump_json())])
     expected = ([person], [{"error": "Failed to parse JSON", "raw_line": broken}])
-    assert BatchJob.parse_from_file(str(path), Person) == BatchJob.parse_from_string(source, Person) == expected
+    assert parse_legacy(source, Person) == expected
 
     processor = BatchProcessor("openai/local", Person)
     bad, valid = processor.parse_results(source)
     assert not bad.success and bad.raw_data == {"raw_line": broken}
     assert valid.success and valid.result == person
-    (escaped,) = processor.parse_results(openai_result("\\ud800", person.model_dump_json()))
+    (escaped,) = processor.parse_results(chat_result("\\ud800", person.model_dump_json()))
     assert escaped.custom_id == "\\ud800" and escaped.success
     (invalid_id,) = processor.parse_results('{"custom_id": false}')
     assert not invalid_id.success and invalid_id.custom_id == "unknown"

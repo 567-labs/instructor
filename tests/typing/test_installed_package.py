@@ -18,6 +18,7 @@ from instructor import (
     from_databricks,
     from_deepseek,
     from_openai,
+    from_openrouter,
     from_provider,
     from_together,
     response_schema,
@@ -30,7 +31,7 @@ class User(BaseModel):
     name: str
 
 
-def check_public_factories(sync_client: openai.OpenAI, async_client: openai.AsyncOpenAI) -> None:
+def check_public_factories(sync_client: openai.OpenAI, async_client: openai.AsyncOpenAI, mode: Mode) -> None:
     from instructor import v2
     from instructor.v2.providers import openai as provider
 
@@ -40,6 +41,13 @@ def check_public_factories(sync_client: openai.OpenAI, async_client: openai.Asyn
     assert_type(from_openai(async_client), AsyncInstructor)
     assert_type(from_openai(sync_client, mode=Mode.DECISIONS), DecisionsClient)
     assert_type(from_openai(async_client, mode=Mode.DECISIONS), AsyncDecisionsClient)
+    assert_type(from_openai(sync_client, mode), Instructor | DecisionsClient)
+    assert_type(from_openai(async_client, mode), AsyncInstructor | AsyncDecisionsClient)
+    assert_type(from_openrouter(sync_client), Instructor)
+    assert_type(from_openrouter(async_client), AsyncInstructor)
+    from_openai(sync_client, validation_feedback="compactt")  # ty: ignore[no-matching-overload]
+    from_openai(sync_client, Mode.DECISIONS, timeout="slow")  # ty: ignore[no-matching-overload]
+    from_openrouter(async_client, validation_feedback="compactt")  # ty: ignore[no-matching-overload]
     for gateway in (from_anyscale, from_together, from_databricks, from_deepseek):
         assert_type(gateway("model"), Instructor)
         assert_type(gateway("model", async_client=True), AsyncInstructor)

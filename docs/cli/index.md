@@ -15,8 +15,8 @@ Use the `cli` extra and add the SDK for any provider you call.
 uv add "instructor[cli,openai]"
 ```
 
-For Claude use `instructor[cli,anthropic]`. Local documentation search
-and the OpenAI usage command only need `instructor[cli]`.
+For Claude use `instructor[cli,anthropic]`. The `docs` and `usage` commands
+only need `instructor[cli]`.
 
 ### API Setup
 

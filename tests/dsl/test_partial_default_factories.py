@@ -60,36 +60,29 @@ async def test_dependent_defaults_run_once_after_validation(asynchronous, quanti
 
 
 @requires_data_factory
-@pytest.mark.parametrize("in_list", [False, True], ids=["nested", "list-item"])
-async def test_complete_child_evaluates_default_before_parent(asynchronous: bool, in_list: bool) -> None:
+async def test_complete_child_evaluates_default_before_parent(asynchronous: bool) -> None:
     class User(BaseModel):
         email: str
         username: str = Field(default_factory=lambda data: data["email"].split("@")[0])
 
-    [unfinished] = [obj async for obj in stream(User, ['{"email":"ali'], asynchronous)]
-    assert unfinished.email == "ali" and unfinished.username is None
-
-    class Many(BaseModel):
+    class Group(BaseModel):
+        user: User
         users: list[User]
         note: str
 
-    class One(BaseModel):
-        user: User
-        note: str
-
-    schema: type[Many | One] = Many if in_list else One
-    chunks = (
-        ['{"users":[{"email":"ali', 'ce@example.com"}],"note":"d', 'one"}']
-        if in_list
-        else ['{"user":{"email":"ali', 'ce@example.com"},"note":"d', 'one"}']
-    )
-    outputs = [obj async for obj in stream(schema, chunks, asynchronous)]
-    first_child, complete_child = [obj.users[0] if isinstance(obj, Many) else obj.user for obj in outputs[:2]]
-    assert first_child.email == "ali"
-    assert first_child.username is None
-    assert complete_child.username == "alice"
-    assert outputs[1].note == "d"
-    assert outputs[-1] == schema.model_validate_json("".join(chunks))
+    chunks = [
+        '{"user":{"email":"ali',
+        'ce@example.com"},"users":[{"email":"ali',
+        'ce@example.com"}],"note":"d',
+        'one"}',
+    ]
+    single, listed, done, final = [obj async for obj in stream(Group, chunks, asynchronous)]
+    unfinished = await anext(stream(User, ['{"email":"ali'], asynchronous))
+    for user in (unfinished, single.user, listed.users[0]):
+        assert user.email == "ali" and user.username is None
+    assert listed.user.username == done.users[0].username == "alice"
+    assert done.note == "d"
+    assert final == Group.model_validate_json("".join(chunks))
 
 
 async def test_independent_defaults_remain_available(asynchronous: bool) -> None:

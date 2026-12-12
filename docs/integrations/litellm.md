@@ -5,7 +5,7 @@ description: Use a LiteLLM completion function with Instructor and inspect usage
 
 # Structured outputs with LiteLLM
 
-## Quick start
+## Quick Start
 
 Install `instructor[litellm]` and configure credentials for the provider
 LiteLLM will call. For this example, set `OPENAI_API_KEY`.
@@ -14,7 +14,7 @@ Instructor strips `litellm/` and passes the remaining ID to LiteLLM's
 `completion` function. LiteLLM chooses the upstream provider. Instructor
 uses the OpenAI Chat Completions format to request and validate the answer.
 
-## Sync example {#simple-user-example-sync}
+## Sync Example {#simple-user-example-sync}
 
 ```python
 import instructor
@@ -38,14 +38,14 @@ print(completion.usage)
 Use `client.create(...)` if you only need the record. An ID such as
 `litellm/azure/my-deployment` sends `azure/my-deployment` to LiteLLM.
 
-## Async example {#simple-user-example-async}
+## Async Example {#simple-user-example-async}
 
 Set `async_client=True` to select `litellm.acompletion`, then
 [await the request](../concepts/from_provider.md#async-clients).
 You can also wrap a completion function you already configured with
 `instructor.from_litellm(completion_fn, model=route)`.
 
-## Cost calculation
+## Cost Calculation
 
 For models in LiteLLM's price catalog, estimate cost from the completion
 you already received.

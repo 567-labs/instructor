@@ -6,10 +6,12 @@ import json
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, overload
 
+from typing_extensions import Unpack
+
 import instructor as api
 from instructor import _optional as optional
 from instructor.v2.core.providers import Mode, Provider
-from instructor.v2.providers._clients import check_type, client_exports, require_sdk
+from instructor.v2.providers._clients import Options, check_type, client_exports, require_sdk
 
 if TYPE_CHECKING:
     from instructor.v2.core.hooks import Hooks
@@ -31,55 +33,12 @@ __getattr__ = client_exports(
 )
 
 
-def _get_model_schema(response_model: Any) -> Payload:
-    from instructor.v2.core.wire_schema import wire_schema
-
-    return wire_schema(response_model) if callable(getattr(response_model, "model_json_schema", None)) else {}
-
-
-def _add_md_json_instructions(messages: list[Payload], response_model: Any) -> list[Payload]:
-    from instructor.v2.core.messages import with_instruction
-    from instructor.v2.providers.xai.handlers import XAIMDJSONHandler
-
-    if not _get_model_schema(response_model):
-        return list(messages)
-    return with_instruction(messages, XAIMDJSONHandler._instruction(response_model))
-
-
-def _get_model_name(response_model: Any) -> str:
-    return getattr(response_model, "__name__", "Model")
-
-
-def _finalize_parsed_response(parsed: Any, raw_response: Any) -> Any:
-    from instructor.v2.core.handler import ModeHandler
-
-    return ModeHandler._finalize_parsed_result(type(parsed), raw_response, parsed)
-
-
-def _convert_messages(messages: list[Payload]) -> list[Any]:
-    from instructor.v2.providers.xai.handlers import _convert_messages_with_chat
-
-    return _convert_messages_with_chat(messages, __getattr__("xchat"))
-
-
-def _iter_tool_call_arg_deltas(stream_iter: Any) -> Any:
-    from instructor.v2.providers.xai.handlers import XAIToolsHandler
-
-    return XAIToolsHandler().extract_streaming_json(stream_iter)
-
-
-def _aiter_tool_call_arg_deltas(stream_iter: Any) -> Any:
-    from instructor.v2.providers.xai.handlers import XAIToolsHandler
-
-    return XAIToolsHandler().extract_streaming_json_async(stream_iter)
+@overload
+def from_xai(client: optional.xai.Client, mode: Mode = ..., **kw: Unpack[Options]) -> api.Instructor: ...
 
 
 @overload
-def from_xai(client: optional.xai.Client, mode: Mode = Mode.TOOLS, **kwargs: Any) -> api.Instructor: ...
-
-
-@overload
-def from_xai(client: optional.async_xai.Client, mode: Mode = Mode.TOOLS, **kwargs: Any) -> api.AsyncInstructor: ...
+def from_xai(client: optional.async_xai.Client, mode: Mode = ..., **kw: Unpack[Options]) -> api.AsyncInstructor: ...
 
 
 def from_xai(
@@ -148,7 +107,7 @@ def _submit(
         return send(**request)
     if stream and not supports_stream(prepared):
         if mode is not Mode.MD_JSON:
-            raise ValueError(f"Unsupported response model type for streaming: {_get_model_name(prepared)}")
+            raise ValueError(f"Unsupported response model type for streaming: {prepared.__name__}")
         stream = False
 
     # SDK parse() cannot forward Pydantic context or override strictness.

@@ -13,7 +13,19 @@ Payload = dict[str, Any]
 Context = Payload | None
 
 
-class _Options(TypedDict, total=False):
+if TYPE_CHECKING:
+    from typing_extensions import TypeForm as TypeForm
+
+    # PEP 728 lets SDK-specific keywords through while checking our own.
+    class _OpenOptions(TypedDict, extra_items=Any): ...
+
+    class _OpenMessage(TypedDict, extra_items=ReadOnly[object]): ...
+else:
+    _OpenMessage = _OpenOptions = TypedDict
+    TypeForm = type  # Keep annotations resolvable with typing-extensions 4.12.
+
+
+class _Extras(_OpenOptions, total=False):
     validation_context: Context
     validation_feedback: Literal["full", "compact"]
     cache_namespace: str
@@ -21,17 +33,15 @@ class _Options(TypedDict, total=False):
     autodetect_images: bool
 
 
-if TYPE_CHECKING:
-    from typing_extensions import TypeForm as TypeForm
+class _BudgetOptions(_Extras, total=False):
+    token_budget: int | None
 
-    # PEP 728 lets SDK-specific keywords through while checking our own.
-    class RequestOptions(_Options, extra_items=Any): ...
 
-    class _OpenMessage(TypedDict, extra_items=ReadOnly[object]): ...
-else:
-    _OpenMessage = TypedDict
-    TypeForm = type  # Keep annotations resolvable with typing-extensions 4.12.
-    RequestOptions = _Options  # typing-extensions 4.12 predates extra_items.
+class RequestOptions(_BudgetOptions, total=False):
+    """Client defaults. Methods with explicit parameters unpack only the remaining options."""
+
+    context: Context
+    strict: bool
 
 
 class Message(_OpenMessage):

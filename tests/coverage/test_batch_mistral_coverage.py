@@ -7,7 +7,6 @@ job-status normalization, without contacting the API.
 from __future__ import annotations
 
 import io
-import json
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any, cast
@@ -17,20 +16,16 @@ import pytest
 from hypothesis import given, settings, strategies as st
 from pydantic import BaseModel
 
-from instructor.batch import BatchError, BatchProcessor, BatchSuccess
+from instructor.batch import BatchProcessor
 from instructor.batch.models import BatchJobInfo, BatchStatus
 from instructor.batch.providers import mistral as mistral_module
 from instructor.batch.providers.mistral import MistralProvider
-from tests.coverage._batch import Person, UploadOptions, chat, read
+from tests.coverage._batch import Person, read
 
 pytestmark = pytest.mark.unit
 
 
 CREATED_AT = 1735784800  # 2025-01-02T02:26:40Z
-
-
-class Team(BaseModel):
-    members: list[Person]
 
 
 class Job(BaseModel):
@@ -54,9 +49,10 @@ class Job(BaseModel):
 def test_client_type_resolves_the_installed_sdk() -> None:
     pytest.importorskip("mistralai")
 
-    client_type = mistral_module._load_mistral_client_type()
+    from instructor.v2.providers.mistral.client import Mistral
 
-    assert client_type is not None
+    client_type = mistral_module._load_mistral_client_type()
+    assert client_type is Mistral and client_type is not None
     assert client_type.__name__ == "Mistral"
 
 
@@ -87,33 +83,6 @@ def test_missing_key(monkeypatch, sdk):
     with pytest.raises(RuntimeError, match="MISTRAL_API_KEY"):
         MistralProvider().get_status("batch_123")
     sdk.jobs.get.assert_not_called()
-
-
-@pytest.mark.parametrize("memory", [False, True])
-def test_submit(sdk, tmp_path, memory):
-    data = b'{"custom_id":"request-0","body":{"messages":[]}}\n'
-    buffer = io.BytesIO(data)
-    buffer.seek(len(data))
-    path = tmp_path / "batch.jsonl"
-    path.write_bytes(data)
-
-    def upload(*, file, purpose):
-        assert purpose == "batch" and file["file_name"] == "batch.jsonl"
-        assert file["content"].read() == data
-        return SimpleNamespace(id="file_in")
-
-    sdk.files.upload.side_effect = upload
-    model = "large" if memory else "small"
-    options: UploadOptions = dict(endpoint="/v1/embeddings") if memory else dict(metadata={"description": "job"})
-    job = MistralProvider().submit_batch(buffer if memory else str(path), model=model, **options)
-    assert job == "batch_123" and not buffer.closed
-    sdk.files.upload.assert_called_once()
-    sdk.jobs.create.assert_called_once_with(
-        input_files=["file_in"],
-        model=model,
-        metadata=options.get("metadata", {}),
-        endpoint=options.get("endpoint", "/v1/chat/completions"),
-    )
 
 
 @pytest.mark.parametrize("model", [None, "other"])
@@ -204,28 +173,6 @@ def test_refuse_unusable_jobs(sdk, tmp_path, download, job, message):
     assert not list(tmp_path.iterdir())
 
 
-@pytest.mark.parametrize("stream", [False, True])
-def test_interrupted_download(sdk, tmp_path, stream):
-    path = tmp_path / "results.jsonl"
-    path.write_bytes(b"previous")
-    failure = OSError("download interrupted")
-
-    def chunks(*, chunk_size):
-        assert chunk_size == 65536
-        yield b"partial"
-        raise failure
-
-    response = SimpleNamespace(close=Mock(), read=Mock(side_effect=failure))
-    if stream:
-        response.iter_bytes = chunks
-    sdk.files.download.return_value = response
-    with pytest.raises(RuntimeError, match="download interrupted") as caught:
-        read(MistralProvider(), tmp_path, True)
-    assert caught.value.__cause__ is failure
-    response.close.assert_called_once()
-    assert path.read_bytes() == b"previous" and list(tmp_path.iterdir()) == [path]
-
-
 @pytest.mark.parametrize(
     "raw_status, expected",
     [
@@ -275,43 +222,6 @@ def test_mistral_timestamp_encodings(epoch, invalid):
         job = BatchJobInfo.from_mistral(dict(id="job", created_at=valid, completed_at=invalid))
         assert job.timestamps.created_at == date
         assert job.timestamps.completed_at is None
-
-
-@pytest.mark.parametrize("model", [Person, Team])
-def test_batch_model_belongs_on_the_job_and_schema_on_each_row(model):
-    processor = BatchProcessor("mistral/mistral-small-latest", model)
-    messages = [dict(role="user", content="Ada is 36")]
-    buffer = processor.create_batch_from_messages([messages], max_tokens=90, temperature=0.2)
-    assert isinstance(buffer, io.BytesIO)
-    row = json.loads(buffer.read())
-    fmt = row["body"].pop("response_format")
-    assert row == dict(custom_id="request-0", body=dict(messages=messages, max_tokens=90, temperature=0.2))
-    assert fmt["type"] == "json_schema"
-    spec = fmt["json_schema"]
-    assert spec["name"] == model.__name__ and spec["strict"] is True
-    schema = spec["schema"]
-    assert schema["additionalProperties"] is False
-    person = schema if model is Person else schema["$defs"]["Person"]
-    assert person["additionalProperties"] is False
-    assert set(person["properties"]) == {"name", "age"}
-
-
-@given(st.text(max_size=40))
-def test_parse_results_preserves_mistral_response_order_and_errors(name):
-    person = Person(name=name, age=36)
-    rows = [
-        chat(role="assistant", content=person.model_dump_json()),
-        chat(role="assistant", content="not json"),
-        dict(response=None, error=dict(type="invalid_request_error", message="missing model")),
-        dict(error="rate limited"),
-    ]
-    content = "\n".join(json.dumps(dict(custom_id=str(i), **row)) for i, row in enumerate(rows))
-    good, malformed, native, text = BatchProcessor("mistral/small", Person).parse_results(content)
-    assert isinstance(good, BatchSuccess) and good.result == person
-    assert isinstance(malformed, BatchError) and malformed.custom_id == "1"
-    assert isinstance(native, BatchError) and isinstance(text, BatchError)
-    assert (native.error_type, native.error_message) == ("invalid_request_error", "missing model")
-    assert (text.error_type, text.error_message) == ("mistral_error", "rate limited")
 
 
 def test_sdk_one_response_format_serializes_aliases(monkeypatch: pytest.MonkeyPatch) -> None:

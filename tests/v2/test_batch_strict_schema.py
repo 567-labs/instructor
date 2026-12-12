@@ -62,18 +62,8 @@ def test_batch_schema_and_saved_envelope_match_sdk():
     output = io.BytesIO()
     row.save_to_file(output, "openai")
     data = json.loads(output.getvalue())
-    assert (data["custom_id"], data["method"], data["url"]) == ("row", "POST", "/v1/chat/completions")
+    assert data == row.to_openai_format()
     schema = strict(Document)
-    assert data["body"] == {
-        "model": "local",
-        "messages": row.messages,
-        "max_tokens": row.max_tokens,
-        "temperature": row.temperature,
-        "response_format": {
-            "type": "json_schema",
-            "json_schema": {"name": "Document", "strict": True, "schema": schema},
-        },
-    }
     assert schema == to_strict_json_schema(Document)
     assert schema["required"] == ["documentLabel", "child", "described", "entries"]
     assert schema["$defs"]["Child"]["required"] == ["label", "tags"]
@@ -176,38 +166,43 @@ def test_schema_positions_are_strict_without_changing_data_or_boolean_constraint
     assert strict(model)["properties"]["array"]["items"]["title"] == "Nested"
 
 
-@pytest.mark.parametrize("field", [dict[str, int], dict[str, Any]])
-def test_typed_mapping_schemas_remain_available_to_non_strict_providers(field):
-    class MappingDocument(BaseModel):
-        values: field
+class Inventory(BaseModel):
+    counts: dict[str, int]
 
-    original = MappingDocument.model_json_schema()
-    with pytest.raises(ValueError, match="mapping.*OpenAI.*strict"):
-        strict(MappingDocument)
-    assert MappingDocument.model_json_schema() == original
-    tool = request(MappingDocument).to_anthropic_format()["params"]["tools"][0]
-    assert tool["input_schema"] == dict(original, additionalProperties=False)
+
+class Warehouse(BaseModel):
+    items: list[Inventory]
+
+
+class Metadata(BaseModel):
+    values: dict[str, Any]
+
+
+pattern = {"type": "object", "patternProperties": {"^label": {"type": "string"}}}
 
 
 @pytest.mark.parametrize(
-    "fields",
+    "model",
     [
-        {"properties": {"known": {"type": "string"}}, "additionalProperties": {"type": "integer"}},
-        {
-            "properties": {
-                "choice": {
-                    "anyOf": [{"type": "null"}, {"type": "object", "patternProperties": {"^label": {"type": "string"}}}]
-                }
-            }
-        },
+        Inventory,
+        Warehouse,
+        Metadata,
+        shared(
+            {"type": "object", "properties": {"known": {"type": "string"}}, "additionalProperties": {"type": "integer"}}
+        ),
+        shared({"type": "object", "properties": {"choice": {"anyOf": [{"type": "null"}, pattern]}}}),
     ],
+    ids=["typed", "nested", "untyped", "additional-properties", "pattern-properties"],
 )
-def test_hidden_open_mappings_are_rejected_without_mutating_user_schemas(fields):
-    schema = {"type": "object", **fields}
-    before = deepcopy(schema)
+def test_open_mappings_require_non_strict_openai_or_anthropic(model):
+    row = request(model)
+    original = deepcopy(model.model_json_schema())
     with pytest.raises(ValueError, match="mapping.*OpenAI.*strict"):
-        strict(shared(schema))
-    assert schema == before
+        row.to_openai_format()
+    tool = row.to_anthropic_format()["params"]["tools"][0]
+    assert tool["input_schema"] == {"additionalProperties": False, **original}
+    spec = row.model_copy(update={"strict": False}).to_openai_format()["body"]["response_format"]["json_schema"]
+    assert spec["strict"] is False and spec["schema"] == model.model_json_schema() == original
 
 
 @given(st.text(max_size=64))

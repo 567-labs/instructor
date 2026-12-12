@@ -1,6 +1,6 @@
 ---
 title: Install Instructor
-description: Select provider SDKs and optional features in Instructor 2.0, or restore the 1.x installation.
+description: Install the provider SDKs and optional features you need, or keep the default dependencies from Instructor 1.x.
 ---
 
 # Install Instructor for Python
@@ -10,7 +10,7 @@ For a uv project, use `uv add` in place of `python -m pip install`.
 
 | Use | Install command |
 | --- | --- |
-| Local models, schemas and validation | `python -m pip install instructor` |
+| Define and validate Pydantic models locally | `python -m pip install instructor` |
 | OpenAI, OpenRouter, Azure OpenAI or compatible gateways | `python -m pip install "instructor[openai]"` |
 | Anthropic Claude | `python -m pip install "instructor[anthropic]"` |
 | Google Gemini or Vertex AI | `python -m pip install "instructor[google-genai]"` |
@@ -19,17 +19,13 @@ For a uv project, use `uv add` in place of `python -m pip install`.
 
 Check [the extra for your provider prefix](./concepts/from_provider.md#supported-providers)
 and [how to set the API key](./learning/getting_started/installation.md).
-For example, `openrouter/google/gemini-3.8-flash` uses only the OpenAI SDK and an OpenRouter key.
-To try this development branch from a checkout, run `python -m pip install ".[openai,anthropic]"`.
+To install from a checkout, run `python -m pip install ".[openai,anthropic]"` in the repository root.
 
 ## Upgrade from 1.x
 
-Change your dependency declaration before upgrading. A bare `instructor`
-requirement no longer installs OpenAI, the CLI or the optional features below.
-Choose `instructor[legacy]` to restore the previous dependency set.
-Keep any additional providers you used, for example `instructor[legacy,anthropic]`.
-
-You can combine provider and feature extras in one requirement.
+A bare `instructor` requirement now omits OpenAI and the features below.
+Select the extras you need or use `instructor[legacy]` for the 1.x default
+dependencies. Keep additional SDKs, for example `instructor[legacy,anthropic]`.
 
 | Extra | When you need it |
 | --- | --- |
@@ -44,25 +40,8 @@ enables Claude, templated messages and remote media. OpenAI stays optional.
 
 ### What to check in an existing application
 
-Keep using `from_provider`, `from_openai` or `from_anthropic` and your
-existing response models. Review these changes before upgrading.
-
-- If you log requests or restrict endpoints, check the
-  [model routing rules](./integrations/model-selection.md). Structured calls
-  for known Responses-only models on OpenAI use Responses. Your model ID stays
-  the same.
-- If you supply `tool_choice`, Instructor honors it. Omit it to use the
-  model default. A choice that prevents a tool call can prevent extraction.
-- If a provider stops at the token limit, even valid JSON can be incomplete.
-  Handle `IncompleteOutputException` when consuming streams as well as when
-  making a request.
-- The training CLI and dataset capture API have been removed from all
-  installations, including `[legacy]`. Existing model IDs still work for
-  inference when your provider serves them. The [file CLI](./cli/files.md)
-  now defaults to `user_data`.
-
-The [deprecation guide](./integrations/deprecations.md) lists older APIs
-that remain supported and their replacements.
+The `legacy` extra restores only dependencies. Review the [upgrade checklist](concepts/migration.md#check-changes-that-can-affect-your-application)
+and replace any [retired APIs](integrations/deprecations.md) your application uses.
 
 ## Check the installed version
 

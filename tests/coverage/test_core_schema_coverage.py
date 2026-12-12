@@ -230,26 +230,33 @@ def test_registry_validation_reports_provider_mode_and_available_modes() -> None
     assert "OPENAI" in message
 
 
-@given(value=st.integers())
-async def test_legacy_context_reaches_both_template_and_validator_without_leaking(asynchronous, value):
+@given(value=st.integers(), legacy_default=st.booleans())
+async def test_legacy_context_reaches_both_template_and_validator_without_leaking(asynchronous, value, legacy_default):
     """a6803a28, 8ced667c. Patched sync and async calls must pass context to Pydantic."""
 
-    from instructor import patch
+    from instructor import AsyncInstructor, Instructor, Message, patch
     from tests.coverage._streams import resolve
 
     context = {"source": "coverage", "n": value, "offset": 1}
     raw = chat_completion(tool_calls=[tool_call("Answer", {"value": value})])
     send = (AsyncMock if asynchronous else Mock)(return_value=raw)
     create = patch(create=send)
-    messages = [{"role": "user", "content": "{{ source }} {{ n }}"}]
+    messages: list[Message] = [{"role": "user", "content": "{{ source }} {{ n }}"}]
+    cls = AsyncInstructor if asynchronous else Instructor
+    with pytest.raises(ValidationContextError, match="Cannot provide both"):
+        cls(None, create, context={}, validation_context=context)
     with pytest.warns(DeprecationWarning, match="'validation_context' is deprecated"):
-        answer = await resolve(
-            create(response_model=Answer, messages=messages, validation_context=context), asynchronous
-        )
+        if legacy_default:
+            client = cls(None, create, validation_context={"source": "default"})
+            reply = client.create(Answer, messages, context=context)
+        else:
+            client = cls(None, create, context={"source": "default"})
+            reply = client.create(Answer, messages, validation_context=context)
+        answer = await resolve(reply, asynchronous)
     assert answer.value == value + 1
     assert send.call_args.kwargs["messages"][0]["content"] == f"coverage {value}"
     assert {"validation_context", "context"}.isdisjoint(send.call_args.kwargs)
     with pytest.raises(ValidationContextError, match="Cannot provide both"):
-        await resolve(create(response_model=Answer, context={}, validation_context=context), asynchronous)
+        await resolve(client.create(Answer, messages, context={}, validation_context=context), asynchronous)
     send.assert_called_once()
     assert RegistryValidationMixin.validate_context_parameters(context, None) is context

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from inspect import signature
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from hypothesis import example, given, settings, strategies as st
@@ -34,7 +34,9 @@ def test_validator_default_model():
     ],
 )
 def test_luna_chat_reasoning_defaults(
-    mode: instructor.Mode, request_options: dict[str, Any], expected: str | None
+    mode: Literal[instructor.Mode.TOOLS, instructor.Mode.JSON_SCHEMA],
+    request_options: dict[str, Any],
+    expected: str | None,
 ) -> None:
     bodies = []
 

@@ -3,12 +3,12 @@ title: Use Instructor in FastAPI
 description: Share a client across requests, return validated records and stream complete records as server-sent events.
 ---
 
-# Integrating Pydantic models with FastAPI
+# Integrating Pydantic Models with FastAPI
 
 FastAPI can use the same return type that Instructor validates. A shared
 async SDK client lets concurrent requests reuse its connections.
 
-## Create the application
+## Create the Application
 
 Install `instructor[openai]`, `fastapi` and `uvicorn`, then set
 `OPENAI_API_KEY`. Save this example as `main.py`. FastAPI's lifespan
@@ -76,7 +76,7 @@ This application [wraps an existing SDK client](patching.md) so its
 lifetime is explicit. To let Instructor create the SDK client, see
 [async client setup](from_provider.md#async-clients).
 
-## Streaming responses with FastAPI
+## Streaming Responses with FastAPI
 
 `/endpoint` accepts a JSON request such as
 `{"query": "John is 30 years old."}` and returns one record.
@@ -88,7 +88,7 @@ Handle an interrupted connection or a missing final event as an
 incomplete response. Review [stream cleanup](iterable.md#stopping-iteration-early)
 and [request budgets](retrying.md) before serving real traffic.
 
-## Automatic documentation with FastAPI
+## Automatic Documentation with FastAPI
 
 Run `uvicorn main:app` locally and open `http://127.0.0.1:8000/docs` to
 inspect the input and output schemas. Calling either endpoint sends data

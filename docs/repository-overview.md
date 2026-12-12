@@ -15,7 +15,7 @@ description: Find the implementation, provider tests, typing checks and document
 | `instructor/decisions/` | Typed decision clients and question validation |
 | `docs/`, `examples/` | Published guides and runnable examples |
 | `tests/` | Offline contracts, property tests, isolated installs and live tests marked `llm` |
-| `benchmarks/`, `scripts/` | Local measurements, invariant checks and CI tools |
+| `benchmarks/`, `scripts/` | Local measurements and CI tools |
 
 See the [architecture guide](architecture.md) for request flow and
 [contributing](contributing.md) for commands.

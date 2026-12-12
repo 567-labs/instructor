@@ -3,13 +3,13 @@ title: Choose a response type
 description: Use Python types, Pydantic constraints and collections directly as the return type of an extraction.
 ---
 
-# Working with types in Instructor
+# Working with Types in Instructor
 
 Pass the Python type you want back as `response_model`. A single field
 doesn't need a class. A named record is useful when several fields
 belong together or share validation rules.
 
-## Simple types
+## Simple Types
 
 | Response type | Typical use |
 | --- | --- |
@@ -61,7 +61,7 @@ For example, an endpoint requiring strict object schemas may reject
 arbitrary dictionary keys. A list of key/value records can express
 the same information with fixed fields.
 
-## Complex types
+## Complex Types
 
 - Use [unions](unions.md) when the answer can have several shapes.
   Use [parallel tools](parallel.md) to let the model return multiple

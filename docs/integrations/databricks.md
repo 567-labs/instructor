@@ -9,13 +9,13 @@ The `databricks/` prefix selects the Databricks adapter and uses the
 OpenAI SDK to send requests to your workspace. Use the serving endpoint
 name as the model ID.
 
-## Quick start
+## Quick Start
 
 Install `instructor[openai]`. Set `DATABRICKS_HOST` to the workspace URL,
 `DATABRICKS_TOKEN` to a token with permission to query the endpoint, and
 `DATABRICKS_MODEL` to the endpoint name.
 
-## Basic example
+## Basic Example
 
 ```python
 import os
@@ -37,11 +37,11 @@ user = client.create(
 print(user)
 ```
 
-### Async example
+### Async Example
 
 Pass `async_client=True` and [await the request](../concepts/from_provider.md#async-clients).
 
-## Workspace and credentials
+## Workspace and Credentials
 
 The factory uses an explicit `base_url` first, then `DATABRICKS_BASE_URL`,
 `DATABRICKS_HOST` or `DATABRICKS_WORKSPACE_URL`, in that order. It appends
@@ -53,7 +53,7 @@ If you already have an OpenAI SDK client pointing at the serving URL,
 pass it to `instructor.from_databricks(sdk, model=endpoint_name)`.
 Both forms select the same Databricks adapter.
 
-## Supported modes
+## Supported Modes
 
 `Mode.TOOLS` is the default. Choose a [registered mode](../modes-comparison.md)
 that your serving endpoint supports. A request-level `model=` changes

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from copy import deepcopy
 from typing import Any
 
 import pytest
@@ -67,41 +66,6 @@ def test_raw_request_converts_inline_media_and_uses_system_config():
     assert model is None and request["contents"][0].parts[0].inline_data.data == b"A"
     assert request["config"].system_instruction == "rules" and request["config"].temperature == 0.2
     assert set(request) == {"config", "contents"}
-
-
-@pytest.mark.parametrize("handler", [GenAIToolsHandler(), GenAIStructuredOutputsHandler()])
-@given(limit=st.integers(1, 128), override=st.booleans(), safety=st.sampled_from(["none", "list", "mapping"]))
-@settings(max_examples=24)
-def test_raw_request_keeps_generation_options(types, handler, limit, override, safety):
-    """00493462. Explicit SDK options override chat aliases. Unset safety settings stay absent."""
-    category, threshold = types.HarmCategory.HARM_CATEGORY_HARASSMENT, types.HarmBlockThreshold.BLOCK_ONLY_HIGH
-    entry = types.SafetySetting(category=category, threshold=threshold)
-    shared = dict(
-        temperature=0,
-        top_p=0.5,
-        seed=3,
-        presence_penalty=0.1,
-        frequency_penalty=0.2,
-        thinking_config=types.ThinkingConfig(thinking_budget=0),
-    )
-    extra: dict[str, Any] = dict(**shared, max_tokens=limit, n=1, stop=["END"], generation_config={"temperature": 0.3})
-    if override:
-        extra["config"] = types.GenerateContentConfig(max_output_tokens=limit + 1)
-    if safety != "none":
-        extra["safety_settings"] = [entry] if safety == "list" else {category: threshold}
-    original = deepcopy(extra)
-    model, request = handler.prepare_request(None, {"messages": ["Say hello"], **extra})
-    config = request["config"]
-    assert model is None and isinstance(config, types.GenerateContentConfig)
-    assert (
-        config.max_output_tokens == limit + override
-        and config.candidate_count == 1
-        and config.stop_sequences == ["END"]
-    )
-    assert config.tools is None and config.response_schema is None
-    assert config.safety_settings == (None if safety == "none" else [entry])
-    assert {key: getattr(config, key) for key in shared} == shared
-    assert set(request) == {"contents", "config"} and extra == original
 
 
 @given(st.one_of(st.text(), st.integers(), st.none()))

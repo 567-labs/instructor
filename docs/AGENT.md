@@ -7,17 +7,9 @@ description: Internal guide for maintaining and improving Instructor documentati
 
 ## Commands
 
-Use the [documentation test environment](contributing.md) in the repository root.
-Check the generated provider tables and run the examples against local fixtures.
-
-```bash
-uv sync --locked --extra dev --extra docs --extra google-genai --extra sqlmodel --extra writer
-uv run --no-sync python -m scripts.provider_reference
-uv run --no-sync pytest tests/docs
-```
-
-Preview with `uv run --no-sync mkdocs serve`. See the
-[contributor guide](contributing.md) for the full checks.
+Follow the [contributor checks](contributing.md#testing) to install the docs
+environment and test examples offline. Preview with `uv run --no-sync mkdocs serve`.
+Material for MkDocs [support ends May 5, 2027](https://zensical.org/docs/compatibility/mkdocs/migration/).
 
 ## Structure
 - **Core docs**: `concepts/`, `integrations/`, `examples/`

@@ -23,6 +23,5 @@ Find the relevant code and a prior PR in the
 - [Guide tests](../docs/test_current_provider_guides.py) check model names and execute introductory examples against mocked SDK transports.
 - [Install checks](../packaging/check_package.sh) build a wheel and exercise isolated dependency profiles.
 
-See the [invariant evidence](../../benchmarks/invariants.md) for generated
-tests, proof assumptions and known counterexamples. Tests marked `llm`
-can send live requests and incur charges.
+See the [generated regressions](test_regression_properties.py) for counterexamples.
+Tests marked `llm` can send live requests and incur charges.

@@ -11,7 +11,7 @@ from pydantic import AfterValidator, BaseModel, JsonValue, RootModel, Validation
 from instructor.v2.core.errors import IncompleteOutputException
 from instructor.v2.core.response_model import prepare_response_model
 from instructor.v2.dsl.iterable import IterableBase, IterableModel, _TaskObjects
-from tests.coverage._streams import async_items, collect_items, partition
+from tests.coverage._streams import async_items, partition
 
 
 class User(BaseModel):
@@ -60,6 +60,12 @@ def test_iterable_pending_escape_survives_empty_chunk() -> None:
     scanner.finish()
 
 
+def tasks(model, chunks, asynchronous, **options):
+    if asynchronous:
+        return model.tasks_from_chunks_async(async_items(chunks), **options)
+    return async_items(model.tasks_from_chunks(chunks, **options))
+
+
 USERS = IterableModel(User)
 QUERY_TYPES = [Union[Weather, GoogleSearch], Weather | GoogleSearch]
 
@@ -86,14 +92,10 @@ def test_both_union_spellings_stream_in_order(hint, city, term):
 async def test_truncation_after_a_complete_item(asynchronous, bio, cuts, tail):
     expected = User(name="Alice", bio=bio)
     chunks = partition('{"tasks":[' + expected.model_dump_json() + tail, cuts)
-    received = []
+    items = tasks(USERS, chunks, asynchronous, require_closed_list=True)
+    assert await anext(items) == expected
     with pytest.raises(IncompleteOutputException):
-        if asynchronous:
-            async for user in USERS.tasks_from_chunks_async(async_items(chunks), require_closed_list=True):
-                received.append(user)
-        else:
-            received.extend(USERS.tasks_from_chunks(chunks, require_closed_list=True))
-    assert received == [expected]
+        await anext(items)
 
 
 def test_inner_validator_errors_are_not_hidden_by_union_fallback():
@@ -122,8 +124,9 @@ A = '{"name":"a","bio":"x"}'
         (f'{{"tasks":[{A}],"meta":[{{"name":"]}}","bio":"["}},{A}]}}', ["a"]),
         (f'{{"tasks":[{A}],"meta":{{"name":"zz"}}}}{{"name":"b","bio":"z"}}', ["a", "b"]),
         (f"[{A},{A}]", ["a", "a"]),
+        (rf'{{"tasks":[{A}],"metadata":\[{A}]}}', ["a"]),
     ],
-    ids=["sibling-object", "brackets-in-strings", "object-after-wrapper", "bare"],
+    ids=["sibling-object", "brackets-in-strings", "object-after-wrapper", "bare", "escaped-tail"],
 )
 def test_tasks_wrapper_sibling_keys_are_ignored(payload: str, names: list[str], split: bool) -> None:
     chunks = list(payload) if split else [payload]
@@ -150,11 +153,7 @@ async def test_stream_agrees_with_validation_for_every_json_item_shape(asynchron
     metadata = json.dumps([{"tasks": items}])
     document = f'{{"before": {metadata}, "{key}": {json.dumps(items)}, "after": {metadata}}}'
     chunks = partition(document, cuts)
-    if asynchronous:
-        result = [item async for item in model.tasks_from_chunks_async(async_items(chunks))]
-    else:
-        result = list(model.tasks_from_chunks(chunks))
-    assert result == model.model_validate_json(document).tasks
+    assert [item async for item in tasks(model, chunks, asynchronous)] == model.model_validate_json(document).tasks
 
 
 @given(st.lists(st.dates(), max_size=8))
@@ -180,12 +179,8 @@ async def test_annotated_model_streams_apply_outer_validators_and_context(asynch
     data = [Weather(location=city).model_dump_json()]
     context = {"cutoff": cutoff}
     for schema in (IterableModel(spec), cast(Any, prepare_response_model(Iterable[spec]))):
-        items = (
-            schema.tasks_from_chunks_async(async_items(data), context=context)
-            if asynchronous
-            else schema.tasks_from_chunks(data, context=context)
-        )
-        assert await collect_items(items, asynchronous) == [Weather(location=city[:cutoff])]
+        items = tasks(schema, data, asynchronous, context=context)
+        assert [item async for item in items] == [Weather(location=city[:cutoff])]
 
 
 @given(names=st.lists(st.text(max_size=32), max_size=25), wrapped=st.booleans(), fail=st.booleans())

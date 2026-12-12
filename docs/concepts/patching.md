@@ -10,7 +10,7 @@ should construct the SDK client. If you already own a client, use a matching
 factory such as `from_openai`, `from_anthropic` or `from_genai`. These
 factories return an Instructor wrapper and leave the original client usable.
 
-## How patching works
+## How Patching Works
 
 The wrapper selects a handler for the provider and mode. On a structured
 request it converts `response_model` into the provider's request format,
@@ -22,7 +22,7 @@ Use `client.create(...)` across providers. Existing
 `client.chat.completions.create(...)` and `client.messages.create(...)`
 calls on an Instructor wrapper use the same method.
 
-## Wrap an existing client
+## Wrap an Existing Client
 
 This example uses `instructor[openai]` with `OPENAI_API_KEY`. The application
 owns the SDK client, sets its timeout and closes it after use.
@@ -52,20 +52,20 @@ requests. By default, the Instructor client allows three more validation
 attempts after an invalid answer. See [attempt counts and timeouts](retrying.md).
 For async calls, wrap an `AsyncOpenAI` client and await `client.create(...)`.
 
-## Default modes by provider
+## Default Modes by Provider
 
 `from_provider` chooses an initial mode from the provider prefix and, for
 some providers, the model ID. An explicit `mode` must be supported by that
 adapter. See [provider matching and defaults](from_provider.md) and the
 [mode compatibility list](../modes-comparison.md#mode-compatibility-list).
 
-### JSON mode
+### JSON Mode
 
 Providers implement `Mode.JSON` differently. Some also offer
 `Mode.JSON_SCHEMA` for native schema constraints or `Mode.MD_JSON` for
 JSON in text. Instructor still validates the returned data locally.
 
-## Manual patching (advanced)
+## Manual Patching (Advanced)
 
 `instructor.patch(create=...)` returns a wrapped callable.
 `instructor.patch(sdk)` replaces `sdk.chat.completions.create` **in place**.

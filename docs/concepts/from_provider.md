@@ -35,19 +35,15 @@ print(user.name, user.age)
 
 <div id="switching-between-providers"></div>
 
-To use Claude, install `instructor[anthropic]`, set `ANTHROPIC_API_KEY` and
-change the string to `anthropic/claude-haiku-5-5`. The `create()` call stays
-the same. [Install both SDKs](../installation.md) with
-`uv pip install "instructor[openai,anthropic]"`.
+To use Claude, [install the Anthropic extra](../installation.md), set
+`ANTHROPIC_API_KEY` and change the string to `anthropic/claude-haiku-5-5`.
+The `create()` call stays the same.
 
 ## Provider string format
 
-Instructor splits the string at the **first slash**. The prefix must match a
-registered name exactly, including case. Everything after it becomes the
-default model ID, including any capital letters and additional slashes.
-
-For example, set `OPENROUTER_API_KEY` and inspect this client without sending
-a prompt.
+Instructor splits the string at the **first slash**. The case-sensitive
+prefix selects the provider. The rest becomes the model ID, unchanged.
+Set `OPENROUTER_API_KEY` to inspect this client without sending a request.
 
 ```python
 import instructor
@@ -57,14 +53,12 @@ assert client.provider is instructor.Provider.OPENROUTER
 assert client.default_model == "google/gemini-3.8-flash"
 ```
 
-Here the OpenAI SDK sends requests to OpenRouter using the OpenRouter key.
-The `google/` inside the model ID stays part of that ID. You don't need the
-Google SDK or a Google API key.
+This client uses the OpenAI SDK and the OpenRouter key. You don't need
+the Google SDK or a Google API key.
 
-Pass `model=` to `create()` to override the ID for one request. Use the ID
-as the provider expects it, such as `google/gemini-3.8-flash` on OpenRouter.
-The client keeps its provider, credentials and initial mode. To switch
-providers, create another client.
+Pass the provider's model ID to `create(model=...)` to override it for one
+request. The client keeps its provider, credentials and initial mode.
+To switch providers, create another client.
 
 ## Supported providers
 
@@ -104,20 +98,16 @@ each with its own endpoint, credentials and [registered modes](../modes-comparis
 
 ## Default modes
 
-The initial mode tells Instructor how to request structured data. Set
-`mode=` on `from_provider()` to override it. The factory checks an explicit
-mode locally before creating the SDK client. Instructor doesn't probe models
-or try another provider.
-
-Two prefixes use the model ID to choose the initial mode.
+Set `mode=` on `from_provider()` to choose how Instructor requests structured
+data. The factory checks the mode before creating the SDK client, without
+probing the service. Two prefixes use the model ID to choose a default.
 
 - [Bedrock](../integrations/bedrock.md) uses `TOOLS` if the ID contains `anthropic` or `claude`, ignoring case. Other IDs use `MD_JSON`. The same rule applies to `from_bedrock(sdk, model=...)`. Without a model, the wrapper starts in `TOOLS`.
 - [Ollama](../integrations/ollama.md#mode-selection) uses `TOOLS` for names it recognizes, including Llama 3.2 and Qwen3. Other names use `JSON`. Set the mode explicitly for a custom alias.
 
-Some defaults apply **per request**. For example, an OpenAI structured call
-in `TOOLS` mode can use Responses for a recognized model on an OpenAI API
-host. A gateway URL keeps Chat Completions. See the [exact model rules](../integrations/model-selection.md)
-and [how the handlers are selected](../architecture.md#how-providers-are-matched).
+The endpoint can still change **per request**. On OpenAI hosts,
+`TOOLS` uses Responses for [specific models](../integrations/model-selection.md#openai-request-defaults).
+See [how Instructor selects handlers](../architecture.md#how-providers-are-matched).
 
 ## Async clients
 
@@ -147,11 +137,9 @@ asyncio.run(main())
 <div id="environment-variables"></div>
 <div id="provider-specific-options"></div>
 
-Use the [provider's environment variables](../integrations/index.md) or
-pass `api_key=` when creating a client. For a custom gateway, use its
-trusted `base_url` and its own key. The `openai/` prefix keeps the OpenAI
-SDK's [environment settings](../integrations/openai-compatible-gateways.md#which-openai-settings-carry-over)
-even with a custom URL.
+Check your [provider's credential settings](../integrations/index.md).
+For a custom gateway, pass its trusted `base_url` and its own `api_key`.
+The `openai/` prefix keeps the OpenAI SDK's [environment settings](../integrations/openai-compatible-gateways.md#which-openai-settings-carry-over).
 
 <div id="comparison-with-other-methods"></div>
 <div id="from_provider-vs-manual-patching"></div>

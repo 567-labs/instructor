@@ -31,11 +31,9 @@ if TYPE_CHECKING:
     from instructor.v2.providers.cerebras.client import from_cerebras
     from instructor.v2.providers.cohere.client import from_cohere
     from instructor.v2.providers.fireworks.client import from_fireworks
-    from instructor.v2.providers.genai.client import from_genai
     from instructor.v2.providers.groq.client import from_groq
     from instructor.v2.providers.litellm.client import from_litellm
     from instructor.v2.providers.mistral.client import from_mistral
-    from instructor.v2.providers.openrouter.client import from_openrouter
     from instructor.v2.providers.perplexity.client import from_perplexity
     from instructor.v2.providers.writer.client import from_writer
     from instructor.v2.providers.xai.client import from_xai
@@ -69,23 +67,16 @@ def check_response_helpers(sync_response: Response, async_response: AsyncRespons
     assert_type(sync_response.create_partial(response_model=User), Generator[User, None, None])
     assert_type(sync_response.create_partial(response_model=None), Generator[Any, None, None])
 
-    create_coro = async_response.create(response_model=User, token_budget=1_000)
-    create_any_coro = async_response.create(response_model=None)
-    completion_coro = async_response.create_with_completion(response_model=User)
-    completion_any_coro = async_response.create_with_completion(response_model=None)
-    iterable_coro = async_response.create_iterable(response_model=User)
-    iterable_any_coro = async_response.create_iterable(response_model=None)
-    partial_stream = async_response.create_partial(response_model=User)
-    partial_any_stream = async_response.create_partial(response_model=None)
-
-    assert_type(create_coro, CoroutineType[Any, Any, User])
-    assert_type(create_any_coro, CoroutineType[Any, Any, Any])
-    assert_type(completion_coro, CoroutineType[Any, Any, tuple[User, Any]])
-    assert_type(completion_any_coro, CoroutineType[Any, Any, tuple[Any, Any]])
-    assert_type(iterable_coro, CoroutineType[Any, Any, AsyncGenerator[User, None]])
-    assert_type(iterable_any_coro, CoroutineType[Any, Any, AsyncGenerator[Any, None]])
-    assert_type(partial_stream, AsyncGenerator[User, None])
-    assert_type(partial_any_stream, AsyncGenerator[Any, None])
+    assert_type(async_response.create(response_model=User, token_budget=1_000), CoroutineType[Any, Any, User])
+    assert_type(async_response.create(response_model=None), CoroutineType[Any, Any, Any])
+    assert_type(async_response.create_with_completion(response_model=User), CoroutineType[Any, Any, tuple[User, Any]])
+    assert_type(async_response.create_with_completion(response_model=None), CoroutineType[Any, Any, tuple[Any, Any]])
+    assert_type(
+        async_response.create_iterable(response_model=User), CoroutineType[Any, Any, AsyncGenerator[User, None]]
+    )
+    assert_type(async_response.create_iterable(response_model=None), CoroutineType[Any, Any, AsyncGenerator[Any, None]])
+    assert_type(async_response.create_partial(response_model=User), AsyncGenerator[User, None])
+    assert_type(async_response.create_partial(response_model=None), AsyncGenerator[Any, None])
 
 
 def check_client_stream_helpers(sync_client: Instructor, async_client: AsyncInstructor) -> None:
@@ -95,11 +86,6 @@ def check_client_stream_helpers(sync_client: Instructor, async_client: AsyncInst
     assert_type(sync_client.create_partial(response_model=User, messages=[]), Generator[User, None, None])
     assert_type(async_client.create_iterable(response_model=User, messages=[]), AsyncGenerator[User, None])
     assert_type(async_client.create_partial(response_model=User, messages=[]), AsyncGenerator[User, None])
-
-
-def check_genai_factory(client: Any) -> None:
-    assert_type(from_genai(client), Instructor)
-    assert_type(from_genai(client, use_async=True), AsyncInstructor)
 
 
 def _sync_completion(*_args: Any, **_kwargs: Any) -> object:
@@ -165,6 +151,7 @@ def check_provider_factories(
     assert_type(from_cohere(cohere_sync_v2), Instructor)
     assert_type(from_cohere(cohere_async), AsyncInstructor)
     assert_type(from_cohere(cohere_async_v2), AsyncInstructor)
+    from_cohere(cohere_sync_v2, validation_feedback="compactt")  # ty: ignore[no-matching-overload]
     assert_type(from_fireworks(fireworks_sync), Instructor)
     assert_type(from_groq(groq_sync), Instructor)
     assert_type(from_groq(groq_async), AsyncInstructor)
@@ -172,8 +159,6 @@ def check_provider_factories(
     assert_type(from_zai("model", async_client=True), AsyncInstructor)
     assert_type(from_zai(openai_sync), Instructor)
     assert_type(from_zai(openai_async), AsyncInstructor)
-    assert_type(from_openrouter(openai_sync), Instructor)
-    assert_type(from_openrouter(openai_async), AsyncInstructor)
     assert_type(from_perplexity(openai_sync), Instructor)
     assert_type(from_perplexity(openai_async), AsyncInstructor)
     assert_type(from_writer(writer_sync), Instructor)

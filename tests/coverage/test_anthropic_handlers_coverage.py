@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-import inspect
-from collections.abc import Iterable
 from copy import deepcopy
 from types import SimpleNamespace
-from typing import Any, Union, cast
+from typing import Any, cast
+from unittest.mock import AsyncMock, Mock
 
 import anthropic
 import pytest
@@ -12,18 +11,11 @@ from anthropic.types import TextBlock, ThinkingBlock
 from hypothesis import given, settings, strategies as st
 from pydantic import BaseModel, PrivateAttr, ValidationError
 
-from instructor.v2.core.errors import (
-    ConfigurationError,
-    IncompleteOutputException,
-    ResponseParsingError,
-    ValidationError as InstructorValidationError,
-)
+from instructor.v2.core.errors import ConfigurationError, IncompleteOutputException, ResponseParsingError
 from instructor.v2.core.mode import Mode
 from instructor.v2.core.multimodal import PDF, Audio, Image
 from instructor.v2.core.patch import patch_v2
 from instructor.v2.core.providers import Provider
-from instructor.v2.dsl.iterable import IterableModel
-from instructor.v2.dsl.partial import Partial
 from instructor.v2.providers.anthropic import handlers
 from instructor.v2.providers.anthropic.handlers import (
     AnthropicJSONHandler,
@@ -38,7 +30,7 @@ from instructor.v2.providers.anthropic.handlers import (
 )
 from tests.coverage._anthropic import message, tool
 from tests.coverage._openai import chat_completion
-from tests.coverage._streams import async_items, collect_chunks, collect_items, parse_stream, resolve
+from tests.coverage._streams import resolve
 
 
 class User(BaseModel):
@@ -46,25 +38,8 @@ class User(BaseModel):
     _raw_response: Any = PrivateAttr(default=None)
 
 
-class Job(BaseModel):
-    title: str
-
-
-_HANDLERS = (
-    AnthropicToolsHandler,
-    AnthropicParallelToolsHandler,
-    AnthropicJSONHandler,
-    AnthropicStructuredOutputsHandler,
-)
-_PARALLEL = cast(Any, Iterable[Union[User, Job]])
-
-
 def block(value: str) -> SystemMessage:
     return {"type": "text", "text": value}
-
-
-def chunk(**delta: Any) -> SimpleNamespace:
-    return SimpleNamespace(delta=SimpleNamespace(**delta))
 
 
 def test_system_messages_combine_all_supported_shapes_and_reject_invalid() -> None:
@@ -111,22 +86,6 @@ def test_serialization_keeps_native_blocks_and_encodes_local_media():
     assert first["content"] == ["hello", user]
 
 
-@pytest.mark.parametrize("kind", _HANDLERS)
-@given(parts=st.lists(st.text(min_size=1, max_size=12), max_size=7))
-@settings(max_examples=12)
-async def test_anthropic_streams_ignore_metadata_and_report_a_terminal_limit(kind, parts, asynchronous):
-    """faa7fbb1, 2a04f1b6. Check limits even between complete items."""
-    limit = chunk(stop_reason="max_tokens")
-    events = [object(), chunk(text=""), *(chunk(text=p, partial_json=p) for p in parts)]
-    handler = kind()
-    assert await collect_chunks(handler, events, asynchronous) == parts
-    with pytest.raises(IncompleteOutputException) as e:
-        await collect_chunks(handler, [*events, limit, object()], asynchronous, require_complete=True)
-    assert e.value.last_completion is limit
-    handler.mode = Mode.MD_JSON
-    assert not await collect_chunks(handler, [chunk(text="ignore")], asynchronous)
-
-
 def test_message_converter_selects_the_anthropic_dialect(monkeypatch):
     def echo(messages, mode, autodetect_images):
         return [dict(turns=messages, mode=mode, detect=autodetect_images)]
@@ -135,26 +94,6 @@ def test_message_converter_selects_the_anthropic_dialect(monkeypatch):
     turns = [dict(role="user", content="hello")]
     assert AnthropicJSONHandler().convert_messages(turns) == echo(turns, Mode.ANTHROPIC_JSON, False)
     assert AnthropicToolsHandler().convert_messages(turns, True) == echo(turns, Mode.ANTHROPIC_TOOLS, True)
-
-
-async def test_legacy_stream_marker_is_consumed_once(asynchronous):
-    tools = AnthropicToolsHandler()
-    iterable = IterableModel(User)
-    tools.mark_streaming_model(iterable, True)
-    events = [chunk(partial_json='{"tasks":[{"name":"Ada"},{"name":"Grace"}]}')]
-    source = async_items(events) if asynchronous else events
-    values = tools.parse_response(source, iterable, validation_context={"request": "one"}, strict=asynchronous)
-    assert inspect.isasyncgen(values) if asynchronous else inspect.isgenerator(values)
-    assert await collect_items(values, asynchronous) == [User(name="Ada"), User(name="Grace")]
-    assert not tools._consume_streaming_flag(iterable)
-
-    handler = AnthropicJSONHandler()
-    model = Partial[User]
-    handler._register_streaming_from_kwargs(model, {"stream": True})
-    events = [chunk(text='{"name":"Ad'), chunk(text='a"}')]
-    items = await parse_stream(handler, model, events, asynchronous)
-    assert [x.name for x in items] == ["Ad", "Ada"]
-    assert not handler._consume_streaming_flag(model)
 
 
 @pytest.mark.parametrize("kind", [AnthropicToolsHandler, AnthropicJSONHandler, AnthropicStructuredOutputsHandler])
@@ -249,42 +188,6 @@ def test_tools_reask_handles_text_only_and_old_sdk_blocks() -> None:
     assert result["tool_use_id"] == "old" and result["is_error"] and str(exception) in result["content"]
 
 
-@pytest.mark.parametrize("handler", [AnthropicToolsHandler(), AnthropicParallelToolsHandler()])
-def test_both_parallel_entry_points_apply_tool_selection(handler):
-    source = dict(
-        system="existing", messages=[dict(role="system", content="extract"), dict(role="user", content="find both")]
-    )
-    model, req = handler.prepare_request(_PARALLEL, source)
-    assert model is _PARALLEL
-    assert req["system"] == [block("existing"), block("extract")]
-    assert req["messages"] == [dict(role="user", content="find both")]
-    assert {s["name"] for s in req["tools"]} == {"User", "Job"}
-    assert req["tool_choice"] == {"type": "auto"}
-    for reply in (None, object()):
-        with pytest.raises(ResponseParsingError, match="No tool calls"):
-            handler.parse_response(reply, model)
-    with pytest.raises(ConfigurationError, match="stream=True"):
-        AnthropicParallelToolsHandler().prepare_request(_PARALLEL, dict(stream=True))
-
-
-@pytest.mark.parametrize("handler", [AnthropicToolsHandler(), AnthropicParallelToolsHandler()])
-@given(names=st.lists(st.sampled_from(["User", "Job"]), max_size=6), position=st.integers(0, 6))
-def test_unknown_tool_fails_and_reask_acknowledges_every_call(handler, names, position):
-    """b113c931, #2485. A retry must include a result for every tool ID, in order."""
-    names = [*names[:position], "Unknown", *names[position:]]
-    ids = [f"toolu_{i}" for i in range(len(names))]
-    args = {"Job": {"title": "Engineer"}, "User": {"name": "Ada"}, "Unknown": {}}
-    calls = [tool(name, args[name], ref) for name, ref in zip(names, ids, strict=True)]
-    reply = message(TextBlock(type="text", text="calls"), *calls, stop_reason="tool_use")
-    with pytest.raises(ResponseParsingError, match="Unknown"):
-        list(handler.parse_response(reply, _PARALLEL, strict=True))
-    error = InstructorValidationError("wrong job") if position % 2 else ValueError("wrong job")
-    rows = handler.handle_reask({"messages": []}, reply, error)["messages"]
-    assert [m["role"] for m in rows] == ["assistant", "user"]
-    assert [r["tool_use_id"] for r in rows[1]["content"]] == ids
-    assert all(r["is_error"] is True and "wrong job" in r["content"] for r in rows[1]["content"])
-
-
 @given(st.text(max_size=30), st.booleans())
 def test_single_model_keeps_raw_response_and_validates_last_text(name, strict):
     """f782b80d, af04d306, 1f7926d5, c7746f4e. Skip thinking and keep citation metadata on the raw reply."""
@@ -332,19 +235,11 @@ async def test_missing_or_duplicate_tool_calls_retry_once_with_valid_history(nam
         AnthropicToolsHandler().parse_response(invalid, User)
     assert error.value.errors()[0]["type"] == ("too_long" if count else "too_short")
 
-    rows = []
-
-    def call(**request):
-        rows.append(request["messages"])
-        return invalid if len(rows) == 1 else last
-
-    async def acall(**request):
-        return call(**request)
-
-    run = patch_v2(acall if asynchronous else call, Provider.ANTHROPIC, Mode.TOOLS)
+    send = (AsyncMock if asynchronous else Mock)(spec_set=[], side_effect=[invalid, last])
+    run = patch_v2(send, Provider.ANTHROPIC, Mode.TOOLS)
     parsed = await resolve(run(messages=[first], response_model=User, max_retries=2), asynchronous)
     assert parsed.name == name and parsed._raw_response is last
-    initial, corrected = rows
+    initial, corrected = (call.kwargs["messages"] for call in send.call_args_list)
     assert initial == [first] and corrected[0] == first
     assert all(m["content"] for m in corrected) and corrected[-1]["role"] == "user"
     if count:

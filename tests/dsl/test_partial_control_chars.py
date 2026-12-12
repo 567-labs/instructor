@@ -8,7 +8,7 @@ from hypothesis import example, given, strategies as st
 from jiter import from_json
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
-from tests.coverage._streams import async_items, collect_items, partial_api, stream
+from tests.coverage._streams import partial_api, stream
 
 
 class Positive(BaseModel):
@@ -50,14 +50,14 @@ def chunkings(raw: str) -> Iterator[list[str]]:
 
 
 async def check_splits(model, raw, asynchronous, expected):
-    api = partial_api(model)
+    wrapped = partial_api(model)
     for chunks in chunkings(raw):
-        items = api.model_from_chunks_async(async_items(chunks)) if asynchronous else api.model_from_chunks(chunks)
+        items = stream(wrapped, chunks, asynchronous)
         if isinstance(expected, type):
             with pytest.raises(expected):
-                await collect_items(items, asynchronous)
+                _ = [item async for item in items]
         else:
-            assert (await collect_items(items, asynchronous))[-1].model_dump() == expected
+            assert [item async for item in items][-1].model_dump() == expected
 
 
 @pytest.mark.parametrize("control", ["\x7f", "\x85", "\x9f"])
@@ -83,6 +83,22 @@ async def test_nested_unicode_and_split_escapes(control, asynchronous):
     for suffix in ("n", '"', "\\"):
         raw = '{"text":"a\\' + control + suffix + 'z","n":-1}'
         await check_splits(TextPositive, raw, asynchronous, ValueError)
+
+
+@pytest.mark.parametrize("escaped", [False, True])
+@pytest.mark.parametrize("size", [1, 3, 1000])
+async def test_control_characters(asynchronous: bool, escaped: bool, size: int):
+    c0 = "".join(map(chr, range(32)))
+    c1 = "".join(map(chr, range(127, 160)))
+    expected = Payload(nested=Nested(values=[]), text=c0 if escaped else "", labels={c1: c1})
+    raw = json.dumps(expected.model_dump(), ensure_ascii=escaped)
+    if not escaped:
+        raw = raw.replace('""', '"' + c0 + '"', 1)
+    raw = "{" + c1 + raw[1:]
+    chunks = [raw[i : i + size] for i in range(0, len(raw), size)]
+    values = [v async for v in stream(Payload, chunks, asynchronous)]
+    assert len(values) == len(chunks)
+    assert values[-1] == expected
 
 
 async def test_c0_removed_before_escape_tracking(asynchronous):

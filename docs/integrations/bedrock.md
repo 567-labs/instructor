@@ -3,7 +3,7 @@ title: Structured outputs with Amazon Bedrock
 description: Use the Bedrock Converse API with Pydantic, select a region and inference profile, and configure tool choice.
 ---
 
-# Structured outputs with AWS Bedrock
+# Structured Outputs with AWS Bedrock
 
 ## Prerequisites
 
@@ -11,7 +11,7 @@ Install `instructor[bedrock]`. Configure AWS credentials with permission
 to invoke the model. Check the [AWS model card](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-haiku-5-5.html)
 for regions that support this Claude inference profile.
 
-## Sync example
+## Sync Example
 
 ```python
 import instructor
@@ -31,14 +31,14 @@ user = client.create(response_model=User, messages=messages)
 print(user)
 ```
 
-## Auto client setup
+## Auto Client Setup
 
 The `bedrock/` prefix selects boto3's `bedrock-runtime` client.
 Instructor passes the whole model or inference profile ID after the
 first slash to `converse`. The client uses `region=` if supplied,
 then `AWS_DEFAULT_REGION`, then `us-east-1`.
 
-### Environment configuration
+### Environment Configuration
 
 Use an AWS role, an AWS profile or the SDK's credential environment
 variables. Choose `region=` explicitly if the profile's default region
@@ -50,7 +50,7 @@ You can set `AWS_BEARER_TOKEN_BEDROCK` or pass a token in `api_key=` to
 `from_provider`. An explicit token is scoped to the new client. See
 [AWS Bedrock API keys](https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys.html).
 
-## Async example
+## Async Example
 
 Pass `async_client=True` with either factory. Instructor runs the
 blocking `converse` call in a worker thread. This example reuses
@@ -70,7 +70,7 @@ async def extract() -> User:
 print(asyncio.run(extract()))
 ```
 
-## Supported modes
+## Supported Modes
 
 When constructing a client, `from_provider` chooses `Mode.TOOLS` if
 the ID contains `anthropic` or `claude`, ignoring case. Other IDs
@@ -88,7 +88,7 @@ tool choice follows the [Claude model and thinking settings](model-selection.md#
 Pass `toolConfig={"toolChoice": {"auto": {}}}` on the request to set
 automatic choice explicitly.
 
-## Model and message formats {#openai-compatibility-flexible-input-format-and-model-parameter}
+## Model and Message Formats {#openai-compatibility-flexible-input-format-and-model-parameter}
 
 Set `model=` or `modelId=` on a request to change the ID sent to
 Bedrock. The native `modelId` wins if you pass both. The client keeps
@@ -107,7 +107,7 @@ user = client.create(
 )
 ```
 
-## Images and documents {#multimodal-images-and-documents}
+## Images and Documents {#multimodal-images-and-documents}
 
 For a model that supports documents, send a local PDF as a Bedrock
 document block alongside the text. Use a neutral name for the document.
@@ -123,7 +123,7 @@ user = client.create(
 You can also supply native image blocks. See [multimodal inputs](../concepts/multimodal.md)
 for file handling and [nested models](../concepts/models.md) for complex records.
 
-## Advanced configuration
+## Advanced Configuration
 
 Wrap an existing boto3 client with `from_bedrock` to keep its session,
 region and transport settings. With a model ID, this wrapper selects

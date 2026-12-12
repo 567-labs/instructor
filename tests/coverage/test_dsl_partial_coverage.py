@@ -1,6 +1,6 @@
 import json
 import typing
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from enum import Enum
 from threading import Barrier
@@ -11,8 +11,7 @@ from hypothesis import given, strategies as st
 from pydantic import BaseModel, create_model
 
 import instructor.v2.dsl.partial as partial_module
-from instructor.v2.dsl.json_tracker import JsonCompleteness
-from instructor.v2.dsl.partial import Partial, PartialBase, _build_partial_object, _unwrap_optional_base_model
+from instructor.v2.dsl.partial import Partial, PartialBase, process_potential_object
 from tests.coverage._streams import async_items, partial_api, stream
 
 
@@ -59,67 +58,40 @@ class UnprintableChunk:
         raise ValueError("cannot render chunk")
 
 
-def test_optional_base_model_unwrap_rejects_optional_scalars() -> None:
-    assert _unwrap_optional_base_model(Optional[int]) is None
-
-
 def test_partial_builder_validates_complete_nested_values_and_keeps_open_values() -> None:
-    tracker = JsonCompleteness()
-    tracker.analyze(
+    prefix = (
         '{"optional_note":null,"metadata":{"source":"stream","attempt":2},'
         '"featured":{"number":"7","state":"ready"},'
         '"items":[{"number":"8","state":"pending"},'
         '{"number":"9","state":"rea'
     )
 
-    result = _build_partial_object(
-        {
-            "optional_note": None,
-            "metadata": {"source": "stream", "attempt": 2},
-            "featured": {"number": "7", "state": "ready"},
-            "items": [{"number": "8", "state": "pending"}, {"number": "9", "state": "rea"}],
-        },
-        Envelope,
-        tracker,
-        "",
-    )
-
+    result = process_potential_object(prefix, "trailing-strings", Envelope)
     assert result.optional_note is None
     assert result.metadata == {"source": "stream", "attempt": 2}
     assert result.featured == Item(number=7, state=State.READY)
     assert result.items[0] == Item(number=8, state=State.PENDING)
-    # Open (incomplete) list items are recursed into partial model instances,
-    # consistent with how a singular open nested field is handled (see
-    # test_partial_builder_recurses_into_open_nested_model_and_handles_scalars):
-    # unvalidated/partial values are kept, but the item stays a typed instance
-    # instead of degrading to a raw dict.
     assert isinstance(result.items[1], Item)
     assert result.items[1].number == "9"
     assert result.items[1].state == "rea"
 
 
 def test_partial_builder_recurses_into_open_nested_model_and_handles_scalars() -> None:
-    tracker = JsonCompleteness()
-    tracker.analyze('{"featured":{"number":"12","state":"pen')
-
-    result = _build_partial_object({"featured": {"number": "12", "state": "pen"}}, Envelope, tracker, "")
-
+    result = process_potential_object('{"featured":{"number":"12","state":"pen', "trailing-strings", Envelope)
     assert result.featured.number == "12"
     assert result.featured.state == "pen"
     assert result.optional_note is None
     assert result.metadata is None
     assert result.items is None
-    assert _build_partial_object(None, Envelope, tracker, "") is None
-    assert _build_partial_object("still streaming", Envelope, tracker, "") == ("still streaming")
+    assert process_potential_object("null", True, Envelope) is None
+    assert process_potential_object('"still streaming"', True, Envelope) == "still streaming"
 
 
 @given(st.lists(st.text(max_size=20), max_size=8), st.lists(st.integers(), max_size=8))
 def test_partial_builder_preserves_bare_containers_and_complete_scalar_items(values, counts):
     """189c1538. Both typing.List and list[int] survive partial construction."""
     data = {"metadata": {"source": "stream"}, "values": values, "counts": counts}
-    tracker = JsonCompleteness()
-    tracker.analyze(json.dumps(data))
-    assert _build_partial_object(data, LooseEnvelope, tracker, "").model_dump() == data
+    assert process_potential_object(json.dumps(data), True, LooseEnvelope).model_dump() == data
 
 
 class Named(BaseModel):
@@ -181,10 +153,8 @@ class TestStream:
     async def test_empty_incomplete_and_unbound(self, asynchronous, monkeypatch):
         api = partial_api(Envelope)
 
-        async def run(*chunks: str):
-            if asynchronous:
-                return [v async for v in api.model_from_chunks_async(async_items(chunks))]
-            return list(api.model_from_chunks(chunks))
+        async def run(*chunks):
+            return [item async for item in stream(api, chunks, asynchronous)]
 
         assert await run() == []
         (early,) = await run('{"optional_note":"open')
@@ -195,64 +165,32 @@ class TestStream:
         )
         assert one.optional_note == "complete"
 
-    async def test_both_extractor_interfaces(self, asynchronous):
-        chunks = ['{"number":1,', '"state":"ready"}']
-        events = ["payload:" + x for x in chunks]
-
-        def extract(values):
-            for item in values:
-                yield item.removeprefix("payload:")
-
-        async def async_extract(values):
-            async for item in values:
-                yield item.removeprefix("payload:")
-
-        api = partial_api(Item)
-        for name in ("extract_json", "from_streaming_response"):
-            method = getattr(api, name + ("_async" if asynchronous else ""))
-
-            async def run(extractor, method=method):
-                if asynchronous:
-                    return [v async for v in method(async_items(events), extractor)]
-                return list(method(events, extractor))
-
-            with pytest.raises(ValueError, match="stream_extractor is required"):
-                await run(None)
-            result = await run(async_extract if asynchronous else extract)
-            if name == "extract_json":
-                assert result == chunks
-            else:
-                assert len(result) == len(chunks)
-                assert result[-1] == Item(number=1, state=State.READY)
-
 
 async def test_async_responses_extractor_ignores_unhandled_events() -> None:
-    from openai.types.responses import ResponseFunctionCallArgumentsDeltaEvent, ResponseReasoningSummaryTextDeltaEvent
+    from openai.types.responses import ResponseReasoningSummaryTextDeltaEvent
 
     from instructor.v2.core.mode import Mode
+    from tests.coverage._openai import response_deltas
 
-    async def events() -> AsyncGenerator[Any, None]:
-        yield ResponseReasoningSummaryTextDeltaEvent(
-            delta="thinking",
-            item_id="reasoning-1",
-            output_index=0,
-            sequence_number=1,
-            summary_index=0,
-            type="response.reasoning_summary_text.delta",
-        )
-        yield object()
-        yield ResponseFunctionCallArgumentsDeltaEvent(
-            delta='{"ok":true}',
-            item_id="call-1",
-            output_index=1,
-            sequence_number=2,
-            type="response.function_call_arguments.delta",
-        )
-
-    assert [chunk async for chunk in PartialBase.extract_json_async(events(), Mode.RESPONSES_TOOLS)] == ['{"ok":true}']
+    reasoning = ResponseReasoningSummaryTextDeltaEvent(
+        delta="thinking",
+        item_id="reasoning-1",
+        output_index=0,
+        sequence_number=0,
+        summary_index=0,
+        type="response.reasoning_summary_text.delta",
+    )
+    (call,) = response_deltas("call-1", '{"ok":true}')
+    call.output_index = 1
+    events = [reasoning, object(), call]
+    assert [chunk async for chunk in PartialBase.extract_json_async(async_items(events), Mode.RESPONSES_TOOLS)] == [
+        '{"ok":true}'
+    ]
 
 
-def test_partial_rejects_direct_use_and_wraps_a_recursive_model() -> None:
+@given(st.integers(0, 12))
+def test_partial_rejects_direct_use_and_wraps_a_recursive_model(depth: int) -> None:
+    """177f2d32. Recursive schemas and required placeholders terminate."""
     with pytest.raises(TypeError, match="Cannot instantiate abstract Partial class"):
         cast(Callable[[], object], Partial)()
 
@@ -264,6 +202,12 @@ def test_partial_rejects_direct_use_and_wraps_a_recursive_model() -> None:
 
     RecursiveNode.model_rebuild()
     schema = Partial[RecursiveNode].model_json_schema()
+    api = partial_api(RecursiveNode)
+    api.get_partial_model().model_json_schema()
+    snapshot = next(api.model_from_chunks(['{"child":' * depth + "{"]))
+    for _ in range(depth):
+        snapshot = snapshot.child
+    assert snapshot.child is None
 
     assert schema["$defs"]["PartialRecursiveNode"]["properties"]["child"] == {"$ref": "#/$defs/RecursiveNode"}
     assert schema["$defs"]["RecursiveNode"]["properties"]["child"] == {"$ref": "#/$defs/RecursiveNode"}

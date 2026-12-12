@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import inspect
 from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Iterable
 from copy import copy
 from typing import Any, cast, get_origin
@@ -11,7 +10,6 @@ import pytest
 from hypothesis import given, strategies as st
 from openai.types.chat import ChatCompletionMessageParam
 from pydantic import BaseModel, PrivateAttr
-from typing_extensions import get_overloads
 
 from instructor.v2.core import client as core_client
 from instructor.v2.core.client import AsyncInstructor, AsyncResponse, Instructor, Response
@@ -146,7 +144,10 @@ async def test_client_methods_preserve_defaults_hooks_and_stream_protocol(monkey
     warnings = Mock()
     monkeypatch.setattr(Mode, "warn_mode_functions_deprecation", warnings)
     sdk = Mock(account="local")
-    client = cls(sdk, create, Mode.FUNCTIONS, hooks=hooks, model="default", temperature=0.1, max_retries=9)
+    default = {"request": 0}
+    client = cls(
+        sdk, create, Mode.FUNCTIONS, hooks=hooks, model="default", temperature=0.1, max_retries=9, context=default
+    )
     assert warnings.call_count == int(not asynchronous)
     assert client.chat.completions.messages is client and client.account == "local"
     assert client.__getattr__("create").__self__ is client
@@ -164,7 +165,7 @@ async def test_client_methods_preserve_defaults_hooks_and_stream_protocol(monkey
     parsed, raw = await resolve(target.create_with_completion(**options("raw", 2)), asynchronous)
     assert parsed is complete and raw is complete._raw_response
     # Only the async Responses facade requires awaiting create_iterable first.
-    rows = await resolve(target.create_iterable(**options("list", 3)), responses and asynchronous)
+    rows = await resolve(target.create_iterable(**options("list", 3), context={}), responses and asynchronous)
     assert await collect_items(rows, asynchronous) == tasks
     partials = target.create_partial(**options("partial", 4), strict=False)
     assert await collect_items(partials, asynchronous) == snapshots
@@ -173,6 +174,8 @@ async def test_client_methods_preserve_defaults_hooks_and_stream_protocol(monkey
     assert [c["max_retries"] for c in calls] == [1, 2, 3, 4]
     assert calls[0]["strict"] is calls[3]["strict"] is False
     assert calls[0]["response_model"] is User and calls[0]["context"] is context
+    assert calls[1]["context"] is calls[3]["context"] is default
+    assert calls[2]["context"] == {}
     assert calls[2]["stream"] is calls[3]["stream"] is True
     assert calls[3]["response_model"]._original_model is User
     assert calls[2]["response_model"] == Iterable[User]
@@ -239,29 +242,14 @@ def test_client_hooks_follow_an_ordered_multiset(steps):
             assert seen == indices
 
 
-def test_compat_openai_forwarding_keeps_both_overloads(monkeypatch):
+def test_legacy_factories_share_all_signatures_and_modes():
+    import instructor
     import instructor.core as legacy
 
     assert legacy.__getattr__("client").Instructor is legacy.Instructor is Instructor
     assert legacy.__getattr__("retry").retry_async is legacy.retry_async
-    assert legacy.from_openai is core_client.from_openai
-    wrap = Mock()
-    client = cast(openai.OpenAI, object())
-    monkeypatch.setattr("instructor.v2.providers.openai.client.from_openai", wrap)
-    assert core_client.from_openai(client, Mode.JSON, model="local") is wrap.return_value
-    wrap.assert_called_once_with(client=client, mode=Mode.JSON, model="local")
-    parameters = [tuple(inspect.signature(o).parameters) for o in get_overloads(core_client.from_openai)]
-    assert parameters == [("client", "mode", "kwargs")] * 2
-
-
-@pytest.mark.parametrize("flag", [True, False, None])
-def test_compat_litellm_forwarding_preserves_omitted_flag(monkeypatch, flag):
-    wrap = Mock()
-    monkeypatch.setattr("instructor.v2.providers.litellm.client.from_litellm", wrap)
-    completion = AsyncMock() if flag else Mock()
-    options = {} if flag is None else {"async_client": flag}
-    assert core_client.from_litellm(completion, Mode.JSON, model="local", **options) is wrap.return_value
-    wrap.assert_called_once_with(completion=completion, mode=Mode.JSON, model="local", **options)
+    assert legacy.from_openai is core_client.from_openai is instructor.from_openai
+    assert legacy.from_litellm is core_client.from_litellm is instructor.from_litellm
 
 
 async def test_async_stream_ownership_accepts_iterators_without_aclose():

@@ -40,7 +40,7 @@ fixtures, images and example results.
 | `simple-extraction`, `automodel`, `patching` | [First extraction](../docs/getting-started.md), [client setup](../docs/concepts/from_provider.md), [parallel tools](../docs/concepts/parallel.md) |
 | `batch_api/run_batch_test.py` | [Batch CLI](../docs/cli/batch.md) and [processing results](../docs/concepts/batch.md) |
 | `caching_prototype`, `caching/lru.py` | [Caching and isolation](../docs/concepts/caching.md) |
-| `asyncio-benchmarks`, `tenacity-benchmarks` | [Async clients](../docs/concepts/from_provider.md#async-clients), [retry policies](../docs/concepts/retrying.md), [offline benchmarks](../benchmarks/instructor_2.py) |
+| `asyncio-benchmarks`, `tenacity-benchmarks` | [Async clients](../docs/concepts/from_provider.md#async-clients), [retry policies](../docs/concepts/retrying.md), [offline benchmarks](../benchmarks/README.md) |
 | `open_source_examples`, `avail/run_mixtral.py`, `proscons` | [Compatible endpoints](../docs/examples/open_source.md), [availability](avail/run.py), [Ollama](../docs/examples/ollama.md) |
 | `cohere`, `watsonx` | [Cohere](../docs/integrations/cohere.md), [Watsonx](../docs/examples/watsonx.md) |
 | `auto-ticketer`, `knowledge-graph`, `resolving-complex-entities` | [Action items](../docs/examples/action_items.md), [knowledge graphs](../docs/examples/knowledge_graph.md), [entity resolution](../docs/examples/entity_resolution.md) |

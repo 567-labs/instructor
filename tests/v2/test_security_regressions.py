@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import socket
 from collections.abc import Iterable
 from functools import partial
@@ -53,36 +52,28 @@ messages = [{"role": "user", "content": "answer"}]
 
 
 @pytest.fixture
-async def local_provider(asynchronous):
+async def local_provider(asynchronous, own_sdk):
     calls = []
     body = chat_completion(content=answer, usage=True).model_dump_json().encode()
 
     class Handler(QuietHandler):
         def do_POST(self):
-            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            calls.append((self.path, self.headers["Authorization"], request))
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            calls.append((self.path, self.headers["Authorization"], self.read_json()))
+            self.send_json(body)
 
     with serve(Handler) as url:
-        clients = [
-            instructor.from_provider(
+        clients = []
+        for _ in range(2):
+            client = instructor.from_provider(
                 "openai/local",
                 base_url=url + "/v1",
                 api_key="tenant-a",
                 mode=instructor.Mode.JSON,
                 async_client=asynchronous,
             )
-            for _ in range(2)
-        ]
-        try:
-            yield clients, calls
-        finally:
-            for client in clients:
-                await resolve(client.client.close(), asynchronous)
+            await own_sdk(client.client)
+            clients.append(client)
+        yield clients, calls
 
 
 @given(st.text(max_size=40))

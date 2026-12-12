@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from typing import Any
+from unittest.mock import patch
 
 import openai
 import pytest
+from hypothesis import given, settings, strategies as st
 from pydantic import BaseModel
 
 import instructor
@@ -173,3 +175,61 @@ async def test_only_explicit_account_options_cross_gateways(
     assert "x-secret" not in headers and headers["x-own"] == "ok"
     assert not {"organization", "project"}.intersection(body)
     assert not getattr(sdk, "admin_api_key", None) and not getattr(sdk, "webhook_secret", None)
+
+
+@pytest.mark.parametrize("name", ["anyscale", "together", "databricks", "deepseek"])
+@pytest.mark.parametrize(
+    "options",
+    [{}, {"async_client": True}, {"api_key": "test-key", "base_url": "https://test.example.com", "timeout": 30}, None],
+    ids=["defaults", "async", "kwargs", "sdk"],
+)
+def test_compatible_factories_dispatch_by_argument(name, options):
+    factory = getattr(instructor.v2, "from_" + name)
+    if options is None:
+        with (
+            openai.OpenAI(api_key="test-key") as sdk,
+            patch("instructor.v2.providers.openai.client._from_openai_compat") as bind,
+        ):
+            assert factory(sdk, mode=Mode.TOOLS) is bind.return_value
+            bind.assert_called_once_with(sdk, provider=Provider(name), mode=Mode.TOOLS, model=None)
+    else:
+        with patch("instructor.from_provider") as build:
+            assert factory("test-model", mode=Mode.TOOLS, **options) is build.return_value
+            build.assert_called_once_with(f"{name}/test-model", mode=Mode.TOOLS, **{"async_client": False, **options})
+
+
+@settings(max_examples=12)
+@given(reasoning=st.text())
+def test_deepseek_preserves_thinking_on_a_tool_retry(reasoning: str) -> None:
+    import json
+
+    from instructor import from_provider
+    from tests import openai_http as http
+    from tests.v2._answers import Value
+
+    requests = []
+
+    def send(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        name = body["tools"][0]["function"]["name"]
+        call = tool_call(name, {"value": "invalid" if len(requests) == 1 else 7})
+        raw = chat_completion(tool_calls=[call]).model_dump(exclude_none=True)
+        raw["choices"][0]["message"]["reasoning_content"] = reasoning
+        return http.Response(200, json=raw)
+
+    with http.Client(transport=http.MockTransport(send), trust_env=False) as transport:
+        client = from_provider("deepseek/deepseek-flash", api_key="local", http_client=transport)
+        messages = turn("Extract 7")
+        assert client.create(response_model=Value, messages=messages).value == 7
+        first, corrected = requests
+        assert first["tool_choice"] == corrected["tool_choice"] == "auto"
+        assistant, feedback = corrected["messages"][-2:]
+        assert assistant["reasoning_content"] == reasoning
+        assert feedback["tool_call_id"] == assistant["tool_calls"][0]["id"]
+        assert first["messages"] == messages
+        disabled = {"thinking": {"type": "disabled"}}
+        client.create(response_model=Value, messages=messages, extra_body=disabled)
+        client.create(response_model=Value, messages=messages, extra_body=disabled, tool_choice="required")
+        assert requests[-2]["tool_choice"]["function"]["name"] == "Value"
+        assert requests[-1]["tool_choice"] == "required"

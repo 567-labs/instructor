@@ -7,7 +7,7 @@ import sys
 from collections.abc import Callable
 from importlib.util import find_spec
 from types import ModuleType
-from typing import TYPE_CHECKING, Any, Generic, Literal, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Generic, Literal, Protocol, TypeVar, cast
 
 from pydantic import BaseModel
 from pydantic_core import PydanticUndefined, PydanticUndefinedType
@@ -21,12 +21,20 @@ from .openai import DecisionInput, answer_envelope, request_body
 from .schema import _prepare, parse_answers
 
 if TYPE_CHECKING:
-    import httpx
-    import httpx2
     import openai
 
-    _SyncHTTP = httpx.Client | httpx2.Client
-    _AsyncHTTP = httpx.AsyncClient | httpx2.AsyncClient
+
+# Either HTTPX distribution may be absent. Match the operations we use statically
+# and check the concrete client against the installed SDK at construction.
+class _SyncHTTP(Protocol):
+    def post(self, url: str, *, json: Payload, headers: dict[str, str], timeout: Any) -> Any: ...
+    def close(self) -> None: ...
+
+
+class _AsyncHTTP(Protocol):
+    async def post(self, url: str, *, json: Payload, headers: dict[str, str], timeout: Any) -> Any: ...
+    async def aclose(self) -> None: ...
+
 
 T = TypeVar("T", bound=BaseModel)
 _ENDPOINTS = {
@@ -41,6 +49,12 @@ _HTTP = TypeVar("_HTTP", bound="_SyncHTTP | _AsyncHTTP")
 _SDK = TypeVar("_SDK", bound="openai.OpenAI | openai.AsyncOpenAI")
 
 
+class _FactoryOptions(TypedDict, total=False):
+    api_key: str | None
+    endpoint: str | None
+    timeout: _Timeout
+
+
 class _PromptCache(TypedDict, total=False):
     mode: Literal["implicit", "explicit"]
     ttl: Literal["30m"]
@@ -52,7 +66,7 @@ class _OpenAIOptions(TypedDict, total=False):
     safety_identifier: str
 
 
-class _Options(_OpenAIOptions, total=False):
+class _Options(_OpenAIOptions, total=False, closed=True):
     context: Context
     input: DecisionInput | None
     strict: bool
@@ -147,6 +161,9 @@ class _Client(Generic[_HTTP, _SDK]):
 class DecisionsClient(_Client["_SyncHTTP", "openai.OpenAI"]):
     """Synchronous decision client. A supplied transport remains caller-owned."""
 
+    class _Config(_FactoryOptions, total=False, closed=True):
+        http_client: _SyncHTTP | None
+
     def create(self, *, response_model: type[T], **options: Unpack[_Options]) -> T:
         reply = self.create_with_completion(response_model=response_model, **options)
         return reply[0]
@@ -168,6 +185,9 @@ class DecisionsClient(_Client["_SyncHTTP", "openai.OpenAI"]):
 
 class AsyncDecisionsClient(_Client["_AsyncHTTP", "openai.AsyncOpenAI"]):
     """Async decision client. A supplied transport remains caller-owned."""
+
+    class _Config(_FactoryOptions, total=False, closed=True):
+        http_client: _AsyncHTTP | None
 
     _async = True
 

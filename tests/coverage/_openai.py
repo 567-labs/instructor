@@ -6,7 +6,7 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
-from openai.types import CompletionUsage
+from openai.types import Batch, CompletionUsage
 from openai.types.chat import ChatCompletion, ChatCompletionChunk, ChatCompletionMessageFunctionToolCall
 from openai.types.responses import Response, ResponseFunctionCallArgumentsDeltaEvent, ResponseFunctionToolCall
 
@@ -108,3 +108,13 @@ def function_response(model: str, name: str, arguments: str, **options: Any) -> 
         tools=[],
         **options,
     )
+
+
+def batch(status: str = "completed", *, counts: tuple[int, int, int] | None = None, **fields: Any) -> Batch:
+    if counts is not None:
+        fields["request_counts"] = dict(zip(("total", "completed", "failed"), counts, strict=True))
+    defaults = dict(id="batch_123", object="batch", endpoint="/v1/chat/completions", completion_window="24h")
+    files = dict(
+        input_file_id="input", output_file_id="out" if status in ("completed", "expired", "cancelled") else None
+    )
+    return Batch.model_validate(defaults | files | dict(status=status, created_at=1_700_000_000) | fields)

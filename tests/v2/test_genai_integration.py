@@ -1,5 +1,6 @@
 """Signed Google turns and model routing through the public sync and async APIs."""
 
+import json
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
@@ -22,15 +23,19 @@ class WireResult(BaseModel):
     item_id: str
 
 
-def wire_response(item_id, signature):
+def wire_response(item_id, signature, mode=Mode.TOOLS):
     thought = types.Part(text="checking", thought=True)
-    call = types.Part.from_function_call(name="WireResult", args={"item_id": item_id})
-    call.thought_signature = signature
-    turn = types.Content(role="model", parts=[thought, call])
+    value = {"item_id": item_id}
+    if mode is Mode.TOOLS:
+        part = types.Part(function_call=types.FunctionCall(name="WireResult", id=signature.hex(), args=value))
+    else:
+        part = types.Part(text=json.dumps(value))
+    part.thought_signature = signature
+    turn = types.Content(role="model", parts=[thought, part])
     return types.GenerateContentResponse(candidates=[types.Candidate(content=turn)])
 
 
-def client_for(monkeypatch, asynchronous, mode=Mode.TOOLS, **methods):
+def client_for(monkeypatch, asynchronous, mode, **methods):
     monkeypatch.setattr("instructor.v2.providers.genai.client.Client", SimpleNamespace)
     endpoint = SimpleNamespace(models=SimpleNamespace(**methods))
     sdk: Any = SimpleNamespace(aio=endpoint) if asynchronous else endpoint
@@ -39,11 +44,12 @@ def client_for(monkeypatch, asynchronous, mode=Mode.TOOLS, **methods):
 
 @pytest.mark.parametrize("success", [False, True])
 @pytest.mark.parametrize("failures", [1, 3])
-async def test_retry_budget_and_signed_wire_history(monkeypatch, asynchronous, success, failures):
-    bad = [wire_response(None, bytes([i])) for i in range(failures)]
-    responses = bad + [wire_response("ok", b"valid")] if success else bad
+@pytest.mark.parametrize("mode", [Mode.TOOLS, Mode.JSON])
+async def test_retry_budget_and_signed_wire_history(monkeypatch, asynchronous, success, failures, mode):
+    bad = [wire_response(None, bytes([i]), mode) for i in range(failures)]
+    responses = bad + [wire_response("ok", b"valid", mode)] if success else bad
     generate = (AsyncMock if asynchronous else Mock)(side_effect=responses)
-    client = client_for(monkeypatch, asynchronous, generate_content=generate)
+    client = client_for(monkeypatch, asynchronous, mode, generate_content=generate)
     options: dict[str, Any] = dict(
         messages=[{"role": "user", "content": "pick"}], response_model=WireResult, max_retries=len(responses) - 1
     )
@@ -62,8 +68,13 @@ async def test_retry_budget_and_signed_wire_history(monkeypatch, asynchronous, s
             assert previous == bad[i].candidates[0].content
             assert previous.parts[1].thought_signature == bytes([i])
             assert correction.role == "user"
-            error = correction.parts[0].function_response
-            assert error.name == "WireResult" and "Validation Error found" in error.response["error"]
+            (part,) = correction.parts
+            if mode is Mode.TOOLS:
+                error = part.function_response
+                assert (error.name, error.id) == ("WireResult", bytes([i]).hex())
+                assert "Validation Error found" in error.response["error"]
+            else:
+                assert part.function_response is None and "Validation Error found" in part.text
 
 
 @pytest.mark.parametrize(
@@ -81,8 +92,11 @@ async def test_raw_calls_route_streams_and_model_overrides(monkeypatch, asynchro
     create = client.chat.completions.create
     options: dict[str, Any] = dict(messages=[{"role": "user", "content": "Ping"}], response_model=None)
     assert await resolve(create(**options), asynchronous) is response
+    template = types.Content(role="user", parts=[types.Part(text="{{ prompt }}")])
+    options.update(messages=[template], context={"prompt": "Ping"})
     chunks = await resolve(create(model="override", stream=True, **options), asynchronous)
     assert ([x async for x in chunks] if asynchronous else list(chunks)) == [response]
+    assert template.parts[0].text == "{{ prompt }}"
     for method, name in ((generate, "gemini-default"), (stream, "override")):
         method.assert_called_once()
         assert method.call_args.kwargs == {

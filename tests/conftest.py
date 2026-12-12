@@ -21,7 +21,7 @@ def pytest_configure(config: pytest.Config) -> None:
     environment = pytest.MonkeyPatch()
     environment.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "True")
     config.add_cleanup(environment.undo)
-    if selection := os.getenv("INSTRUCTOR_LIVE_TESTS"):
+    if selection := os.getenv("INSTRUCTOR_LIVE_PROVIDER"):
         from tests.live import LiveChecks
 
         config.pluginmanager.register(LiveChecks(selection, decisions=config.getoption("run_decisions_live", False)))
@@ -34,10 +34,7 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
         if item.path.is_relative_to(live_tests) or item.get_closest_marker("llm"):
             from tests.live import mark_live
 
-            suite = (
-                item.path.relative_to(live_tests).parts[0] if item.path.is_relative_to(live_tests) else item.path.stem
-            )
-            mark_live(item, suite.removeprefix("test_"))
+            mark_live(item)
 
 
 @pytest.fixture(autouse=True)

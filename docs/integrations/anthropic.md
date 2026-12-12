@@ -8,7 +8,7 @@ description: Extract typed records from text, images and PDFs with Anthropic Cla
 Choose a Python response type and a [Claude model](model-selection.md#claude-request-defaults).
 Instructor prepares the request and validates the answer.
 
-## Quick start {#quick-start-install-instructor-for-claude}
+## Quick Start {#quick-start-install-instructor-for-claude}
 
 Install the Anthropic extra and set `ANTHROPIC_API_KEY`.
 
@@ -19,7 +19,7 @@ uv add "instructor[anthropic]"
 With pip, run `python -m pip install "instructor[anthropic]"`. The OpenAI
 SDK is optional. See the [installation guide](../installation.md).
 
-### Basic usage
+### Basic Usage
 
 ```python
 import instructor
@@ -51,7 +51,7 @@ The `anthropic/` prefix selects native Messages. For Claude through
 [Bedrock Converse](bedrock.md) or [OpenRouter](openrouter.md), choose
 that service's prefix and credentials. See [how providers are matched](../concepts/from_provider.md#provider-string-format).
 
-### Async example
+### Async Example
 
 ```python
 import asyncio
@@ -68,7 +68,7 @@ async def extract() -> User:
 user = asyncio.run(extract())
 ```
 
-### Parallel tool calling
+### Parallel Tool Calling
 
 Choose [parallel tools](../concepts/parallel.md) to declare one tool per
 record type. Instructor validates every call before returning the records.
@@ -128,7 +128,7 @@ user = client.create(
 )
 ```
 
-## Streaming support
+## Streaming Support
 
 ### Partials
 
@@ -142,7 +142,7 @@ for snapshot in client.create_partial(
     print(snapshot)
 ```
 
-### Iterable example
+### Iterable Example
 
 Pass the element type to stream complete records.
 
@@ -154,7 +154,7 @@ for user in client.create_iterable(
     print(user)
 ```
 
-## Instructor modes
+## Instructor Modes
 
 | Mode | What Instructor requests |
 | --- | --- |
@@ -163,7 +163,7 @@ for user in client.create_iterable(
 | `Mode.JSON` | JSON in a text reply |
 | `Mode.PARALLEL_TOOLS` | Explicit parallel calls for an iterable of a union |
 
-### Default tool choice {#mode-auto-detection}
+### Default Tool Choice {#mode-auto-detection}
 
 `Mode.TOOLS` is the default. Instructor chooses a named tool where the
 model supports it. For parallel extraction or active thinking it defaults to
@@ -180,7 +180,7 @@ on both the SDK and the Instructor request.
 prefix on the provider. [Response caching](../concepts/caching.md)
 stores a validated answer in your application's cache.
 
-### Caching text input
+### Caching Text Input
 
 Use a native content block to mark the end of a reusable prefix.
 Claude's minimum cacheable length varies by model.
@@ -197,7 +197,7 @@ user, response = client.create_with_completion(
 print(response.usage)
 ```
 
-### Caching images
+### Caching Images
 
 ```python
 image_block = instructor.Image.from_path("profile.png").to_anthropic()
@@ -220,13 +220,13 @@ user = client.create(
 )
 ```
 
-### How it works
+### How It Works
 
 Automatic tool choice lets Claude reason before producing the result.
 Instructor keeps signed thinking blocks intact during a validation retry.
 Allow enough output tokens for both reasoning and the final record.
 
-### Deprecation notice
+### Deprecation Notice
 
 `Mode.ANTHROPIC_REASONING_TOOLS` remains available. For new code, pass
 `thinking` with the default `Mode.TOOLS` or use

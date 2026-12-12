@@ -15,11 +15,9 @@ Select the SDKs you use. A project that uses both OpenAI and Anthropic can run
 uv add "instructor[openai,anthropic]"
 ```
 
-Use either extra by itself if you only need one SDK. Add `templates` for
-Jinja prompts, `media` to fetch remote files or `cli` for terminal commands.
-`instructor[legacy]` restores the previous base dependencies, including the
-OpenAI SDK. It does not bring back removed APIs. See the [installation
-guide](../installation.md) for all extras.
+Select [optional features](../installation.md#upgrade-from-1x) separately.
+`instructor[legacy]` restores the previous base dependencies, including OpenAI.
+Removed APIs stay unavailable.
 
 ## Keep an existing client
 
@@ -33,10 +31,8 @@ deprecated `instructor.apatch` with `instructor.patch` for an async SDK client.
 
 ## Create a client from a model ID
 
-Use `from_provider` if you want Instructor to select and construct the SDK.
-The first slash separates a case-sensitive provider prefix from the full
-model ID. A per-call `model=` changes the ID while keeping the same provider,
-credentials and initial mode.
+With [`from_provider`](from_provider.md), the prefix selects the service.
+Set `OPENAI_API_KEY` for this example.
 
 ```python
 import instructor
@@ -59,24 +55,13 @@ For async applications pass `async_client=True` and await `client.create(...)`.
 
 ## Check changes that can affect your application
 
-- For Google, use `from_genai` and the `google-genai` extra with either the
-  [Gemini API](../integrations/google.md) or [Vertex AI](../integrations/vertex.md).
-  The previous SDK-specific factories were removed. The `google/` and
-  `gemini/` prefixes select different [initial modes](from_provider.md#supported-providers).
-- An unsupported explicit mode fails during setup. [Databricks](../integrations/databricks.md)
-  now uses the same provider identity whether you supply the SDK client or
-  let Instructor create it. Old response-cache entries can miss after the change.
-- Check [model-specific defaults](../integrations/model-selection.md) if you
-  choose the endpoint or tool policy explicitly.
-- Replace [deprecated modes](mode-migration.md) and review
-  [API changes and SDK minimums](../integrations/deprecations.md).
-- The [usage CLI](../cli/usage.md) now requires `OPENAI_ADMIN_KEY` for
-  organization reporting. Project keys and local price estimates are no
-  longer supported.
-- Test retries, streaming and tool names against a recorded response.
-- Treat partial snapshots as previews. [Long streams](partial.md#reduce-local-processing)
-  emit fewer intermediate updates and stop at 1,048,576 characters.
-  Instructor rejects unrelated tool replies and explicit refusals.
+- Replace the retired Google SDK wrappers with [`from_genai`](../integrations/genai.md). The `google/` and `gemini/` prefixes select different [initial modes](from_provider.md#supported-providers).
+- Check [model-specific defaults](../integrations/model-selection.md) for endpoint changes. Instructor honors an explicit `tool_choice`, which can prevent extraction. Unsupported modes fail during setup.
+- Named gateways ignore [OpenAI account and header settings](../integrations/openai-compatible-gateways.md#which-openai-settings-carry-over) in the environment. Pass any required settings explicitly.
+- Both [Databricks](../integrations/databricks.md) factories now use the same provider identity. A request may no longer match its old cache entry.
+- Test saved [tool replies](../integrations/deprecations.md#matching-a-tool-reply-to-the-request). Handle `IncompleteOutputException` on refusals and token limits, including while consuming streams.
+- [Long partial streams](partial.md#reduce-local-processing) emit fewer previews and raise `ValueError` above 1,048,576 characters.
+- Instructor no longer runs fine-tuning jobs or captures training data. You can still use a fine-tuned model ID for inference. [File uploads](../cli/files.md) default to `user_data`, and [organization usage reports](../cli/usage.md) require `OPENAI_ADMIN_KEY`.
 
-See [client configuration](from_provider.md) for connection options and
-[provider support](../modes-comparison.md) for the registered modes.
+See the [mode migration guide](mode-migration.md) and
+[API replacements and SDK minimums](../integrations/deprecations.md).

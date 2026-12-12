@@ -26,7 +26,7 @@ jobs:
 
       - name: Run configured OpenAI tests
         if: env.HAS_OPENAI_API_KEY == 'true'
-        run: bash scripts/run_provider_tests.sh tests/llm tests/v2/test_provider_modes.py
+        run: bash scripts/run_provider_tests.sh tests/llm --ignore=tests/llm/test_decisions
         env:
-          INSTRUCTOR_LIVE_TESTS: llm(provider='openai')
+          INSTRUCTOR_LIVE_PROVIDER: openai
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}

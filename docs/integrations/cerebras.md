@@ -5,14 +5,14 @@ description: Use the native Cerebras client with Instructor, configure generatio
 
 # Structured outputs with Cerebras
 
-## Quick start
+## Quick Start
 
 Install `instructor[cerebras-cloud-sdk]` and set `CEREBRAS_API_KEY`.
 The `cerebras/` prefix selects the native SDK. The factory disables
 connection warming by default. Pass `warm_tcp_connection=True` to
 connect during client setup.
 
-## Sync example {#simple-user-example-sync}
+## Sync Example {#simple-user-example-sync}
 
 ```python
 import instructor
@@ -40,20 +40,20 @@ field is forwarded separately, so choose one limit. Check the
 [Cerebras API reference](https://inference-docs.cerebras.ai/api-reference/chat-completions)
 for model-specific parameters.
 
-## Async example {#simple-user-example-async}
+## Async Example {#simple-user-example-async}
 
 Set `async_client=True` and [await the request](../concepts/from_provider.md#async-clients).
 If you already own a `Cerebras` or `AsyncCerebras` client, use
 `instructor.from_cerebras(sdk, model="gpt-oss-120b")`.
 
-## Instructor modes
+## Instructor Modes
 
 The default is `Mode.TOOLS`. Choose `Mode.JSON_SCHEMA` for native
 structured output or `Mode.MD_JSON` to request JSON in the prompt.
 See the [mode reference](../modes-comparison.md) and check which
 protocols your model accepts.
 
-## Streaming support
+## Streaming Support
 
 For snapshots of one record, reuse `User` and `messages` from above.
 This example streams JSON text.
@@ -66,7 +66,7 @@ for snapshot in streaming.create_partial(response_model=User, messages=messages)
     print(snapshot)
 ```
 
-## Iterable example
+## Iterable Example
 
 To extract several complete records from one input, pass the element type.
 
@@ -78,7 +78,7 @@ for user in streaming.create_iterable(response_model=User, messages=records):
     print(user)
 ```
 
-## Instructor hooks
+## Instructor Hooks
 
 Use a [parse error hook](../concepts/hooks.md) to record failed
 validation attempts without logging the response text.

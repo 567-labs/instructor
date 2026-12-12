@@ -27,17 +27,13 @@ def test_media_source_precedence(monkeypatch, cls, mime):
     assert part.inline_data.data == (b"remote" if cls is Image else b"A")
 
 
-def test_only_google_file_uris_bypass_pdf_decoding(monkeypatch):
+def test_only_google_file_uris_bypass_pdf_decoding():
     uri = "https://generativelanguage.googleapis.com/v1beta/files/123"
-    part = PDFWithGenaiFile(source=uri).to_genai()
-    assert isinstance(part, types.Part) and part.file_data
-    assert (part.file_data.file_uri, part.file_data.mime_type) == (uri, "application/pdf")
-    encode = Mock()
-    monkeypatch.setattr(multimodal, "pdf_to_genai", encode)
+    pdf = PDFWithGenaiFile(source=uri)
+    assert pdf.to_genai() == types.Part.from_uri(file_uri=uri, mime_type="application/pdf")
     for source in ("file.pdf", "https://other.invalid/?url=" + uri):
-        pdf = PDFWithGenaiFile(source=source)
-        assert pdf.to_genai() is encode.return_value
-        encode.assert_called_with(pdf)
+        part = PDFWithGenaiFile(source=source, data="QQ==").to_genai()
+        assert part == types.Part.from_bytes(data=b"A", mime_type="application/pdf")
 
 
 @pytest.mark.parametrize("uploaded", [False, True])
@@ -45,10 +41,9 @@ def test_only_google_file_uris_bypass_pdf_decoding(monkeypatch):
 def test_existing_file_must_be_uploaded_and_active(monkeypatch, uploaded, active):
     client = Mock()
     monkeypatch.setattr("google.genai.Client", lambda: client)
-    files = client.files
-    files.get.return_value = SimpleNamespace(
-        source="UPLOADED" if uploaded else "OTHER",
-        state="ACTIVE" if active else "PENDING",
+    client.files.get.return_value = types.File(
+        source=types.FileSource.UPLOADED if uploaded else types.FileSource.GENERATED,
+        state=types.FileState.ACTIVE if active else types.FileState.PROCESSING,
         uri="gs://pdf",
         mime_type="application/pdf",
     )
@@ -57,7 +52,7 @@ def test_existing_file_must_be_uploaded_and_active(monkeypatch, uploaded, active
     else:
         with pytest.raises(ValueError, match="uploaded PDFs"):
             PDFWithGenaiFile.from_existing_genai_file("files/1")
-    files.get.assert_called_once_with(name="files/1")
+    client.files.get.assert_called_once_with(name="files/1")
     client.close.assert_called_once_with()
 
 

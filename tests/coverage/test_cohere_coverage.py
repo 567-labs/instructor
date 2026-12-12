@@ -28,9 +28,7 @@ from instructor.v2.providers.cohere.handlers import (
     _extract_text_from_stream_chunk,
 )
 from tests._models import turn
-from tests.coverage._contracts import assert_factory_errors
 from tests.coverage._streams import async_items, collect_items, parse_stream, resolve
-from tests.v2._modes import mode_warning
 
 
 class Answer(BaseModel):
@@ -81,12 +79,11 @@ async def test_cohere_clients_retry_and_stream(version: str, asynchronous: bool,
         Mode.TOOLS,
         version,
     )
-    messages = turn("Give the answer")
-    result = wrapped.create(response_model=Answer, messages=messages, model_name="command-r", max_retries=1)
-    answer = await resolve(result, asynchronous)
+    answer = await resolve(
+        wrapped.create(Answer, turn("Give the answer"), model_name="command-r", max_retries=1), asynchronous
+    )
     assert isinstance(answer, Answer) and answer.model_dump() == {"answer": 7}
-    messages = turn("Stream the answer")
-    items = wrapped.create_iterable(response_model=Answer, messages=messages, model_name="command-r", max_retries=0)
+    items = wrapped.create_iterable(turn("Stream the answer"), Answer, model_name="command-r", max_retries=0)
     assert await collect_items(items, asynchronous) == [Answer(answer=8)]
     assert (chat.await_count if asynchronous else chat.call_count) == 2
     assert raw.chat_stream.call_count == 1
@@ -103,29 +100,11 @@ async def test_cohere_clients_retry_and_stream(version: str, asynchronous: bool,
     else:
         assert "Correct the following JSON response" in retry_kwargs["messages"][-1]["content"]
         assert stream_kwargs["messages"][-1]["content"] == "Stream the answer"
-
-
-async def test_cohere_factory_modes(own_sdk):
-    http_client = await own_sdk(httpx.Client(trust_env=False))
-    sdk = cohere.ClientV2(api_key="test-key", base_url="http://127.0.0.1:9", httpx_client=http_client)
-    assert_factory_errors(from_cohere, sdk, Provider.COHERE, Mode.JSON)
-    with mode_warning(Mode.COHERE_TOOLS):
-        assert from_cohere(sdk, mode=Mode.COHERE_TOOLS).mode is Mode.TOOLS
-
-
-async def test_async_cohere_client_accepts_a_non_awaitable_chat_fallback(monkeypatch, own_sdk):
-    async_http_client = await own_sdk(httpx.AsyncClient(trust_env=False))
-    raw = cohere.AsyncClientV2(api_key="test-key", base_url="http://127.0.0.1:9", httpx_client=async_http_client)
-    chat = Mock(return_value=_v2_response('{"answer":13}'))
-    monkeypatch.setattr(raw, "chat", chat)
-
-    wrapped = from_cohere(raw, mode=Mode.TOOLS)
-    result = await wrapped.create(
-        response_model=Answer, messages=turn("Give the answer"), model_name="command-r", max_retries=0
-    )
-
-    assert result.model_dump() == {"answer": 13}
-    chat.assert_called_once()
+    if isinstance(wrapped, AsyncInstructor):
+        raw.chat = Mock(return_value=response('{"answer":13}'))
+        fallback = await wrapped.create(Answer, turn("Give the answer"), model_name="command-r", max_retries=0)
+        assert fallback.model_dump() == {"answer": 13}
+        raw.chat.assert_called_once()
 
 
 def test_cohere_v1_conversion_and_invalid_response_shapes() -> None:

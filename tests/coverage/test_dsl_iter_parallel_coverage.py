@@ -24,7 +24,7 @@ from instructor.v2.dsl.parallel import (
     is_union_type,
 )
 from tests.coverage._openai import chat_completion, tool_call
-from tests.coverage._streams import async_items
+from tests.coverage._streams import async_items, collect_items, partial_api
 
 
 class EmailJob(BaseModel):
@@ -98,24 +98,22 @@ async def test_custom_list_parser_rejects_malformed_envelopes(chunk, error, asyn
         await emails([chunk], asynchronous, True)
 
 
+@pytest.mark.parametrize("model", [EmailIterable, partial_api(EmailJob)], ids=["iterable", "partial"])
 @pytest.mark.parametrize("method", ["from_streaming_response", "extract_json"])
-async def test_iterable_requires_extractor(method, asynchronous):
+async def test_custom_stream_extractor_is_required_and_preserves_order(model, method, asynchronous):
+    read = getattr(model, method + ("_async" if asynchronous else ""))
     with pytest.raises(ValueError, match="stream_extractor is required"):
-        if asynchronous:
-            source = getattr(EmailIterable, method + "_async")(async_items([]), stream_extractor=None)
-            await anext(source)
-        else:
-            next(getattr(EmailIterable, method)([], stream_extractor=None))
+        await collect_items(read(async_items([]) if asynchronous else [], stream_extractor=None), asynchronous)
 
-
-async def test_extract_json_helpers_preserve_real_chunk_order():
-    events = [{"delta": "first"}, {"delta": "second"}]
-    parts = EmailIterable.extract_json_async(async_items(events), extract_deltas_async)
-    assert (
-        [item async for item in parts]
-        == list(EmailIterable.extract_json(events, extract_deltas))
-        == ["first", "second"]
-    )
+    chunks = ['{"address":"a@', 'example.test"}']
+    events = [{"delta": part} for part in chunks]
+    parsed = read(async_items(events), extract_deltas_async) if asynchronous else read(events, extract_deltas)
+    result = await collect_items(parsed, asynchronous)
+    if method == "extract_json":
+        assert result == chunks
+    else:
+        assert len(result) == (1 if model is EmailIterable else len(chunks))
+        assert result[-1] == EmailJob(address="a@example.test")
 
 
 def test_iterable_union_parser_tries_each_model_and_reports_invalid_payload() -> None:
@@ -145,6 +143,10 @@ def test_iterable_model_supports_custom_names_union_names_and_forward_refs() -> 
     assert union.__name__ == "IterableEmailJobOrSmsJob"
     assert forward_ref.__name__ == "IterableEmailJob"
     assert forward_ref.model_fields["tasks"].annotation == list["EmailJob"]
+    forward_ref.model_rebuild(_types_namespace={"EmailJob": EmailJob})
+    assert list(forward_ref.tasks_from_chunks(['{"tasks":[{"address":"a@b"}]}'])) == [EmailJob(address="a@b")]
+    with pytest.raises(ValidationError, match="address must use"):
+        forward_ref.extract_cls_task_type('{"address":"a@b"}', context={"domain": "c"})
 
 
 def test_parallel_base_validates_real_tool_calls_context_and_strictness() -> None:

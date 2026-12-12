@@ -5,9 +5,11 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from typing import Any, TypeVar, overload
 
+from typing_extensions import Unpack
+
 import instructor as api
 from instructor.v2.core.providers import Mode, Provider
-from instructor.v2.providers._clients import Async, Sync, bind, client_exports
+from instructor.v2.providers._clients import Async, Options, Sync, bind, client_exports
 
 T_Retval = TypeVar("T_Retval")
 _Call = Callable[..., object]
@@ -17,18 +19,20 @@ __getattr__ = client_exports(globals())
 
 
 @overload
-def from_litellm(completion: _Call, mode: Mode = ..., *, async_client: Async, **kw: Any) -> api.AsyncInstructor: ...
-
-
-@overload
 def from_litellm(
-    completion: _AsyncCall, mode: Mode = ..., *, async_client: None = None, **kw: Any
+    completion: _Call, mode: Mode = ..., *, async_client: Async, **kw: Unpack[Options]
 ) -> api.AsyncInstructor: ...
 
 
 @overload
 def from_litellm(
-    completion: _Call, mode: Mode = ..., *, async_client: Sync | None = None, **kw: Any
+    completion: _AsyncCall, mode: Mode = ..., *, async_client: None = None, **kw: Unpack[Options]
+) -> api.AsyncInstructor: ...
+
+
+@overload
+def from_litellm(
+    completion: _Call, mode: Mode = ..., *, async_client: Sync | None = None, **kw: Unpack[Options]
 ) -> api.Instructor: ...
 
 

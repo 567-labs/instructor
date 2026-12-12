@@ -50,7 +50,7 @@ def run_pytest(tmp_path, source, *args, **env):
     ],
 )
 def test_real_pytest_reports(tmp_path: Path, source, expected, exit_code, extra):
-    report = tmp_path / "provider-evidence-initial.xml"
+    report = tmp_path / "provider.xml"
     run = run_pytest(tmp_path, source, f"--junitxml={report}", *extra)
     assert run.returncode == exit_code, run.stdout + run.stderr
     assert expected in summarize(report)
@@ -78,8 +78,7 @@ def test_factory(asynchronous): pytest.skip('would hide an SDK error')
         PYTEST_PLUGINS="tests.conftest,xdist.plugin",
         PYTHONPATH=str(SCRIPT.parents[1]),
         INSTRUCTOR_ENV="CI",
-        INSTRUCTOR_LIVE_TESTS="llm(provider='google')",
-        PROVIDER_TEST_PATH="",
+        INSTRUCTOR_LIVE_PROVIDER="google",
         GOOGLE_API_KEY="test",
         GOOGLE_GENAI_MODEL="test",
     )
@@ -97,56 +96,19 @@ def test_absent_and_corrupt_reports_are_unknown(tmp_path: Path):
     assert "counts are unknown" in summarize(report)
 
 
-@pytest.mark.parametrize(
-    "credentials",
-    [{"CONTRACT_TEST_KEY": "private-key-value"}, {"HAS_CONTRACT_TEST_KEY": "true"}],
-    ids=["local-environment", "ci-presence-flag"],
-)
-def test_cli_separates_reports_and_hides_secrets(tmp_path: Path, credentials):
+def test_ci_summary_hides_credentials_and_ignores_stale_reports(tmp_path, monkeypatch, capsys):
+    from scripts.provider_test_evidence import main
+
     summary = tmp_path / "summary.md"
-    (tmp_path / "provider-evidence-initial.xml").write_text(
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--reports", str(tmp_path)])
+    (tmp_path / "provider-evidence-retry.xml").write_text("<testsuite><testcase/></testsuite>")
+    main()
+    assert "counts are unknown" in summary.read_text()
+    (tmp_path / "provider.xml").write_text(
         '<testsuite><testcase><failure message="private: Your credit balance is too low to access the Anthropic API."/></testcase></testsuite>'
     )
-    (tmp_path / "provider-evidence-documented-models.xml").write_text("<testsuite><testcase/></testsuite>")
-    run = subprocess.run(
-        [sys.executable, str(SCRIPT), "--reports", str(tmp_path)],
-        env={
-            **os.environ,
-            "GITHUB_STEP_SUMMARY": str(summary),
-            **credentials,
-            "PROVIDER_TEST_REQUIREMENTS": "CONTRACT_TEST_KEY",
-        },
-        capture_output=True,
-        text=True,
-        check=True,
-    )
+    main()
     content = summary.read_text()
-    assert "| 0 | 1 | 0 | 0 |" in content
-    assert "| 1 | 0 | 0 | 0 |" in content
-    assert "`CONTRACT_TEST_KEY`: present" in content
-    assert "Anthropic credit exhausted: 1" in content
-    assert "private" not in content
-    assert run.stdout.strip() == content.strip()
-
-
-@pytest.mark.parametrize("documented_only", [False, True])
-def test_cli_missing_primary_report_is_unknown(tmp_path: Path, documented_only: bool):
-    if documented_only:
-        (tmp_path / "provider-evidence-documented-models.xml").write_text(
-            "<testsuites><testsuite><testcase/></testsuite></testsuites>"
-        )
-    run = subprocess.run(
-        [sys.executable, str(SCRIPT), "--reports", str(tmp_path), "--requirements", "CONTRACT_TEST_KEY"],
-        env={**os.environ, "GITHUB_STEP_SUMMARY": "", "CONTRACT_TEST_KEY": ""},
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    assert "counts are unknown" in run.stdout
-    assert "`CONTRACT_TEST_KEY`: missing" in run.stdout
-    if documented_only:
-        assert "provider-evidence-initial" in run.stdout
-        assert "provider-evidence-documented-models" in run.stdout
-        assert "| 1 | 0 | 0 | 0 |" in run.stdout
-    else:
-        assert "| 0 |" not in run.stdout
+    assert "| 0 | 1 | 0 | 0 |" in content and "Anthropic credit exhausted: 1" in content
+    assert "private" not in content and content == capsys.readouterr().out

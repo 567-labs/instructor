@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from copy import deepcopy
-from itertools import permutations
+from itertools import combinations
 from typing import Any, Literal
 from unittest.mock import Mock
 
@@ -36,24 +36,12 @@ CONTEXT: dict[str, Any] = {
 
 
 def decision_response(provider: str, action: str = "review") -> dict[str, Any]:
-    usage: dict[str, Any] = {"input_tokens": 17, "output_tokens": 2}
-    if provider == "openrouter":
-        usage["cost"] = 0.0042
-    metadata = {"provider": provider, "trace": ["opaque", {"attempt": 1}]}
     answer = {"type": "choice", "choice": action, "confidence": 0.8}
-    if provider == "openai":
-        return {
-            "model": "gpt-6-luna",
-            "answers": [dict(answer, name="action", probabilities=[{"value": action, "probability": 0.8}])],
-            "usage": usage,
-            "metadata": metadata,
-        }
     return {
-        "id": f"{provider}-request",
         "model": f"{provider}-resolved-model",
-        "answers": {"action": dict(answer, probabilities={c: 0.8 if c == action else 0.1 for c in ACTIONS})},
-        "usage": usage,
-        "metadata": metadata,
+        "answers": [dict(answer, name="action")] if provider == "openai" else {"action": answer},
+        "usage": {"input_tokens": 17, "output_tokens": 2, **({"cost": 0.0042} if provider == "openrouter" else {})},
+        "metadata": {"provider": provider, "trace": ["opaque", {"attempt": 1}]},
     }
 
 
@@ -104,26 +92,19 @@ async def connect(own_sdk, asynchronous):
     return bind
 
 
-async def test_timeout_overrides_are_local_to_the_request(route, connect):
+async def test_borrowed_timeout_and_credentials_survive_overrides(monkeypatch, route, connect):
+    key = f"{route.provider.upper()}_API_KEY"
+    monkeypatch.setenv(key, "environment")
     default = connect(route)
-    for send in (default, connect(route, timeout=1.75), connect(route, timeout=None), default):
+    limited = connect(route, key="environment", environment=True, timeout=1.75)
+    monkeypatch.setenv(key, "rotated")
+    for send in (default, limited, connect(route, timeout=None), default):
         assert (await send(decision_response(route.provider))).action == "review"
 
 
-async def test_explicit_and_environment_keys_survive_rotation(monkeypatch, route, connect):
-    for provider, _, _ in ROUTES:
-        monkeypatch.setenv(f"{provider.upper()}_API_KEY", f"{provider}-environment")
-    explicit = connect(route)
-    env = connect(route, environment=True, key=route.provider + "-environment")
-    for provider, _, _ in ROUTES:
-        monkeypatch.setenv(f"{provider.upper()}_API_KEY", "rotated")
-    for send in (explicit, env, explicit):
-        assert (await send(decision_response(route.provider, "allow"))).action == "allow"
-
-
-@pytest.mark.parametrize("order", list(permutations(ROUTES, 2)), ids=lambda pair: "-".join(r.provider for r in pair))
+@pytest.mark.parametrize("order", list(combinations(ROUTES, 2)), ids=lambda pair: "-".join(r.provider for r in pair))
 async def test_alternating_clients_isolate_context_auth_and_response(order, connect):
-    clients = {r: connect(r, key=r.provider) for r in ROUTES}
+    clients = {r: connect(r, key=r.provider) for r in order}
     schema = Decision.model_json_schema()
     retained = []
     for n, selected in enumerate(order * 2):
@@ -142,22 +123,20 @@ async def test_alternating_clients_isolate_context_auth_and_response(order, conn
     assert Decision.model_json_schema() == schema
 
 
-@pytest.mark.parametrize("response", [None, [], "wrong", {"answers": []}])
-async def test_malformed_envelope_fails_without_fallback(response, route, connect):
+async def test_errors_preserve_details_and_the_next_request_recovers(route, connect):
     send = connect(route)
-    with pytest.raises(ValueError, match="[Dd]ecision response must contain an answers (object|array)|answer count"):
-        await send(response)
-
-
-@pytest.mark.parametrize("status", [429, 502])
-async def test_errors_preserve_details_and_the_next_request_recovers(monkeypatch, status, route, connect):
-    monkeypatch.setenv(f"{route.provider.upper()}_API_KEY", "env-key")
-    send = connect(route, key="env-key", environment=True)
     error = {"error": {"code": "upstream_unavailable", "retryable": True}}
-    with pytest.raises(httpx.HTTPStatusError) as failure:
-        await send(error, status=status)
-    assert failure.value.response.status_code == status and failure.value.response.json() == error
-    assert failure.value.request.method == "POST" and str(failure.value.request.url) == route.url
+    for status in (429, 502):
+        with pytest.raises(httpx.HTTPStatusError) as failure:
+            await send(error, status=status)
+        assert failure.value.response.status_code == status and failure.value.response.json() == error
+        assert failure.value.request.method == "POST" and str(failure.value.request.url) == route.url
+
+    envelope = "answers array" if route.provider == "openai" else "answers object"
+    wrong_shape = {} if route.provider == "openai" else []
+    for bad in (None, [], "wrong", {"answers": wrong_shape}):
+        with pytest.raises(ValueError, match=envelope):
+            await send(bad)
 
     with pytest.raises(json.JSONDecodeError) as invalid:
         await send(b'{"answers":')

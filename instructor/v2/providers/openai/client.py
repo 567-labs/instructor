@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 from functools import partial
-from typing import Any, Literal, Protocol, TypeAlias, Union, cast, overload
+from typing import Any, Protocol, TypeAlias, Union, cast, overload
+
+from typing_extensions import Unpack
 
 import instructor as api
 from instructor import _optional as sdk
+from instructor._factory import ChatMode, DecisionMode
 from instructor.v2.core.mode import RESPONSES_MODES
 from instructor.v2.core.provider_specs import PROVIDER_SPECS
 from instructor.v2.core.providers import Mode, Provider
-from instructor.v2.providers._clients import Async, SDKFactory, Sync, check_type, name_factory
+from instructor.v2.providers._clients import Async, Options, SDKFactory, Sync, check_type, name_factory
 
 _OpenAI: TypeAlias = "sdk.openai.OpenAI"
 _AsyncOpenAI: TypeAlias = "sdk.openai.AsyncOpenAI"
@@ -68,7 +71,9 @@ def _structured_responses(owner: api.Instructor[Any]) -> Any:
 def _openai_factory(provider: Provider) -> SDKFactory[_OpenAI, _AsyncOpenAI]:
     default = PROVIDER_SPECS[provider].default_mode()
 
-    def factory(client: _Client, mode: Mode = default, model: str | None = None, **kwargs: Any):
+    def factory(
+        client: _Client, mode: Mode = default, model: str | None = None, **kwargs: Any
+    ) -> api.Instructor | api.AsyncInstructor:
         return _from_openai_compat(client, provider, mode, model, **kwargs)
 
     name_factory(factory, provider)
@@ -77,22 +82,26 @@ def _openai_factory(provider: Provider) -> SDKFactory[_OpenAI, _AsyncOpenAI]:
 
 @overload
 def from_openai(
-    client: _OpenAI, mode: Literal[Mode.DECISIONS], model: str | None = None, **kw: Any
+    client: _OpenAI, mode: DecisionMode, model: str | None = None, *, timeout: float | None = ...
 ) -> api.DecisionsClient: ...
 
 
 @overload
 def from_openai(
-    client: _AsyncOpenAI, mode: Literal[Mode.DECISIONS], model: str | None = None, **kw: Any
+    client: _AsyncOpenAI, mode: DecisionMode, model: str | None = None, *, timeout: float | None = ...
 ) -> api.AsyncDecisionsClient: ...
 
 
 @overload
-def from_openai(client: _OpenAI, mode: Mode = ..., model: str | None = None, **kw: Any) -> api.Instructor: ...
+def from_openai(
+    client: _OpenAI, mode: ChatMode = ..., model: str | None = None, **kw: Unpack[Options]
+) -> api.Instructor: ...
 
 
 @overload
-def from_openai(client: _AsyncOpenAI, mode: Mode = ..., model: str | None = None, **kw: Any) -> api.AsyncInstructor: ...
+def from_openai(
+    client: _AsyncOpenAI, mode: ChatMode = ..., model: str | None = None, **kw: Unpack[Options]
+) -> api.AsyncInstructor: ...
 
 
 def from_openai(
@@ -111,31 +120,41 @@ class _GatewayFactory(Protocol):
 
     @overload
     def __call__(
-        self, model_or_client: str, mode: Mode | None = ..., model: None = ..., async_client: Sync = ..., **kw: Any
+        self,
+        model_or_client: str,
+        mode: Mode | None = ...,
+        model: None = ...,
+        async_client: Sync = ...,
+        **kw: Unpack[Options],
     ) -> api.Instructor: ...
 
     @overload
     def __call__(
-        self, model_or_client: str, mode: Mode | None = ..., model: None = ..., async_client: Async = ..., **kw: Any
+        self,
+        model_or_client: str,
+        mode: Mode | None = ...,
+        model: None = ...,
+        async_client: Async = ...,
+        **kw: Unpack[Options],
     ) -> api.AsyncInstructor: ...
 
     @overload
     def __call__(
-        self, model_or_client: _OpenAI, mode: Mode | None = ..., model: str | None = None, **kw: Any
+        self, model_or_client: _OpenAI, mode: Mode | None = ..., model: str | None = None, **kw: Unpack[Options]
     ) -> api.Instructor: ...
 
     @overload
     def __call__(
-        self, model_or_client: _AsyncOpenAI, mode: Mode | None = ..., model: str | None = None, **kw: Any
+        self, model_or_client: _AsyncOpenAI, mode: Mode | None = ..., model: str | None = None, **kw: Unpack[Options]
     ) -> api.AsyncInstructor: ...
 
 
-def _gateway_factory(provider: Provider, mode_default: Mode | None = None) -> _GatewayFactory:
+def _gateway_factory(provider: Provider, mode_default: ChatMode | None = None) -> _GatewayFactory:
     default = PROVIDER_SPECS[provider].default_mode()
 
     def factory(
         model_or_client: str | _Client,
-        mode: Mode | None = mode_default,
+        mode: ChatMode | None = mode_default,
         model: str | None = None,
         async_client: bool = False,
         **kwargs: Any,

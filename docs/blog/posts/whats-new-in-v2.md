@@ -53,23 +53,11 @@ transport, tracing and connection pool.
 
 ## What changed under the hood
 
-Consider `openrouter/google/gemini-3.8-flash`.
-
-1. Instructor matches the exact prefix `openrouter`. The string
-   `google/gemini-3.8-flash` stays intact as the model ID.
-2. The provider specification supplies the default mode. If you choose a
-   mode explicitly, the factory checks it before constructing the SDK client.
-3. The builder configures the OpenAI SDK for OpenRouter. The client keeps
-   its OpenRouter identity. It sends requests using OpenRouter credentials.
-4. For a structured request, the provider and mode select how Instructor
-   prepares the input, parses the answer and formats validation feedback.
-
-This selection needs no model probe. A request can override the model ID
-without switching providers. Some first-party models need specific options
-or endpoints, such as OpenAI Responses. See
-[model defaults](../../integrations/model-selection.md),
-[the prefix reference](../../concepts/from_provider.md) and
-[the request flow](../../architecture.md).
+For `openrouter/google/gemini-3.8-flash`, the [prefix](../../concepts/from_provider.md)
+selects OpenRouter's SDK setup and credentials. Instructor forwards
+`google/gemini-3.8-flash` intact. The provider and mode select how Instructor
+[prepares and validates each request](../../architecture.md). First-party
+[model defaults](../../integrations/model-selection.md) can also change the endpoint.
 
 ## Is this a breaking change?
 
@@ -88,12 +76,7 @@ before upgrading.
 
 ## What changes for contributors
 
-A gateway that speaks an existing protocol can share its handlers. For
-example, adding a Chat Completions gateway usually starts with its
-provider identity, endpoint and supported modes. A different wire format
-belongs in a provider adapter. Shared tests cover mode selection and
-dispatch. Add a recorded response or a small property test for a new
-failure case, then regenerate the provider reference.
-
-See [adding a provider](https://github.com/567-labs/instructor/blob/main/instructor/v2/README.md)
-and [running the checks](../../contributing.md) for the exact files and commands.
+Chat-compatible gateways share request handlers and tests. Follow the
+[provider checklist](https://github.com/567-labs/instructor/blob/main/instructor/v2/README.md)
+and [regenerate the reference](../../contributing.md#updating-supported-modes-and-models)
+when a provider or its defaults change.

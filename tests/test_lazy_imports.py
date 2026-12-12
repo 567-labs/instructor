@@ -103,9 +103,6 @@ def test_exports_match_each_subset_of_installed_sdks(available):
     """ee7e1260, bd1e3b90. Discovery preserves the optional top-level and full v2 exports."""
     from unittest.mock import patch
 
-    from instructor.v2 import auto_client
-
-    assert set(auto_client._PROVIDER_BUILDERS) == set(auto_client.supported_providers)
     assert FACTORIES.keys() <= set(instructor.v2.__all__)
     assert instructor.v2.from_zai is instructor.from_zai
     with patch.dict(vars(instructor)), patch("instructor._optional._available", available.__contains__):

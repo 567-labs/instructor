@@ -36,7 +36,9 @@ class BatchEndpoint:
     def jsonl(self, path: str, records: list[dict[str, Any]], trailer: str = "") -> None:
         # A missing final newline must not merge records from separate files.
         body = ("\n".join(json.dumps(record) for record in records) + trailer).encode()
-        self.routes[path] = [("application/jsonl", body)]
+        self.routes[path] = [
+            ("application/octet-stream" if path.startswith("/v1/files/") else "application/jsonl", body)
+        ]
 
 
 @pytest.fixture
@@ -93,38 +95,26 @@ _JOB = f"/batches/{_ID}"
 _OK = "/files/output/content"
 _ERR = "/files/error/content"
 _SUCCESS = BatchSuccess(custom_id="success", result=Person(name="Ada"))
+_ROW = dict(custom_id=_SUCCESS.custom_id, **chat(role="assistant", content='{"name":"Ada"}'))
 
 
-def openai_success() -> dict[str, Any]:
-    return dict(custom_id=_SUCCESS.custom_id, **chat(role="assistant", content='{"name":"Ada"}'))
+@pytest.fixture(params=["memory", "file", "iterator"])
+def retrieve(request, tmp_path: Path, endpoint: BatchEndpoint):
+    def fetch(provider: str = "openai") -> list[BatchResult]:
+        batch = BatchProcessor(f"{provider}/local", Person)
+        if request.param == "memory":
+            return batch.get_results(_ID)
+        path = tmp_path / "batch.jsonl"
+        if request.param == "iterator":
+            rows = batch.iter_results(_ID, str(path))
+            assert not endpoint.requests and not path.exists()
+            results = list(rows)
+        else:
+            results = batch.get_results(_ID, str(path))
+        assert results == batch.parse_results(path.read_text(encoding="utf-8"))
+        return results
 
-
-def failure(ref: str, shape: str) -> BatchError:
-    message = f"Invalid request for {ref}"
-    row: dict[str, Any] = dict(id=f"batch_req_{ref}", custom_id=ref)
-    if shape == "top-level":
-        kind = "batch_request_error"
-        row.update(response=None, error=dict(code=kind, message=message))
-    else:
-        error = dict(code="invalid_parameter", message=message)
-        if shape == "body-type":
-            error["type"] = "invalid_request_error"
-        kind = error.get("type", error["code"])
-        row.update(error=None, response=dict(status_code=400, request_id=f"req_{ref}", body={"error": error}))
-    return BatchError(custom_id=ref, error_type=kind, error_message=message, raw_data=row)
-
-
-def record(error: BatchError) -> dict[str, Any]:
-    assert error.raw_data is not None
-    return error.raw_data
-
-
-def retrieve(path: Path, provider: str = "openai") -> list[BatchResult]:
-    processor = BatchProcessor(f"{provider}/local", Person)
-    target = path / "batch.jsonl"
-    results = processor.get_results(_ID, file_path=str(target))
-    assert processor.parse_results(target.read_text(encoding="utf-8")) == results
-    return results
+    return fetch
 
 
 def test_list_openai_jobs_keeps_nullable_fields(endpoint: BatchEndpoint):
@@ -143,78 +133,80 @@ def test_list_openai_jobs_keeps_nullable_fields(endpoint: BatchEndpoint):
     assert endpoint.requests == [path]
 
 
-@pytest.mark.parametrize("late", ["neither", "output", "error", "both"])
-def test_delayed_files_are_joined_in_order(endpoint: BatchEndpoint, tmp_path: Path, late):
-    errors = [failure(tag, tag) for tag in ("top-level", "body-type", "body-code")]
-    ready = openai_batch(1, len(errors), "output", "error")
-    if late == "both":
+def openai_errors() -> Iterator[BatchError]:
+    detail = dict(code="invalid_parameter", message="Bad input")
+
+    def body(error):
+        return dict(error=None, response=dict(status_code=400, request_id="req", body={"error": error}))
+
+    missing = ("extraction_error", "Unknown error")
+    for ref, envelope, kind, message in [
+        ("b", dict(response=None, error=dict(detail, code="batch_request_error")), "batch_request_error", "Bad input"),
+        ("a", body(dict(detail, type="invalid_request_error")), "invalid_request_error", "Bad input"),
+        ("c", body(detail), "invalid_parameter", "Bad input"),
+        ("top", dict(response=None, error="oops"), "openai_error", "oops"),
+        ("list", dict(response=None, error=["malformed"]), *missing),
+        ("bad", dict(response="malformed", error=None), *missing),
+        ("empty", dict(response={"body": []}, error=None), *missing),
+        ("str", body("oops"), "openai_error", "oops"),
+        ("dict", body({}), "openai_error", "Unknown OpenAI error"),
+        ("param", dict(response=None, error={"param": "model"}), "openai_error", "Unknown OpenAI error"),
+    ]:
+        row = dict(id=f"batch_req_{ref}", custom_id=ref, **envelope)
+        yield BatchError(custom_id=ref, error_type=kind, error_message=message, raw_data=row)
+
+
+@pytest.mark.parametrize(
+    "files,counts,late",
+    [
+        *((files, counts, None) for files in ("output", "error", "both") for counts in ("known", "missing", "null")),
+        ("both", "known", "output"),
+        ("both", "known", "error"),
+        ("both", "null", "both"),
+    ],
+)
+def test_openai_fetches_available_files_in_order(endpoint, retrieve, files, counts, late):
+    errors = list(openai_errors())
+    output = "output" if files != "error" else None
+    error = "error" if files != "output" else None
+    ready = openai_batch(int(bool(output)), len(errors) if error else 0, output, error)
+    if counts == "missing":
+        del ready["request_counts"]
+    elif counts == "null":
         ready["request_counts"] = None
     missing = {f"{key}_file_id": None for key in ("output", "error") if late in (key, "both")}
     endpoint.json_states(_JOB, {**ready, **missing}, ready)
-    endpoint.jsonl(_OK, [openai_success()])
-    endpoint.jsonl(_ERR, [record(e) for e in errors])
-    assert retrieve(tmp_path) == [_SUCCESS, *errors]
-    assert endpoint.requests == [_JOB] * bool(missing) + [_JOB, _OK, _ERR]
+    endpoint.jsonl(_OK, [_ROW])
+    endpoint.jsonl(_ERR, [e.raw_data for e in errors])
+    assert retrieve() == ([_SUCCESS] if output else []) + (errors if error else [])
+    assert endpoint.requests == [_JOB] * (2 if late else 1) + ([_OK] if output else []) + ([_ERR] if error else [])
 
 
-@pytest.mark.parametrize("counts", ["missing", "null"])
-@pytest.mark.parametrize("output,error", [("output", None), (None, "error"), ("output", "error")])
-def test_unknown_counts_use_available_files(endpoint: BatchEndpoint, tmp_path: Path, counts, output, error):
-    state = openai_batch(int(bool(output)), int(bool(error)), output, error)
-    if counts == "missing":
-        del state["request_counts"]
-    else:
-        state["request_counts"] = None
-    endpoint.json_states(_JOB, state)
-    bad = failure("error", "top-level")
-    endpoint.jsonl(_OK, [openai_success()])
-    endpoint.jsonl(_ERR, [record(bad)])
-    expected = ([_SUCCESS] if output else []) + ([bad] if error else [])
-    assert retrieve(tmp_path) == expected
-    assert endpoint.requests == [_JOB] + ([_OK] if output else []) + ([_ERR] if error else [])
+@pytest.mark.parametrize("provider", ["openai", "mistral"])
+@pytest.mark.parametrize("trailer", [None, "", "\n\n"], ids=["empty", "no-newline", "trailing-newlines"])
+def test_shared_file_is_fetched_once_per_operation(endpoint, retrieve, monkeypatch, provider, trailer):
+    job, file = _JOB, _OK
+    state: dict[str, Any] = openai_batch(1, 1, "output", "output")
+    if provider == "mistral":
+        pytest.importorskip("mistralai")
+        from instructor.batch.providers import mistral
+
+        sdk = mistral._load_mistral_client_type()
+        assert sdk is not None
+        monkeypatch.setattr(mistral.MistralProvider, "_client", lambda _: sdk(api_key="local", server_url=endpoint.url))
+        job, file = f"/v1/batch/jobs/{_ID}", "/v1" + _OK
+        state = dict(id=_ID, model="local", endpoint="/v1/chat/completions", created_at=1, object="batch")
+        state.update(status="SUCCESS", input_files=["input"], output_file="output", errors=[])
+        state.update(total_requests=2, completed_requests=2, succeeded_requests=1, failed_requests=1)
+    endpoint.json_states(job, state)
+    error = next(openai_errors())
+    records = [] if trailer is None else [_ROW, error.raw_data]
+    endpoint.jsonl(file, records, trailer=trailer or "")
+    assert retrieve(provider) == ([_SUCCESS, error] if records else [])
+    assert endpoint.requests == [job, file]
 
 
-@pytest.mark.parametrize("contents", ["empty", "no-newline", "trailing-newlines"])
-def test_shared_file_is_fetched_once_per_operation(endpoint: BatchEndpoint, tmp_path: Path, contents):
-    endpoint.json_states(_JOB, openai_batch(1, 1, "output", "output"))
-    bad = failure("shared", "body-code")
-    records = [] if contents == "empty" else [openai_success(), record(bad)]
-    endpoint.jsonl(_OK, records, trailer="\n\n" if contents == "trailing-newlines" else "")
-    expected = [_SUCCESS, bad] if records else []
-    assert retrieve(tmp_path) == expected
-    assert endpoint.requests == [_JOB, _OK]
-    endpoint.requests.clear()
-
-    batch = BatchProcessor("openai/local", Person)
-    path = tmp_path / "snapshot.jsonl"
-    rows = batch.iter_results(_ID, str(path))
-    assert endpoint.requests == [] and not path.exists()
-    assert list(rows) == batch.parse_results(path.read_text(encoding="utf-8")) == expected
-    assert endpoint.requests == [_JOB, _OK]
-
-
-def test_all_failed_openai_rows_preserve_ids_order_and_raw_details(endpoint: BatchEndpoint, tmp_path: Path):
-    errors = [failure("b", "top-level"), failure("a", "body-type")]
-    for i, (envelope, kind, message) in enumerate(
-        [
-            (dict(response=None, error="message"), "openai_error", "message"),
-            (dict(response=None, error=["malformed"]), "extraction_error", "Unknown error"),
-            (dict(response="malformed", error=None), "extraction_error", "Unknown error"),
-            (dict(response={"body": []}, error=None), "extraction_error", "Unknown error"),
-            (dict(response={"body": {"error": "message"}}, error=None), "openai_error", "message"),
-            (dict(response={"body": {"error": {}}}, error=None), "openai_error", "Unknown OpenAI error"),
-            (dict(response=None, error={"param": "model"}), "openai_error", "Unknown OpenAI error"),
-        ]
-    ):
-        row = {"custom_id": str(i), **envelope}
-        errors.append(BatchError(custom_id=str(i), error_type=kind, error_message=message, raw_data=row))
-    endpoint.json_states(_JOB, openai_batch(0, len(errors), None, "error"))
-    endpoint.jsonl(_ERR, [record(e) for e in errors])
-    assert retrieve(tmp_path) == errors
-    assert endpoint.requests == [_JOB, _ERR]
-
-
-def test_all_failed_anthropic_rows_preserve_native_errors(endpoint: BatchEndpoint, tmp_path: Path):
+def test_all_failed_anthropic_rows_preserve_native_errors(endpoint: BatchEndpoint, retrieve):
     sdk = pytest.importorskip("anthropic.types.messages")
     job = f"/v1/messages/batches/{_ID}"
     path = job + "/results"
@@ -238,7 +230,7 @@ def test_all_failed_anthropic_rows_preserve_native_errors(endpoint: BatchEndpoin
     )
     endpoint.json_states(job, state)
     endpoint.jsonl(path, records)
-    assert retrieve(tmp_path, "anthropic") == errors
+    assert retrieve("anthropic") == errors
     assert endpoint.requests.count(path) == 1
 
 

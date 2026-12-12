@@ -14,11 +14,12 @@ from pydantic import BaseModel, SecretStr
 
 from instructor.cache import AutoCache, client_cache_identity, make_cache_key, make_request_cache_key
 from tests._models import Answer
+from tests.coverage._openai import value_reply
 
 
-def key(context: dict[str, Any] | None = None, *, model: str = "local", client=None) -> str | None:
+def key(context: dict[str, Any] | None = None, *, model: str = "local", client=None, **request) -> str | None:
     return make_request_cache_key(
-        request={"model": model},
+        request={"model": model, **request},
         client_identity=client,
         args=(),
         response_model=Answer,
@@ -30,12 +31,17 @@ def key(context: dict[str, Any] | None = None, *, model: str = "local", client=N
     )
 
 
-@given(st.integers() | st.booleans() | st.none() | st.floats(allow_infinity=False, allow_nan=False))
-def test_nonstring_keys_never_alias_json_keys(mapping_key):
+@given(
+    st.integers() | st.booleans() | st.none() | st.floats(allow_infinity=False, allow_nan=False), st.text(max_size=32)
+)
+def test_nonstring_keys_never_alias_json_keys(mapping_key, prompt):
+    """24752a62, 1c16044e. Neither lossy context keys nor distinct system prompts can share an entry."""
     typed = {mapping_key: "allowed"}
     for policy in (typed, [typed], (typed,)):
-        assert key({"policy": policy}) is None
-        assert key({"policy": json.loads(json.dumps(policy))}) is not None
+        assert key({"policy": policy}, system=prompt) is None
+        context = {"policy": json.loads(json.dumps(policy))}
+        safe = key(context, system=prompt)
+        assert safe and key(context, system=prompt + "!") not in (None, safe)
 
 
 @given(st.lists(st.integers(), max_size=12), st.text())
@@ -139,8 +145,7 @@ async def test_shared_cache_follows_the_owner_of_an_adapted_method():
 
         def send(self, **_options):
             self.calls += 1
-            message = SimpleNamespace(content=json.dumps({"value": self.calls}))
-            return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason="stop")])
+            return value_reply(self.calls)
 
     sdk = Client()
     cache = AutoCache()
@@ -176,8 +181,7 @@ async def test_explicit_async_adapter_awaits_a_regular_function_returning_a_coro
     from instructor import Mode, from_litellm
 
     async def reply():
-        message = SimpleNamespace(content=json.dumps({"value": value}))
-        return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason="stop")])
+        return value_reply(value)
 
     client = from_litellm(lambda **_: reply(), mode=Mode.JSON, async_client=True)
     assert (await client.create(Answer, [], max_retries=0)).value == value

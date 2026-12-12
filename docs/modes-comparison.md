@@ -14,7 +14,7 @@ when your endpoint expects a native schema.
 
 | Mode | When to use it |
 | --- | --- |
-| `TOOLS` | Ask the model to fill one tool schema and validate its arguments. |
+| `TOOLS` | Usually requests a tool call. [Cohere](integrations/cohere.md) prompts for JSON. Some OpenAI models return structured text. |
 | `TOOLS_STRICT` | Require strict tool schemas on supported Bedrock models. |
 | `JSON_SCHEMA` | Send the schema in the provider’s native structured-output format. |
 | `JSON` | Ask for JSON. On Google GenAI this uses its response schema. |

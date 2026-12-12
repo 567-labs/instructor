@@ -122,54 +122,52 @@ async def test_legacy_retry_forwards_raw_args_without_parsing(asynchronous):
     send.assert_called_once_with("request-id", messages=MESSAGES, timeout=15)
 
 
+@pytest.mark.parametrize("strict", [True, False], ids=["default", "coerce"])
 @given(number=st.integers(-1000, 1000))
-async def test_nonstrict_retry_preserves_options_and_appends_one_correction(asynchronous, number):
-    """209c06d2. Replay the SDK message using its content, never dictionary unpacking."""
-    bad = value_reply("bad")
-    send = (AsyncMock if asynchronous else Mock)(side_effect=[bad, value_reply(str(number))])
-    hooks, failed = Hooks(), Mock()
-    hooks.on("parse:error", failed)
-    result = await run(send, request={"stream": True, "timeout": 30}, strict=False, hooks=hooks)
-    assert result == Value(value=number) and send.call_count == 2
-    for args, kwargs in send.call_args_list:
-        assert args == ("request-id",) and kwargs["timeout"] == 30 and kwargs["stream"] is True
-    first, assistant, last = send.call_args.kwargs["messages"]
-    assert first == MESSAGES[0] and assistant == {"role": "assistant", "content": bad.choices[0].message.content}
-    assert last["role"] == "user" and "Correct your JSON ONLY RESPONSE" in last["content"]
-    assert failed.call_count == 1
-    assert failed.call_args.kwargs == {"attempt_number": 1, "max_attempts": 2, "is_last_attempt": False}
-
-
-async def test_legacy_defaults_are_strict_and_allow_one_retry(asynchronous):
+async def test_legacy_retries_are_strict_unless_overridden(asynchronous, strict, number):
+    """209c06d2. Replay the SDK message using its content and preserve caller options."""
     context = {"tenant": "a"}
-    contexts = []
+    observed = []
 
     class Contextual(Value):
         @field_validator("value", mode="before")
         @classmethod
         def observe(cls, value: Any, info: ValidationInfo):
-            contexts.append(info.context)
+            observed.append(info.context)
             return value
 
-    send = (AsyncMock if asynchronous else Mock)(return_value=value_reply("41"))
+    raw = [value_reply("bad"), value_reply(str(number))]
+    send = (AsyncMock if asynchronous else Mock)(side_effect=raw)
     hooks = Hooks()
     requests, responses, errors, last = Mock(), Mock(), Mock(), Mock()
     hooks.on("completion:kwargs", requests)
     hooks.on("completion:response", responses)
     hooks.on("parse:error", errors)
     hooks.on("completion:last_attempt", last)
-    with pytest.raises(InstructorRetryException) as caught:
-        await run(send, Contextual, context=context, hooks=hooks)
-    assert send.call_count == requests.call_count == responses.call_count == errors.call_count == 2
-    assert len(contexts) == 2 and all(c is context for c in contexts)
-    assert all(c.args == ("request-id",) for c in send.call_args_list)
+    options = {} if strict else {"strict": False, "request": {"stream": True, "timeout": 30}}
+    pending = run(send, Contextual, context=context, hooks=hooks, **options)
+    if strict:
+        with pytest.raises(InstructorRetryException) as caught:
+            await pending
+        assert caught.value.n_attempts == len(caught.value.failed_attempts or ()) == 2
+        assert last.call_args_list == [errors.call_args]
+    else:
+        assert await pending == Contextual.model_construct(value=number)
+        last.assert_not_called()
+    assert send.call_count == requests.call_count == responses.call_count == len(observed) == 2
+    assert all(c is context for c in observed)
+    for sdk_call, hook in zip(send.call_args_list, requests.call_args_list, strict=True):
+        assert sdk_call.args == ("request-id",) and sdk_call.kwargs == hook.kwargs
+        if not strict:
+            assert hook.kwargs["timeout"] == 30 and hook.kwargs["stream"] is True
     assert requests.call_args_list[0].kwargs["messages"] == MESSAGES
-    assert "Correct your JSON ONLY RESPONSE" in requests.call_args.kwargs["messages"][-1]["content"]
-    assert caught.value.n_attempts == len(caught.value.failed_attempts or ()) == 2
+    first, assistant, feedback = requests.call_args.kwargs["messages"]
+    assert first == MESSAGES[0] and assistant == {"role": "assistant", "content": raw[0].choices[0].message.content}
+    assert feedback["role"] == "user" and "Correct your JSON ONLY RESPONSE" in feedback["content"]
+    assert errors.call_count == (2 if strict else 1)
     for attempt, error in enumerate(errors.call_args_list, 1):
         assert isinstance(error.args[0], ValidationError) and "valid integer" in str(error.args[0])
         assert error.kwargs == {"attempt_number": attempt, "max_attempts": 2, "is_last_attempt": attempt == 2}
-    assert last.call_args_list == [errors.call_args]
 
 
 async def test_truncated_stream_is_terminal(asynchronous):
@@ -269,19 +267,12 @@ def test_a_handler_can_replace_the_model_but_cannot_bypass_validation(monkeypatc
         async def check(self):
             return self
 
-    calls = []
-
-    def sdk(**kwargs):
-        calls.append(kwargs)
-        return value_reply(7)
-
-    create = patch_v2(sdk, provider=Provider.OPENAI, mode=Mode.JSON)
+    send = Mock(return_value=value_reply(7))
+    create = patch_v2(cast(Callable[..., object], send), Provider.OPENAI, Mode.JSON)
     handlers = mode_registry.get_handlers(Provider.OPENAI, Mode.JSON)
-    for target in (Replacement, Invalid):
-        monkeypatch.setattr(handlers, "request_handler", lambda kwargs, cls=target, **_: (cls, kwargs))
-        if target is Replacement:
-            assert isinstance(create(response_model=Value), Replacement)
-        else:
-            with pytest.raises(ValueError, match="async validators"):
-                create(response_model=Value)
-    assert len(calls) == 1
+    monkeypatch.setattr(handlers, "request_handler", lambda kwargs, **_: (Replacement, kwargs))
+    assert isinstance(create(response_model=Value), Replacement)
+    monkeypatch.setattr(handlers, "request_handler", lambda kwargs, **_: (Invalid, kwargs))
+    with pytest.raises(ValueError, match="async validators"):
+        create(response_model=Value)
+    send.assert_called_once()

@@ -3,7 +3,7 @@ title: Prepare and process batches
 description: Prepare typed requests offline, submit one batch job and validate successful and failed rows by ID.
 ---
 
-# Batch processing
+# Batch Processing
 
 Use `BatchProcessor` for independent requests that can wait for a
 provider's batch service. Preparing rows and parsing saved results are
@@ -11,12 +11,11 @@ local operations. Submission sends the inputs to the provider and can
 incur charges. Check model availability, pricing and completion windows
 before submitting.
 
-## Supported providers
+## Supported Providers
 
 Batches use the same [first-slash format](from_provider.md#provider-string-format)
-as ordinary requests. The batch API has its own set of supported
-providers. Install the [extra](../installation.md) for your provider
-before submitting a job.
+as ordinary requests. Install the [extra](../installation.md) to submit
+jobs. Mistral also needs its SDK to prepare rows locally.
 
 | Prefix | Example | SDK extra | Credentials |
 | --- | --- | --- | --- |
@@ -26,7 +25,7 @@ before submitting a job.
 
 Google GenAI and Vertex AI are currently outside `BatchProcessor`.
 
-## Basic usage
+## Basic Usage
 
 Prepare two rows in memory. Running this example makes no provider
 requests.
@@ -64,7 +63,7 @@ The defaults are `request-0`, `request-1` and so on. If you supply
 Anthropic IDs must match `[a-zA-Z0-9_-]{1,64}`. Identify a result by
 `custom_id` because providers can return rows in a different order.
 
-## Provider setup
+## Provider Setup
 
 - **OpenAI** uses [model-specific endpoint defaults](../integrations/model-selection.md#openai-request-defaults).
   Use the same model for preparation and submission so the job and rows
@@ -80,7 +79,7 @@ in the output, including fields with defaults. Nullable fields allow
 schemas. If the endpoint supports it, you can pass `strict=False`
 to `create_batch_from_messages()`.
 
-## Submit and check a job
+## Submit and Check a Job
 
 After inspecting the rows, use `batch_id = processor.submit_batch(requests)`
 to submit the buffer or file path **once**. Save the returned ID. When
@@ -99,7 +98,7 @@ failed rows.
 If you poll, set a delay and a deadline. An application timeout can
 leave the remote job running. Check its status before resubmitting.
 
-## Processing results
+## Processing Results
 
 Pass the processor, job ID and destination path to this function to
 download and check the results of a finished job.
@@ -116,7 +115,7 @@ def report(processor: BatchProcessor, batch_id: str, path: str) -> None:
             print(row.custom_id, row.usage)
 ```
 
-### Process a large result file
+### Process a Large Result File
 
 `iter_results` downloads on first iteration and validates one row at a
 time. `processor.get_results(batch_id, "results.jsonl")` uses that same
@@ -124,7 +123,7 @@ single download and returns a list parsed from the saved file. Built-in
 providers replace an existing file only after a successful transfer. Use
 a private path. OpenAI and Mistral SDKs may buffer the download internally.
 
-### In-memory processing
+### In-memory Processing
 
 `processor.retrieve_results(batch_id)` returns all results without
 writing a local file. For already downloaded JSONL, pass the **contents**
@@ -132,7 +131,7 @@ to `processor.parse_results(content)` to avoid another download.
 The [in-memory example](../examples/batch_in_memory.md) also shows how to
 build a request buffer.
 
-### Inspect failures
+### Inspect Failures
 
 A `BatchSuccess` contains the validated `result` and any reported
 `usage`. A `BatchError` contains `error_type`, `error_message` and
@@ -154,7 +153,7 @@ and `extract_results()` returns just the successful values. Import these
 helpers from `instructor.batch`. Inspect failures before deciding which
 rows to resubmit.
 
-## CLI commands
+## CLI Commands
 
 Install `cli` alongside your provider extra. See the [batch CLI](../cli/batch.md)
 for preparing a file, checking job status and downloading results.

@@ -2,18 +2,14 @@
 
 import pytest
 from hypothesis import given, strategies as st
-from pydantic import BaseModel
 
 from instructor.v2.core.handler import ModeHandler
+from instructor.v2.core.retry import _finalize_parsed_response
 from instructor.v2.dsl.iterable import IterableModel
 from instructor.v2.dsl.parallel import ParallelBase
 from instructor.v2.dsl.response_list import ListResponse, ResponseList
 from instructor.v2.dsl.simple_type import ModelAdapter
-
-
-class Item(BaseModel):
-    value: int
-
+from tests.v2._answers import Value as Item
 
 item_tasks = IterableModel(Item)
 integer_tasks = IterableModel(ModelAdapter.__class_getitem__(int))
@@ -47,8 +43,6 @@ def test_falsey_values_are_unwrapped_with_their_type(value):
 @given(st.lists(st.integers(), min_size=1, max_size=20), st.data())
 def test_slices_keep_usage_and_custom_iterable_parsers_unwrap_items(values: list[int], data: st.DataObject) -> None:
     """96ca9fe8, f8cd6d1a, f9389c18, cea534fd. List results and their slices retain completion and usage."""
-    from instructor.v2.core.retry import _finalize_parsed_response
-
     raw = object()
     usage = object()
     parsed = integer_tasks.model_validate({"tasks": [{"content": n} for n in values]})
@@ -69,8 +63,6 @@ def test_slices_keep_usage_and_custom_iterable_parsers_unwrap_items(values: list
 
 @given(st.integers())
 def test_reused_parser_models_cannot_report_a_previous_requests_usage(value):
-    from instructor.v2.core.retry import _finalize_parsed_response
-
     item = Item(value=value)
     _finalize_parsed_response(item, object(), {"tokens": 7})
     raw = object()

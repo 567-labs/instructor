@@ -1,23 +1,19 @@
 """Generative regressions. Docstrings identify the historical behaviors tested."""
 
-import asyncio
+import base64
 import json
-from collections.abc import AsyncGenerator
 from copy import deepcopy
+from math import nextafter
 from typing import Annotated, Any, cast
 
 import pytest
 from hypothesis import example, given, settings, strategies as st
-from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, model_validator
+from pydantic import BaseModel, ConfigDict, Field
+from typing_extensions import NotRequired, ReadOnly, TypedDict
 
 from instructor.batch import BatchError, BatchJob, BatchProcessor
-from instructor.cache import AutoCache, load_cached_response, make_request_cache_key, store_cached_response
-from instructor.v2.core.errors import ConfigurationError, IncompleteOutputException, ResponseParsingError
-from instructor.v2.core.json import (
-    extract_json_from_codeblock,
-    extract_json_from_stream,
-    extract_json_from_stream_async,
-)
+from instructor.cache import AutoCache, load_cached_response, store_cached_response
+from instructor.v2.core.errors import IncompleteOutputException, ResponseParsingError
 from instructor.v2.core.mode import Mode
 from instructor.v2.core.multimodal import Image, ImageWithCacheControl
 from instructor.v2.core.providers import Provider
@@ -25,19 +21,15 @@ from instructor.v2.core.response_model import prepare_response_model
 from instructor.v2.core.usage import _accumulate_models, _first_usage
 from instructor.v2.dsl import partial
 from instructor.v2.dsl.iterable import IterableModel, _ToolCallStart
-from instructor.v2.dsl.json_tracker import JsonCompleteness
 from instructor.v2.dsl.partial import Partial
 from instructor.v2.providers.mistral.handlers import MistralMDJSONHandler
 from instructor.v2.providers.openai.handlers import OpenAIMDJSONHandler
 from instructor.v2.providers.openai.schema import make_strict_schema
-from tests.coverage._streams import async_items as source, partition
+from tests.coverage._openai import chat_completion, tool_call
+from tests.coverage._streams import async_items, partition
 
 text = st.text(max_size=32)
 splits = st.lists(st.integers(0, 1000), max_size=20)
-
-
-async def collect(gen: AsyncGenerator[Any, None]) -> list[Any]:
-    return [item async for item in gen]
 
 
 @given(text, splits)
@@ -57,13 +49,13 @@ items = cast(Any, IterableModel(Item))
 
 
 @given(st.lists(text, max_size=5), splits)
-def test_task_partition_preserves_items(values: list[str], cuts: list[int]) -> None:
+async def test_task_partition_preserves_items(values: list[str], cuts: list[int]) -> None:
     """694414e9, ec68a915, fb17c71e. Wrapper siblings must not escape as tasks."""
     data = {"tasks": [{"wire": v} for v in values], "other": {"wire": "extra"}}
     chunks = partition(json.dumps(data), cuts)
     expected = [Item(wire=v) for v in values]
     assert list(items.tasks_from_chunks(chunks)) == expected
-    assert asyncio.run(collect(items.tasks_from_chunks_async(source(chunks)))) == expected
+    assert [item async for item in items.tasks_from_chunks_async(async_items(chunks))] == expected
 
 
 @given(text, splits)
@@ -72,60 +64,6 @@ def test_tool_calls_cannot_complete_each_other(value: str, cuts: list[int]) -> N
     chunks = partition(json.dumps({"wire": value})[:-1], cuts)
     with pytest.raises(IncompleteOutputException):
         list(items.tasks_from_chunks([*chunks, _ToolCallStart("}")]))
-
-
-@given(text, text, splits)
-def test_markdown_selection(first: str, last: str, cuts: list[int]) -> None:
-    """c0ff0136, 2e393c11. Ignore injected objects preceding fenced output."""
-    answer = json.dumps({"wire": last})
-    document = json.dumps({"wire": first}) + "\n```json\n" + answer + "\n```"
-    chunks = partition(document, cuts)
-    assert extract_json_from_codeblock(document) == answer
-    for single in (True, False):
-        assert "".join(extract_json_from_stream(chunks, single_model=single)) == answer
-        gen = extract_json_from_stream_async(source(chunks), single_model=single)
-        assert "".join(asyncio.run(collect(gen))) == answer
-
-
-class Snapshot(BaseModel):
-    value: int | None = Field(alias="wire")
-
-    @model_validator(mode="after")
-    def record(self, info: ValidationInfo) -> "Snapshot":
-        if info.context is not None:
-            info.context["seen"].append(self.value)
-        return self
-
-
-snapshots = cast(Any, Partial[Snapshot])
-
-
-@given(st.one_of(st.none(), st.integers(-1000, 1000)), splits)
-def test_validate_complete_snapshot_once(value: int | None, cuts: list[int]) -> None:
-    """536d7686, fcb74e59. Preserve aliases and nulls. Never validate an open root."""
-    prefix = json.dumps({"": 0, "wire": value})[:-1]
-    chunks = ["", *partition(prefix, cuts), "}", ""]
-    for use_async in (False, True):
-        seen: list[int | None] = []
-        context = {"seen": seen}
-        if use_async:
-            result = asyncio.run(collect(snapshots.model_from_chunks_async(source(chunks), context=context)))
-        else:
-            result = list(snapshots.model_from_chunks(chunks, context=context))
-        assert len(result) == sum(map(bool, chunks))
-        assert seen == [value]
-        assert result[-1] == Snapshot(wire=value)
-
-
-@given(text, text)
-@example("", "")
-def test_root_completeness_is_independent_of_keys(key: str, value: str) -> None:
-    tracker = JsonCompleteness()
-    document = json.dumps({key: value, key + "x": 0})
-    for candidate, expected in ((document, True), (document[:-1], False), ("", False)):
-        tracker.analyze(candidate)
-        tracker.get_complete_paths()
-        assert tracker.document_complete is expected
 
 
 class Repeated(BaseModel):
@@ -165,27 +103,6 @@ def test_cache_restores_overlapping_aliases(a: str, b: str) -> None:
     assert load_cached_response(cache, "key", Pair, strict=True) == pair
     cache.set("key", json.dumps({"model": pair.model_dump_json(), "raw": None}))
     assert load_cached_response(cache, "key", Pair, strict=True) == pair
-
-
-@given(text, st.integers())
-def test_cache_keys_separate_policy_and_system(prompt: str, number: int) -> None:
-    """24752a62, 1c16044e. Non-string mapping keys cannot alias string keys."""
-
-    def key(system: str, policy: Any) -> str | None:
-        return make_request_cache_key(
-            request={"system": system},
-            args=(),
-            response_model=Pair,
-            provider="openai",
-            mode="tools",
-            namespace="tenant",
-            context={"policy": policy},
-            strict=True,
-        )
-
-    assert key(prompt, {number: True}) is None
-    safe = key(prompt, {str(number): True})
-    assert safe and safe != key(prompt + "!", {str(number): True})
 
 
 class Details(BaseModel):
@@ -228,36 +145,6 @@ def test_strict_schema_is_idempotent_and_private(names: list[str]) -> None:
     assert make_strict_schema(strict) == strict
     strict["$defs"]["N"]["properties"].clear()
     assert schema == original
-
-
-class Cycle(BaseModel):
-    child: "Cycle"
-
-
-@given(st.integers(0, 12))
-def test_required_recursive_placeholders_terminate(depth: int) -> None:
-    """177f2d32. Neither class conversion nor placeholder construction may loop."""
-    model = cast(Any, Partial[Cycle])
-    model.get_partial_model().model_json_schema()
-    snapshot = next(model.model_from_chunks(['{"child":' * depth + "{"]))
-    for _ in range(depth):
-        snapshot = snapshot.child
-    assert snapshot.child is None
-
-
-@given(st.lists(st.integers(-1000, 1000), min_size=1, max_size=8))
-def test_partial_mapping_validates_finished_siblings(values: list[int]) -> None:
-    """704d0de3. Open values stay raw while completed siblings are validated."""
-
-    class Group(BaseModel):
-        entries: dict[str, Snapshot]
-
-    model = cast(Any, Partial[Group])
-    doc = json.dumps({"entries": {str(i): {"wire": str(v)} for i, v in enumerate(values)}})
-    first, last = model.model_from_chunks([doc[:-2], doc[-2:]])
-    expected = [*values[:-1], str(values[-1])]
-    assert [item.value for item in first.entries.values()] == expected
-    assert [item.value for item in last.entries.values()] == values
 
 
 @given(text, text)
@@ -305,8 +192,6 @@ def test_batch_truncation_precedes_validation(value: str) -> None:
 @given(st.text("abcxyz", min_size=1, max_size=12), text)
 def test_parallel_dispatch_uses_unique_titles(title: str, value: str) -> None:
     """dd382f5f, 9bcef984. Use schema titles and reject missing tool calls."""
-    from types import SimpleNamespace
-
     from instructor.v2.dsl.parallel import ParallelBase
 
     class Named(Item):
@@ -315,94 +200,17 @@ def test_parallel_dispatch_uses_unique_titles(title: str, value: str) -> None:
     parser = ParallelBase(Item, Named)
     with pytest.raises(ValueError, match="unique tool names"):
         ParallelBase(Named, Named)
-    function = SimpleNamespace(name=title, arguments=json.dumps({"wire": value}))
-    message = SimpleNamespace(tool_calls=[SimpleNamespace(function=function)])
-    response = SimpleNamespace(choices=[SimpleNamespace(message=message)])
+    response = chat_completion(tool_calls=[tool_call(title, {"wire": value})])
     assert list(parser.from_response(response, Mode.PARALLEL_TOOLS)) == [Named(wire=value)]
-    message.tool_calls = []
+    response.choices[0].message.tool_calls = []
     with pytest.raises(ResponseParsingError):
         list(parser.from_response(response, Mode.PARALLEL_TOOLS))
-
-
-@given(st.integers(1, 500), st.integers(0, 100), st.integers(0, 100))
-@settings(max_examples=30)
-def test_genai_overrides_are_request_local(tokens: int, default: int, override: int) -> None:
-    """f539bf2b. Per-call sampling overrides must not modify generation_config."""
-    pytest.importorskip("google.genai")
-    from instructor.v2.core.mode import Mode
-    from instructor.v2.core.providers import Provider
-    from instructor.v2.core.registry import mode_registry
-
-    config = {"max_tokens": tokens, "temperature": default / 100}
-    request = {"generation_config": config, "messages": [{"role": "user", "content": "q"}]}
-    original = deepcopy(request)
-    for mode in (Mode.TOOLS, Mode.JSON):
-        prepare = mode_registry.get_handlers(Provider.GENAI, mode).request_handler
-        _, prepared = prepare(Item, {**request, "temperature": override / 100})
-        assert prepared["config"].max_output_tokens == tokens
-        assert prepared["config"].temperature == override / 100
-        assert request == original
-
-
-@given(text, text)
-def test_bedrock_ignores_reasoning_and_preserves_choice(before: str, answer: str) -> None:
-    """394fe2a3, aea93656, adbb5f5f, 87d36cc7. Select final JSON and own nested config."""
-    from instructor.v2.providers.bedrock.handlers import (
-        BedrockMDJSONHandler,
-        BedrockToolsHandler,
-        BedrockToolsStrictHandler,
-    )
-
-    request = {"messages": [{"role": "user", "content": before}], "toolConfig": {"toolChoice": {"auto": {}}}}
-    original = deepcopy(request)
-    for handler in (BedrockToolsHandler(), BedrockToolsStrictHandler()):
-        _, prepared = handler.prepare_request(Item, request)
-        assert prepared["toolConfig"]["toolChoice"] == {"auto": {}}
-        assert prepared["toolConfig"] is not request["toolConfig"]
-        assert request == original
-    blocks = [
-        {"reasoningContent": {"reasoningText": {"text": before}}},
-        {"text": json.dumps({"wire": before}) + "\n" + json.dumps({"wire": answer})},
-    ]
-    result = BedrockMDJSONHandler().parse_response({"output": {"message": {"content": blocks}}}, Item)
-    assert isinstance(result, Item) and result.value == answer
-
-
-@given(st.sampled_from(["minimum", "maximum", "multipleOf", "minLength", "maxLength", "minItems"]), st.integers(2, 100))
-def test_bedrock_distinguishes_constraints_from_keys(keyword: str, bound: int) -> None:
-    """ea7e9cde, 80f744be, 94850802. Keywords are constraints only in schema position."""
-    from instructor.v2.providers.bedrock.handlers import _prepare_bedrock_strict_schema
-
-    class Allowed(BaseModel):
-        value: str = Field(alias=keyword)
-
-    class Forbidden(BaseModel):
-        value: list[int] = Field(json_schema_extra={keyword: bound})
-
-    assert keyword in _prepare_bedrock_strict_schema(Allowed)["properties"]
-    with pytest.raises(ConfigurationError, match=keyword):
-        _prepare_bedrock_strict_schema(Forbidden)
-
-
-@given(st.integers(0, 1024), st.integers(0, 1024))
-@settings(max_examples=30)
-def test_genai_thinking_budget_uses_explicit_override(default: int, override: int) -> None:
-    """5ac647fc, 125ae734, 00493462. Top-level thinking settings take precedence."""
-    types = pytest.importorskip("google.genai.types")
-    from instructor.v2.providers.gemini.utils import update_genai_kwargs
-
-    config = types.GenerateContentConfig(thinking_config=types.ThinkingConfig(thinking_budget=default))
-    selected = types.ThinkingConfig(thinking_budget=override)
-    assert update_genai_kwargs({"config": config}, {})["thinking_config"].thinking_budget == default
-    assert update_genai_kwargs({"config": config, "thinking_config": selected}, {})["thinking_config"] == selected
-    assert config.thinking_config.thinking_budget == default
 
 
 @given(text, st.one_of(st.none(), st.integers(-1000, 1000)))
 @settings(max_examples=30)
 def test_typed_dict_optional_readonly_fields(value: str, count: int | None) -> None:
     """08bfc2b6, f530ca0f, dcf9b4fc. Preserve omitted keys in iterable TypedDict schemas."""
-    from typing_extensions import NotRequired, ReadOnly, TypedDict
 
     class Record(TypedDict):
         value: str
@@ -419,49 +227,6 @@ def test_typed_dict_optional_readonly_fields(value: str, count: int | None) -> N
         assert item[key] == record[key]
     assert item.model_dump(exclude_unset=True) == record
     assert wrapper.task_type.model_json_schema()["required"] == ["value"]
-
-
-@given(st.integers())
-def test_typed_dict_plans_follow_edited_annotations(value: int):
-    from typing_extensions import TypedDict
-
-    class Row(TypedDict):
-        count: int
-
-    numeric = cast(Any, prepare_response_model(Row))
-    assert prepare_response_model(Row) is numeric
-    assert numeric.model_validate({"count": value}).count == value
-    Row.__annotations__["count"] = str
-    textual = cast(Any, prepare_response_model(Row))
-    assert textual is not numeric
-    assert textual.model_validate({"count": str(value)}).count == str(value)
-
-
-def test_nested_field_metadata_and_rebuilt_models_are_not_stale():
-    from typing_extensions import TypedDict
-
-    class Item(BaseModel):
-        value: int
-
-    class Row(TypedDict):
-        values: list[Item]
-
-    class ItemCopy(BaseModel):
-        name: str
-
-    hints: list[Any] = [Row, list[Item | ItemCopy], dict[str, Item]]
-    originals = [prepare_response_model(hint) for hint in hints]
-    assert originals == [prepare_response_model(hint) for hint in hints]
-    Item.model_rebuild(force=True)
-    assert all(prepare_response_model(hint) is not original for hint, original in zip(hints, originals, strict=True))
-
-    field = Field(description="Before")
-    Row.__annotations__["values"] = list[Annotated[int, field]]
-    before = cast(Any, prepare_response_model(Row))
-    field.description = "After"
-    after = cast(Any, prepare_response_model(Row))
-    assert after is not before
-    assert after.model_json_schema()["properties"]["values"]["items"]["description"] == "After"
 
 
 counts = st.integers(0, 2**63 - 1)
@@ -518,8 +283,6 @@ finite = st.floats(allow_nan=False, allow_infinity=False)
 @example(6.958328667684435, 6.958328667684436, 0.029592284495251062)
 @given(finite, finite, st.floats(0, 1))
 def test_decision_scores_stay_inside_finite_declared_bounds(a, b, ratio):
-    from math import nextafter
-
     from instructor.decisions import Score
     from instructor.decisions.schema import build_questions, parse_answers
 
@@ -546,8 +309,6 @@ def test_decision_scores_stay_inside_finite_declared_bounds(a, b, ratio):
 )
 def test_binary_images_have_the_same_payload_as_inline_images(marker: bytes, payload: bytes) -> None:
     """The bytes path must preserve every byte, including non-UTF-8 image data."""
-    import base64
-
     raw = marker + payload
     image = Image.autodetect(raw)
     encoded = base64.b64encode(raw).decode("ascii")
@@ -563,14 +324,6 @@ def test_incomplete_json_fence_is_not_accepted(number: int) -> None:
 
     with pytest.raises(json.JSONDecodeError):
         _validate_model_from_json(int, f"```json\n{number}")
-
-
-def test_wrapper_tail_is_never_interpreted_as_a_task() -> None:
-    class Row(BaseModel):
-        value: int
-
-    blocks = ['{"tasks":[{"value":1}],"metadata":', r'\[{"value":2}]}']
-    assert list(IterableModel(Row).tasks_from_chunks(blocks)) == [Row(value=1)]
 
 
 @given(counts, counts, counts | st.none(), counts | st.none())

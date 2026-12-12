@@ -4,7 +4,7 @@ from copy import deepcopy
 from typing import Annotated, Any
 
 import pytest
-from hypothesis import given, settings, strategies as st
+from hypothesis import example, given, settings, strategies as st
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
 from instructor.cache import AutoCache, _canonical_cache_value, load_cached_response, store_cached_response
@@ -61,14 +61,6 @@ def test_rebuild_invalidates_schema_and_snapshot_without_changing_a_subclass(n, 
     assert next(partial_api(Editable).model_from_chunks(["{"])).count == n
     assert "count" in wire_schema(Child)["required"]
     assert Child(count=n, label=text).model_dump() == {"count": n, "label": text}
-
-
-def test_python_extension_metadata_is_still_copied():
-    def render(model: type[BaseModel]) -> dict[str, Any]:
-        return {"metadata": {model.__name__}}
-
-    wire_schema(Rows, render)["metadata"].clear()
-    assert wire_schema(Rows, render)["metadata"] == {"Rows"}
 
 
 def test_overridden_schema_builders_can_read_live_state():
@@ -135,18 +127,21 @@ def test_scalar_subclasses_share_their_base_cache_encoding(text, number, fractio
         assert _canonical_cache_value(value) == _canonical_cache_value(wrapped)
 
 
-@pytest.mark.parametrize("location", ["model", "field", "metadata"])
-def test_nested_schema_callbacks_can_read_live_state(location):
-    current = "Before"
+@pytest.mark.parametrize("location", ["model", "field", "metadata", "alias"])
+@given(before=st.text(alphabet="abc", max_size=18))
+@example(before="Before")
+def test_nested_schema_callbacks_can_read_live_state(location, before):
+    """dcf9b4fc. Generated schemas must honor live metadata, even on a named alias."""
+    from typing_extensions import TypeAliasType
 
     def amend(schema):
         schema["description"] = current
 
     class Live:
         def __get_pydantic_json_schema__(self, schema, handler):
-            result = handler(schema)
-            amend(result)
-            return result
+            return dict(handler(schema), description=current)
+
+    Alias = TypeAliasType("Alias", Annotated[int, Live()])
 
     class Nested(BaseModel):
         if location == "model":
@@ -159,29 +154,32 @@ def test_nested_schema_callbacks_can_read_live_state(location):
             value: int
 
     class Envelope(BaseModel):
-        nested: list[Nested]
+        if location == "alias":
+            value: Alias
+        else:
+            nested: list[Nested]
 
-    def description():
-        schema = wire_schema(Envelope)["$defs"]["Nested"]
-        if location != "model":
-            schema = schema["properties"]["value"]
-        assert schema["description"] in schema_instruction(Envelope)
-        return schema["description"]
-
-    assert description() == "Before"
-    current = "After"
-    assert description() == "After"
+    for current in (before, before + "!"):
+        schema = wire_schema(Envelope)
+        assert schema == Envelope.model_json_schema()
+        target = schema["$defs"]["Alias" if location == "alias" else "Nested"]
+        if location in ("field", "metadata"):
+            target = target["properties"]["value"]
+        assert target["description"] == current and current in schema_instruction(Envelope)
 
 
-@given(st.integers(), st.lists(st.integers(), max_size=5))
-def test_extension_keys_and_values_survive_the_schema_cache(key, values):
-    def metadata(_model):
-        return {"extra": {key: (values,)}}
+@given(st.integers(), st.lists(st.integers(), max_size=5), st.sampled_from((list, set)))
+def test_extension_keys_and_values_survive_the_schema_cache(key, values, container):
+    """A tuple changes type in JSON and a set cannot be encoded. Both require a fresh copy."""
+
+    def metadata(model):
+        return {"extra": {key: (values,)}, "metadata": container([model.__name__])}
 
     result = wire_schema(Rows, metadata)
-    assert result["extra"] == {key: (values,)}
+    assert result["extra"] == {key: (values,)} and result["extra"][key][0] is not values
+    result["metadata"].clear()
     result["extra"][key][0].append(7)
-    assert wire_schema(Rows, metadata) == {"extra": {key: (values,)}}
+    assert wire_schema(Rows, metadata) == metadata(Rows)
 
 
 @given(st.sampled_from(["model", "model-field", "typed-dict", "dataclass-field"]), st.text(max_size=20))
@@ -192,24 +190,3 @@ def test_preserve_business_defaults_during_field_name_conversion(kind: str, alia
     default = {"type": kind, "validation_alias": alias}
     core = {"type": "default", "default": default, "schema": {"type": "dict"}}
     assert _field_name_schema(core, by_alias=False) == core
-
-
-@given(st.text(alphabet="abc", max_size=18))
-def test_named_alias_does_not_hide_a_live_schema(description: str) -> None:
-    """dcf9b4fc. Generated provider schemas must honor each call's custom metadata."""
-    from typing import Annotated
-
-    from typing_extensions import TypeAliasType
-
-    class Live:
-        def __get_pydantic_json_schema__(self, schema, handler):
-            return dict(handler(schema), description=description)
-
-    Alias = TypeAliasType("Alias", Annotated[int, Live()])
-
-    class Envelope(BaseModel):
-        value: Alias
-
-    before = wire_schema(Envelope)
-    description += "!"
-    assert wire_schema(Envelope) == Envelope.model_json_schema() != before

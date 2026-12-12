@@ -40,6 +40,7 @@ class _ChoicesMeta(EnumMeta):
 class Choices(Enum, metaclass=_ChoicesMeta):
     """Reusable choices. A member's value defaults to its lowercase name."""
 
+    _value_: str
     choice: Choice
 
 

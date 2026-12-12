@@ -22,7 +22,7 @@ as `from_provider`.
 Install `instructor[google-genai]`. The example below uses
 `GOOGLE_API_KEY` for the Gemini Developer API.
 
-## Basic usage
+## Basic Usage
 
 ```python
 import instructor
@@ -49,7 +49,7 @@ print(user)
 so omit the Instructor provider prefix from the model ID.
 The examples below reuse `sdk`, `client` and `User`.
 
-## Message formatting
+## Message Formatting
 
 Use chat dictionaries for typed, portable messages. Google also
 accepts native parts inside a message. For example, this is equivalent
@@ -63,7 +63,7 @@ messages = [{"role": "user", "content": [part]}]
 At runtime this adapter also accepts a list of plain strings or
 `genai.types.Content` objects.
 
-### System messages
+### System Messages
 
 Pass `system="Extract the name and age."` to `create` or include a
 chat message with `role="system"`. If you supply both, Instructor puts
@@ -71,7 +71,7 @@ the explicit instruction first, followed by the system turns in message
 order. Include a user turn with the data. When using Google's
 `cached_content`, the cached resource supplies the system instruction.
 
-## Template variables
+## Template Variables
 
 Install `instructor[google-genai,templates]` for Jinja prompts.
 Use a trusted template in the user turn and pass values in `context`.
@@ -85,7 +85,7 @@ user = client.create(
 )
 ```
 
-## Validation and retries
+## Validation and Retries
 
 In `Mode.JSON`, Instructor sends a schema to the SDK and validates
 the returned record with your `context`. If you use
@@ -115,13 +115,13 @@ print(entry.name)
 See [validation and retries](../concepts/retrying.md) and
 [Google schema limitations](google.md#known-limitations).
 
-## Multimodal capabilities
+## Multimodal Capabilities
 
 Choose a model that supports the input type. For local files, put the
 media object alongside text in the user message. The Google adapter
 encodes the bytes in the request.
 
-### Image processing
+### Image Processing
 
 ```python
 class Description(BaseModel):
@@ -135,7 +135,7 @@ description = client.create(
 )
 ```
 
-### Audio processing
+### Audio Processing
 
 For a recording, replace the image with
 `instructor.Audio.from_path("recording.wav")` and ask for a transcript
@@ -147,7 +147,7 @@ To include a PDF directly, use `instructor.PDF.from_path("invoice.pdf")`.
 Install `instructor[google-genai,media]` to download or probe a URL.
 See [multimodal input](../concepts/multimodal.md) for accepted formats.
 
-## Using files
+## Using Files
 
 For repeated requests with the Gemini Developer API, upload a file once
 through the [Files API](https://ai.google.dev/gemini-api/docs/files).
@@ -174,13 +174,13 @@ that its state is `ACTIVE` before using it. The PDF helper
 a separate client with default credentials and polls until the file is
 active. Its `retry_delay` and `max_retries` control polling.
 
-## Streaming responses
+## Streaming Responses
 
 In `Mode.JSON`, Instructor reads JSON text as it arrives. In
 `Mode.TOOLS`, it reads matching function arguments, which can arrive
 in a single chunk. `Mode.PARALLEL_TOOLS` doesn't support streaming.
 
-### Partial streaming
+### Partial Streaming
 
 Use `create_partial` for snapshots of one record. Fields can be
 incomplete until the stream ends.
@@ -193,7 +193,7 @@ for snapshot in streaming.create_partial(response_model=User, messages=messages)
     print(snapshot)
 ```
 
-### Iterable streaming
+### Iterable Streaming
 
 Use `create_iterable` to receive each validated record from one response.
 
@@ -205,7 +205,7 @@ for user in streaming.create_iterable(response_model=User, messages=people):
     print(user)
 ```
 
-### Async streaming
+### Async Streaming
 
 On the async client, iterate directly over `create_iterable` or
 `create_partial`. Use `await` for a non-streaming `create` call.
@@ -225,7 +225,7 @@ async def extract_people() -> list[User]:
 print(asyncio.run(extract_people()))
 ```
 
-## Async support
+## Async Support
 
 For a new client, use [`from_provider(..., async_client=True)`](google.md#simple-user-example-async).
 When wrapping an SDK client, `from_genai(..., use_async=True)` selects

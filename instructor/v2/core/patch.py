@@ -12,7 +12,7 @@ from uuid import uuid4
 from typing_extensions import TypeVar, Unpack, deprecated
 
 from instructor import _optional as sdk
-from instructor._types import AsyncRetry, Context, RequestOptions, SyncRetry, TypeForm
+from instructor._types import AsyncRetry, Context, SyncRetry, TypeForm, _BudgetOptions
 from instructor.v2.core.exceptions import RegistryValidationMixin
 from instructor.v2.core.hooks import Hooks
 from instructor.v2.core.mode import RESPONSES_MODES
@@ -39,7 +39,7 @@ class InstructorChatCompletionCreate(Protocol):
         context: Context = None,
         max_retries: SyncRetry = 1,
         *args: Any,
-        **kwargs: Unpack[RequestOptions],
+        **kwargs: Unpack[_BudgetOptions],
     ) -> T_Model: ...
 
 
@@ -50,7 +50,7 @@ class AsyncInstructorChatCompletionCreate(Protocol):
         context: Context = None,
         max_retries: AsyncRetry = 1,
         *args: Any,
-        **kwargs: Unpack[RequestOptions],
+        **kwargs: Unpack[_BudgetOptions],
     ) -> T_Model: ...
 
 

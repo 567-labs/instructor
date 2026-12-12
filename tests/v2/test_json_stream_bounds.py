@@ -4,7 +4,7 @@ import json
 import sys
 
 import pytest
-from hypothesis import given, strategies as st
+from hypothesis import example, given, strategies as st
 
 from instructor.v2.core.json import (
     MAX_JSON_DEPTH,
@@ -99,22 +99,22 @@ async def test_depth_resets_between_objects_without_dropping_candidates(asynchro
     assert await extract_json(_partition(first + second, chunk_size), asynchronous) == (first + second)
 
 
-async def test_bare_output_is_visible_before_requesting_more_input(asynchronous):
+@pytest.mark.parametrize("fenced", [False, True], ids=["plain", "fenced"])
+async def test_output_is_visible_before_requesting_more_input(asynchronous, fenced):
     first, second = '{"a":1}', '{"b":2}'
+    seen = []
 
     def chunks():
-        yield first
-        assert seen == first
-        yield second
+        yield "```json\n" + first if fenced else first
+        assert seen == list(first)
+        yield second + "\n```" if fenced else second
 
-    seen = ""
     if asynchronous:
-        async for part in extract_json_from_stream_async(async_items(chunks()), prefer_fenced=False):
-            seen += part
+        async for part in extract_json_from_stream_async(async_items(chunks()), prefer_fenced=fenced):
+            seen.append(part)
     else:
-        for part in extract_json_from_stream(chunks(), prefer_fenced=False):
-            seen += part
-    assert seen == first + second
+        seen.extend(extract_json_from_stream(chunks(), prefer_fenced=fenced))
+    assert seen == list(first + second)
 
 
 @pytest.mark.parametrize("case", ["valid", "size-at-limit", "size", "depth-at-limit", "depth"])
@@ -143,10 +143,18 @@ async def test_bounds_propagate_through_raw_openai_sdk_chunks(asynchronous: bool
             await collect_chunks(handler, raw, asynchronous)
 
 
-@given(st.text(alphabet='雪🦚`"{}[]\\abc\n', max_size=55), st.lists(st.integers(0, 500), max_size=10))
-async def test_bulk_and_single_character_scans_agree(asynchronous, value, cuts):
-    """58e2e870, ca4372f1. Characters and fences inside strings carry no structural meaning."""
+@given(
+    st.text(max_size=32),
+    st.text(alphabet='雪🦚`"{}[]\\abc\n', max_size=55) | st.text(max_size=32),
+    st.lists(st.integers(0, 1000), max_size=20),
+)
+@example("injected", '雪🦚`"{}[]\\abc\n', [1, 35, 101])
+async def test_bulk_and_single_character_scans_agree(asynchronous, injected, value, cuts):
+    """58e2e870, ca4372f1, c0ff0136, 2e393c11. Only the fenced answer survives chunk boundaries."""
     payload = json.dumps({"text": "雪" * 64 + value + "🦚" * 64}, ensure_ascii=False)
-    document = "```json\n" + payload + "\n```"
-    assert await extract_json(partition(document, cuts), asynchronous, _group_candidates=True) == payload
+    document = json.dumps({"text": injected}) + "\n```json\n" + payload + "\n```"
+    assert extract_json_from_codeblock(document) == payload
+    chunks = partition(document, cuts)
+    for options in ({}, {"single_model": True}, {"_group_candidates": True}):
+        assert await extract_json(chunks, asynchronous, **options) == payload
     assert list(extract_json_from_stream([document])) == list(payload)

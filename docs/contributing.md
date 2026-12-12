@@ -8,19 +8,19 @@ description: Set up a local checkout, test changes offline and contribute a prov
 Use the [repository map](repository-overview.md) to locate the implementation
 and the [architecture guide](architecture.md) to follow a request.
 
-## Setting up your development environment
+## Setting Up Your Development Environment
 
 --8<-- "CONTRIBUTING.md:setup"
 
-## Adding support for new LLM providers
+## Adding Support for New LLM Providers
 
 --8<-- "CONTRIBUTING.md:provider-support"
 
-## Development workflow
+## Development Workflow
 
 --8<-- "CONTRIBUTING.md:workflow"
 
-## Code style guidelines
+## Code Style Guidelines
 
 --8<-- "CONTRIBUTING.md:style"
 
@@ -28,7 +28,7 @@ and the [architecture guide](architecture.md) to follow a request.
 
 --8<-- "CONTRIBUTING.md:checks"
 
-## Documentation contributions
+## Documentation Contributions
 
 Check [installation](installation.md) and the
 [model guide](integrations/model-selection.md) when updating an example.

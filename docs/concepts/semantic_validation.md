@@ -3,14 +3,14 @@ title: Semantic validation with LLMs
 description: Check the meaning of a field with llm_validator, control suggested changes and account for the extra model request.
 ---
 
-# Semantic validation with LLMs
+# Semantic Validation with LLMs
 
 Use `llm_validator` for judgments such as whether a support ticket
 describes a problem clearly. Use Python or Pydantic for exact
 requirements such as length, format and membership in a set. A model
 can make mistakes and cannot independently verify facts it hasn't seen.
 
-## Basic usage
+## Basic Usage
 
 Install `instructor[openai]` and set `OPENAI_API_KEY`. The client can
 also be a synchronous Instructor client for another provider.
@@ -38,7 +38,7 @@ ticket = Ticket(summary="The calendar view shows Tuesday's meetings on Monday.")
 print(ticket.summary)
 ```
 
-## Validation flow
+## Validation Flow
 
 1. Pydantic checks the field type and length before the model call.
 2. Instructor sends the rule and candidate as JSON in a user message.
@@ -50,7 +50,7 @@ print(ticket.summary)
 The example validates a ticket directly. A rejected ticket raises
 Pydantic's `ValidationError`. No outer extraction or retry takes place.
 
-## Advanced configuration
+## Advanced Configuration
 
 | Option | Effect |
 | --- | --- |
@@ -64,14 +64,14 @@ through this validator a second time. Recheck any exact constraints
 that must hold after an override. Keep the default for quotations,
 identifiers and other values that must match the source.
 
-## Working with evidence
+## Working with Evidence
 
 For cross-field rules, use a [model validator](validation.md) with
 [source context](reask_validation.md). For example, require a supporting
 quote for a positive relevance judgment and check in Python that the
 quote occurs in the source. See [exact citations](../examples/exact_citations.md).
 
-## Performance considerations
+## Performance Considerations
 
 Each invocation can make an additional provider request, including
 during a validation retry. Keep cheap checks first. The nested client

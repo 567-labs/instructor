@@ -5,7 +5,7 @@ description: Route a model ID to OpenRouter, select an upstream endpoint and val
 
 # OpenRouter structured outputs with Pydantic in Python {#structured-outputs-with-openrouter-a-complete-guide-with-instructor}
 
-## Quick start
+## Quick Start
 
 Set `OPENROUTER_API_KEY` and install the OpenAI extra.
 
@@ -19,7 +19,7 @@ OpenRouter. The SDK sends `google/gemini-3.8-flash` to
 OpenRouter key. To call [Google directly](google.md), create a client
 for `google/gemini-3.8-flash` with Google's SDK and credentials.
 
-## Sync example {#simple-user-example-sync}
+## Sync Example {#simple-user-example-sync}
 
 Choose a [model](https://openrouter.ai/models) that supports tool calling
 for the default mode. OpenRouter's `require_parameters` option limits
@@ -50,7 +50,7 @@ providers within that request. To disable them, add
 `"allow_fallbacks": False` inside the `provider` dictionary.
 See [OpenRouter's routing options](https://openrouter.ai/docs/guides/routing/provider-selection).
 
-## Async example {#simple-user-example-async}
+## Async Example {#simple-user-example-async}
 
 Set `async_client=True` and [await the request](../concepts/from_provider.md#async-clients).
 If you already have an OpenAI SDK client pointing at OpenRouter, use
@@ -70,7 +70,7 @@ client = instructor.from_provider(
 )
 ```
 
-## JSON mode
+## JSON Mode
 
 If the route accepts JSON object output, select `Mode.JSON`.
 For a text-only route, use `Mode.MD_JSON` to give the schema in the
@@ -88,11 +88,8 @@ for snapshot in client.create_partial(
     print(snapshot)
 ```
 
-For native provider features, see [OpenAI Responses](openai-responses.md)
-and [Anthropic Messages](anthropic.md). Choose the service when
-[creating the client](../concepts/from_provider.md#provider-string-format).
-A request-level `model=` changes the OpenRouter route while keeping
-the same SDK client and key.
-
-For classification and scoring with Jev, see
+A [`model=` override](../concepts/from_provider.md#provider-string-format)
+keeps the request on OpenRouter. For [OpenAI Responses](openai-responses.md)
+or [Anthropic Messages](anthropic.md), create a client for that service.
+For classification and scoring, see
 [decision models with OpenRouter](../concepts/decisions.md#content-moderation).

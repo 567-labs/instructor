@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from hypothesis import given, strategies as st
@@ -15,10 +16,11 @@ from instructor.batch import BatchJob
 from instructor.v2.core.errors import IncompleteOutputException, ResponseParsingError
 from instructor.v2.core.registry import mode_registry
 from instructor.v2.dsl.partial import Partial
-from tests.coverage._anthropic import message, tool
+from tests.coverage._anthropic import tool
 from tests.coverage._batch import blocks, chat
 from tests.coverage._openai import chat_chunk, chat_completion, tool_call
 from tests.coverage._streams import parse_stream
+from tests.v2._answers import sdk_response
 
 
 class Amount(BaseModel):
@@ -27,33 +29,33 @@ class Amount(BaseModel):
 
 
 @pytest.mark.parametrize(
-    "provider", [Provider.OPENAI, Provider.MISTRAL, Provider.WRITER, Provider.ANTHROPIC, Provider.XAI]
+    "provider",
+    [
+        Provider.OPENAI,
+        Provider.MISTRAL,
+        Provider.WRITER,
+        Provider.ANTHROPIC,
+        Provider.XAI,
+        Provider.GENAI,
+        Provider.BEDROCK,
+    ],
 )
 @given(values=st.lists(st.integers(), min_size=1, max_size=6, unique=True), pos=st.integers(0, 7))
 def test_exactly_one_requested_tool(provider, values, pos):
     handler = mode_registry.get_handlers(provider, Mode.TOOLS)
-    target = Amount.__name__ if provider is Provider.XAI else "Total"
+    target = "Amount" if provider in (Provider.XAI, Provider.GENAI, Provider.BEDROCK) else "Total"
     pos %= len(values)
-    names = ["Unrelated"] * len(values)
+    calls = [("Unrelated", {"cents": v}) for v in values]
 
     def parse():
-        make = tool if provider is Provider.ANTHROPIC else tool_call
-        calls = [make(k, {"cents": v}) for k, v in zip(names, values, strict=True)]
-        if provider is Provider.ANTHROPIC:
-            raw = message(*calls)
-        elif provider is Provider.XAI:
-            raw = SimpleNamespace(tool_calls=calls)
-        else:
-            raw = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(tool_calls=calls))])
-        return handler.response_parser(raw, Amount)
+        return handler.response_parser(sdk_response(provider, calls), Amount)
 
     error = ValidationError if provider is Provider.ANTHROPIC else ResponseParsingError
     with pytest.raises(error):
         parse()
-    names[pos] = target
+    calls[pos] = target, {"cents": values[pos]}
     assert parse().cents == values[pos]
-    names.append(target)
-    values = [*values, 0]
+    calls.append((target, {"cents": 0}))
     with pytest.raises(error):
         parse()
 
@@ -98,12 +100,12 @@ def test_retry_selects_the_declaration_submitted_after_request_hooks(provider, n
             request["tool_choice"]["function"]["name"] = request["tools"][0]["function"]["name"] = next(names)
 
     def reply(**request):
-        if provider is Provider.BEDROCK:
-            declared = request["toolConfig"]["tools"][0]["toolSpec"]["name"]
-            block = {"toolUse": {"name": name, "toolUseId": "id", "input": {"cents": int(declared == name)}}}
-            return {"output": {"message": {"content": [block]}}}
-        declared = request["tools"][0]["function"]["name"]
-        return chat_completion(tool_calls=[tool_call(name, {"cents": int(declared == name)})])
+        spec = (
+            request["toolConfig"]["tools"][0]["toolSpec"]
+            if provider is Provider.BEDROCK
+            else request["tools"][0]["function"]
+        )
+        return sdk_response(provider, [(name, {"cents": int(spec["name"] == name)})])
 
     hooks.on("completion:kwargs", rename)
     create: Any = patch(create=reply, provider=provider)
@@ -111,25 +113,20 @@ def test_retry_selects_the_declaration_submitted_after_request_hooks(provider, n
 
 
 def test_foreign_tool_is_retried_but_refusals_are_terminal():
-    requests = []
-    replies = iter(
-        [
+    reply = Mock(
+        side_effect=[
             chat_completion(tool_calls=[tool_call("Foreign", {"cents": 1})]),
             chat_completion(tool_calls=[tool_call("Total", {"cents": 2})]),
             chat_completion(content='{"cents":3}', finish_reason="content_filter"),
         ]
     )
 
-    def reply(**request):
-        requests.append(request)
-        return next(replies)
-
     create: Any = patch(create=reply)
     assert create(response_model=Amount, messages=[]).cents == 2
-    assert "Total" in requests[1]["messages"][-1]["content"]
+    assert "Total" in reply.call_args.kwargs["messages"][-1]["content"]
     with pytest.raises(IncompleteOutputException):
         create(response_model=Amount, messages=[])
-    assert len(requests) == 3
+    assert reply.call_count == 3
 
 
 @given(value=st.integers(), cut=st.integers(0, 50))

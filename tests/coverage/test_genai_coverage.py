@@ -3,29 +3,25 @@
 from __future__ import annotations
 
 import base64
-import importlib
 import json
-import sys
 from types import SimpleNamespace
-from typing import Any, ClassVar, cast
+from typing import Any, ClassVar
 from unittest.mock import Mock, call, patch
 
 import pytest
-from google.genai import Client, types
+from google.genai import types
 from hypothesis import given, settings, strategies as st
 from pydantic import BaseModel
 
 from instructor._types import TypeForm
-from instructor.v2.core.errors import ClientError, IncompleteOutputException, ResponseParsingError
+from instructor.v2.core.errors import IncompleteOutputException, ResponseParsingError
 from instructor.v2.core.mode import Mode
 from instructor.v2.core.multimodal import Audio, Image, PDFWithGenaiFile
-from instructor.v2.core.providers import Provider
 from instructor.v2.dsl.iterable import IterableBase
 from instructor.v2.dsl.parallel import ParallelBase
 from instructor.v2.dsl.partial import Partial, PartialBase
-from instructor.v2.dsl.simple_type import AdapterBase
-from instructor.v2.providers.genai import client as genai_client, handlers, multimodal
-from tests.coverage._contracts import assert_factory_errors
+from instructor.v2.dsl.simple_type import ModelAdapter
+from instructor.v2.providers.genai import handlers, multimodal, utils
 from tests.coverage._streams import collect_chunks, parse_stream
 
 
@@ -33,38 +29,17 @@ class Answer(BaseModel):
     answer: int
 
 
-def test_invalid_client_and_mode():
-    assert_factory_errors(genai_client.from_genai, Mock(spec=Client), Provider.GENAI, Mode.JSON_SCHEMA, Mode.JSON)
-
-
-def test_missing_google_sdk_and_adapter_are_recoverable(monkeypatch):
-    package = importlib.import_module("instructor.v2.providers.genai")
-    try:
-        with monkeypatch.context() as ctx:
-            ctx.setitem(sys.modules, "google.genai", None)
-            assert importlib.reload(genai_client).Client is None
-            with pytest.raises(ClientError, match="google-genai is not installed"):
-                genai_client.from_genai(cast(Client, object()))
-            with pytest.raises(ImportError, match="google-genai package is required"):
-                multimodal._types()
-            ctx.setitem(sys.modules, genai_client.__name__, None)
-            assert importlib.reload(package).from_genai is None
-    finally:
-        importlib.reload(genai_client)
-        importlib.reload(package)
-    assert genai_client.Client is Client and package.from_genai is genai_client.from_genai
-
-
+@pytest.mark.parametrize("reask", [utils.reask_genai_tools, handlers.GenAIToolsHandler().handle_reask])
 @given(st.booleans(), st.text(min_size=1, max_size=24))
 @settings(max_examples=20)
-def test_correction_prefers_the_candidate_with_a_call(tools, feedback):
+def test_correction_prefers_the_candidate_with_a_call(reask, tools, feedback):
     prose = types.Content(role="model", parts=[types.Part(text="thinking")])
     tool = types.Content(role="model", parts=[types.Part.from_function_call(name="Answer", args={"answer": "bad"})])
     previous = (types.Content(role="user", parts=[types.Part(text="How many?")]),) if tools else ()
     candidates = [None, prose, tool] if tools else [None, prose]
     response = SimpleNamespace(candidates=[SimpleNamespace(content=c) for c in candidates])
     options = {"contents": previous or None}
-    *history, model, correction = handlers.reask_genai_tools(options, response, ValueError(feedback))["contents"]
+    *history, model, correction = reask(options, response, ValueError(feedback))["contents"]
     assert history == list(previous) and options["contents"] is (previous or None)
     assert model is (tool if tools else prose) and correction.role == "user"
     [part] = correction.parts
@@ -159,7 +134,7 @@ class StreamIterable(BaseModel, IterableBase):
     task_type: ClassVar[TypeForm[Any] | None] = Answer
 
 
-def test_handler_base_request_and_response_paths(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_handler_base_request_and_response_paths() -> None:
     base = handlers.GenAIHandlerBase(mode=Mode.JSON)
     kwargs = {"keep": True}
 
@@ -168,8 +143,8 @@ def test_handler_base_request_and_response_paths(monkeypatch: pytest.MonkeyPatch
     wrapped_model = base._wrap_streaming_model(Answer, stream=True)
     assert wrapped_model is not None
     assert issubclass(wrapped_model, PartialBase)
-    assert base.handle_reask(kwargs, None, ValueError("bad")) == kwargs
-    assert base.handle_reask(kwargs, None, ValueError("bad")) is not kwargs
+    retry = base.handle_reask(kwargs, None, ValueError("bad"))
+    assert retry == kwargs and retry is not kwargs
     assert base.parse_response("raw", None) == "raw"
     with pytest.raises(NotImplementedError):
         base.prepare_request(Answer, {})
@@ -179,20 +154,19 @@ def test_handler_base_request_and_response_paths(monkeypatch: pytest.MonkeyPatch
     )
     assert isinstance(partial, list) and partial[-1] == Answer(answer=3)
 
-    iterable_result = StreamIterable(tasks=[Answer(answer=1), Answer(answer=2)])
-    monkeypatch.setattr(handlers, "parse_genai_structured_outputs", lambda *_args, **_kwargs: iterable_result)
-    assert base.parse_response(object(), Answer) == [Answer(answer=1), Answer(answer=2)]
+    assert base._finalize_parsed_result(ParallelBase(Answer), None, partial) is partial
 
-    parallel_result = [Answer(answer=3)]
-    monkeypatch.setattr(handlers, "parse_genai_structured_outputs", lambda *_args, **_kwargs: parallel_result)
-    parallel_model = cast(type[BaseModel], ParallelBase(Answer))
-    assert base.parse_response(object(), parallel_model) is parallel_result
 
-    class AnswerAdapter(AdapterBase):
-        content: int
-
-    monkeypatch.setattr(handlers, "parse_genai_structured_outputs", lambda *_args, **_kwargs: AnswerAdapter(content=4))
-    assert base.parse_response(object(), AnswerAdapter) == 4
+@pytest.mark.parametrize(
+    "model,payload,expected",
+    [
+        (StreamIterable, {"tasks": [{"answer": 1}, {"answer": 2}]}, [Answer(answer=1), Answer(answer=2)]),
+        (ModelAdapter[int], {"content": 4}, 4),
+    ],
+)
+def test_genai_json_unwraps_envelopes(model, payload, expected):
+    reply = completion_for(types.Part(text=json.dumps(payload)))
+    assert handlers.GenAIStructuredOutputsHandler().parse_response(reply, model) == expected
 
 
 async def test_json_arrays_are_streamed(asynchronous):

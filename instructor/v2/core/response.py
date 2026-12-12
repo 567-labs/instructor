@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import importlib
 import inspect
 import logging
 import os
-from contextlib import suppress
 from typing import Any
 
 from typing_extensions import TypedDict, Unpack
@@ -25,11 +23,6 @@ from instructor.v2.dsl.parallel import ParallelBase
 from instructor.v2.dsl.partial import PartialBase
 
 logger = logging.getLogger("instructor")
-
-
-def _ensure_registry_loaded() -> None:
-    with suppress(ImportError):
-        importlib.import_module("instructor.v2")
 
 
 def _provider_kwarg(from_response: Any, provider: Any) -> Payload:

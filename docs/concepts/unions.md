@@ -3,13 +3,13 @@ title: Use a union as a response type
 description: Choose among typed results, validate a discriminator, or stream a collection containing multiple record types.
 ---
 
-# Working with union types in Instructor
+# Working with Union Types in Instructor
 
 A union describes one value with several possible types. Use
 `A | B` on Python 3.10 and later. Existing annotations using
 `typing.Union[A, B]` continue to work.
 
-## Basic union types
+## Basic Union Types
 
 Give alternatives distinct fields or labels so the model and the
 validator can tell them apart.
@@ -48,7 +48,7 @@ A type checker can narrow the result in each branch. The model
 proposes a lookup. Your application checks access and decides whether
 to perform it.
 
-## Discriminated unions
+## Discriminated Unions
 
 When several models have similar fields, use a shared tag with
 different `Literal` values. Declare a Pydantic discriminator to
@@ -88,13 +88,13 @@ discriminated unions. Inspect `Folder.model_json_schema()` for
 with `anyOf` but reject those keywords. Keep the distinct literal
 labels even if you omit the explicit discriminator.
 
-## Optional fields
+## Optional Fields
 
 Use `ProductLookup | None` to allow a null answer. For a field on a
 model, `value: str | None` means the key is required and can contain
 null. Adding `= None` permits omission. See [missing data](maybe.md).
 
-## Streaming with unions
+## Streaming with Unions
 
 Choose the shape based on what one provider response should contain.
 
@@ -106,7 +106,7 @@ Choose the shape based on what one provider response should contain.
   `response_model=Iterable[ProductLookup | OrderLookup]`. The tool
   name selects the schema for each call.
 
-## Validation errors
+## Validation Errors
 
 A missing or invalid discriminator fails local validation.
 When extracting, the [retry policy](retrying.md) determines whether

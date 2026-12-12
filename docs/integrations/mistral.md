@@ -13,13 +13,13 @@ authors:
 
 # Structured outputs with Mistral
 
-## Quick start
+## Quick Start
 
 Install `instructor[mistral]` and set `MISTRAL_API_KEY`. The
 `mistral/` prefix creates a native SDK client. Instructor passes the
 model name after the slash to Mistral.
 
-## Sync example {#simple-user-example-sync}
+## Sync Example {#simple-user-example-sync}
 
 ```python
 import instructor
@@ -39,7 +39,7 @@ user = client.create(response_model=User, messages=messages)
 print(user)
 ```
 
-## Available modes
+## Available Modes
 
 The default, `Mode.TOOLS`, requests a
 [function call](https://docs.mistral.ai/inference/conversations/function-calling).
@@ -50,15 +50,15 @@ To request Mistral's structured output format, pass
 If you already configured a Mistral SDK client, wrap it with
 `instructor.from_mistral(sdk, model="mistral-small-latest")`.
 
-## Async example
+## Async Example
 
 Create an async client with `from_provider(..., async_client=True)` or
 `from_mistral(sdk, use_async=True)` and
 [await the request](../concepts/from_provider.md#async-clients).
 
-## Streaming support
+## Streaming Support
 
-### Streaming partial responses
+### Streaming Partial Responses
 
 Reuse `User`, `messages` and `client` from the first example.
 Fields may be absent from early snapshots.
@@ -68,7 +68,7 @@ for snapshot in client.create_partial(response_model=User, messages=messages):
     print(snapshot)
 ```
 
-### Streaming iterable collections
+### Streaming Iterable Collections
 
 ```python
 people: list[instructor.Message] = [
@@ -78,7 +78,7 @@ for user in client.create_iterable(response_model=User, messages=people):
     print(user)
 ```
 
-### Async streaming
+### Async Streaming
 
 ```python
 import asyncio

@@ -7,10 +7,12 @@ from copy import copy
 from types import MemberDescriptorType
 from typing import TYPE_CHECKING, Any, Generic, cast, get_args, get_origin
 
+from pydantic import BaseModel
 from pydantic_core import PydanticUndefined, PydanticUndefinedType
-from typing_extensions import Self, TypeVar, Unpack, overload
+from typing_extensions import Self, TypeVar, Unpack
 
-from instructor._types import Message, RequestOptions, TypeForm
+from instructor._types import Message, RequestOptions, TypeForm, _BudgetOptions, _Extras
+from instructor._types import sdk as sdk  # Resolve lazy retry types in get_type_hints().
 from instructor.v2.core.hooks import HandlerType, HookNameType, Hooks, _capture_raw
 from instructor.v2.core.hooks import HookName as HookName
 from instructor.v2.core.mode import RESPONSES_MODES
@@ -19,6 +21,8 @@ from instructor.v2.core.providers import Mode, Provider
 from instructor.v2.core.utils import is_async, is_model, reject_async_validators
 from instructor.v2.dsl._stream import _ownership
 from instructor.v2.dsl.partial import Partial, _partials, _snapshot_interval
+from instructor.v2.providers.litellm.client import from_litellm as from_litellm
+from instructor.v2.providers.openai.client import from_openai as from_openai
 
 _Messages = Sequence[Message]
 _Input = str | _Messages | None
@@ -26,13 +30,15 @@ _Input = str | _Messages | None
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from pydantic import BaseModel
-
-    class _ResponsesOptions(RequestOptions, total=False):
+    class _ResponseInput(_Extras, total=False):
         input: str | Iterable[Mapping[str, object] | BaseModel]
+
+    class _ResponsesOptions(_ResponseInput, RequestOptions): ...
 else:
+    _ResponseInput = _Extras
     _ResponsesOptions = RequestOptions
 T = TypeVar("T", default=Any)
+_Model = TypeVar("_Model", bound=BaseModel, default=Any)
 
 _Retries = SyncRetry | AsyncRetry
 _Strict = bool | PydanticUndefinedType
@@ -108,7 +114,7 @@ class Response(_ResponseBase):
         context: Context = None,
         strict: _Strict = PydanticUndefined,
         token_budget: int | None = None,
-        **kwargs: Unpack[_ResponsesOptions],
+        **kwargs: Unpack[_ResponseInput],
     ) -> T:
         _response_options(kwargs, context, strict, token_budget)
         return self._forward(self.client.create, messages, response_model, max_retries, kwargs)
@@ -134,10 +140,10 @@ class Response(_ResponseBase):
     def create_partial(
         self,
         messages: _Input = None,
-        response_model: type[T] | None = None,
+        response_model: type[_Model] | None = None,
         max_retries: SyncRetry = 3,
         **kwargs: Unpack[_ResponsesOptions],
-    ) -> Generator[T]:
+    ) -> Generator[_Model]:
         return self._forward(self.client.create_partial, messages, response_model, max_retries, kwargs)
 
 
@@ -153,7 +159,7 @@ class AsyncResponse(_ResponseBase):
         context: Context = None,
         strict: _Strict = PydanticUndefined,
         token_budget: int | None = None,
-        **kwargs: Unpack[_ResponsesOptions],
+        **kwargs: Unpack[_ResponseInput],
     ) -> T:
         _response_options(kwargs, context, strict, token_budget)
         return await self._forward(self.client.create, messages, response_model, max_retries, kwargs)
@@ -179,10 +185,10 @@ class AsyncResponse(_ResponseBase):
     def create_partial(
         self,
         messages: _Input = None,
-        response_model: type[T] | None = None,
+        response_model: type[_Model] | None = None,
         max_retries: AsyncRetry = 3,
         **kwargs: Unpack[_ResponsesOptions],
-    ) -> AsyncGenerator[T]:
+    ) -> AsyncGenerator[_Model]:
         return self._forward(self.client.create_partial, messages, response_model, max_retries, kwargs)
 
 
@@ -190,7 +196,12 @@ _ResponseT = TypeVar("_ResponseT", bound=_ResponseBase, default=Response)
 
 
 class Instructor(Generic[_ResponseT]):
-    """Wrap a provider call with structured responses, defaults and hooks."""
+    """Wrap a provider call with structured responses, defaults and hooks.
+
+    A request inherits the client's context when its own is None. A dictionary
+    replaces the default, including {}. Use context or the deprecated
+    validation_context at each scope. Two non-null values conflict.
+    """
 
     default_model: str | None = None
     _openai = False
@@ -202,7 +213,7 @@ class Instructor(Generic[_ResponseT]):
         mode: Mode = Mode.TOOLS,
         provider: Provider = Provider.OPENAI,
         hooks: Hooks | None = None,
-        **kwargs: Any,
+        **kwargs: Unpack[RequestOptions],
     ):
         self.client = client
         self.create_fn = create
@@ -210,6 +221,12 @@ class Instructor(Generic[_ResponseT]):
         if mode == Mode.FUNCTIONS and not isinstance(self, AsyncInstructor):
             Mode.warn_mode_functions_deprecation()
 
+        if "validation_context" in kwargs:
+            from instructor.v2.core.exceptions import RegistryValidationMixin
+
+            kwargs["context"] = RegistryValidationMixin.validate_context_parameters(
+                kwargs.get("context"), kwargs.pop("validation_context")
+            )
         self.kwargs = kwargs
         self.provider = provider
         self.hooks = hooks or Hooks()
@@ -267,7 +284,7 @@ class Instructor(Generic[_ResponseT]):
         strict: _Strict = PydanticUndefined,
         hooks: Hooks | None = None,
         token_budget: int | None = None,
-        **kwargs: Unpack[RequestOptions],
+        **kwargs: Unpack[_Extras],
     ) -> T:
         if token_budget is not None:
             kwargs["token_budget"] = token_budget
@@ -275,7 +292,7 @@ class Instructor(Generic[_ResponseT]):
 
     def create_partial(
         self,
-        response_model: type[T],
+        response_model: type[_Model],
         messages: _Messages,
         max_retries: SyncRetry = 3,
         context: Context = None,
@@ -283,8 +300,8 @@ class Instructor(Generic[_ResponseT]):
         hooks: Hooks | None = None,
         *,
         snapshot_interval: int = 1,
-        **kwargs: Unpack[RequestOptions],
-    ) -> Generator[T]:
+        **kwargs: Unpack[_BudgetOptions],
+    ) -> Generator[_Model]:
         return self._request(
             response_model, messages, max_retries, context, strict, hooks, kwargs, Partial, snapshot_interval
         )
@@ -297,7 +314,7 @@ class Instructor(Generic[_ResponseT]):
         context: Context = None,
         strict: _Strict = PydanticUndefined,
         hooks: Hooks | None = None,
-        **kwargs: Unpack[RequestOptions],
+        **kwargs: Unpack[_BudgetOptions],
     ) -> Generator[T]:
         return self._request(response_model, messages, max_retries, context, strict, hooks, kwargs, Iterable)
 
@@ -309,7 +326,7 @@ class Instructor(Generic[_ResponseT]):
         context: Context = None,
         strict: _Strict = PydanticUndefined,
         hooks: Hooks | None = None,
-        **kwargs: Unpack[RequestOptions],
+        **kwargs: Unpack[_BudgetOptions],
     ) -> tuple[T, Any]:
         hooks, latest = _capture(response_model, hooks)
         response = self._request(response_model, messages, max_retries, context, strict, hooks, kwargs, latest=latest)
@@ -344,6 +361,8 @@ class Instructor(Generic[_ResponseT]):
             kwargs["strict"] = strict if isinstance(strict, bool) else True
         kwargs["messages"] = messages if isinstance(messages, list) else list(messages)
         kwargs["hooks"] = self.hooks if hooks is None else self.hooks + hooks
+        if context is None and kwargs.get("validation_context") is None:
+            context = kwargs.get("context")
         kwargs.update(response_model=model, max_retries=retries, context=context)
         send = self.create_fn
         if self._openai:
@@ -408,7 +427,7 @@ class AsyncInstructor(Instructor[AsyncResponse]):
         strict: _Strict = PydanticUndefined,
         hooks: Hooks | None = None,
         token_budget: int | None = None,
-        **kwargs: Unpack[RequestOptions],
+        **kwargs: Unpack[_Extras],
     ) -> T:
         if token_budget is not None:
             kwargs["token_budget"] = token_budget
@@ -424,7 +443,7 @@ class AsyncInstructor(Instructor[AsyncResponse]):
 
     async def create_partial(  # type: ignore[override]  # ty: ignore[invalid-method-override]
         self,
-        response_model: type[T],
+        response_model: type[_Model],
         messages: _Messages,
         max_retries: AsyncRetry = 3,
         context: Context = None,
@@ -432,8 +451,8 @@ class AsyncInstructor(Instructor[AsyncResponse]):
         hooks: Hooks | None = None,
         *,
         snapshot_interval: int = 1,
-        **kwargs: Unpack[RequestOptions],
-    ) -> AsyncGenerator[T]:
+        **kwargs: Unpack[_BudgetOptions],
+    ) -> AsyncGenerator[_Model]:
         response = await self._request(
             response_model, messages, max_retries, context, strict, hooks, kwargs, Partial, snapshot_interval
         )
@@ -449,7 +468,7 @@ class AsyncInstructor(Instructor[AsyncResponse]):
         context: Context = None,
         strict: _Strict = PydanticUndefined,
         hooks: Hooks | None = None,
-        **kwargs: Unpack[RequestOptions],
+        **kwargs: Unpack[_BudgetOptions],
     ) -> AsyncGenerator[T]:
         response = await self._request(response_model, messages, max_retries, context, strict, hooks, kwargs, Iterable)
         async with _ownership(response):
@@ -464,7 +483,7 @@ class AsyncInstructor(Instructor[AsyncResponse]):
         context: Context = None,
         strict: _Strict = PydanticUndefined,
         hooks: Hooks | None = None,
-        **kwargs: Unpack[RequestOptions],
+        **kwargs: Unpack[_BudgetOptions],
     ) -> tuple[T, Any]:
         hooks, latest = _capture(response_model, hooks)
         response = await self._request(
@@ -472,29 +491,3 @@ class AsyncInstructor(Instructor[AsyncResponse]):
         )
         raw = response if response_model is None else getattr(response, "_raw_response", None)
         return response, latest[0] if latest else raw
-
-
-if TYPE_CHECKING:
-    from instructor.v2.providers.litellm.client import from_litellm as from_litellm
-    from instructor.v2.providers.openai.client import from_openai as from_openai
-else:
-    from instructor import _optional as sdk
-
-    @overload
-    def from_openai(client: sdk.openai.OpenAI, mode: Mode = Mode.TOOLS, **kwargs: Any) -> Instructor: ...
-
-    @overload
-    def from_openai(client: sdk.openai.AsyncOpenAI, mode: Mode = Mode.TOOLS, **kwargs: Any) -> AsyncInstructor: ...
-
-    def from_openai(client, mode=Mode.TOOLS, **kwargs):
-        """Forward to the OpenAI adapter without loading its SDK on import."""
-        from instructor.v2.providers.openai.client import from_openai as wrap
-
-        return wrap(client=client, mode=mode, **kwargs)
-
-    def from_litellm(completion, mode=Mode.TOOLS, *, async_client=None, **kwargs):
-        from instructor.v2.providers.litellm.client import from_litellm as wrap
-
-        if async_client is not None:
-            kwargs["async_client"] = async_client
-        return wrap(completion=completion, mode=mode, **kwargs)

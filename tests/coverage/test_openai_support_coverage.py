@@ -2,35 +2,24 @@ from __future__ import annotations
 
 import json
 from copy import deepcopy
-from typing import Any, cast
+from typing import Any
+from unittest.mock import Mock, call, patch
 
-import openai
 import pytest
 from hypothesis import given, settings, strategies as st
 from openai.types.responses import Response
 from pydantic import BaseModel, Field
 
-from instructor.v2.core.client import AsyncInstructor, Instructor
-from instructor.v2.core.errors import ClientError
 from instructor.v2.core.mode import Mode
 from instructor.v2.core.multimodal import PDF, Audio, Image
-from instructor.v2.core.providers import Provider
 from instructor.v2.core.remote import RemoteContent
 from instructor.v2.providers.openai import multimodal as openai_multimodal
-from instructor.v2.providers.openai.client import (
-    async_map_chat_completion_to_response,
-    from_openai,
-    map_chat_completion_to_response,
-)
+from instructor.v2.providers.openai.client import async_map_chat_completion_to_response, map_chat_completion_to_response
 from instructor.v2.providers.openai.multimodal import audio_to_openai, image_to_openai, pdf_to_openai
 from instructor.v2.providers.openai.schema import generate_openai_schema
-from instructor.v2.providers.openrouter.client import from_openrouter
-from instructor.v2.providers.perplexity.client import from_perplexity
 from tests import openai_http as httpx
-from tests.coverage._contracts import assert_factory_errors
 from tests.coverage._openai import function_response
 from tests.coverage._streams import resolve
-from tests.v2._modes import mode_warning
 
 
 async def test_response_mapping_uses_real_sdk_types(asynchronous):
@@ -51,36 +40,6 @@ async def test_response_mapping_uses_real_sdk_types(asynchronous):
         response = await resolve(create(messages, sdk, **options), asynchronous)
         assert isinstance(response, Response) and response.id == "resp_local"
         assert response.model == options["model"] and seen == [{"input": messages, **options}]
-
-
-async def test_unregistered_mode_is_rejected(asynchronous):
-    async with httpx.connected("https://openai.invalid/v1", asynchronous) as sdk:
-        assert_factory_errors(from_openai, sdk, Provider.OPENAI, Mode.GEMINI_TOOLS)
-
-
-@given(st.one_of(st.just(object()), st.none(), st.integers(), st.text(), st.lists(st.integers())))
-def test_openai_factory_rejects_an_invalid_client(invalid):
-    """1fffc127, 712f3bb9. Unsupported clients get a diagnostic. The current API raises ClientError."""
-    with pytest.raises(ClientError, match=f"Got: {type(invalid).__name__}") as error:
-        from_openai(cast(openai.OpenAI, invalid), mode=Mode.TOOLS)
-
-    assert "OpenAI, AsyncOpenAI" in str(error.value)
-
-
-@pytest.mark.parametrize(
-    "create,provider,options,mode",
-    [
-        (from_openrouter, Provider.OPENROUTER, {"mode": Mode.JSON_SCHEMA, "model": "router-model"}, Mode.JSON_SCHEMA),
-        (from_perplexity, Provider.PERPLEXITY, {"model": "perplexity-model"}, Mode.MD_JSON),
-        (from_openai, Provider.OPENAI, {"mode": Mode.RESPONSES_TOOLS_WITH_INBUILT_TOOLS}, Mode.RESPONSES_TOOLS),
-    ],
-)
-async def test_wrappers_keep_provider_and_client_and_normalize_mode(asynchronous, create, provider, options, mode):
-    async with httpx.connected(f"https://{provider.value}.invalid/v1", asynchronous) as sdk:
-        with mode_warning(options.get("mode", mode)):
-            wrapped = create(sdk, **options)
-        assert type(wrapped) is (AsyncInstructor if asynchronous else Instructor)
-        assert wrapped.client is sdk and wrapped.provider is provider and wrapped.mode is mode
 
 
 def test_openai_multimodal_encoders_cover_response_and_error_paths(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -145,17 +104,11 @@ def test_provider_tools_share_metadata_without_editing_the_model_schema(name, na
     if not native:
         original.pop("description")
     shared = deepcopy(original)
-    calls = []
-
-    def render(cls):
-        calls.append(cls)
-        return shared
-
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(Contact, "model_json_schema", classmethod(render))
+    render = Mock(return_value=shared)
+    with patch.object(Contact, "model_json_schema", classmethod(render)):
         anthropic = tool_schema(Contact)
         schema = function_tool(Contact)["function"]
-    assert calls == [Contact, Contact]
+    assert render.call_args_list == [call(Contact), call(Contact)]
     assert shared == anthropic["input_schema"] == original
     assert schema["name"] == anthropic["name"] == name
     assert (

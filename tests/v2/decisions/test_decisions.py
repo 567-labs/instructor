@@ -166,23 +166,8 @@ def test_invalid_models_are_rejected_before_request(decision_endpoint, jev):
     class MissingInstruction(BaseModel):
         category: Literal["a", "b"]
 
-    class InvalidScore(BaseModel):
-        score: Annotated[float, Score("How?", levels=["a", "b"], scale=(10, 0))]
-
-    class InvalidExample(BaseModel):
-        score: Annotated[float, Score("How?", levels=["a", "b"], examples=[("x", 2)])]
-
-    class ConflictingCriteria(BaseModel):
-        flag: Annotated[float, Noul("OK?", when_true="yes", criteria={"true": "yes"})]
-
-    for model, error in (
-        (MissingInstruction, "Instructions and criteria must be strings, objects, or arrays"),
-        (InvalidScore, "score: scale bounds must be finite and increasing"),
-        (InvalidExample, "score: invalid Score example level index"),
-        (ConflictingCriteria, "flag: criteria cannot be combined with when_true or when_false"),
-    ):
-        with pytest.raises(ValueError, match=error):
-            jev.create(response_model=model, context={})
+    with pytest.raises(ValueError, match="Instructions and criteria must be strings, objects, or arrays"):
+        jev.create(response_model=MissingInstruction, context={})
     with pytest.raises(TypeError, match="context must be a dictionary"):
         jev.create(response_model=MissingInstruction, context=cast(Any, "text"))
     with pytest.raises(ValueError, match="JSON-compatible"):

@@ -53,9 +53,9 @@ If the wire format differs, follow the native checklist below.
    [client factories](providers/openai/client.py) first.
 2. Give a native SDK its own extra and a lazy factory. Declare its prefixes,
    modes and public bindings in the [manifest](core/provider_specs.py).
-   Register its constructor in [auto_client.py](auto_client.py). Verify that
-   the prefix and a caller-owned SDK bind to the same `client_provider`.
-   Keep defaults local so selecting a mode never requires a test request.
+   The [factory](auto_client.py) selects the constructor by SDK module.
+   Add a constructor only if the SDK needs special setup. Test that the prefix
+   and a caller-owned client select the same provider and mode without a request.
 3. Implement the [handler contract](core/handler.py). Use
    [stream routing](core/streaming.py) when applicable. Built-in modules
    publish handlers through `_publish`. External extensions can use

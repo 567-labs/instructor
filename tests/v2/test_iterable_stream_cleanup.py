@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import threading
 from collections.abc import AsyncGenerator, Iterator
 from typing import Any, cast
@@ -16,8 +15,9 @@ import instructor
 from instructor import Mode
 from tests import openai_http as httpx
 from tests._http_server import QuietHandler, serve
-from tests.coverage._openai import chat_chunk, response_deltas, tool_chunks
-from tests.coverage._streams import collect_items, resolve
+from tests._models import turn
+from tests.coverage._openai import chat_chunk
+from tests.coverage._streams import chat_events, collect_items, resolve
 
 
 class Item(BaseModel):
@@ -32,12 +32,7 @@ def stream_body(mode: Mode, invalid: bool) -> bytes:
     fragments = [f'{{"tasks":[{{"value":{first}}}', ',{"value":2}]}']
     if mode == Mode.MD_JSON:
         fragments = ["```json\n" + fragments[0], fragments[1] + "\n```"]
-    if mode == Mode.RESPONSES_TOOLS:
-        events = response_deltas("local", *fragments)
-    elif mode == Mode.TOOLS:
-        events = tool_chunks(*fragments, name="IterableItem")
-    else:
-        events = [chat_chunk({"content": text}) for text in fragments]
+    events = chat_events(instructor.Provider.OPENAI, mode, "IterableItem", fragments)
     return b"".join(event_bytes(event) for event in events) + b"data: [DONE]\n\n"
 
 
@@ -53,8 +48,7 @@ def stream_endpoint(mode: Mode, outcome: str) -> Iterator[tuple[str, list[dict[s
 
     class Handler(QuietHandler):
         def do_POST(self) -> None:
-            data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            calls.append({"path": self.path, "body": data})
+            calls.append({"path": self.path, "body": self.read_json()})
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Content-Length", str(len(body)))
@@ -108,9 +102,7 @@ async def test_iterable_releases_the_only_connection(stream_endpoint, mode, outc
     expected = [Item(value=1), Item(value=2)]
     try:
         for _ in range(count):
-            items = client.create_iterable(
-                messages=[{"role": "user", "content": "extract"}], response_model=Item, max_retries=0
-            )
+            items = client.create_iterable(messages=turn("extract"), response_model=Item, max_retries=0)
             if outcome == "validation-error":
                 with pytest.raises(ValidationError):
                     await collect_items(items, asynchronous)
@@ -122,13 +114,10 @@ async def test_iterable_releases_the_only_connection(stream_endpoint, mode, outc
                 if outcome != "unread":
                     first = await anext(items) if asynchronous else next(items)
                     assert first == expected[0] and not raw[-1].response.is_closed
-                if asynchronous:
-                    await items.aclose()
-                    if outcome == "unread":
-                        assert not calls and not raw  # Async requests start on first iteration.
-                        return
-                else:
-                    items.close()
+                await resolve(items.aclose() if asynchronous else items.close(), asynchronous)
+                if asynchronous and outcome == "unread":
+                    assert not calls and not raw  # Async requests start on first iteration.
+                    return
             assert raw[-1].response.is_closed
         assert len(calls) == len(raw) == count
         path = "/v1/responses" if mode == Mode.RESPONSES_TOOLS else "/v1/chat/completions"
@@ -141,14 +130,9 @@ async def test_iterable_releases_the_only_connection(stream_endpoint, mode, outc
 async def cancel_last_read(items, expected):
     for item in expected:
         assert await anext(items) == item
-    started = asyncio.Event()
-
-    async def read_next():
-        started.set()
-        return await anext(items)
-
-    pending = asyncio.create_task(read_next())
-    await started.wait()
+    pending = asyncio.create_task(anext(items))
+    await asyncio.sleep(0)  # Enter the blocked read before cancelling it.
+    assert not pending.done()
     pending.cancel()
     with pytest.raises(asyncio.CancelledError):
         await pending
@@ -221,8 +205,6 @@ async def test_async_dsl_stream_closes_source_on_early_exit(dsl: str, chunks: li
 @pytest.mark.parametrize("direct", [False, True])
 @pytest.mark.parametrize("unread", [False, True])
 async def test_async_partial_releases_even_an_unread_sdk_response(direct, unread):
-    from openai import AsyncOpenAI
-
     consumed: list[str] = []
     raw: list[Any] = []
 
@@ -235,11 +217,11 @@ async def test_async_partial_releases_even_an_unread_sdk_response(direct, unread
     def reply(_request):
         return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body())
 
-    transport = httpx.AsyncClient(transport=httpx.MockTransport(reply))
-    async with AsyncOpenAI(api_key="local", http_client=transport) as sdk:
+    async with httpx.connected("http://local.invalid/v1", True, reply) as sdk:
         client = instructor.from_openai(sdk, mode=Mode.JSON, model="local")
+        assert isinstance(client, instructor.AsyncInstructor)
         client.on("completion:response", raw.append)
-        turns: list[instructor.Message] = [{"role": "user", "content": "extract"}]
+        turns = turn("extract")
         if direct:
             items = await client.create(response_model=instructor.Partial[Item], messages=turns, stream=True)
             assert raw and not raw[0].response.is_closed
@@ -287,10 +269,6 @@ async def test_closing_a_stream_releases_custom_decoders_in_reverse_order(dsl, a
     native = _Source([*items, "unread"]) if asynchronous else [*items, "unread"]
     read = dsl.from_streaming_response_async if asynchronous else dsl.from_streaming_response
     result = read(wrap("provider", native), lambda s: wrap("extract", s), lambda s: wrap("parse", s))
-    if asynchronous:
-        assert [await anext(result) for _ in items] == items
-        await result.aclose()
-    else:
-        assert [next(result) for _ in items] == items
-        result.close()
+    assert [await anext(result) if asynchronous else next(result) for _ in items] == items
+    await resolve(result.aclose() if asynchronous else result.close(), asynchronous)
     assert released == ["parse", "extract", "provider"]

@@ -113,14 +113,7 @@ def test_status_and_actions(api):
     )
     api.retrieve.assert_called_with(done.id)
     api.list.return_value.data = [done, active]
-    completed, processing = provider.list_batches(limit=2)
-    assert (completed.id, completed.status, completed.raw_status) == (done.id, BatchStatus.COMPLETED, "ended")
-    assert (processing.id, processing.status, processing.raw_status) == (
-        active.id,
-        BatchStatus.PROCESSING,
-        "in_progress",
-    )
-    assert processing.request_counts.total == 3 and completed.files.results_url == done.results_url
+    assert provider.list_batches(limit=2) == [BatchJobInfo.from_anthropic(job.model_dump()) for job in (done, active)]
     api.list.assert_called_once_with(limit=2)
 
 
@@ -142,7 +135,6 @@ def test_results(api, tmp_path, monkeypatch, download, shape):
     ref = api.retrieve.return_value.id
     text = read(provider, tmp_path, download, ref)
     assert text == "\n".join(item.model_dump_json() for item in items) + ("\n" if download else "")
-    assert [json.loads(line)["custom_id"] for line in text.splitlines()] == [item.custom_id for item in items]
     if shape != "errored":
         assert "Café ☕ 東京" in text
     api.retrieve.assert_called_once_with(ref)

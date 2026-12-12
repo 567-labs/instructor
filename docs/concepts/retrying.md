@@ -9,7 +9,7 @@ A validation retry asks the model to correct an answer. A transport retry
 resends an HTTP request after an error. For OpenAI and Anthropic, set
 `max_retries=0` on **both** the factory and the call to disable both.
 
-## Count SDK requests separately from extraction attempts
+## Count SDK Requests Separately from Extraction Attempts
 
 | Where you set `max_retries` | What it limits | Default |
 | --- | --- | --- |
@@ -37,7 +37,7 @@ SDK guides for eligible errors. Other SDKs can have different transport
 policies. [Decisions](decisions.md) and [native single-schema xAI
 requests](../integrations/xai.md) bypass Instructor's validation retry loop.
 
-## Instructor's built-in retries
+## Instructor's Built-in Retries
 
 Allow one correction and keep the SDK to one HTTP attempt per call.
 
@@ -65,7 +65,7 @@ correction after a failure. The default `"full"` includes details that
 can be useful for custom validators. Neither setting changes the number
 of retries allowed.
 
-## Limit validation retry cost
+## Limit Validation Retry Cost
 
 Pass a positive integer `token_budget` on the extraction call. Instructor
 checks [cumulative token usage](usage.md#retry-totals-and-provider-differences)
@@ -103,7 +103,7 @@ except TokenUsageUnavailableError:
 - The budget cannot interrupt a request, limit its output or account for
   unreported usage. Set the provider's output-token limit separately.
 
-## Provider stops
+## Provider Stops
 
 A refusal, content block or explicit interruption raises
 `IncompleteOutputException` even if the payload looks valid. These signals
@@ -115,7 +115,7 @@ On a token or context limit, an iterable can yield complete records before
 raising. A partial stream keeps the latest snapshot. Check that the stream
 ended normally before treating its results as complete.
 
-## Timeouts and whole-operation deadlines
+## Timeouts and Whole-Operation Deadlines
 
 On the shared retry path, a numeric `timeout` on `create()` is forwarded
 to the SDK. With integer retries, elapsed time also limits further attempts.
@@ -159,7 +159,7 @@ can block the event loop. The remote provider can keep working. Cancelling a
 thread that runs a synchronous client also leaves its HTTP request running.
 For lazy streams, include iteration and cleanup in the deadline.
 
-## Error-specific retries
+## Error-Specific Retries
 
 Pass a Tenacity `Retrying` or `AsyncRetrying` instance to control which
 errors trigger a retry, how long to wait and when to stop. This policy sees
@@ -201,7 +201,7 @@ Pick SDK exception classes for your provider. This example retries only the
 listed exception types. Instructor propagates budget stops, incomplete
 output and cancellation even under a custom policy.
 
-## Logging and monitoring
+## Logging and Monitoring
 
 An outer `@retry` decorator observes the whole extraction. Each restart
 gets a new budget and can repeat every inner attempt. Use [hooks](hooks.md)

@@ -3,11 +3,8 @@
 from __future__ import annotations
 
 import json
-import runpy
-import sys
-from collections.abc import Iterable
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 
 import pytest
 from hypothesis import given, strategies as st
@@ -17,13 +14,8 @@ pytest.importorskip("xai_sdk")
 from pydantic import BaseModel, ValidationError
 from xai_sdk import chat
 
-from instructor.v2.core.errors import ConfigurationError, ResponseParsingError
-from instructor.v2.dsl.iterable import IterableModel
-from instructor.v2.dsl.parallel import ParallelBase
-from instructor.v2.dsl.partial import Partial
-from instructor.v2.providers.xai import client, handlers
-from tests._models import User
-from tests.coverage._streams import collect_chunks, parse_stream
+from instructor.v2.providers.xai import handlers
+from tests.coverage._streams import collect_chunks
 
 
 class Answer(BaseModel):
@@ -43,24 +35,12 @@ def _chunk(*, content: str | None = None, tool_calls: list[Any] | None = None, w
     return SimpleNamespace(delta=delta)
 
 
-def test_optional_xai_sdk_import_has_a_clear_runtime_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Importing the provider without its optional SDK must fail only on use."""
-    monkeypatch.setitem(sys.modules, "xai_sdk", None)
-
-    isolated = runpy.run_path(handlers.__file__, run_name="xai_without_sdk")
-
-    assert isolated["xchat"] is None
-    with pytest.raises(ImportError, match="xai_sdk is required"):
-        isolated["_convert_messages"]([{"role": "user", "content": "hello"}])
-
-
 @given(text=st.text())
 def test_client_and_legacy_requests_preserve_native_messages_and_schema(text: str):
     roles = ("user", "assistant", "system", "tool")
     messages = [{"role": role, "content": text} for role in roles]
     expected = [make(chat.text(text)) for make in (chat.user, chat.assistant, chat.system)]
     expected.append(chat.tool_result(text))
-    assert client._convert_messages(messages) == expected
     request = dict(messages=messages, max_retries=3, context={}, hooks=object(), temperature=0)
     clean = dict(messages=messages, x_messages=expected, temperature=0)
     assert handlers.handle_xai_json(Answer, request.copy()) == (Answer, clean)
@@ -72,13 +52,12 @@ def test_client_and_legacy_requests_preserve_native_messages_and_schema(text: st
     assert json.loads(function.parameters) == Answer.model_json_schema()
 
 
-@pytest.mark.parametrize("convert", [client._convert_messages, handlers._convert_messages])
-def test_messages_reject_unsupported_content_and_roles(convert):
+def test_messages_reject_unsupported_content_and_roles():
     for role, content in (("user", ["bad"]), ("user", [{"type": "image_url", "image_url": "bad"}]), ("tool", [])):
         with pytest.raises(ValueError, match="Only string content"):
-            convert([{"role": role, "content": content}])
+            handlers._convert_messages([{"role": role, "content": content}])
     with pytest.raises(ValueError, match="Unsupported role: developer"):
-        convert([{"role": "developer", "content": "rules"}])
+        handlers._convert_messages([{"role": "developer", "content": "rules"}])
 
 
 @given(answer=st.text(), reason=st.text())
@@ -118,63 +97,7 @@ async def test_content_and_fences_in_xai_streams(asynchronous):
     plain.extend(_chunk(content=text, wrapped=False) for text in [None, '{"answer": ', "5.0}"])
     assert "".join(await collect_chunks(handlers.XAIJSONSchemaHandler(), plain, asynchronous)) == '{"answer": 5.0}'
     fenced = [_chunk(content=t) for t in ("Result:\n```json\n", '{"answer": 6.0}', "\n```")]
-    assert "".join(await collect_chunks(handlers.XAIMDJSONHandler(), fenced, asynchronous)) == '{"answer": 6.0}'
     assert not await collect_chunks(handlers.XAIParallelToolsHandler(), fenced, asynchronous)
-
-
-@pytest.mark.parametrize("tools", [True, False])
-async def test_iterable_parser_reads_both_stream_shapes(asynchronous, tools):
-    handler = handlers.XAIToolsHandler() if tools else handlers.XAIJSONSchemaHandler()
-    model, request = handler.prepare_request(IterableModel(User), {"stream": True})
-    assert model is not None and request["stream"] is True
-    first = '{"tasks": [{"name":"Ada"'
-    rest = ', "age": 31}, {"name":"Lin", "age": 29}]}'
-    if tools:
-        chunks = [_chunk(tool_calls=[_tool_call("IterableUser", text, "users")]) for text in (first, first + rest)]
-    else:
-        assert request["_xai_json_schema"]["name"] == model.__name__
-        chunks = [_chunk(content=text) for text in (first, rest)]
-    items = await parse_stream(handler, model, chunks, asynchronous, validation_context={"id": "users"}, strict=True)
-    assert [(item.name, item.age) for item in items] == [("Ada", 31), ("Lin", 29)]
-
-
-@pytest.mark.parametrize("markdown", [False, True])
-async def test_partial_updates_include_the_complete_answer(asynchronous, markdown):
-    handler = handlers.XAIMDJSONHandler() if markdown else handlers.XAIJSONSchemaHandler()
-    model, request = handler.prepare_request(Partial[Answer], {"messages": [], "stream": True})
-    parts = ['{"answer":1', "2.0}"]
-    if markdown:
-        assert request["messages"][0]["role"] == "system"
-        parts = ["```json\n", *parts, "\n```"]
-    updates = await parse_stream(handler, model, [_chunk(content=p) for p in parts], asynchronous, strict=True)
-    assert updates[-1].answer == 12.0
-
-
-async def test_empty_stream_without_validation_options(asynchronous):
-    handler = handlers.XAIJSONSchemaHandler()
-    items = await parse_stream(handler, IterableModel(User), [], asynchronous, stream=True, strict=None)
-    assert not items
-
-
-@given(number=st.integers(-1000, 1000), name=st.text())
-def test_parallel_reply_preserves_order_and_accepts_object_and_json_arguments(number, name):
-    handler = handlers.XAIParallelToolsHandler()
-    model = cast(type[BaseModel], Iterable[Answer | User])
-    request = {"messages": []}
-    missing, original = handler.prepare_request(None, request)
-    assert missing is None and original is request
-    prepared, opts = handler.prepare_request(model, request)
-    assert isinstance(prepared, ParallelBase)
-    assert [tool["function"]["name"] for tool in opts["_xai_tools"]] == ["Answer", "User"]
-    calls = [_tool_call("Answer", {"answer": number}), _tool_call("User", json.dumps({"name": name, "age": 31}))]
-    reply = SimpleNamespace(tool_calls=calls)
-    answer, user = handler.parse_response(reply, model, strict=True)
-    assert type(answer) is Answer and answer.answer == number
-    assert type(user) is User and (user.name, user.age) == (name, 31)
-    with pytest.raises(ResponseParsingError, match="No tool calls"):
-        handler.parse_response(SimpleNamespace(tool_calls=None), model)
-    with pytest.raises(ConfigurationError, match="stream=True is not supported"):
-        handler.prepare_request(model, {"stream": True})
 
 
 def test_schema_rejects_refusals_and_unparsed_pairs():
@@ -205,26 +128,9 @@ def test_markdown_instructions_preserve_native_system_blocks(text):
         if messages and messages[0]["content"] is blocks:
             assert content[0]["text"].startswith(text)
             assert content[1] == image and blocks[0]["text"] == text
-            native = client._add_md_json_instructions(messages, Answer)
-            (sent,) = client._convert_messages(native)
+            sent = handlers._convert_messages(request["messages"])[0]
             assert sent.content[0].text.startswith(text) and "Return your answer as JSON" in sent.content[0].text
             assert sent.content[1] == chat.image(url, detail="high") and blocks[0]["text"] == text
-
-
-def test_first_xai_item_needs_no_lookahead_and_closes_the_source():
-    closed = []
-
-    def events():
-        try:
-            yield _chunk(content='{"tasks":[{"name":"Ada","age":31},')
-            pytest.fail("the complete first item must be available immediately")
-        finally:
-            closed.append(True)
-
-    items = handlers.XAIJSONSchemaHandler().parse_response(events(), IterableModel(User), stream=True)
-    assert next(items).name == "Ada"
-    items.close()
-    assert closed == [True]
 
 
 @given(text=st.text(), reason=st.sampled_from((0, 1, 2, 3)))

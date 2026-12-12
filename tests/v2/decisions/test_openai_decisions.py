@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from contextlib import AsyncExitStack
 from copy import deepcopy
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 from unittest.mock import Mock
 
 import httpx
@@ -107,30 +107,24 @@ async def client(request, decision_endpoint, http_client, asynchronous):
             wrapped = instructor.from_openai(sdk, mode=instructor.Mode.DECISIONS)
         else:
             wrapped = decision_endpoint.connect(OPENAI, http_client)
-        if isinstance(wrapped, instructor.AsyncDecisionsClient):
-            async with wrapped:
-                yield wrapped
-        else:
-            with wrapped:
-                yield wrapped
+        yield wrapped
+        await resolve(wrapped.close(), asynchronous)
         assert not (sdk.is_closed() if request.param == "sdk" else http_client.is_closed)
 
 
 @pytest.mark.parametrize("native_input", [None, [{"role": "user", "content": PARTS}]], ids=["context", "parts"])
 async def test_openai_decisions_round_trip(decision_endpoint, asynchronous, client, native_input):
     raw = completion()
-    decision_endpoint.response = deepcopy(raw)
+    decision_endpoint.response = raw
     context = {"policy": "moderation", "text": "A disputed comment"}
     original = deepcopy(context)
-    options: dict[str, Any] = (
-        dict(
-            prompt_cache_key="test",
-            prompt_cache_options={"mode": "explicit", "ttl": "30m"},
-            safety_identifier="test-id",
-        )
-        if native_input
-        else {}
-    )
+    options = {}
+    if native_input:
+        options = {
+            "prompt_cache_key": "test",
+            "prompt_cache_options": {"mode": "explicit", "ttl": "30m"},
+            "safety_identifier": "test-id",
+        }
     reply = client.create_with_completion(response_model=Decision, context=context, input=native_input, **options)
     result, returned = await resolve(reply, asynchronous)
     assert result.model_dump() == {"action": "review", "probability": 0.8, "severity": 7.0}
@@ -159,31 +153,24 @@ async def test_openai_decisions_round_trip(decision_endpoint, asynchronous, clie
     assert decision_endpoint.calls == [OPENAI.request({**options, "input": evidence, "questions": questions})]
 
 
-@pytest.mark.parametrize(
-    ("index", "patch", "error"),
-    [
-        (None, {}, "answers array"),
-        (None, [], "answer count"),
-        (0, None, "answer name"),
-        (0, {"name": "other"}, "answer name"),
-        (0, {"type": "score"}, "answer type"),
-        (0, {"type": "refusal"}, "refused"),
-        (0, {"choice": "unknown"}, "invalid choice"),
-        (1, {"probability": 1.1}, "invalid noul"),
-        (2, {"score": 3}, "invalid score"),
-    ],
-)
-async def test_openai_invalid_answers_fail(decision_endpoint, asynchronous, client, index, patch, error):
-    raw = completion()
-    if index is None:
-        raw["answers"] = patch
-    else:
-        entry = raw["answers"][index]
-        raw["answers"][index] = None if patch is None else entry | patch
-    decision_endpoint.response = raw
-    with pytest.raises(ValueError, match=error):
-        await resolve(client.create(response_model=Decision, context={"policy": "moderation"}), asynchronous)
-    assert len(decision_endpoint.calls) == 1
+async def test_openai_invalid_answers_fail(decision_endpoint, asynchronous, client):
+    choice, predicate, score = completion()["answers"]
+    invalid = (
+        ({}, "answers array"),
+        ([], "answer count"),
+        ([None, predicate, score], "action:.*answer name"),
+        ([score, predicate, choice], "action:.*answer name"),
+        ([dict(choice, type="score"), predicate, score], "action:.*answer type"),
+        ([dict(choice, type="refusal"), predicate, score], "action:.*refused"),
+        ([dict(choice, choice="unknown"), predicate, score], "action: invalid choice"),
+        ([choice, dict(predicate, probability=1.1), score], "probability: invalid noul"),
+        ([choice, predicate, dict(score, score=3)], "severity: invalid score"),
+    )
+    for n, (answers, error) in enumerate(invalid, 1):
+        decision_endpoint.response = {"answers": answers}
+        with pytest.raises(ValueError, match=error):
+            await resolve(client.create(response_model=Decision, context={"policy": "moderation"}), asynchronous)
+        assert len(decision_endpoint.calls) == n
 
 
 def test_openai_structured_question_metadata_is_preserved():

@@ -3,7 +3,7 @@ title: Prompt templates and validation context
 description: Render a reusable Jinja template and pass the same request context to Pydantic validators.
 ---
 
-# Prompt templating
+# Prompt Templating
 
 Install `instructor[openai,templates]` for these examples and set
 `OPENAI_API_KEY`. For another provider, choose its
@@ -35,10 +35,10 @@ user = client.create(
 print(user.name, user.age)
 ```
 
-You can reuse `messages` and supply a different biography on the next
-call. The template is rendered for each request. When rendering is
-enabled, using an undefined variable raises an error. An absent or empty
-context skips rendering.
+You can reuse the same `messages`. Each call renders the template afresh.
+If you set a default `context` on the client, a per-call dictionary replaces it.
+Omit it or pass `None` to keep the default. Pass `{}` to skip rendering.
+An undefined variable raises an error when rendering is enabled.
 
 ### Context is available to Pydantic validators
 
@@ -46,7 +46,7 @@ A field or model validator can read `ValidationInfo.context`. This lets
 you check an answer against the same source the provider received.
 See [validating an exact quotation](reask_validation.md#using-context-for-dynamic-validation).
 
-### Jinja syntax
+### Jinja Syntax
 
 Use a loop to include a variable number of references. Keep the
 reference text and question in the context.
@@ -92,7 +92,7 @@ allowing untrusted users to supply template code can expose data or
 consume excessive resources. A sandbox cannot prevent a model from
 following misleading instructions in the rendered text.
 
-### Working with secrets
+### Working with Secrets
 
 Values interpolated into a prompt are sent to the provider. Calling
 `SecretStr.get_secret_value()` in a template reveals the plaintext.

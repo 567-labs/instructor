@@ -9,21 +9,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
-### Provider matching and request behavior
-
-- Sync and async partial streams skip empty fragments, reduce intermediate updates after 8,192 characters and reject input beyond 1,048,576 characters. The last update still flushes at the end of the stream. ([#3185](https://github.com/567-labs/instructor/issues/3185))
-- The [factory guide](docs/concepts/from_provider.md) lists the SDK extra and initial mode for each prefix. Instructor matches the exact prefix before the first slash, preserves the rest of the model ID and rejects unsupported modes before constructing a client. Databricks keeps its provider identity and LiteLLM rejects the SDK-only Responses endpoint. ([#3179](https://github.com/567-labs/instructor/pull/3179))
-- Clients created for OpenRouter, Azure and other named OpenAI-compatible endpoints omit ambient OpenAI account settings and custom headers. Pass them explicitly if required. Caller-owned clients keep their settings. The default destination for `HUBRIS_API_KEY` is now `api.hubris.pro`. An explicit `api.hubris.pw` URL still works.
-- Google accepts `enterprise=` for Vertex AI, preserves `system=` followed by history instructions, and runs JSON validation once with the caller’s context. The raw SDK response’s `.parsed` field may be a dictionary. Use Instructor’s returned object for the validated model. ([#3154](https://github.com/567-labs/instructor/issues/3154))
-- Google and Bedrock tool arguments use JSON validation, including for strict dates and UUIDs. A wrapped Bedrock client with a model now uses the same default mode as `bedrock/`. A wrapped Anthropic client defaults to 4,096 output tokens. Explicit settings take precedence.
-- Empty parallel tool replies raise a retryable parsing error. OpenRouter schema corrections request JSON. Native xAI renders context templates and supports response caching while keeping its single attempt for non-parallel modes. ([#3203](https://github.com/567-labs/instructor/issues/3203), [#3139](https://github.com/567-labs/instructor/issues/3139))
-- `BatchProcessor.get_results(id, file_path)` downloads once and parses the saved snapshot. It no longer fetches a second copy.
-
 ### Fixed
-- Batch parsers validate JSON `null` for nullable root models and still reject missing data (#3217). `BatchJob` accepts matching tool arguments when the message text is blank. ([#3213](https://github.com/567-labs/instructor/pull/3213))
-- `instructor batch create` exits with status 1 on generation errors and preserves any existing file. ([#3216](https://github.com/567-labs/instructor/pull/3216))
-- Chat, Mistral and Writer pair each replayed tool call with its correction. They omit undeclared calls and keep text-only retries free of unanswered calls. Provider extensions can call the parent handler's `handle_reask` directly.
-- Response caching skips opaque credentials and malformed Unicode. The standalone `make_cache_key` helper raises `UnicodeError` on literal surrogates. Existing hashes for valid text remain stable.
 - **CLI**: `instructor files download` uses `files.content` and writes raw bytes. `files list` reads every page, and `files delete` exits nonzero on failure. ([#2979](https://github.com/567-labs/instructor/issues/2979), [#2984](https://github.com/567-labs/instructor/issues/2984))
 - **CLI (Anthropic batch)**: `batch download-file` and `batch results` keep the existing file when the result stream fails.
 - **Batch (OpenAI)**: Result downloads replace the destination atomically, in-memory uploads are named `batch.jsonl`, cancelled batches return partial results, and stopped batches with no finished requests return immediately. ([#3008](https://github.com/567-labs/instructor/issues/3008), [#2996](https://github.com/567-labs/instructor/issues/2996))
@@ -88,44 +74,29 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [2.0.0.dev1] - 2026-12-11
 
-### Instructor 2.0 development
+### Breaking changes
 
-- Chat and Messages validate the requested tool even when another tool has the same fields. Duplicate matching calls are ambiguous for a single record. Explicit refusals, Google prompt blocks, provider interruptions and content filters stop extraction. Streamed fragments retain their original tool identity.
-- Deprecated aliases report the calling line. The [migration guide](docs/integrations/deprecations.md) lists the replacements.
-- DeepSeek selects tools automatically when thinking is enabled. Tool retries return the previous assistant message with its provider-supplied reasoning. Explicit choices take precedence. Azure examples now use a deployment placeholder, and the live Azure tests require `AZURE_OPENAI_DEPLOYMENT`.
-- Together now defaults to `https://api.together.ai/v1`. Explicit URLs, including the previous `.xyz` endpoint, still work. Model suggestions and examples use `together/Qwen/Qwen3.8-Flash` and `writer/palmyra-x6`. Explicit model IDs pass through unchanged.
-- The migration guide documents the client factories and patch API that remain available. Runnable examples share their source with the guides, use supported model IDs and avoid retired pandas and Logfire APIs. The SQL example accepts only typed filters and uses bound values.
-- The [example index](examples/README.md) maps retired demo scripts to current guides. The batch demo prepares requests offline. Use the batch CLI for remote operations. Code-generation demos print their output without writing files.
-- Cohere partial streams accept Markdown fences split across events and preserve backticks inside field values.
-- Anthropic `Mode.JSON_SCHEMA` always uses `output_config.format` on supported SDKs. An old `output_format` keyword warns and is replaced by the response schema. Use `Mode.JSON` to request prompt-based JSON. An obsolete SDK without a schema transformer now raises an import error.
-- The dated Azure factory now uses `2024-10-21` by default. Pass `api_version` or set `OPENAI_API_VERSION` to override it. An explicit credential takes precedence over both Azure credential variables. Passing conflicting credentials now raises an error.
-- `llm_validator` now inherits the bound model and sampling options. An unbound OpenAI client still uses `gpt-6-luna`. For other unbound clients, specify a model. Pass `temperature=0` for the previous sampling setting if your model accepts it.
-- Chat-compatible and Anthropic tool modes now preserve an explicit `tool_choice`, including for parallel calls. Omitting it keeps the model default.
-- Cohere, xAI and Vertex AI parallel tools raise `IncompleteOutputException` on token limits even if a partial response has valid JSON. An xAI iterable yields completed items before raising. Partial streams retain their latest snapshot.
+- [Instructor 2.0](https://github.com/567-labs/instructor/pull/3179) requires Python 3.10+ and Pydantic 2.8+ (2.12+ on Python 3.14 and later). The base install has no provider SDK. Choose `instructor[openai]`, `instructor[anthropic]` or both. [`legacy`](docs/installation.md) restores the former default dependencies.
+- Removed fine-tuning, dataset capture, `instructor jobs`, `instructor.cli.jobs`, `instructor.distil`, `Instructions` and `FinetuneFormat`. [Uploads](docs/cli/files.md) default to `user_data` and reject the training purpose. Existing provider resources and inference with fine-tuned model IDs are unaffected.
+- Retired the Fireworks 0.x adapter and private per-provider factory helpers. [Check SDK minimums and deprecated APIs](docs/integrations/deprecations.md) before upgrading. The [example index](examples/README.md) maps retired scripts to current guides.
+- Instructor rejects ambiguous or mismatched tool replies. Refusals and token limits can raise `IncompleteOutputException` during iteration. Partial streams emit fewer previews after 8,192 characters and reject input above 1,048,576 characters. ([#3185](https://github.com/567-labs/instructor/issues/3185))
 
-- **Breaking change.** Instructor no longer provides `instructor jobs`, `instructor.cli.jobs`, `instructor.distil`, `Instructions`, or `FinetuneFormat`. This includes the `distil(mode="dispatch")` shortcut. Use the normal structured inference API with your model ID. [File uploads](docs/cli/files.md) default to `user_data` and reject the training purpose. This change does not modify existing provider resources.
-- The OpenAI client uses the current Responses API for supported models that require it, including in batch jobs. Explicit settings take precedence. Extracted results exclude model commentary and unrelated tools.
-- Anthropic, Bedrock and batch jobs share tool defaults for current Claude families. The [model guide](docs/integrations/model-selection.md), type suggestions and test fixtures use the same model IDs.
-- A token budget stops validation retries when reported usage contradicts known input and output counts. Strict schema conversion rejects cyclic Python wrappers and preserves recursive references.
-- Decisions reuses the SDK or an available HTTPX transport. Anthropic-only installs omit the unused XML parser. OpenAI 3 installs do not need a second HTTPX generation.
-- Scaled decision scores stay inside narrow floating-point bounds. Oversized integer scores and bounds raise validation errors.
-- **Breaking change.** The Fireworks 0.x adapter is gone. Optional SDK minimums are Fireworks 1.2, Cohere 5.14, Cerebras 1.13, Groq 0.13 and xAI 1.0. The CLI requires Typer 0.16.1 and Decisions requires HTTPX 0.27.2.
-- Connection settings stay on the SDK client. Cerebras connects on the first request unless `warm_tcp_connection=True`. A missing native client class produces an upgrade hint. Missing transports retain their original import error.
-- Streamed records accept metadata before the `tasks` key, including escaped JSON keys. xAI supports both `outputs` and the older `choices` field.
-- `create_with_completion` can return the latest raw completion alongside scalars and parallel iterators.
-- `validation_feedback="compact"` limits retry corrections to schema fields and built-in error codes. Full feedback remains the default.
-- Patched functions infer scalar and collection results as well as models. Async stream extractors expose generators directly.
-- Native Groq and beta Anthropic usage count toward retry budgets. OpenRouter upstream costs accumulate, batch results expose per-row `usage`, and listeners receive independent snapshots.
-- The first OpenAI Chat response seeds token totals. Retry totals and usage hooks keep independent copies of nested SDK records and metadata.
-- CLI batch refreshes keep the selected provider. OpenAI batch downloads now use the same atomic export and error files as the Python API. Upload polling stops checking files as soon as they finish.
-- Batch writers compile one schema per batch and stream rows to the destination. `BatchProcessor.iter_results` downloads one copy and yields typed successes or errors.
-- Provider adapters validate parallel calls before exposing results. Cohere V1 preserves native history, and Anthropic avoids rebuilding a validator for each successful tool response.
-- Shared JSON prompts keep the full schema and shorten the instructions around it.
-- The core install has no provider SDK. Choose `instructor[openai]`, `instructor[anthropic]` or both. `instructor[legacy]` restores the previous default dependencies.
-- CLI, remote media, templates, fuzzy citations and direct HTTP decision clients are optional. See the [installation guide](docs/installation.md).
-- xAI iterable streams yield each completed record immediately, close the source on early exit and report an unfinished record. Native streaming validation receives the request context.
-- Bedrock's asynchronous wrapper runs blocking boto3 calls in a worker thread.
-- Loading the public factory defers provider setup. Chat, Responses and Messages usage accounting runs without importing an unrelated SDK.
+### Provider matching
+
+- The [factory](docs/concepts/from_provider.md) looks up the exact prefix before the first slash, checks the mode, then loads the selected SDK and wrapper. Named gateways ignore ambient OpenAI credentials and custom headers. Caller-owned clients keep their settings.
+- [OpenAI](docs/integrations/model-selection.md) selects Responses for models that require it, including in batches. Anthropic and Bedrock share Claude tool defaults. Anthropic uses `output_config.format` for JSON Schema. Explicit tool choices take precedence.
+- Google accepts `enterprise=` for Vertex AI, preserves system instructions and validates JSON once with the caller’s context. Use the validated result even when the SDK’s `.parsed` is a dictionary. ([#3154](https://github.com/567-labs/instructor/issues/3154))
+- Databricks keeps its provider identity. LiteLLM rejects the SDK-only Responses endpoint. Azure defaults to `2024-10-21` and rejects conflicting credentials. Hubris and Together use `api.hubris.pro` and `api.together.ai`. See the [migration guide](docs/concepts/migration.md).
+- Empty parallel replies are retryable. Chat adapters pair each declared call with its correction. OpenRouter requests corrected JSON, DeepSeek preserves reasoning, and native xAI supports templates and caching. ([#3203](https://github.com/567-labs/instructor/issues/3203), [#3139](https://github.com/567-labs/instructor/issues/3139))
+
+### Requests, streaming and batches
+
+- Client-level `context` reaches templates and validators. A per-call value replaces it, including `{}`. Factories and Responses helpers type-check shared options and infer sync or async clients, including Decisions.
+- `create_with_completion` returns the latest raw response alongside scalars and parallel iterators. `validation_feedback="compact"` limits corrections to schema fields and built-in error codes. Full feedback remains the default.
+- Streams preserve tool identity, close on early exit and reject unfinished records. Iterable models can resolve forward references with `model_rebuild()`. Bedrock runs blocking calls in a worker thread for async clients.
+- Token budgets reject inconsistent counts. Usage includes Groq and beta Anthropic tokens, cumulative OpenRouter costs and independent snapshots for listeners. Scaled Decisions scores stay within bounds.
+- OpenAI receives only the file name of a local PDF. The cache skips opaque credentials and malformed Unicode. `make_cache_key` raises `UnicodeError` on literal surrogates.
+- Batch writers compile one schema and stream rows. `get_results` and `iter_results` download once. Parsers distinguish nullable JSON from missing data and accept matching tool arguments with blank message text. Failed CLI writes preserve existing files. ([#3217](https://github.com/567-labs/instructor/issues/3217), [#3213](https://github.com/567-labs/instructor/pull/3213), [#3216](https://github.com/567-labs/instructor/pull/3216))
 
 ## [1.18.0] - 2026-09-26
 

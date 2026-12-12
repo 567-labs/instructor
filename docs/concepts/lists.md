@@ -29,8 +29,8 @@ print([user.name for user in users])
 
 ## Extracting tasks using Iterable
 
-With ordinary non-streaming extraction, `Iterable[User]` from
-`collections.abc` also returns a materialized list. Use
+With a synchronous client, `create(Iterable[User], ...)` returns a
+materialized list by default. Import `Iterable` from `collections.abc`. Use
 [`create_with_completion()`](raw_response.md#raw-response-with-a-list-response-model)
 if you need the validated collection and its provider metadata.
 
@@ -60,6 +60,8 @@ Close the stream when you stop reading and handle
 
 ## Asynchronous streaming
 
-Use `async for` directly on `client.create_iterable(...)`. For
-`client.create(..., stream=True)`, await the call first. See the
+Use `async for` directly on `client.create_iterable(...)`. Outside
+parallel mode, `await client.create(Iterable[User], ...)` enables streaming
+automatically. Use `AsyncIterable[User]` for accurate type inference or
+`list[User]` for a materialized list. See the
 [async example](iterable.md#asynchronous-usage).

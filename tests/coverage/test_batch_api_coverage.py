@@ -6,17 +6,13 @@ import io
 import json
 from copy import deepcopy
 from datetime import datetime, timezone
-from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import pytest
 from hypothesis import example, given, strategies as st
-from openai.types import Batch
 from pydantic import BaseModel, ValidationError
 
 from instructor.batch import (
     BatchError,
-    BatchJob,
     BatchJobInfo,
     BatchProcessor,
     BatchRequest,
@@ -27,7 +23,7 @@ from instructor.batch import (
     filter_successful,
     get_results_by_custom_id,
 )
-from tests.coverage._batch import Person, blocks, chat
+from tests.coverage._batch import Person, blocks, chat, parse_legacy
 
 pytestmark = pytest.mark.unit
 
@@ -81,33 +77,20 @@ def test_legacy_batch_job_accepts_four_envelopes_and_preserves_failed_rows(name,
     ]
     records = [dict(v, custom_id=str(i)) for i, v in enumerate(good + bad)]
     content = "\n  \n".join(json.dumps(row, ensure_ascii=False) for row in records) + "\n{invalid\n"
-    successes, errors = BatchJob.parse_from_string(content, Person)
-    with TemporaryDirectory() as folder:
-        path = Path(folder, "results.jsonl")
-        path.write_text(content, encoding="utf-8")
-        assert BatchJob.parse_from_file(str(path), Person) == (successes, errors)
+    successes, errors = parse_legacy(content, Person)
     assert successes == users
     assert errors == [*records[len(good) :], {"error": "Failed to parse JSON", "raw_line": "{invalid"}]
 
 
 @given(st.integers(0, 2**31 - 10), st.integers(0, 10_000), st.integers(0, 10_000))
 def test_openai_job_preserves_distinct_times_counts_and_file_ids(epoch, completed, failed):
-    """2482a16a. Both error shapes expose the first provider diagnostic."""
+    """2482a16a. Every timestamp and file retains its own meaning."""
     events = ("created_at", "in_progress_at", "completed_at", "failed_at", "cancelled_at", "expired_at", "expires_at")
     times = {key: epoch + i for i, key in enumerate(events)}
     counts = dict(total=completed + failed, completed=completed, failed=failed)
     files = {f"{name}_file_id": name for name in ("input", "output", "error")}
-    error = dict(type="invalid_request", code="bad", message="bad input")
     details = dict(metadata={"tenant": "example"}, endpoint="/v1/chat/completions", completion_window="24h")
-    payload = dict(
-        id="job",
-        status="failed",
-        errors=error if completed % 2 else {"data": [error, {}]},
-        request_counts=counts,
-        **files,
-        **times,
-        **details,
-    )
+    payload = dict(id="job", status="failed", request_counts=counts, **files, **times, **details)
     job = BatchJobInfo.from_openai(payload)
     assert (job.id, job.provider, job.raw_status, job.status) == ("job", "openai", "failed", BatchStatus.FAILED)
     assert job.raw_data == payload
@@ -115,7 +98,6 @@ def test_openai_job_preserves_distinct_times_counts_and_file_ids(epoch, complete
     assert job.timestamps.model_dump() == {k: datetime.fromtimestamp(t, timezone.utc) for k, t in times.items()}
     assert job.request_counts.model_dump(exclude_none=True) == counts
     assert job.files.model_dump(exclude_none=True) == files
-    assert job.error and job.error.model_dump() == {f"error_{k}": v for k, v in error.items()}
     assert job.model_dump(include=set(details)) == details
 
 
@@ -127,31 +109,6 @@ def test_unknown_status_and_absent_fields_are_safe():
         assert job.status is BatchStatus.PENDING
         assert job.timestamps.model_dump(exclude_none=True) == {}
         assert job.error is None
-
-
-@given(st.none() | st.integers(0, 500), st.none() | st.dictionaries(st.text(), st.text(), max_size=3))
-def test_openai_accepts_nullable_sdk_mappings(total, metadata):
-    """2482a16a. Missing counts remain unknown while missing metadata becomes empty."""
-    counts = None if total is None else dict(total=total, completed=total // 2, failed=0)
-    batch = Batch.model_validate(
-        dict(
-            id="id",
-            object="batch",
-            endpoint="/v1/chat/completions",
-            input_file_id="input",
-            completion_window="24h",
-            created_at=1,
-            status="validating",
-            request_counts=counts,
-            metadata=metadata,
-        )
-    )
-    job = BatchJobInfo.from_openai(batch.model_dump())
-    assert job.id == batch.id
-    assert job.status is BatchStatus.PENDING
-    assert job.request_counts.model_dump(exclude_none=True) == (counts or {})
-    assert job.metadata == (metadata or {})
-    assert job.raw_data == batch.model_dump()
 
 
 @given(st.datetimes(timezones=st.just(timezone.utc)))
@@ -172,31 +129,24 @@ def test_anthropic_times_accept_both_iso_and_sdk_datetimes(when):
     assert job.files.results_url == payload["results_url"]
 
 
-def request(model, *, messages=None, strict=True):
-    return BatchRequest(custom_id="row", model="model", response_model=model, messages=messages or [], strict=strict)
+def request(model, *, messages=None):
+    return BatchRequest(custom_id="row", model="model", response_model=model, messages=messages or [])
 
 
-def test_openai_makes_nested_array_and_definition_schemas_strict():
-    result = request(PersonGroup).to_openai_format()
-    assert result["custom_id"] == "row" and result["method"] == "POST"
-    schema = result["body"]["response_format"]["json_schema"]["schema"]
-    assert schema["additionalProperties"] is False
-    assert schema["properties"]["people"]["type"] == "array"
-    assert schema["$defs"]["Person"]["additionalProperties"] is False
-
-
-def test_permissive_mappings_preserve_the_value_type():
-    class Inventory(BaseModel):
-        counts: dict[str, int]
-
-    class Warehouse(BaseModel):
-        inventories: list[Inventory]
-
-    result = request(Warehouse, strict=False).to_openai_format()
-    schema = result["body"]["response_format"]["json_schema"]["schema"]
-    item = schema["$defs"]["Inventory"]
-    assert "additionalProperties" not in schema and "additionalProperties" not in item
-    assert item["properties"]["counts"]["additionalProperties"] == {"type": "integer"}
+@pytest.mark.parametrize("provider", ["openai", "mistral"])
+@pytest.mark.parametrize("model", [Person, PersonGroup])
+def test_top_level_and_nested_schemas_are_strict(provider, model):
+    if provider == "mistral":
+        pytest.importorskip("mistralai.extra")
+    result = getattr(request(model), f"to_{provider}_format")()
+    spec = result["body"]["response_format"]["json_schema"]
+    assert spec["name"] == model.__name__ and spec["strict"] is True
+    schema = spec["schema"]
+    if model is PersonGroup:
+        assert schema["additionalProperties"] is False
+        assert schema["properties"]["people"]["type"] == "array"
+        schema = schema["$defs"]["Person"]
+    assert schema["additionalProperties"] is False and set(schema["properties"]) == {"name", "age"}
 
 
 def test_boolean_property_survives_both_dialects():

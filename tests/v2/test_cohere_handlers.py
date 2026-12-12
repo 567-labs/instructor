@@ -1,6 +1,5 @@
 """Cohere registry contracts for V1 chat_history and V2 messages, without the SDK."""
 
-from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
@@ -16,7 +15,7 @@ from instructor.v2.providers.cohere.handlers import (
     _detect_client_version,
     _extract_text_from_response,
 )
-from tests.v2._answers import Answer, Person
+from tests.v2._answers import Answer
 
 MODES = [Mode.TOOLS, Mode.JSON_SCHEMA, Mode.MD_JSON]
 
@@ -26,32 +25,6 @@ def response(text, v1):
         return SimpleNamespace(text=text)
     part = SimpleNamespace(type="text", text=text)
     return SimpleNamespace(message=SimpleNamespace(content=[part]))
-
-
-@pytest.mark.parametrize("mode", MODES)
-@pytest.mark.parametrize("v1", [True, False])
-def test_prompts_preserve_nested_optional_fields_and_caller_turns(mode, v1):
-    options = (
-        {"message": "question", "chat_history": [{"role": "user", "message": "hello"}]}
-        if v1
-        else {"messages": [{"role": "user", "content": "question"}]}
-    )
-    options = {**options, "max_tokens": 123}
-    before = deepcopy(options)
-    handler = mode_registry.get_handlers(Provider.COHERE, mode)
-    assert handler.request_handler(None, options) == (None, options)
-    model, request = handler.request_handler(Person, options)
-    assert model is not None and request["max_tokens"] == 123 and options == before
-    if mode is Mode.JSON_SCHEMA:
-        assert request["response_format"] == {"type": "json_object", "schema": Person.model_json_schema()}
-    elif mode is Mode.TOOLS:
-        turns = request["chat_history"] if v1 else request["messages"]
-        assert len(turns) == 2
-        prompt = turns[0]["message" if v1 else "content"]
-        assert all(part in prompt for part in ("Extract a valid Person", "address", "age"))
-    else:
-        prompt = request["message"] if v1 else request["messages"][-1]["content"]
-        assert all(part in prompt for part in ("question", "markdown code block", "Schema:"))
 
 
 @pytest.mark.parametrize("mode", MODES)

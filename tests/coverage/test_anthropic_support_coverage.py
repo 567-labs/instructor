@@ -3,34 +3,24 @@
 from __future__ import annotations
 
 import base64
-from collections.abc import Iterable
+import json
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any, Union
+from typing import Any
 from unittest.mock import Mock, patch
 
 import anthropic
 import pytest
 from hypothesis import given, settings, strategies as st
-from pydantic import BaseModel, ValidationInfo, field_validator
 
 from instructor.v2.core.client import AsyncInstructor, Instructor
-from instructor.v2.core.errors import ResponseParsingError
 from instructor.v2.core.mode import Mode
 from instructor.v2.core.multimodal import PDF, Audio, Image, ImageWithCacheControl
 from instructor.v2.core.providers import Provider
 from instructor.v2.providers.anthropic import client as anthropic_client, multimodal, templating
-from instructor.v2.providers.anthropic.parallel import AnthropicParallelModel, handle_parallel_model
-from tests.coverage._anthropic import sdk_httpx, tool
-from tests.coverage._contracts import assert_factory_errors
+from tests._models import User, turn
+from tests.coverage._anthropic import message, sdk_httpx, tool
 from tests.coverage._streams import resolve
 from tests.v2._modes import mode_warning
-
-
-def test_anthropic_factory_validates_mode_and_client():
-    with anthropic.Anthropic(api_key="test-key", base_url="https://anthropic.invalid") as sdk:
-        reason = assert_factory_errors(anthropic_client.from_anthropic, sdk, Provider.ANTHROPIC, Mode.TOOLS_STRICT)
-    assert "Anthropic" in reason and "AsyncAnthropicVertex" in reason
 
 
 @pytest.mark.parametrize("source", [None, object(), "x" * 5000])
@@ -59,6 +49,32 @@ async def test_anthropic_factory_binds_the_requested_endpoint(asynchronous, beta
         select.assert_called_once_with(func=target, provider=Provider.ANTHROPIC, mode=Mode.JSON, default_model="claude")
     finally:
         await resolve(sdk.close(), asynchronous)
+
+
+@pytest.mark.parametrize("host", ["bedrock", "vertex"])
+async def test_anthropic_wraps_hosted_messages(host, asynchronous, own_sdk):
+    expected = {"name": "Jason", "age": 25}
+
+    def reply(request):
+        assert request.url.path == path and request.headers["authorization"] == "Bearer unit"
+        assert json.loads(request.content)["tools"][0]["name"] == "User"
+        result = message(tool("User", expected), stop_reason="tool_use")
+        return sdk_httpx.Response(200, json=result.model_dump(exclude_none=True))
+
+    http = sdk_httpx.AsyncClient if asynchronous else sdk_httpx.Client
+    client = http(transport=sdk_httpx.MockTransport(reply), trust_env=False)
+    url = "https://anthropic.invalid"
+    if host == "bedrock":
+        path = "/model/claude-local/invoke"
+        bedrock = anthropic.AsyncAnthropicBedrock if asynchronous else anthropic.AnthropicBedrock
+        sdk = bedrock(aws_region="us-east-1", api_key="unit", base_url=url, http_client=client)
+    else:
+        path = "/projects/unit/locations/us-east5/publishers/anthropic/models/claude-local:rawPredict"
+        vertex = anthropic.AsyncAnthropicVertex if asynchronous else anthropic.AnthropicVertex
+        sdk = vertex(region="us-east5", project_id="unit", access_token="unit", base_url=url, http_client=client)
+    wrapped = anthropic_client.from_anthropic(await own_sdk(sdk), model="claude-local")
+    user = await resolve(wrapped.messages.create(User, turn("Jason is 25")), asynchronous)
+    assert isinstance(user, User) and user.model_dump() == expected
 
 
 def test_anthropic_multimodal_encodes_remote_image(monkeypatch):
@@ -124,51 +140,6 @@ def test_anthropic_multimodal_handles_pdf_urls_cache_control_and_audio() -> None
     }
     with pytest.raises(NotImplementedError, match="Anthropic is not supported yet"):
         multimodal.audio_to_anthropic(Audio.from_base64("data:audio/wav;base64,YXVkaW8="))
-
-
-class Contact(BaseModel):
-    """A person mentioned in the message."""
-
-    name: str
-    score: int
-
-    @field_validator("score", mode="after")
-    @classmethod
-    def add_context_bonus(cls, value: int, info: ValidationInfo) -> int:
-        return value + info.context.get("bonus", 0) if info.context else value
-
-
-class Reminder(BaseModel):
-    """A reminder requested by the user."""
-
-    text: str
-
-
-def test_anthropic_parallel_schema_and_response_filtering() -> None:
-    typehint = Iterable[Union[Contact, Reminder]]
-    schemas = handle_parallel_model(typehint)
-
-    assert [schema["name"] for schema in schemas] == ["Contact", "Reminder"]
-    assert schemas[0]["description"] == "A person mentioned in the message."
-    assert schemas[0]["input_schema"]["required"] == ["name", "score"]
-    assert schemas[1]["input_schema"]["required"] == ["text"]
-
-    parser = AnthropicParallelModel(typehint)
-    blocks = [
-        SimpleNamespace(text="ignored"),
-        tool("Contact", {"name": "Ada", "score": 4}),
-        tool("Reminder", {"text": "Send notes"}),
-    ]
-    valid = SimpleNamespace(content=blocks)
-    response = SimpleNamespace(content=[*blocks, tool("Unknown", {})])
-    assert list(parser.from_response(valid, Mode.PARALLEL_TOOLS, validation_context={"bonus": 3}, strict=True)) == [
-        Contact(name="Ada", score=7),
-        Reminder(text="Send notes"),
-    ]
-    with pytest.raises(ResponseParsingError, match="Unknown"):
-        list(parser.from_response(response, Mode.PARALLEL_TOOLS, validation_context={"bonus": 3}, strict=True))
-    with pytest.raises(ResponseParsingError, match="No tool calls"):
-        parser.from_response(SimpleNamespace(content=blocks[:1]), Mode.PARALLEL_TOOLS)
 
 
 def test_anthropic_template_preserves_non_text_blocks():

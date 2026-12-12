@@ -31,13 +31,14 @@ def _skip_reason(skip: ET.Element) -> str:
     return "other (see pytest -rs logs)"
 
 
-def outcomes(report: Path) -> tuple[Counter[str], Counter[str]] | None:
+def summarize(report: Path) -> str:
+    unknown = "No usable JUnit report. Execution and counts are unknown.\n"
     try:
         root = ET.parse(report).getroot()
     except (ET.ParseError, OSError):
-        return None
+        return unknown
     if root.tag not in {"testsuites", "testsuite"}:
-        return None
+        return unknown
     counts: Counter[str] = Counter()
     reasons: Counter[str] = Counter()
     for case in root.iter("testcase"):
@@ -52,30 +53,18 @@ def outcomes(report: Path) -> tuple[Counter[str], Counter[str]] | None:
             reasons[_skip_reason(skip)] += 1
         else:
             counts["passed"] += 1
-    return counts, reasons
-
-
-def summarize(report: Path) -> str:
-    heading = f"### {report.stem}\n\n"
-    if (result := outcomes(report)) is None:
-        return heading + "No usable JUnit report. Execution and counts are unknown.\n"
-    counts, reasons = result
+    if not counts:
+        return "No test outcomes recorded. Provider behavior is unverified.\n"
+    columns = ("passed", "failed", "errors", "skipped")
     lines = [
-        heading,
+        "## Provider test outcomes\n",
+        "Each test can make several API calls.\n",
         "| Passed | Failed | Errors | Skipped |",
         "| ---: | ---: | ---: | ---: |",
+        "| " + " | ".join(str(counts[key]) for key in columns) + " |",
     ]
-    lines.append(
-        "| "
-        + " | ".join(
-            str(counts[key]) for key in ("passed", "failed", "errors", "skipped")
-        )
-        + " |"
-    )
-    if not counts:
-        lines.append("\nNo test outcomes recorded; this is not provider validation.")
-    elif counts["passed"] == 0:
-        lines.append("\nNo passing tests recorded; this is not provider validation.")
+    if not counts["passed"]:
+        lines.append("\nNo passing tests recorded.")
     for reason, count in sorted(reasons.items()):
         lines.append(f"\n- {reason}: {count}")
     return "\n".join(lines) + "\n"
@@ -84,26 +73,7 @@ def summarize(report: Path) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reports", type=Path, required=True)
-    parser.add_argument(
-        "--requirements",
-        nargs="*",
-        default=os.environ.get("PROVIDER_TEST_REQUIREMENTS", "").split(),
-    )
-    args = parser.parse_args()
-    initial = args.reports / "provider-evidence-initial.xml"
-    lines = [
-        "## Provider test evidence\n",
-        "Each report counts pytest outcomes for its selected cases. A test may make several API calls.\n",
-    ]
-    for key in args.requirements:
-        flag = os.environ.get(f"HAS_{key}")
-        present = flag == "true" if flag is not None else bool(os.environ.get(key))
-        state = "present" if present else "missing"
-        lines.append(f"- `{key}`: {state}")
-    # Always represent the initial run, even when only a later report exists.
-    reports = sorted({initial} | set(args.reports.glob("provider-evidence-*.xml")))
-    lines.extend(summarize(report) for report in reports)
-    output = "\n".join(lines)
+    output = summarize(parser.parse_args().reports / "provider.xml")
     print(output)
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         with Path(summary).open("a", encoding="utf-8") as stream:

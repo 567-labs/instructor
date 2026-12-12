@@ -3,7 +3,7 @@ title: Response models
 description: Use Pydantic types, constraints and field descriptions to specify and validate an extraction.
 ---
 
-# Response model
+# Response Model
 
 `response_model` is the Python type you want back. The separate `model`
 option identifies the language model. With
@@ -39,7 +39,7 @@ A type checker can infer `User` from `response_model=User`. Pydantic
 rejects a negative age. The [retry policy](retrying.md) determines whether
 Instructor asks the model to correct it.
 
-## Optional values
+## Optional Values
 
 In Pydantic, `email: str | None` requires the field and allows a null
 value. Adding `= None` also allows it to be omitted. Providers with strict
@@ -49,7 +49,7 @@ Use [`SkipJsonSchema`](fields.md#omitting-fields-from-schema-sent-to-the-languag
 to leave a field out of the generated schema. Give it a default or another
 source of data if it is required locally.
 
-## Dynamic model creation
+## Dynamic Model Creation
 
 If your fields depend on application configuration, build a model with
 Pydantic's [`create_model`](https://docs.pydantic.dev/latest/concepts/models/#dynamic-model-creation).
@@ -72,7 +72,7 @@ Pass `response_model=Address` to extract that schema. When the shape is
 fixed, a class declaration gives type checkers more information about the
 returned fields.
 
-## Adding behavior
+## Adding Behavior
 
 Methods on the validated model run in your application. For example, compute
 a label from existing fields locally and keep it out of the requested schema.
@@ -95,7 +95,7 @@ query = SearchQuery(query="cats", kind="image")
 assert query.label() == "image search for cats"
 ```
 
-## See also
+## See Also
 
 - [Return types](types.md), including primitives and lists
 - [Field configuration](fields.md) and [validation](validation.md)

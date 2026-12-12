@@ -29,8 +29,8 @@ instructor usage list --n 7
 
 ### Limit reporting to a project
 
-If you also have `OPENAI_API_KEY` set, supply `--project-id` to avoid unintentionally
-requesting organization-wide data. Instructor uses only the admin key.
+When `OPENAI_API_KEY` is set, `--project-id` is required. Unset `OPENAI_API_KEY`
+for organization-wide reporting. Instructor authenticates with the admin key.
 
 ```bash
 instructor usage list --n 7 --project-id proj_example

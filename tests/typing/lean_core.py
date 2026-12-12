@@ -68,6 +68,9 @@ def check_core(client: Instructor) -> None:
     # ty reports an unused suppression if any of these become accepted.
     client.create(Item, [], validation_feedback="compcat")  # ty: ignore[invalid-argument-type]
     client.create(Item | None, [], token_budget="five")  # ty: ignore[invalid-argument-type]
+    client.create_with_completion([], Item, token_budget="five")  # ty: ignore[invalid-argument-type]
+    client.create_partial(str, [])  # ty: ignore[invalid-argument-type]
+    client.responses.create_partial("q", Item, context="bad")  # ty: ignore[invalid-argument-type]
     wrapped(response_model=Item, cache_ttl="two")  # ty: ignore[invalid-argument-type]
 
 
@@ -87,14 +90,31 @@ async def check_async(client: AsyncInstructor) -> None:
 
 
 def check_factory(dynamic: bool) -> None:
-    from instructor import Mode, from_provider
+    from instructor import AsyncDecisionsClient, DecisionsClient, Mode, from_provider
 
     assert_type(from_provider("openai/m", async_client=dynamic), Instructor | AsyncInstructor)
-    assert_type(from_provider("anthropic/m", mode=Mode.TOOLS), Instructor)
+    options = instructor.RequestOptions(context={"account": 42}, strict=True)
+    assert_type(from_provider("anthropic/m", mode=Mode.TOOLS, **options), Instructor)
     assert_type(from_provider("openai/m", True, mode=Mode.JSON), AsyncInstructor)
+    decisions = from_provider("openai/m", False, None, Mode.DECISIONS)
+    assert_type(decisions, DecisionsClient)
+    assert_type(from_provider("openrouter/m", True, None, Mode.DECISIONS), AsyncDecisionsClient)
+    assert_type(from_provider("typesafe/m", dynamic, mode=Mode.DECISIONS), DecisionsClient | AsyncDecisionsClient)
+    from_provider("typesafe/m", mode=Mode.DECISIONS, cache_ttl=30)  # ty: ignore[invalid-argument-type]
+    from_provider("typesafe/m", mode=Mode.DECISIONS, http_client=object())  # ty: ignore[no-matching-overload]
+    assert_type(decisions.create(response_model=Item, input="q"), Item)
+    decisions.create(response_model=Item, promt_cache_key="q")  # ty: ignore[unknown-argument]
     instructor.from_provder("openai/m")  # ty: ignore[unresolved-attribute]
     from_provider("openai/m", mode="bad")  # ty: ignore[no-matching-overload]
-    from_provider("openai/m", validation_feedback="bad")  # ty: ignore[no-matching-overload]
+    from_provider("openai/m", validation_feedback="bad")  # ty: ignore[invalid-argument-type]
+    from_provider("openai/m", context=42)  # ty: ignore[invalid-argument-type]
+
+
+def check_dynamic_mode(mode: instructor.Mode | None) -> None:
+    assert_type(instructor.from_provider("openai/m", mode=mode), Instructor | instructor.DecisionsClient)
+    assert_type(
+        instructor.from_provider("openai/m", True, mode=mode), AsyncInstructor | instructor.AsyncDecisionsClient
+    )
 
 
 def check_results() -> None:
@@ -119,8 +139,13 @@ async def check_explicit_validation() -> None:
 
 
 def check_decisions(levels: list[str]) -> None:
-    from instructor.decisions import Choice, Level, Question, Score
+    from instructor.decisions import Choice, Choices, Level, Question, Score
 
+    class Category(Choices):
+        NEWS = Choice(description="Current events", value="news")
+
+    assert_type(Category.NEWS.value, str)
+    assert_type(Category.NEWS.choice, Choice)
     assert_type(Score("Quality?", levels), Score)
     assert_type(Question({"rule": ["relevance"]}), Question)
     Level(None)  # ty: ignore[invalid-argument-type]

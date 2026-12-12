@@ -10,6 +10,7 @@ from typing import Annotated, Any, Literal, Union, cast
 import pytest
 from hypothesis import example, given, strategies as st
 from pydantic import (
+    AfterValidator,
     AliasChoices,
     AliasPath,
     BaseModel,
@@ -141,15 +142,17 @@ def parse(model, kind, value, *, strict=True):
     return result.model_dump()["value"]
 
 
-@given(st.integers(2, 10), st.floats(0, 1))
-@example(3, 0.75)
-def test_probabilities_and_scores_round_trip(count, ratio):
+@given(st.integers(2, 10), st.floats(0, 1), st.integers(-10, 9))
+@example(3, 0.75, -10)
+@example(3, 0.5, 1)
+@example(3, 1.0, 1)
+def test_probabilities_and_scores_round_trip(count, ratio, low):
     levels = list(map(str, range(count)))
     wire = ratio * (count - 1)
     assert parse(decision_model(Annotated[float, Noul("Flag?")]), "noul", ratio) == ratio
-    for scale in (None, (-10.0, 10.0)):
+    for scale in (None, (low, 10)):
         model = decision_model(Annotated[float, Score("Rate", levels, scale=scale)])
-        expected = wire if scale is None else 20 * ratio - 10
+        expected = wire if scale is None else low + (10 - low) * ratio
         assert parse(model, "score", wire) == pytest.approx(expected)
 
 
@@ -219,11 +222,11 @@ def test_context_and_strictness_reach_real_pydantic_validation() -> None:
 
 def invalid_specs():
     for scale in ((0, 10**400), (1, 1), (2, 1), (True, 2), (0, False), (0, inf), (nan, 1), ("0", 1), (0,), (0, 1, 2)):
-        yield Annotated[float, Score("Rate", ["Low", "High"], scale=cast(Any, scale))], "finite and increasing"
+        yield Annotated[float, Score("Rate", ["Low", "High"], scale=cast(Any, scale))], "value:.*finite and increasing"
     for index in (True, False, -1, 2, 0.5, "0"):
         yield (
             Annotated[float, Score("Rate", ["Low", "High"], examples=[("x", cast(Any, index))])],
-            "invalid Score example",
+            "value: invalid Score example level index",
         )
     for value in (None, 1, True, "", [], {}, {"bad": inf}, {1: "bad"}):
         yield Annotated[Literal["ok"], Question(cast(Any, value))], "Instructions and criteria|require instructions"
@@ -261,7 +264,7 @@ def invalid_specs():
         (Annotated[float, Score("Rate", ["Level"] * 11)], "2 to 10 levels"),
         (Annotated[float, Score("Rate", [Level(cast(Any, None)), "High"])], "require a meaning"),
         (Annotated[float, Noul("Flag", examples=cast(Any, [("x", 1)]))], "labels must be booleans"),
-        (Annotated[float, Noul("Flag", when_true="yes", criteria={"true": "yes"})], "criteria cannot be combined"),
+        (Annotated[float, Noul("Flag", when_true="Y", criteria={"true": "Y"})], "value: criteria cannot be combined"),
         (Annotated[float, Noul("Flag", criteria={"unknown": "yes"})], "only 'true' and 'false'"),
     ],
 )
@@ -335,29 +338,38 @@ def test_enum_members_must_be_unique_nonempty_strings():
 def test_choices_support_named_aliases_without_changing_order():
     for new_alias in {TypeAliasType, getattr(typing, "TypeAliasType", TypeAliasType)}:
         colors = new_alias("Colors", Literal["red", "green"])
-        named = new_alias("Named", colors)
-        hint = Union[Annotated[named, Choice(description="primary")], Literal["other"]]
+        hint = Union[Annotated[colors, Choice(description="primary")], Literal["other"]]
         model = decision_model(hint)
         items = build_questions(model, {})[0].question["criteria"].items()
         assert list(items) == [("red", "primary"), ("green", "primary"), ("other", None)]
         assert parse(model, "choice", "green") == "green"
         with pytest.raises(ValueError, match="recursive or repeated"):
-            build_questions(decision_model(Union[named, colors]), {})
+            build_questions(decision_model(Union[hint, colors]), {})
 
 
 @given(st.integers(1, 5), st.floats(0, 1))
 def test_named_decisions_have_the_same_meaning_as_inline_annotations(depth, ratio):
+    # A validator at each level also keeps the inner alias resolvable in Pydantic 2.8.
+    seen = []
+
+    def record(value):
+        seen.append(value)
+        return value
+
     for hint, kind, value in (
         (Annotated[float, Score("Rate", ["No", "Yes"], (0, 10))], "score", ratio),
         (Annotated[float, Noul("Flag?")], "noul", ratio),
         (Annotated[Literal["ok"], Question("Accept?"), Choice("Yes")], "choice", "ok"),
     ):
         inline = decision_model(hint)
+        seen.clear()
         for i in range(depth):
-            hint = cast(Any, TypeAliasType)(f"Alias{i}", hint)
+            hint = cast(Any, TypeAliasType)(f"Alias{i}", Annotated[hint, AfterValidator(record)])
         named = decision_model(hint)
         assert build_questions(named, {}) == build_questions(inline, {})
-        assert parse(named, kind, value) == parse(inline, kind, value)
+        expected = parse(inline, kind, value)
+        assert parse(named, kind, value) == expected
+        assert seen == [expected] * depth
 
 
 @given(st.integers(2, 10))

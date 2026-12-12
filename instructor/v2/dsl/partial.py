@@ -50,11 +50,6 @@ def _non_null(annotation: Any) -> Any:
     return annotation
 
 
-def _unwrap_optional_base_model(annotation: Any) -> type[BaseModel] | None:
-    model = _non_null(annotation)
-    return model if is_model(model) else None
-
-
 class MakeFieldsOptional:
     pass
 
@@ -177,11 +172,6 @@ def _get_partial_default(field: FieldInfo) -> Any:
             if arg.default is Parameter.empty and arg.kind in (arg.POSITIONAL_ONLY, arg.POSITIONAL_OR_KEYWORD):
                 return None
     return cast(Callable[[], Any], factory)()
-
-
-def _build_partial_object(data: Any, model: Model, tracker: JsonCompleteness, path: str, **kwargs: Any) -> Any:
-    complete = tracker.is_path_complete(path) if path else tracker.document_complete
-    return _construct(data, model, kwargs, complete)
 
 
 def _construct(data: Any, model: Model, options: Payload, complete: bool, parents: tuple[type, ...] = ()) -> Any:

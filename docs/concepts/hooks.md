@@ -9,7 +9,7 @@ Hooks are synchronous callbacks on events in the shared extraction loop.
 Use them to count Instructor attempts, observe validation failures or
 capture provider usage.
 
-## Hook events
+## Hook Events
 
 | Event | When it fires | Handler input |
 | --- | --- | --- |
@@ -25,7 +25,7 @@ several HTTP requests internally. See [attempt counts](retrying.md).
 [Decisions](decisions.md) and [native single-schema xAI requests](../integrations/xai.md)
 use separate execution paths.
 
-## Registering and removing hooks
+## Registering and Removing Hooks
 
 Use `client.on(...)` to listen across calls. For one extraction, pass a
 `Hooks` instance on the call. Its callbacks run alongside client
@@ -66,7 +66,7 @@ client.off("parse:error", record_failure)
   `client.clear()` removes all client handlers.
 - Combine hook sets with `first + second` or `Hooks.combine(first, second)`.
 
-## Retry metadata
+## Retry Metadata
 
 Error callbacks can accept any of these keyword arguments.
 
@@ -82,7 +82,7 @@ interruptions and cancellation can propagate without a last-attempt
 event. Catch [errors](error_handling.md) at the call site and around
 stream iteration.
 
-## Cumulative usage
+## Cumulative Usage
 
 `completion:usage` fires while all observed responses have compatible
 usage metadata. Each listener gets a separate copy. **Keep the latest
@@ -109,7 +109,7 @@ To see the original usage per attempt, copy it in `completion:response`
 before Instructor adds earlier attempts. That hook receives the actual
 response. Changing it can affect validation and invalidate token budgets.
 
-## Testing with hooks
+## Testing with Hooks
 
 Event handlers can run against [offline SDK transports](../contributing.md)
 or a saved response. Count HTTP requests at the transport to verify retry

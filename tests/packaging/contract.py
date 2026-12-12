@@ -127,14 +127,7 @@ def core(extras: list[str]) -> None:
     assert media_adapters.intersection(sys.modules) == {"instructor.v2.providers.anthropic.multimodal"}
     assert "google.genai" not in sys.modules and "openai" not in sys.modules
 
-    factories = [
-        instructor.from_provider,
-        *(
-            getattr(instructor, "from_" + name)
-            for name in ("openai", "anthropic", "genai")
-            if "from_" + name in instructor.__all__
-        ),
-    ]
+    factories = (getattr(instructor, name) for name in instructor.__all__ if name.startswith("from_"))
     for factory in factories:
         for implementation in (factory, *get_overloads(factory)):
             assert "return" in get_type_hints(implementation)

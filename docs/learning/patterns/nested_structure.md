@@ -69,7 +69,7 @@ print(
 
 ## Multiple Levels of Nesting
 
-You can use multiple levels of nesting for more complex structures:
+Extend the `Person` above with work and contact details. Its address stays required.
 
 ```python
 from pydantic import BaseModel
@@ -86,19 +86,9 @@ class ContactInfo(BaseModel):
     email: str
 
 
-class Address(BaseModel):
-    street: str
-    city: str
-    state: str
-    zip_code: str
-
-
-class Person(BaseModel):
-    name: str
-    age: int
-    contact: ContactInfo  # First level nesting
-    address: Address  # First level nesting
-    employment: EmployeeDetails | None = None  # Optional nested structure
+class Employee(Person):
+    contact: ContactInfo
+    employment: EmployeeDetails | None = None
 
 
 # Extract deeply nested data
@@ -119,255 +109,56 @@ response = client.create(
         """,
         }
     ],
-    response_model=Person,
+    response_model=Employee,
 )
 ```
 
 ## Nested Lists
 
-You can combine nesting with lists to represent complex collections:
+A company can contain a list of these employees. The address, contact and
+employment details are nested inside each record.
 
 ```python
-from pydantic import BaseModel
-
-
-class Ingredient(BaseModel):
+class Company(BaseModel):
     name: str
-    amount: str
-    unit: str
-
-
-class Recipe(BaseModel):
-    title: str
-    description: str
-    ingredients: list[Ingredient]  # Nested list of ingredients
-    steps: list[str]  # List of strings
-
-
-# Extract nested list data
-response = client.create(
-    messages=[
-        {
-            "role": "user",
-            "content": """
-        Recipe: Chocolate Chip Cookies
-
-        Description: Classic homemade chocolate chip cookies that are soft in the middle and crispy on the edges.
-
-        Ingredients:
-        - 2 1/4 cups all-purpose flour
-        - 1 teaspoon baking soda
-        - 1 teaspoon salt
-        - 1 cup butter
-        - 3/4 cup white sugar
-        - 3/4 cup brown sugar
-        - 2 eggs
-        - 2 teaspoons vanilla extract
-        - 2 cups chocolate chips
-
-        Instructions:
-        1. Preheat oven to 375°F (190°C)
-        2. Mix flour, baking soda, and salt
-        3. Cream butter and sugars, then add eggs and vanilla
-        4. Gradually add dry ingredients
-        5. Stir in chocolate chips
-        6. Drop by rounded tablespoons onto ungreased baking sheets
-        7. Bake for 9 to 11 minutes or until golden brown
-        8. Cool on wire racks
-        """,
-        }
-    ],
-    response_model=Recipe,
-)
+    employees: list[Employee]
 ```
 
-For more information on working with lists, see the [List Extraction](list_extraction.md) guide.
+See [nested lists](list_extraction.md#nested-lists) for a complete request.
 
 ## Handling Optional Nested Fields
 
-Sometimes parts of a nested structure might be missing. Use Optional to handle this:
-
-```python
-from pydantic import BaseModel
-
-
-class SocialMedia(BaseModel):
-    twitter: str | None = None
-    linkedin: str | None = None
-    instagram: str | None = None
-
-
-class ContactInfo(BaseModel):
-    email: str
-    phone: str | None = None
-    social: SocialMedia | None = None  # Optional nested structure
-
-
-class Person(BaseModel):
-    name: str
-    contact: ContactInfo
-```
-
-For more information on optional fields, see the [Optional Fields](optional_fields.md) guide.
+`employment: EmployeeDetails | None = None` allows the entire record to be
+absent. When the record is present, Pydantic checks every required field
+inside it. See [optional fields](optional_fields.md) for more examples.
 
 ## Nested Structure Validation
 
-You can add validation to nested structures at any level:
-
-```python
-from pydantic import BaseModel, field_validator, model_validator
-import re
-
-
-class EmailContact(BaseModel):
-    email: str
-
-    @field_validator('email')
-    @classmethod
-    def validate_email(cls, v):
-        pattern = r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$'
-        if not re.match(pattern, v):
-            raise ValueError("Invalid email format")
-        return v
-
-
-class Customer(BaseModel):
-    name: str
-    contact: EmailContact  # Nested structure with its own validation
-
-    @model_validator(mode='after')
-    def validate_name_email_match(self):
-        name_part = self.name.lower().split()[0]
-        if name_part not in self.contact.email.lower():
-            print(f"Warning: Email {self.contact.email} may not match name {self.name}")
-        return self
-```
-
-For more on validation, see [Field Validation](field_validation.md) and [Validation Basics](../validation/basics.md).
+Put a rule on the smallest model with the data it needs. For example, a
+rule for an email address belongs on `ContactInfo`. A rule that compares
+an email to the employee's name belongs on `Employee`. See [field validation](field_validation.md)
+and [model validation](../../concepts/validation.md).
 
 ## Working with Recursive Structures
 
-For more complex hierarchical data, you can use recursive structures:
+A comment can contain replies of its own type. Pydantic resolves the
+self-reference when it builds the schema. Use a provider and mode that
+support recursive schemas.
 
 ```python
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class Comment(BaseModel):
     text: str
     author: str
-    replies: list["Comment"] = []  # Recursive structure
-
-
-# Update the Comment class reference for Pydantic
-Comment.model_rebuild()
-
-
-class Post(BaseModel):
-    title: str
-    content: str
-    author: str
-    comments: list[Comment] = []
-
-
-# Extract recursive nested data
-response = client.create(
-    messages=[
-        {
-            "role": "user",
-            "content": """
-        Blog Post: "Python Tips and Tricks"
-        Author: John Smith
-        Content: Here are some helpful Python tips for beginners...
-
-        Comments:
-        1. Alice: "Great post! Very helpful."
-           - Bob: "I agree, I learned a lot."
-             - Alice: "Bob, did you try the last example?"
-           - Charlie: "Thanks for sharing this."
-        2. David: "Could you explain the second tip more?"
-           - John: "Sure, I'll add more details."
-        """,
-        }
-    ],
-    response_model=Post,
-)
+    replies: list["Comment"] = Field(default_factory=list)
 ```
-
-For more advanced recursive structures, see the [Recursive Structures](../../examples/recursive.md) guide.
 
 ## Real-world Example: Organization Structure
 
-Here's a more complete example extracting an organization structure:
-
-```python
-from pydantic import BaseModel
-
-
-class Employee(BaseModel):
-    name: str
-    title: str
-
-
-class Department(BaseModel):
-    name: str
-    head: Employee
-    employees: list[Employee]
-    sub_departments: list["Department"] = []
-
-
-# Update for Pydantic's recursive model support
-Department.model_rebuild()
-
-
-class Organization(BaseModel):
-    name: str
-    ceo: Employee
-    departments: list[Department]
-
-
-# Extract organization structure
-response = client.create(
-    messages=[
-        {
-            "role": "user",
-            "content": """
-        Acme Corporation
-        CEO: Jane Smith, Chief Executive Officer
-
-        Departments:
-
-        1. Engineering
-           Head: Bob Johnson, CTO
-           Employees:
-           - Sarah Lee, Senior Engineer
-           - Tom Brown, Software Developer
-
-           Sub-departments:
-           - Frontend Team
-             Head: Lisa Wang, Frontend Lead
-             Employees:
-             - Mike Chen, UI Developer
-             - Ana Garcia, UX Designer
-
-           - Backend Team
-             Head: David Kim, Backend Lead
-             Employees:
-             - James Wright, Database Engineer
-             - Rachel Patel, API Developer
-
-        2. Marketing
-           Head: Michael Davis, CMO
-           Employees:
-           - Jennifer Miller, Marketing Specialist
-           - Robert Chen, Content Creator
-        """,
-        }
-    ],
-    response_model=Organization,
-)
-```
-
+The [recursive schema example](../../examples/recursive.md) extracts departments,
+teams and projects. It also shows how to limit the depth of the tree.
 
 ## Related Resources
 

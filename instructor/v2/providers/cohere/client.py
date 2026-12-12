@@ -4,23 +4,25 @@ from __future__ import annotations
 
 from typing import Any, overload
 
+from typing_extensions import Unpack
+
 import instructor as api
 from instructor import _optional as optional
 from instructor.v2.core.providers import Mode, Provider
-from instructor.v2.providers._clients import bind, check_type, client_exports, require_sdk
+from instructor.v2.providers._clients import Options, bind, check_type, client_exports, require_sdk
 
 __getattr__ = client_exports(globals(), cohere="cohere")
 
 
 @overload
 def from_cohere(
-    client: optional.cohere.Client | optional.cohere.ClientV2, mode: Mode = Mode.TOOLS, **kwargs: Any
+    client: optional.cohere.Client | optional.cohere.ClientV2, mode: Mode = ..., **kw: Unpack[Options]
 ) -> api.Instructor: ...
 
 
 @overload
 def from_cohere(
-    client: optional.cohere.AsyncClient | optional.cohere.AsyncClientV2, mode: Mode = Mode.TOOLS, **kwargs: Any
+    client: optional.cohere.AsyncClient | optional.cohere.AsyncClientV2, mode: Mode = ..., **kw: Unpack[Options]
 ) -> api.AsyncInstructor: ...
 
 

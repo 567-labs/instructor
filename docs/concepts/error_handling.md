@@ -3,13 +3,13 @@ title: Error handling
 description: Distinguish invalid configuration, interrupted output, validation failures and exhausted requests.
 ---
 
-# Error handling
+# Error Handling
 
 An invalid provider name fails during setup. A parse error occurs after the
 provider answers and may trigger a [validation retry](retrying.md).
 An explicit refusal or an interrupted answer stops extraction.
 
-## Exception reference
+## Exception Reference
 
 Import these exceptions from `instructor.core`. They inherit from
 `InstructorError`. SDK setup errors and Pydantic's own `ValidationError`
@@ -31,9 +31,9 @@ can also reach the caller.
 Both budget exceptions inherit from `InstructorRetryException`. Catch them
 first if your application handles them separately.
 
-## Common exceptions
+## Common Exceptions
 
-### Provider and configuration errors
+### Provider and Configuration Errors
 
 Both of these examples fail before Instructor makes a provider request.
 See the [prefix guide](from_provider.md) and
@@ -54,7 +54,7 @@ except ModeError as error:
     print(error.provider, error.valid_modes)
 ```
 
-### Incomplete output
+### Incomplete Output
 
 A provider may refuse the request, block the content, reach an output limit
 or stop mid-response. The shared retry loop raises
@@ -62,7 +62,7 @@ or stop mid-response. The shared retry loop raises
 reason before deciding whether another request would help. For streaming,
 catch the exception around iteration too.
 
-### Retry exhausted
+### Retry Exhausted
 
 A failed extraction may have received several invalid answers, or no answer
 at all. The following example permits at most one validation retry and
@@ -96,7 +96,7 @@ except InstructorRetryException as error:
     raise
 ```
 
-### Validation error
+### Validation Error
 
 On the shared structured request path, inspect `failed_attempts` for the
 original parsing or Pydantic exceptions. A terminal SDK error can leave this
@@ -106,7 +106,7 @@ Validating a model yourself or revalidating a [cached answer](caching.md) can
 raise `pydantic.ValidationError` directly. It is a different class from
 `instructor.core.ValidationError`.
 
-## Integration with hooks
+## Integration with Hooks
 
 Use [hooks](hooks.md) to observe individual attempts. `parse:error` receives
 the original validation or parsing error. `completion:error` reports a

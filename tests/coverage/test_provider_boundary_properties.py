@@ -4,31 +4,28 @@ from collections.abc import Iterable
 from ipaddress import IPv6Address
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import Mock
 
 import pytest
 from hypothesis import given, settings, strategies as st
-from pydantic import BaseModel, ValidationError
 
+from instructor import Mode, Provider
 from instructor.batch import BatchProcessor, BatchRequest
 from instructor.v2.core.errors import IncompleteOutputException
+from instructor.v2.core.registry import mode_registry
 from instructor.v2.core.remote import RemoteFetchError, _validate_public_url
 from instructor.v2.dsl.iterable import _ToolCallStart
-from instructor.v2.providers.anthropic.handlers import AnthropicJSONHandler
-from instructor.v2.providers.mistral.handlers import MistralJSONSchemaHandler
 from instructor.v2.providers.openai.handlers import OpenAIToolsHandler
-from instructor.v2.providers.xai.handlers import XAIJSONSchemaHandler
-from tests.coverage._streams import async_items, collect_chunks
+from tests.coverage._openai import chat_chunk
+from tests.coverage._streams import async_items, chat_events, collect_chunks
+from tests.v2._answers import Value, sdk_response
 
 
 @given(st.lists(st.tuples(st.integers(0, 4), st.text(max_size=16)), max_size=20), st.booleans())
 async def test_calls_flush_in_index_order_before_truncation(fragments: list[tuple[int, str]], single: bool) -> None:
     """ec68a915. Interleaved calls must retain both boundaries and fragment order."""
-    chunks = []
-    for index, text in fragments:
-        call = SimpleNamespace(index=index, function=SimpleNamespace(arguments=text))
-        choice = SimpleNamespace(delta=SimpleNamespace(tool_calls=[call]))
-        chunks.append(SimpleNamespace(choices=[choice]))
-    chunks.append(SimpleNamespace(choices=[SimpleNamespace(finish_reason="length")]))
+    chunks = [chat_chunk({"tool_calls": [{"index": i, "function": {"arguments": text}}]}) for i, text in fragments]
+    chunks.append(chat_chunk({}, finish_reason="length"))
     expected = []
     for index in range(1 if single else 5):
         group = [text for i, text in fragments if i == index]
@@ -99,44 +96,6 @@ def test_google_schema_keeps_literal_property_names(names: list[str]) -> None:
     assert all(prop.format == "enum" for prop in schema.items.properties.values())
 
 
-@given(st.lists(st.integers(-1000, 1000), min_size=1, max_size=10))
-def test_parallel_batches_are_atomic_and_replies_match_every_id(values: list[int]):
-    """#2485, c16d622e, fcaf722a, 02f4b0bb. Reask atomically and replay valid SDK blocks."""
-
-    from instructor.v2.core.mode import Mode
-    from instructor.v2.dsl.parallel import ParallelModel
-    from instructor.v2.providers.anthropic.handlers import AnthropicToolsHandler
-    from instructor.v2.providers.mistral.handlers import MistralToolsHandler
-    from tests.coverage._anthropic import message, tool
-    from tests.coverage._openai import chat_completion, tool_call
-
-    class Count(BaseModel):
-        value: int
-
-    model = ParallelModel(Iterable[Count])
-    assert ParallelModel(model) is model
-    records = [{"value": n} for n in values] + [{}]
-    ids = [f"call_{n}" for n in range(len(records))]
-    chat = chat_completion(tool_calls=[tool_call("Count", data, ref) for ref, data in zip(ids, records, strict=True)])
-    with pytest.raises(ValidationError) as failure:
-        model.from_response(chat, Mode.PARALLEL_TOOLS)
-
-    original = {"messages": [{"role": "user", "content": "Count"}]}
-    for handler in (OpenAIToolsHandler(), MistralToolsHandler()):
-        updated = handler.handle_reask(original, chat, failure.value)
-        assert [msg["tool_call_id"] for msg in updated["messages"][2:]] == ids
-
-    calls = [tool("Count", data, ref) for ref, data in zip(ids, records, strict=True)]
-    # Bedrock sends an explicit null caller, which Anthropic rejects on replay (#2277).
-    calls[-1] = calls[-1].model_copy(update={"caller": None})
-    claude = message(*calls, stop_reason="tool_use")
-    updated = AnthropicToolsHandler().handle_reask(original, claude, failure.value)
-    assert [msg["tool_use_id"] for msg in updated["messages"][-1]["content"]] == ids
-    for block in updated["messages"][-2]["content"]:
-        assert "caller" not in block and None not in block.values()
-    assert original == {"messages": [{"role": "user", "content": "Count"}]}
-
-
 @given(st.lists(st.text(max_size=32), max_size=8))
 def test_cohere_native_history_survives_request_and_retry(turns: list[str]) -> None:
     from instructor.v2.providers.cohere.handlers import CohereToolsHandler
@@ -154,24 +113,16 @@ def test_batch_template_is_local_and_never_shares_system_turns(prompts: list[str
     """e3b69348. System turns belong only to their own batch request."""
     import io
     import json
-
-    calls = []
-
-    class Row(BaseModel):
-        label: str
-
-        @classmethod
-        def model_json_schema(cls, *args: Any, **kwargs: Any) -> dict[str, Any]:
-            calls.append(cls)
-            return super().model_json_schema(*args, **kwargs)
+    from unittest.mock import patch
 
     turns = [[{"role": "system", "content": text}] if text is not None else [] for text in prompts]
-    output = BatchProcessor("anthropic/local", Row).create_batch_from_messages(turns)
+    with patch.object(Value, "model_json_schema", wraps=Value.model_json_schema) as render:
+        output = BatchProcessor("anthropic/local", Value).create_batch_from_messages(turns)
     assert isinstance(output, io.BytesIO)
-    assert len(calls) == (1 if prompts else 0)
+    assert render.call_count == (1 if prompts else 0)
     expected = [
         BatchRequest(
-            custom_id=f"request-{i}", model="local", messages=messages, response_model=Row
+            custom_id=f"request-{i}", model="local", messages=messages, response_model=Value
         ).to_anthropic_format()
         for i, messages in enumerate(turns)
     ]
@@ -209,52 +160,74 @@ def test_google_retry_keeps_prose_and_history(history, text, tools):
         assert reply[-2] is content
 
 
+@pytest.mark.parametrize(
+    "provider,mode",
+    [(Provider.GENAI, Mode.JSON)]
+    + [(Provider.ANTHROPIC, mode) for mode in (Mode.JSON, Mode.JSON_SCHEMA, Mode.TOOLS, Mode.PARALLEL_TOOLS)],
+    ids=lambda p: p.value,
+)
 @settings(max_examples=35)
-@given(st.lists(st.integers(0, 99), max_size=15), st.booleans())
-async def test_google_streams_skip_empty_events_and_signal_limits(values, asynchronous):
-    """a8fc1988, 61718fb6, 41f050c7. Trailing metadata cannot erase truncation."""
-    from instructor.v2.providers.genai.handlers import GenAIStructuredOutputsHandler
-
-    empty = SimpleNamespace(candidates=[])
-    limit = SimpleNamespace(candidates=[SimpleNamespace(finish_reason="MAX_TOKENS")])
-    chunks = [empty]
-    expected = list(map(str, values))
-    for text in expected:
-        content = SimpleNamespace(parts=[SimpleNamespace(text=text)])
-        chunks.extend([SimpleNamespace(text=text, candidates=[SimpleNamespace(content=content)]), empty])
-
-    handler = GenAIStructuredOutputsHandler()
-    assert await collect_chunks(handler, chunks, asynchronous) == expected
+@given(parts=st.lists(st.text(min_size=1, max_size=12) | st.integers(0, 99).map(str), max_size=15))
+async def test_streams_skip_empty_events_and_signal_limits(provider, mode, parts, asynchronous):
+    """faa7fbb1, 2a04f1b6, a8fc1988, 61718fb6, 41f050c7. Trailing metadata cannot erase truncation."""
+    factory = mode_registry.get_handler_class(provider, mode)
+    assert factory
+    handler = factory()
+    if provider is Provider.GENAI:
+        empty = SimpleNamespace(candidates=[])
+        limit = SimpleNamespace(candidates=[SimpleNamespace(finish_reason="MAX_TOKENS")])
+        events = [sdk_response(provider, [], text=part) for part in parts]
+    else:
+        empty = SimpleNamespace(delta=SimpleNamespace(text=""))
+        limit = SimpleNamespace(delta=SimpleNamespace(stop_reason="max_tokens"))
+        events = [SimpleNamespace(delta=SimpleNamespace(text=p, partial_json=p)) for p in parts]
+    chunks = [object(), empty]
+    for event in events:
+        chunks.extend([event, empty])
+    assert await collect_chunks(handler, chunks, asynchronous) == parts
     with pytest.raises(IncompleteOutputException) as exc:
         await collect_chunks(handler, [*chunks, limit, empty], asynchronous, require_complete=True)
     assert exc.value.last_completion is limit
+    if provider is Provider.ANTHROPIC:
+        handler.mode = Mode.MD_JSON
+        assert not await collect_chunks(handler, [SimpleNamespace(delta=SimpleNamespace(text="ignore"))], asynchronous)
 
 
 @pytest.mark.parametrize(
-    "kind, strict", [(AnthropicJSONHandler, None), (MistralJSONSchemaHandler, True), (XAIJSONSchemaHandler, False)]
+    "provider,mode,strict",
+    [
+        (Provider.ANTHROPIC, Mode.JSON, None),
+        (Provider.MISTRAL, Mode.JSON_SCHEMA, True),
+        (Provider.XAI, Mode.JSON_SCHEMA, False),
+        (Provider.OPENAI, Mode.JSON, True),
+    ],
 )
-def test_extension_receives_provider_extractor_and_explicit_validation_options(kind, strict):
-    text = '{"answer": 2.5}'
-    if kind is MistralJSONSchemaHandler:
-        from tests.coverage._mistral import event
-
-        chunk = event(content=text)
-    elif kind is AnthropicJSONHandler:
-        chunk = SimpleNamespace(delta=SimpleNamespace(text=text))
-    else:
-        chunk = SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=text))])
-    events = [chunk]
+@pytest.mark.parametrize("signature", ["explicit", "absent", "opaque"])
+def test_extension_receives_provider_extractor_and_explicit_validation_options(
+    provider, mode, strict, signature, monkeypatch
+):
+    kind = mode_registry.get_handler_class(provider, mode)
+    assert kind
+    events = chat_events(provider, mode, "Value", ['{"value": 2}'])
     context = None if strict is None else {"request_id": "custom"}
 
-    class Extension(BaseModel):
-        answer: float
-
+    class Extension(Value):
         @classmethod
-        def from_streaming_response(cls, response, stream_extractor, **options):
+        def from_streaming_response(cls, response, *, stream_extractor, **options):
             assert response is events
             assert options == ({} if context is None else {"context": context, "strict": strict})
             yield cls.model_validate_json("".join(stream_extractor(response)), **options)
-            yield cls(answer=3.0)
+            yield cls(value=3)
 
-    result = kind()._parse_streaming_response(Extension, events, context, strict)
-    assert result == [Extension(answer=2.5), Extension(answer=3.0)]
+    expected_mode = mode if signature == "explicit" and provider is not Provider.ANTHROPIC else None
+
+    class WithMode(Extension):
+        @classmethod
+        def from_streaming_response(cls, response, *, stream_extractor, mode=None, **options):
+            assert mode is expected_mode
+            return super().from_streaming_response(response, stream_extractor=stream_extractor, **options)
+
+    model = Extension if signature == "absent" else WithMode
+    if signature == "opaque":
+        monkeypatch.setattr("inspect.signature", Mock(side_effect=ValueError))
+    assert kind()._parse_streaming_response(model, events, context, strict) == [model(value=2), model(value=3)]

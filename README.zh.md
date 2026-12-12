@@ -4,7 +4,7 @@
   <a href="README.md">English</a> · <b>简体中文</b>
 </p>
 
-从任意大语言模型（LLM）获取可靠的 JSON 输出。基于 Pydantic 构建，提供数据验证、类型安全与 IDE 智能提示支持。
+用 Pydantic 模型定义要提取的字段。Instructor 会请求大语言模型返回这些字段并验证结果。运行这个示例前，请[安装 `instructor[openai]`](docs/installation.md) 并设置 `OPENAI_API_KEY`。
 
 ```python
 import instructor
@@ -110,27 +110,19 @@ user = client.create(
 ## 按需安装
 
 Instructor 2.0 需要 Python 3.10 或更高版本。基础包不安装模型提供商的 SDK。
-按需选择 `instructor[openai]`、`instructor[anthropic]` 或 `instructor[openai,anthropic]`。
-用 `instructor[legacy]` 恢复 1.x 的默认依赖。参见[安装说明](docs/installation.md)。
-
-同一个客户端也支持 `client.responses.create(input="John is 25 years old", response_model=User, store=False)`。
-参见 [OpenAI 模型默认设置](docs/integrations/model-selection.md#openai-request-defaults)。
 
 ```bash
 pip install "instructor[openai]"
 ```
 
-或者使用您的包管理器安装：
-```bash
-uv add "instructor[openai]"
-poetry add "instructor[openai]"
-```
+如果使用 uv 或 Poetry，可以把 `pip install` 换成 `uv add` 或 `poetry add`。
+使用 `instructor[openai,anthropic]` 同时安装两个 SDK，或用 `instructor[legacy]` 恢复 1.x 的默认依赖。参见[升级指南](docs/concepts/migration.md)。
 
 <a id="支持所有主流模型提供商"></a>
 
 ## 选择模型提供商
 
-安装所需的扩展包，设置对应的 API 密钥，然后选择一个模型。上面的 `client.create()` 调用保持不变，也可使用 `client.chat.completions.create()`。
+安装所需的扩展包，设置对应的 API 密钥，然后选择一个模型。上面的 `client.create()` 调用保持不变。OpenAI 也支持 [Chat Completions 和 Responses](docs/integrations/model-selection.md#openai-request-defaults)。
 
 <!-- BEGIN generated quick starts -->
 

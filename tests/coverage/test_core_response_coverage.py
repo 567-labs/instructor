@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import importlib
 import json
 from collections.abc import Callable
 from types import SimpleNamespace
@@ -15,13 +14,7 @@ import instructor.v2.core.response as response_module
 from instructor.v2.core.mode import Mode
 from instructor.v2.core.providers import Provider
 from instructor.v2.core.registry import ModeRegistry
-from instructor.v2.core.response import (
-    _ensure_registry_loaded,
-    handle_response_model,
-    is_typed_dict,
-    process_response,
-    process_response_async,
-)
+from instructor.v2.core.response import handle_response_model, is_typed_dict, process_response, process_response_async
 from instructor.v2.dsl.iterable import IterableBase, IterableModel
 from instructor.v2.dsl.parallel import ParallelBase
 from instructor.v2.dsl.partial import Partial
@@ -53,19 +46,6 @@ def _install_parser(monkeypatch: pytest.MonkeyPatch, parser: Callable[..., Any])
     original = response_module.mode_registry.get_handlers(Provider.OPENAI, Mode.JSON)
     registry.register(Provider.UNKNOWN, Mode.JSON, original.request_handler, original.reask_handler, parser)
     monkeypatch.setattr(response_module, "mode_registry", registry)
-
-
-def test_registry_load_failure_is_best_effort(monkeypatch: pytest.MonkeyPatch) -> None:
-    attempted: list[str] = []
-
-    def unavailable(name: str) -> None:
-        attempted.append(name)
-        raise ModuleNotFoundError(name)
-
-    monkeypatch.setattr(importlib, "import_module", unavailable)
-
-    assert _ensure_registry_loaded() is None
-    assert attempted == ["instructor.v2"]
 
 
 USERS = [User(name="Ada", age=36), User(name="Lin", age=29)]

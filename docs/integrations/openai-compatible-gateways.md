@@ -85,8 +85,8 @@ the SDK completion from that same call.
 
 ### Which OpenAI settings carry over?
 
-When `from_provider()` creates an OpenAI SDK client for a named gateway,
-OpenRouter, Azure or Ollama, it ignores these OpenAI environment defaults.
+When `from_provider()` builds an OpenAI SDK client for another provider,
+it ignores these OpenAI environment settings.
 
 | Environment variables | What they configure |
 | --- | --- |

@@ -1,6 +1,7 @@
 """Retry feedback, raw completions and hooks must stay local to each call."""
 
 from typing import Any, Literal
+from unittest.mock import AsyncMock
 
 import pytest
 from hypothesis import given, strategies as st
@@ -12,6 +13,7 @@ from instructor import AsyncInstructor, Instructor, patch
 from instructor.v2.core.feedback import _summary
 from instructor.v2.core.hooks import Hooks
 from tests.coverage._openai import chat_completion, tool_call
+from tests.coverage._streams import resolve
 
 
 @pytest.mark.parametrize("feedback", ["full", "compact"])
@@ -32,15 +34,10 @@ async def test_retry_captures_latest_scalar_completion(
         raw.id = str(len(calls))
         return raw
 
-    async def create_async(**kwargs: Any) -> ChatCompletion:
-        return create(**kwargs)
-
-    if asynchronous:
-        client = AsyncInstructor(None, patch(create=create_async))
-        result, raw = await client.create_with_completion([], int, hooks=hooks, validation_feedback=feedback)
-    else:
-        client = Instructor(None, patch(create=create))
-        result, raw = client.create_with_completion([], int, hooks=hooks, validation_feedback=feedback)
+    send = AsyncMock(side_effect=create) if asynchronous else create
+    client = (AsyncInstructor if asynchronous else Instructor)(None, patch(create=send))
+    call = client.create_with_completion([], int, hooks=hooks, validation_feedback=feedback)
+    result, raw = await resolve(call, asynchronous)
     assert result == 42 and raw.id == "2"
     assert isinstance(errors[0], ValidationError) and "bad-value" in str(errors[0])
     assert len(hooks._handlers) == 1

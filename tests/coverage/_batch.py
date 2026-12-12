@@ -1,10 +1,12 @@
 """Common expectations for the in-memory and on-disk batch APIs."""
 
 from pathlib import Path
-from typing import Any, TypedDict
+from tempfile import TemporaryDirectory
+from typing import Any
 
 from pydantic import BaseModel
 
+from instructor.batch import BatchJob
 from instructor.batch.providers import BatchProvider
 
 
@@ -16,10 +18,13 @@ def read(provider: BatchProvider, folder: Path, download: bool, batch_id: str = 
     return path.read_bytes().decode()
 
 
-class UploadOptions(TypedDict, total=False):
-    metadata: dict[str, str]
-    endpoint: str
-    completion_window: str
+def parse_legacy(content: str, model: type[BaseModel]) -> tuple[list[BaseModel], list[dict[str, Any]]]:
+    parsed = BatchJob.parse_from_string(content, model)
+    with TemporaryDirectory() as folder:
+        path = Path(folder, "batch.jsonl")
+        path.write_bytes(content.encode())
+        assert BatchJob.parse_from_file(str(path), model) == parsed
+    return parsed
 
 
 class Person(BaseModel):

@@ -21,7 +21,7 @@ Set `GOOGLE_API_KEY` and install the Google extra.
 uv add "instructor[google-genai]"
 ```
 
-## Sync example {#simple-user-example-sync}
+## Sync Example {#simple-user-example-sync}
 
 ```python
 import instructor
@@ -49,7 +49,7 @@ JSON, replace the client line with the following.
 client = instructor.from_provider("google/gemini-3.8-flash", mode=instructor.Mode.JSON)
 ```
 
-## Async example {#simple-user-example-async}
+## Async Example {#simple-user-example-async}
 
 Reuse `User` and `messages` from the first example. Create and use
 the client in the same event loop.
@@ -66,7 +66,7 @@ async def extract() -> User:
 print(asyncio.run(extract()))
 ```
 
-## Configuration options
+## Configuration Options
 
 To limit output, pass `max_output_tokens` on a request. Native
 `config` fields take precedence over equivalent generation options.
@@ -106,7 +106,7 @@ caption = client.create(
 See [Google's safety guide](https://ai.google.dev/gemini-api/docs/safety-settings)
 for categories and thresholds.
 
-## Instructor modes
+## Instructor Modes
 
 - `Mode.TOOLS` requests a function call. This is the default for `google/` and `vertexai/`.
 - `Mode.JSON` sends a response schema and requests JSON text. This is the default for `gemini/`.
@@ -116,7 +116,7 @@ Use `Mode.JSON` for Google's native structured output. `Mode.JSON_SCHEMA`
 is unsupported by this adapter. See the [provider guide](../concepts/from_provider.md)
 for how prefixes and explicit modes interact.
 
-## Known limitations
+## Known Limitations
 
 For tool calls, Instructor expands local schema references and rejects
 recursive references. It maps nullable fields and preserves other unions
@@ -125,14 +125,14 @@ enum values are included in [function declarations](https://docs.cloud.google.co
 The endpoint determines which schema features it accepts. Pydantic checks
 the complete result locally, including constraints enforced by validators.
 
-## Streaming support
+## Streaming Support
 
 Use `Mode.JSON` for incremental text. Tool-call arguments may arrive
 together, so a tool stream can have fewer updates. See
 [partial and iterable streaming](genai.md#streaming-responses) for sync
 and async examples.
 
-## Using Gemini's multimodal capabilities
+## Using Gemini's Multimodal Capabilities
 
 Start with [images, audio and PDFs](genai.md#multimodal-capabilities)
 or [uploaded files](genai.md#using-files). For a longer example, see
@@ -145,7 +145,7 @@ their native JSON default. When switching to `google/`, pass
 `mode=instructor.Mode.JSON` to preserve it. Replace `from_gemini`
 and `GenerativeModel` with [`from_genai` and `google.genai.Client`](genai.md).
 
-### Vertex AI migration
+### Vertex AI Migration
 
 See [Vertex AI migration](vertex.md#migration-to-google-genai) for
 project and location settings.

@@ -27,9 +27,6 @@ user = client.create(
 print(user)  # User(name='John', age=25)
 ```
 
-The same client supports `client.responses.create(input="John is 25 years old", response_model=User, store=False)`.
-See [OpenAI model defaults](docs/integrations/model-selection.md#openai-request-defaults) for endpoint and reasoning options.
-
 If the input might contain no match, use `response_model=User | None` and tell the model when to return null. The result is a `User` or `None`. [See nullable responses and frozen dataclasses](docs/concepts/maybe.md).
 
 If a response fails validation, Instructor can retry with feedback from Pydantic. [Extract your first record](https://python.useinstructor.com/getting-started/) or [stream a list of records](https://python.useinstructor.com/concepts/iterable/).
@@ -114,30 +111,22 @@ user = client.create(
 </tr>
 </table>
 
-## Choose your provider
+## Install in seconds
 
-Instructor 2.0 requires Python 3.10 or later. The base package installs no
-provider SDK. For the example above, install the OpenAI extra.
+Instructor 2.0 requires Python 3.10+. SDKs are optional. For the example above, install the OpenAI extra.
 
 ```bash
 pip install "instructor[openai]"
 ```
 
-For Claude, use `instructor[anthropic]`. Use `instructor[openai,anthropic]`
-for both, or `instructor[legacy]` for the 1.x default dependencies.
-[See the optional features and migration guide](docs/installation.md).
-
-With uv or Poetry, run
-```bash
-uv add "instructor[openai]"
-poetry add "instructor[openai]"
-```
+For uv or Poetry, use `uv add` or `poetry add` in place of `pip install`.
+Use `instructor[openai,anthropic]` for OpenAI and Claude or `instructor[legacy]` for the 1.x defaults. See the [upgrade guide](docs/concepts/migration.md).
 
 <a id="works-with-every-major-provider"></a>
 
 ## Choose a provider
 
-Install one extra, set the corresponding key and choose one model string. The `client.create()` call above stays the same. `client.chat.completions.create()` also works.
+Install one extra, set the corresponding key and choose one model string. The `client.create()` call stays the same. OpenAI also supports [Chat Completions and Responses](docs/integrations/model-selection.md#openai-request-defaults).
 
 <!-- BEGIN generated quick starts -->
 

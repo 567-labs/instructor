@@ -185,20 +185,28 @@ def test_a_literal_key_and_an_alias_path_can_share_a_spelling(key: str, reverse:
     assert last == Pair.model_validate(data)
 
 
-@given(st.integers(1, 16))
-def test_exact_locations_distinguish_root_and_empty_keys_and_normalize_indices(size):
+@given(st.integers(1, 16), st.text(max_size=32), st.text(max_size=32))
+@example(1, "", "")
+def test_exact_locations_distinguish_root_and_empty_keys_and_normalize_indices(size, key, value):
     tracker = JsonCompleteness()
-    document = json.dumps({"": True, "values": list(range(size))})
+    array = key + "x"
+    document = json.dumps({"": True, key: value, array: list(range(size))})
     for complete in (False, True):
         tracker.analyze(document if complete else document[:-2])
+        tracker.get_complete_paths()
+        assert tracker.document_complete is complete
         assert tracker.is_path_complete(("",))
         assert tracker.is_path_complete(()) is complete
         for index in range(size):
             expected = complete or index < size - 1
-            assert tracker.is_path_complete(("values", index)) is expected
-            assert tracker.is_path_complete(("values", index - size)) is expected
-        assert not tracker.is_path_complete(("values", size))
-        assert not tracker.is_path_complete(("values", "0"))
+            assert tracker.is_path_complete((array, index)) is expected
+            assert tracker.is_path_complete((array, index - size)) is expected
+        assert not tracker.is_path_complete((array, size))
+        assert not tracker.is_path_complete((array, "0"))
+    for unfinished in (document[:-1], ""):
+        tracker.analyze(unfinished)
+        tracker.get_complete_paths()
+        assert not tracker.document_complete
 
 
 class Counters(BaseModel):
