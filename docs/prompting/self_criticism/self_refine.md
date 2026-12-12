@@ -154,7 +154,7 @@ if __name__ == "__main__":
     ]
     """
     print(history.history[0].refined_response)
-    """
+    '''
     def fibonacci(n: int) -> list[int]:
         """Generate a Fibonacci sequence of length n.
 
@@ -174,11 +174,11 @@ if __name__ == "__main__":
     # Example usage:
     n = 10
     print(fibonacci(n))
-    """
+    '''
     print(f"...process repeated {len(history.history)} times...")
     #> ...process repeated 3 times...
     print(response.code)
-    """
+    '''
     def fibonacci(n: int) -> list[int]:
         """Generate a Fibonacci sequence of length n.
 
@@ -200,7 +200,7 @@ if __name__ == "__main__":
     # Example usage:
     n = 10
     print(fibonacci(n))
-    """
+    '''
 ```
 
 ### References
