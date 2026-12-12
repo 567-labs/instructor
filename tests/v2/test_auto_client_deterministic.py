@@ -173,6 +173,68 @@ def test_build_databricks_normalizes_base_url_and_forwards_client_kwargs(
     assert "max_retries" not in result["kwargs"]
 
 
+@pytest.mark.parametrize("async_client", [False, True])
+@pytest.mark.parametrize(
+    "kwargs, expected_base_url",
+    [
+        (
+            {
+                "base_url": "https://proxy/v1",
+                "default_headers": {"X-Test": "1"},
+                "custom": 1,
+            },
+            "https://proxy/v1",
+        ),
+        ({"custom": 1}, "https://api.perplexity.ai"),
+    ],
+)
+def test_build_perplexity_honors_base_url_and_sdk_options(
+    monkeypatch: pytest.MonkeyPatch,
+    async_client: bool,
+    kwargs: dict[str, Any],
+    expected_base_url: str,
+) -> None:
+    monkeypatch.setenv("PERPLEXITY_API_KEY", "pplx-key")
+
+    openai_module = ModuleType("openai")
+    seen: dict[str, Any] = {}
+
+    class FakeOpenAI:
+        def __init__(self, **client_kwargs: Any) -> None:
+            seen["client_kwargs"] = client_kwargs
+
+    setattr(openai_module, "OpenAI", FakeOpenAI)  # noqa: B010
+    setattr(openai_module, "AsyncOpenAI", FakeOpenAI)  # noqa: B010
+    monkeypatch.setitem(__import__("sys").modules, "openai", openai_module)
+
+    from instructor.v2.providers.perplexity import client as perplexity_client
+
+    def fake_from_perplexity(_client: Any, **factory_kwargs: Any) -> dict[str, Any]:
+        seen["factory_kwargs"] = factory_kwargs
+        return {"client": _client}
+
+    monkeypatch.setattr(perplexity_client, "from_perplexity", fake_from_perplexity)
+
+    auto_client._build_perplexity(
+        provider="perplexity",
+        model_name="sonar",
+        async_client=async_client,
+        mode=None,
+        api_key=None,
+        kwargs=dict(kwargs),
+        provider_info={"provider": "perplexity", "operation": "initialize"},
+    )
+
+    assert seen["client_kwargs"]["api_key"] == "pplx-key"
+    assert seen["client_kwargs"]["base_url"] == expected_base_url
+    if "default_headers" in kwargs:
+        assert seen["client_kwargs"]["default_headers"] == {"X-Test": "1"}
+    assert seen["factory_kwargs"]["model"] == "sonar"
+    assert seen["factory_kwargs"]["custom"] == 1
+    assert "base_url" not in seen["factory_kwargs"]
+    assert "default_headers" not in seen["factory_kwargs"]
+
+
 def test_build_bedrock_chooses_default_mode_from_model_name(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
