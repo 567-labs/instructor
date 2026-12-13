@@ -20,6 +20,7 @@ from inspect import Parameter, signature
 from operator import or_
 from typing import (  # noqa: UP035
     Any,
+    Annotated,
     Generic,
     NoReturn,
     Optional,
@@ -59,16 +60,24 @@ def _unwrap_optional_base_model(annotation: Any) -> type[BaseModel] | None:
     - Arbitrary ``Union`` with multiple non-None args  →  returns None (ambiguous)
     - Any other annotation  →  returns None
     """
+    annotation = _unwrap_annotated(annotation)
     if isinstance(annotation, type) and issubclass(annotation, BaseModel):
         return annotation
     origin = get_origin(annotation)
     if origin in UNION_ORIGINS:
         non_none_args = [arg for arg in get_args(annotation) if arg is not type(None)]
         if len(non_none_args) == 1:
-            arg = non_none_args[0]
+            arg = _unwrap_annotated(non_none_args[0])
             if isinstance(arg, type) and issubclass(arg, BaseModel):
                 return arg
     return None
+
+
+def _unwrap_annotated(annotation: Any) -> Any:
+    """Remove ``Annotated`` metadata wrappers from a type annotation."""
+    while get_origin(annotation) is Annotated:
+        annotation = get_args(annotation)[0]
+    return annotation
 
 
 class MakeFieldsOptional:
@@ -299,6 +308,7 @@ def _build_partial_value(
 ) -> Any:
     if value is None:
         return None
+    annotation = _unwrap_annotated(annotation)
     model = _unwrap_optional_base_model(annotation)
     if model is not None:
         if tracker.is_path_complete(path):
