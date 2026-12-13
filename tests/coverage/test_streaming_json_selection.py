@@ -75,13 +75,16 @@ async def test_md_json_grouping_preserves_public_chunks_and_final_selection(
         AnthropicJSONHandler(),
     ],
 )
-async def test_single_model_waits_for_the_last_valid_object(handler: Any) -> None:
+async def test_single_model_prefers_fenced_json_over_trailing_bare(
+    handler: Any,
+) -> None:
     chunks = [
         'example {"wrong":true}\n```json\n{"value":1}\n```\n',
         'final {"value":',
         '2} {"unfinished":',
     ]
-    assert extract_json_from_codeblock("".join(chunks)) == '{"value":2}'
+    # Fenced JSON takes priority over later bare JSON (fixes #3067).
+    assert extract_json_from_codeblock("".join(chunks)) == '{"value":1}'
     events = [event(chunk) for chunk in chunks]
     sync_results = list(
         handler.parse_response(iter(events), Partial[Answer], stream=True)
@@ -92,8 +95,8 @@ async def test_single_model_waits_for_the_last_valid_object(handler: Any) -> Non
             async_items(events), Partial[Answer], stream=True
         )
     ]
-    assert [item.value for item in sync_results] == [2]
-    assert [item.value for item in async_results] == [2]
+    assert [item.value for item in sync_results] == [1]
+    assert [item.value for item in async_results] == [1]
 
 
 @pytest.mark.asyncio

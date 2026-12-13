@@ -13,15 +13,33 @@ _JSON_START = re.compile(r"[\[{]")
 
 
 def extract_json_from_codeblock(content: str) -> str:
-    """Extract the last JSON object- or array-like span from a text block.
+    """Extract the best JSON object- or array-like span from a text block.
 
-    Returns the LAST complete JSON object, not the first. The LLM's own
-    structured output is the authoritative JSON and appears last; JSON that
-    appeared earlier may have originated from user input embedded in the
-    prompt and was referenced in the model's reasoning. Returning the first
-    object allowed prompt-injection to hijack the parsed output.
+    Prefers JSON inside a fenced code block (```json ... ```) over bare JSON
+    in surrounding prose.  When no fenced block is present, returns the LAST
+    complete JSON object.  Fenced blocks are authoritative; trailing prose
+    tokens like ``[1]`` (a valid JSON array) must not replace the answer.
     """
+    fenced = _fenced_json_span(content)
+    if fenced is not None:
+        return fenced
     return _last_json_span(content) or content
+
+
+_FENCED_BLOCK = re.compile(r"```(?:json|JSON)?\s*\n(.*?)```", re.DOTALL)
+
+
+def _fenced_json_span(content: str) -> str | None:
+    """Return the last valid JSON object/array inside a fenced code block."""
+    best: str | None = None
+    for m in _FENCED_BLOCK.finditer(content):
+        body = m.group(1).strip()
+        if not body:
+            continue
+        span = _last_json_span(body)
+        if span is not None:
+            best = span
+    return best
 
 
 def _last_json_span(content: str) -> str | None:
@@ -83,7 +101,7 @@ class _SingleModelStream:
 
     def result(self) -> Generator[str, None, None]:
         content = "".join(self.chunks)
-        span = _last_json_span(content)
+        span = _fenced_json_span(content) or _last_json_span(content)
         if span is None:
             # Retain incomplete input so a truncated stream can produce a partial model.
             yield from extract_json_from_stream(self.chunks)
