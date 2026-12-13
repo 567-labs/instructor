@@ -45,6 +45,25 @@ def _field_name_schema(node: Any, *, by_alias: bool) -> Any:
     return result
 
 
+def _validate_document(
+    response_model: type[BaseModel],
+    value: Any,
+    *,
+    by_alias: bool,
+    context: dict[str, Any] | None,
+    strict: bool | None,
+) -> BaseModel:
+    if _SUPPORTS_BY_NAME:
+        return response_model.model_validate_json(
+            value, by_alias=by_alias, by_name=True, context=context, strict=strict
+        )
+    # Older Pydantic versions require a field-name validator built from the schema.
+    validator = SchemaValidator(
+        _field_name_schema(response_model.__pydantic_core_schema__, by_alias=by_alias)
+    )
+    return validator.validate_json(value, context=context, strict=strict)
+
+
 def load_cached_response(
     cache: BaseCache,
     key: str,
@@ -65,17 +84,9 @@ def load_cached_response(
         data = None
 
     def validate_document(value: Any, *, by_alias: bool) -> BaseModel:
-        if _SUPPORTS_BY_NAME:
-            return response_model.model_validate_json(
-                value, by_alias=by_alias, by_name=True, context=context, strict=strict
-            )
-        # Older Pydantic versions require a field-name validator built from the schema.
-        validator = SchemaValidator(
-            _field_name_schema(
-                response_model.__pydantic_core_schema__, by_alias=by_alias
-            )
+        return _validate_document(
+            response_model, value, by_alias=by_alias, context=context, strict=strict
         )
-        return validator.validate_json(value, context=context, strict=strict)
 
     def is_shape_error(exc: ValidationError) -> bool:
         return all(
@@ -162,10 +173,45 @@ def load_cached_response(
 
 
 def store_cached_response(
-    cache: BaseCache, key: str, model: BaseModel, ttl: int | None = None
+    cache: BaseCache,
+    key: str,
+    model: BaseModel,
+    ttl: int | None = None,
+    *,
+    response_model: type[BaseModel] | None = None,
+    context: dict[str, Any] | None = None,
+    strict: bool | None = None,
 ) -> None:
-    """Serialize *model* and optional raw response to JSON and cache it."""
+    """Serialize *model* and optional raw response to JSON and cache it.
+
+    The entry is stored only if a cache hit, which validates it as
+    *response_model* (default: the type of *model*), restores an equal model.
+    Excluded fields, custom serializers and secret types can prevent that.
+    """
     from instructor.v2.core.response_model import _CACHE_FIELD_NAMES_CONTEXT
+
+    target_model = type(model) if response_model is None else response_model
+    # Read the document back the way a cache hit will. The cache must never fail
+    # a completed request, whether the dump, the validators or __eq__ raise.
+    try:
+        model_json = model.model_dump_json(
+            round_trip=True, by_alias=False, context=_CACHE_FIELD_NAMES_CONTEXT
+        )
+        restored = _validate_document(
+            target_model, model_json, by_alias=False, context=context, strict=strict
+        )
+        round_tripped = bool(restored == model)
+    except Exception:
+        round_tripped = False
+        model_json = ""
+    if not round_tripped:
+        logger.warning(
+            "Caching is not supported for this response model: %s does not "
+            "round-trip through its JSON serialization. The next request will "
+            "call the provider again.",
+            type(model).__name__,
+        )
+        return
 
     raw_resp = getattr(model, "_raw_response", None)
     if raw_resp is not None:
@@ -196,9 +242,7 @@ def store_cached_response(
 
     payload = {
         "$instructor_cache": "field-names-v2",
-        "model": model.model_dump_json(
-            round_trip=True, by_alias=False, context=_CACHE_FIELD_NAMES_CONTEXT
-        ),
+        "model": model_json,
         "raw": raw_json,
     }
     cache.set(key, json.dumps(payload), ttl=ttl)

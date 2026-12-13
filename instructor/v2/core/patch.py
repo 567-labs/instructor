@@ -53,13 +53,30 @@ def _apply_openai_model_defaults(
 
 
 def _store_cached_result(
-    cache: Any, key: str, result: Any, requested_model: Any, ttl: int | None
+    cache: Any,
+    key: str,
+    result: Any,
+    requested_model: Any,
+    ttl: int | None,
+    *,
+    response_model: type[BaseModel] | None,
+    context: dict[str, Any] | None,
+    strict: bool,
 ) -> None:
     if isinstance(result, BaseModel):
         from instructor.v2.core.cache_response import store_cached_response
 
         try:
-            store_cached_response(cache, key, result, ttl=ttl)
+            # Check the entry against the model that cache hits validate with.
+            store_cached_response(
+                cache,
+                key,
+                result,
+                ttl=ttl,
+                response_model=response_model,
+                context=context,
+                strict=strict,
+            )
         except ModuleNotFoundError:
             pass
         return
@@ -354,7 +371,16 @@ def _create_sync_wrapper(
         )
 
         if key is not None:
-            _store_cached_result(cache, key, response, requested_model, cache_ttl)
+            _store_cached_result(
+                cache,
+                key,
+                response,
+                requested_model,
+                cache_ttl,
+                response_model=response_model,
+                context=context,
+                strict=strict,
+            )
 
         return response  # type: ignore[return-value]
 
@@ -484,7 +510,16 @@ def _create_async_wrapper(
         )
 
         if key is not None:
-            _store_cached_result(cache, key, response, requested_model, cache_ttl)
+            _store_cached_result(
+                cache,
+                key,
+                response,
+                requested_model,
+                cache_ttl,
+                response_model=response_model,
+                context=context,
+                strict=strict,
+            )
 
         return response  # type: ignore[return-value]
 

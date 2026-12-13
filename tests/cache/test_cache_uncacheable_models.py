@@ -6,11 +6,16 @@
 `ListResponse` or a plain scalar, and the old store path skipped them without a
 word: the call succeeded, the cache stayed empty, and every request went to the
 provider again. These tests pin the warning that says so.
+
+Pydantic models whose JSON dump cannot be validated back into the same model
+(excluded fields, custom serializers, secret types) are skipped the same way,
+so a cache hit never raises or returns different data.
 """
 
 import json
 import logging
-from typing import Any, cast
+from datetime import date
+from typing import Annotated, Any, Literal, Union, cast
 
 import pytest
 
@@ -22,9 +27,19 @@ from openai.types.chat.chat_completion_message_function_tool_call import (
     Function,
 )
 from openai.types.completion_usage import CompletionUsage
-from pydantic import BaseModel
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    ValidationInfo,
+    field_serializer,
+    field_validator,
+    model_validator,
+)
 
-from instructor.cache import AutoCache
+from instructor.cache import AutoCache, load_cached_response, store_cached_response
 from instructor.v2.core.mode import Mode
 from instructor.v2.core.patch import patch
 from instructor.v2.core.providers import Provider
@@ -151,3 +166,296 @@ async def test_async_scalar_cache_warning_contains_only_types(caplog):
         for message in messages
     )
     assert all("private-result" not in message for message in messages)
+
+
+class Reasoned(BaseModel):
+    # The chain-of-thought pattern from docs/concepts/fields.md.
+    chain_of_thought: str = Field(exclude=True)
+    answer: int
+
+
+class ReasonedWithDefault(BaseModel):
+    chain_of_thought: str = Field(default="", exclude=True)
+    answer: int
+
+
+class Credentials(BaseModel):
+    token: SecretStr
+
+
+class Formatted(BaseModel):
+    when: date
+
+    @field_serializer("when")
+    def _format(self, value: date) -> str:
+        return value.strftime("%d/%m/%Y")
+
+
+class Quoted(BaseModel):
+    count: int
+
+    @field_serializer("count")
+    def _quote(self, value: int) -> str:
+        # Valid input in lax mode only.
+        return str(value)
+
+
+class Bounded(BaseModel):
+    value: int
+
+    @field_validator("value")
+    @classmethod
+    def _within_limit(cls, value: int, info: ValidationInfo) -> int:
+        # Without a context this raises TypeError, not a ValidationError.
+        if value > cast(dict[str, int], info.context)["limit"]:
+            raise ValueError("value exceeds limit")
+        return value
+
+
+@pytest.mark.parametrize(
+    "original",
+    [
+        pytest.param(Reasoned(chain_of_thought="2 + 2", answer=4), id="excluded-field"),
+        pytest.param(
+            ReasonedWithDefault(chain_of_thought="2 + 2", answer=4),
+            id="excluded-field-with-default",
+        ),
+        pytest.param(Credentials(token=SecretStr("s3cr3t")), id="secret"),
+        pytest.param(Formatted(when=date(2024, 5, 1)), id="field-serializer"),
+    ],
+)
+def test_cache_skips_models_that_do_not_round_trip(original: BaseModel, caplog) -> None:
+    cache = AutoCache()
+
+    with caplog.at_level(logging.WARNING, logger="instructor.cache"):
+        store_cached_response(cache, "entry", original)
+
+    assert load_cached_response(cache, "entry", type(original)) is None
+    assert "Caching is not supported" in caplog.text
+
+
+def test_cached_chain_of_thought_model_does_not_break_later_calls() -> None:
+    create, calls = _create(
+        {"chain_of_thought": "2 + 2", "answer": 4}, tool_name="Reasoned"
+    )
+    cache = AutoCache(maxsize=10)
+
+    first = create(messages=_messages(), response_model=Reasoned, cache=cache)
+    second = create(messages=_messages(), response_model=Reasoned, cache=cache)
+
+    assert first.chain_of_thought == second.chain_of_thought == "2 + 2"
+    assert first.answer == second.answer == 4
+    assert len(calls) == 2
+    assert len(cache._cache) == 0
+
+
+@pytest.mark.asyncio
+async def test_async_cached_chain_of_thought_model_does_not_break_later_calls() -> None:
+    calls: list[int] = []
+
+    async def fake_create(**_kwargs):
+        calls.append(1)
+        return _completion({"chain_of_thought": "2 + 2", "answer": 4}, "Reasoned")
+
+    create = patch(create=fake_create, mode=Mode.TOOLS, provider=Provider.OPENAI)
+    cache = AutoCache(maxsize=10)
+
+    first = await create(messages=_messages(), response_model=Reasoned, cache=cache)
+    second = await create(messages=_messages(), response_model=Reasoned, cache=cache)
+
+    assert first.chain_of_thought == second.chain_of_thought == "2 + 2"
+    assert len(calls) == 2
+    assert len(cache._cache) == 0
+
+
+def test_cache_checks_round_trip_with_the_request_strictness() -> None:
+    create, calls = _create({"count": 3}, tool_name="Quoted")
+    cache = AutoCache(maxsize=10)
+
+    create(messages=_messages(), response_model=Quoted, cache=cache)
+    second = create(messages=_messages(), response_model=Quoted, cache=cache)
+
+    assert second.count == 3
+    assert len(calls) == 2
+
+
+def test_cache_stores_lax_round_trips_for_non_strict_requests() -> None:
+    create, calls = _create({"count": 3}, tool_name="Quoted")
+    cache = AutoCache(maxsize=10)
+
+    create(messages=_messages(), response_model=Quoted, cache=cache, strict=False)
+    second = create(
+        messages=_messages(), response_model=Quoted, cache=cache, strict=False
+    )
+
+    assert second.count == 3
+    assert len(calls) == 1, "the second call should have come from the cache"
+
+
+def test_cache_checks_round_trip_with_the_request_context() -> None:
+    create, calls = _create({"value": 3}, tool_name="Bounded")
+    cache = AutoCache(maxsize=10)
+    context = {"limit": 10}
+
+    create(messages=_messages(), response_model=Bounded, cache=cache, context=context)
+    second = create(
+        messages=_messages(), response_model=Bounded, cache=cache, context=context
+    )
+
+    assert second.value == 3
+    assert len(calls) == 1, "the second call should have come from the cache"
+
+
+def test_cache_store_skips_instead_of_raising_from_validators() -> None:
+    cache = AutoCache()
+    model = Bounded.model_validate({"value": 3}, context={"limit": 10})
+
+    store_cached_response(cache, "entry", model)
+
+    assert len(cache._cache) == 0
+
+
+class ReasonedWithEq(BaseModel):
+    chain_of_thought: str = Field(exclude=True)
+    answer: int
+
+    def __eq__(self, other: object) -> bool:
+        # A user __eq__ that assumes the other operand is an instance.
+        return self.answer == cast(Any, other).answer
+
+
+class _Ambiguous:
+    def __bool__(self) -> bool:
+        raise ValueError("The truth value of an array is ambiguous")
+
+
+class AmbiguousEq(BaseModel):
+    answer: int
+
+    def __eq__(self, other: object) -> bool:  # noqa: ARG002
+        # Like comparing NumPy arrays: the result has no truth value.
+        return cast(bool, _Ambiguous())
+
+
+class RaisingEq(BaseModel):
+    answer: int
+
+    def __eq__(self, other: object) -> bool:  # noqa: ARG002
+        raise RuntimeError("cannot compare")
+
+
+class _Opaque:
+    pass
+
+
+class WithHandle(BaseModel):
+    answer: int
+    handle: Any = Field(default_factory=_Opaque)
+
+
+@pytest.mark.parametrize(
+    ("response_model", "payload"),
+    [
+        pytest.param(
+            ReasonedWithEq,
+            {"chain_of_thought": "2 + 2", "answer": 4},
+            id="eq-without-none-check",
+        ),
+        pytest.param(AmbiguousEq, {"answer": 4}, id="ambiguous-eq"),
+        pytest.param(RaisingEq, {"answer": 4}, id="raising-eq"),
+        pytest.param(WithHandle, {"answer": 4}, id="unserializable-field"),
+    ],
+)
+def test_cache_store_never_fails_a_completed_request(
+    response_model: Any, payload: dict
+) -> None:
+    create, calls = _create(payload, tool_name=response_model.__name__)
+    cache = AutoCache(maxsize=10)
+
+    first = create(messages=_messages(), response_model=response_model, cache=cache)
+    second = create(messages=_messages(), response_model=response_model, cache=cache)
+
+    assert first.answer == second.answer == 4
+    assert len(calls) == 2
+    assert len(cache._cache) == 0
+
+
+class Cat(BaseModel):
+    kind: Literal["cat"] = "cat"
+    meow: str
+
+
+class Dog(BaseModel):
+    kind: Literal["dog"] = "dog"
+    bark: str
+
+
+def _checked(cat: Cat) -> Cat:
+    return cat
+
+
+@pytest.mark.parametrize(
+    "response_model",
+    [
+        pytest.param(Union[Cat, Dog], id="union"),
+        pytest.param(Annotated[Cat, AfterValidator(_checked)], id="annotated"),
+    ],
+)
+def test_cache_skips_results_that_differ_from_the_response_model(
+    response_model: Any,
+) -> None:
+    create, calls = _create(
+        {"content": {"kind": "cat", "meow": "nya"}}, tool_name="Response"
+    )
+    cache = AutoCache(maxsize=10)
+
+    first = create(messages=_messages(), response_model=response_model, cache=cache)
+    second = create(messages=_messages(), response_model=response_model, cache=cache)
+
+    assert first == second == Cat(meow="nya")
+    assert len(calls) == 2
+    assert len(cache._cache) == 0
+
+
+class Animal(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: str
+
+    @model_validator(mode="after")
+    def _specialize(self) -> "Animal":
+        if self.kind == "fox" and not isinstance(self, Fox):
+            return Fox(kind="fox", tail="fluffy")
+        return self
+
+
+class Fox(Animal):
+    tail: str
+
+
+def test_cache_skips_results_of_a_subclass_of_the_response_model() -> None:
+    create, calls = _create({"kind": "fox"}, tool_name="Animal")
+    cache = AutoCache(maxsize=10)
+
+    first = create(messages=_messages(), response_model=Animal, cache=cache)
+    second = create(messages=_messages(), response_model=Animal, cache=cache)
+
+    assert isinstance(first, Fox) and isinstance(second, Fox)
+    assert len(calls) == 2
+    assert len(cache._cache) == 0
+
+
+def test_public_store_forwards_the_validation_options() -> None:
+    cache = AutoCache()
+    bounded = Bounded.model_validate({"value": 3}, context={"limit": 10})
+
+    store_cached_response(cache, "bounded", bounded, context={"limit": 10})
+    store_cached_response(cache, "lax", Quoted(count=3), strict=False)
+    store_cached_response(cache, "strict", Quoted(count=3), strict=True)
+    store_cached_response(cache, "cat", Cat(meow="nya"), response_model=Dog)
+
+    restored = load_cached_response(cache, "bounded", Bounded, context={"limit": 10})
+    assert restored == bounded
+    assert load_cached_response(cache, "lax", Quoted, strict=False) == Quoted(count=3)
+    assert load_cached_response(cache, "strict", Quoted, strict=True) is None
+    assert load_cached_response(cache, "cat", Dog) is None
