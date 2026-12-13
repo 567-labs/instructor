@@ -181,10 +181,10 @@ def process_potential_object(potential_object, partial_mode, partial_model, **kw
 
 
 def _streamed_field(
-    data: dict[str, Any], name: str, info: FieldInfo, parent: str
+    data: dict[str, Any], name: str, info: FieldInfo, parent: str, by_alias: bool
 ) -> tuple[Any, str, str] | None:
     """Find the first available input alias and its path in the raw JSON."""
-    alias = info.validation_alias
+    alias = info.validation_alias if by_alias else None
     if alias is None:
         if name in data:
             return data[name], f"{parent}.{name}" if parent else name, name
@@ -256,10 +256,14 @@ def _build_partial_object(
 
     result: dict[str, Any] = {}
 
+    by_alias = kwargs.get("by_alias")
+    if by_alias is None:
+        by_alias = model.model_config.get("validate_by_alias", True)
+
     consumed: set[str] = set()
     missing = []
     for field_name, field_info in model.model_fields.items():
-        match = _streamed_field(data, field_name, field_info, path)
+        match = _streamed_field(data, field_name, field_info, path, by_alias)
         if match is None:
             missing.append((field_name, field_info))
             continue
