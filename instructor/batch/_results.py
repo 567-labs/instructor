@@ -11,14 +11,16 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from pydantic_core import PydanticUndefined, from_json
 
 from instructor._types import Payload
-from instructor.v2.core.errors import IncompleteOutputException, check_stop
-from instructor.v2.core.tools import function_json, named
+from instructor.v2.core.errors import IncompleteOutputException, require_complete
+from instructor.v2.core.tools import field, function_json, named
 
 if TYPE_CHECKING:
     from pydantic import BaseModel, JsonValue
 
 T = TypeVar("T", bound="BaseModel")
 M = TypeVar("M")
+_ROW_ERRORS = (KeyError, IndexError, AttributeError, TypeError, ValueError, RecursionError)
+_LEGACY_ERRORS = (*_ROW_ERRORS, IncompleteOutputException)
 _NO_RESULT = ("extraction_error", "Unknown error")
 
 
@@ -43,30 +45,33 @@ def _chat_result(data: Payload, provider: str | None, target: str | None) -> Jso
         return _decode(response_json(body, target) or "")
     choice = body["choices"][0]
     msg = choice.get("message") or {}
-    if check_stop(data, choice.get("finish_reason"), msg.get("refusal")):
-        raise IncompleteOutputException(last_completion=data)
-    content = msg.get("content") or ""
-    if provider is None and (not isinstance(content, str) or not content.strip()):
-        content = function_json(data, msg["tool_calls"], target)
-    return _decode(content)
+    require_complete(data, choice.get("finish_reason"), msg.get("refusal"))
+    if provider is not None:
+        return _decode(msg["content"])
+    match msg.get("content"):
+        case str() as content if content.strip():
+            return _decode(content)
+    return _decode(function_json(data, msg["tool_calls"], target))
 
 
 def _message_result(data: Payload, legacy: bool, target: str | None, missing: M) -> JsonValue | M:
     result = data["result"]
-    if result.get("type", "succeeded" if legacy else None) != "succeeded":
+    default_type, text_limit, alias = ("succeeded", 1, target) if legacy else (None, None, None)
+    if result.get("type", default_type) != "succeeded":
         return missing
     msg = result["message"]
-    if check_stop(data, msg.get("stop_reason")):
-        raise IncompleteOutputException(last_completion=data)
+    require_complete(data, msg.get("stop_reason"))
     blocks = msg["content"]
     tools = [block for block in blocks if block.get("type") == "tool_use"]
-    if tools:
-        # Typed batch requests declare extract_data. Old files may use the model name.
-        calls = named(tools, "extract_data") or (named(tools, target) if legacy else [])
-        value = calls[0].get("input") if len(calls) == 1 else None
-        return missing if value is None else value
+    # Typed batch requests declare extract_data. Old files may use the model name.
+    calls = tools and (named(tools, "extract_data") or named(tools, alias, allow_unnamed=legacy))
+    match calls:
+        case [call] if (value := call.get("input")) is not None:
+            return value
+        case _ if tools:
+            return missing
     texts = (block.get("text", "") for block in blocks if block.get("type") == "text")
-    for text in islice(texts, 1 if legacy else None):
+    for text in islice(texts, text_limit):
         with suppress(json.JSONDecodeError):
             return _decode(text)
     return missing
@@ -76,63 +81,57 @@ def _extract(
     data: Payload, provider: str | None = None, target: str | None = None, missing: M | None = None
 ) -> JsonValue | M:
     """Return decoded JSON (including null) or the caller's marker for missing data."""
+    errors = _LEGACY_ERRORS if provider is None else _ROW_ERRORS
     try:
         family = provider or ("openai" if "response" in data else "anthropic")
-        if _error(family, data):
-            return missing
-        if family == "anthropic":
-            return _message_result(data, provider is None, target, missing)
-        return _chat_result(data, provider, target)
-    except IncompleteOutputException:
-        if provider is not None:
-            raise
-    except (KeyError, IndexError, AttributeError, TypeError, ValueError, RecursionError):
+        match family:
+            case "anthropic" if not (data.get("error") or data["result"].get("error")):
+                return _message_result(data, provider is None, target, missing)
+            case "openai" | "mistral" if not _chat_error(family, data):
+                return _chat_result(data, provider, target)
+    except errors:
         pass  # Missing envelopes and malformed output become per-row failures.
     return missing
 
 
-def _object(value: Any) -> Payload:
-    return value if isinstance(value, dict) else {}
-
-
 def _row_usage(data: Payload, provider: str) -> Payload | None:
     parent, key = ("result", "message") if provider == "anthropic" else ("response", "body")
-    usage = _object(_object(data.get(parent)).get(key)).get("usage")
+    usage = field(field(data.get(parent), key), "usage")
     return usage if isinstance(usage, dict) else None
 
 
-def _error(provider: str, data: Payload) -> tuple[str, str] | None:
-    """Explicit errors take precedence over content, including partially filled rows."""
+def _missing_error(provider: str, data: Payload) -> tuple[str, str]:
+    """Explain a rejected row even when the provider supplied no diagnostic."""
     if provider in ("openai", "mistral"):
-        return _chat_error(provider, data)
-    if provider != "anthropic":
-        return _NO_RESULT
-    result = _object(data.get("result"))
-    info = data.get("error") or result.get("error", {})
-    if not info and result.get("type") not in ("error", "errored"):
-        return None
-    if isinstance(details := _object(info).get("error"), dict):
-        return _details(details, "Anthropic")
-    return "anthropic_error", str(info)
+        return _chat_error(provider, data) or _NO_RESULT
+    result = data.get("result")
+    match provider, data.get("error") or field(result, "error", {}):
+        case "anthropic", {"error": dict() as details}:
+            return _details(details, provider)
+        case "anthropic", info if info or field(result, "type") in ("error", "errored"):
+            return "anthropic_error", str(info)
+    return _NO_RESULT
 
 
 def _chat_error(provider: str, data: Payload) -> tuple[str, str] | None:
-    response = _object(data.get("response"))
+    response = data.get("response")
     error = data.get("error")
     if error is None:
-        error = _object(response.get("body")).get("error")
-    if isinstance(error, dict):
-        return _details(error, "OpenAI" if provider == "openai" else "Mistral")
-    if error and (isinstance(error, str) or provider == "mistral"):
-        return f"{provider}_error", str(error)
-    status = response.get("status_code")
+        error = field(field(response, "body"), "error")
+    match error:
+        case dict():
+            return _details(error, provider)
+        case _ if error and (isinstance(error, str) or provider == "mistral"):
+            return f"{provider}_error", str(error)
+    status = field(response, "status_code")
     if isinstance(status, int) and not 200 <= status < 300:
         return f"{provider}_error", f"HTTP {status} error"
     return None
 
 
-def _details(error: Payload, label: str) -> tuple[str, str]:
-    kind = error.get("type") or error.get("code") or f"{label.lower()}_error"
+def _details(error: Payload, provider: str) -> tuple[str, str]:
+    label = "OpenAI" if provider == "openai" else provider.title()
+    kind = error.get("type") or error.get("code") or f"{provider}_error"
     return str(kind), str(error.get("message") or f"Unknown {label} error")
 
 

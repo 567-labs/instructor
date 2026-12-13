@@ -5,6 +5,7 @@ from contextlib import aclosing
 from inspect import isawaitable
 from itertools import accumulate, pairwise
 from typing import Any, TypeVar, cast
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from pydantic import BaseModel
@@ -19,6 +20,23 @@ T = TypeVar("T")
 async def async_items(items: Iterable[T]) -> AsyncGenerator[T, None]:
     for item in items:
         yield item
+
+
+def mock_call(asynchronous: bool, **kwargs: Any) -> Mock:
+    return (AsyncMock if asynchronous else Mock)(**kwargs)
+
+
+def stream_source(items: Iterable[T], asynchronous: bool):
+    """Produce a closable generator in the protocol the caller requested."""
+    return async_items(items) if asynchronous else (item for item in items)
+
+
+async def next_item(items, asynchronous: bool) -> Any:
+    return await anext(items) if asynchronous else next(items)
+
+
+async def close_items(items, asynchronous: bool) -> None:
+    await resolve(items.aclose() if asynchronous else items.close(), asynchronous)
 
 
 async def collect_chunks(handler, events, asynchronous: bool, **options) -> list[str]:
@@ -75,6 +93,11 @@ async def extract_json(chunks: Iterable[str], asynchronous: bool, **options) -> 
     return "".join(extract_json_from_stream(chunks, **options))
 
 
+def tool_name(provider, request) -> str:
+    (tool,) = request["tools"]
+    return (tool if provider is Provider.ANTHROPIC else tool["function"])["name"]
+
+
 def chat_events(provider, mode, name, parts):
     """Wrap answer fragments in the SDK events consumed by each handler."""
     if provider is Provider.ANTHROPIC:
@@ -89,13 +112,15 @@ def chat_events(provider, mode, name, parts):
 
     from tests.coverage._openai import chat_chunk, response_deltas, tool_chunks
 
-    if mode is Mode.RESPONSES_TOOLS:
-        return response_deltas("call_local", *parts)
-    if mode is Mode.TOOLS:
-        # xAI sends cumulative arguments. The other chat SDKs send deltas.
-        chunks = tool_chunks(*(accumulate(parts) if provider is Provider.XAI else parts), name=name)
-    else:
-        chunks = [chat_chunk({"content": part}) for part in parts]
+    match mode:
+        case Mode.RESPONSES_TOOLS:
+            return response_deltas("call_local", *parts)
+        case Mode.TOOLS if provider is Provider.XAI:
+            return tool_chunks(*accumulate(parts), name=name)
+        case Mode.TOOLS:
+            chunks = tool_chunks(*parts, name=name)
+        case _:
+            chunks = [chat_chunk({"content": part}) for part in parts]
     if provider is Provider.MISTRAL:
         from tests.coverage._mistral import models
 

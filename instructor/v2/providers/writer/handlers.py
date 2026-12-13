@@ -43,8 +43,10 @@ class WriterHandlerBase(OpenAIHandlerBase):
     """Shared Writer helpers for OpenAI-compatible streaming responses."""
 
     _provider = "Writer"
-    _bare_streams = True
     _unwrap = False
+
+    # A Writer completion has choices. Only a bare stream inherits a legacy model marker.
+    _implicit_stream = staticmethod(lambda response: False if hasattr(response, "choices") else None)
 
     def prepare_request(self, response_model: Model | None, kwargs: Payload) -> Request:
         if response_model is None:

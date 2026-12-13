@@ -39,17 +39,18 @@ async def connected(
     azure_version: str | None = None,
 ) -> AsyncGenerator[OpenAI | AsyncOpenAI]:
     transport = MockTransport(handler) if handler else None
-    options: dict[str, Any] = (
-        {"azure_endpoint": url, "api_version": azure_version} if azure_version else {"base_url": url}
-    )
-    options.update(api_key="local-only", max_retries=0)
+    options: dict[str, Any] = {"api_key": "local-only", "max_retries": 0}
+    if azure_version:
+        sync, async_ = AzureOpenAI, AsyncAzureOpenAI
+        options.update(azure_endpoint=url, api_version=azure_version)
+    else:
+        sync, async_ = OpenAI, AsyncOpenAI
+        options["base_url"] = url
     if asynchronous:
-        cls = AsyncAzureOpenAI if azure_version else AsyncOpenAI
-        async with cls(http_client=AsyncClient(trust_env=False, transport=transport), **options) as client:
+        async with async_(http_client=AsyncClient(trust_env=False, transport=transport), **options) as client:
             yield client
     else:
-        cls = AzureOpenAI if azure_version else OpenAI
-        with cls(http_client=Client(trust_env=False, transport=transport), **options) as client:
+        with sync(http_client=Client(trust_env=False, transport=transport), **options) as client:
             yield client
 
 

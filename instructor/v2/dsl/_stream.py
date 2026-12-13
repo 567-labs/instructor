@@ -5,11 +5,13 @@ from __future__ import annotations
 from collections.abc import AsyncGenerator, AsyncIterable, Callable, Generator, Iterable
 from contextlib import aclosing, closing, nullcontext
 from inspect import isawaitable
-from typing import Any, ClassVar, Generic, TypeVar, cast
+from typing import Any, ClassVar, Generic, Protocol, TypeVar, cast
 
-from instructor.v2.core.mode import Mode
+from instructor.v2.core.mode import RESPONSES_MODES, Mode
 
 T = TypeVar("T")
+E = TypeVar("E", contravariant=True)
+Item = TypeVar("Item", covariant=True)
 Events = TypeVar("Events", bound=Iterable[Any])
 AsyncEvents = TypeVar("AsyncEvents", bound=AsyncIterable[Any])
 Chunks = Generator[str]
@@ -25,14 +27,47 @@ class _ToolCallStart(str):
     """A text fragment that starts a separate tool call in the string extractor API."""
 
 
+class Decoder(Protocol[E, Item]):
+    """Transform streamed events and finish only when the input ends normally."""
+
+    def feed(self, event: E, /) -> Iterable[Item]: ...
+
+    def finish(self) -> Iterable[Item]: ...
+
+
+def decode(events: Iterable[E], state: Decoder[E, T]) -> Generator[T]:
+    feed = state.feed
+    for event in events:
+        yield from feed(event)
+    yield from state.finish()
+
+
+async def decode_async(events: AsyncIterable[E], state: Decoder[E, T]) -> AsyncGenerator[T]:
+    feed = state.feed
+    async for event in events:
+        for item in feed(event):
+            yield item
+    for item in state.finish():
+        yield item
+
+
+async def _close_async(source: object) -> None:
+    close = getattr(source, "aclose", None) or getattr(source, "close", None)
+    if callable(close) and isawaitable(result := close()):
+        await result
+
+
 def _required(extractor: T | None) -> T:
     if extractor is None:
         raise ValueError("stream_extractor is required for streaming responses")
     return extractor
 
 
-def _ownership(stream: Any, parent: object = None):
-    return aclosing(stream) if stream is not parent and callable(getattr(stream, "aclose", None)) else nullcontext()
+def _ownership(stream: Any, parent: object = None, manager: type[aclosing | closing] = aclosing):
+    method = "aclose" if manager is aclosing else "close"
+    if stream is parent or not callable(getattr(stream, method, None)):
+        return nullcontext(stream)
+    return manager(stream)
 
 
 def owned(source: object, consume: Callable[[], Iterable[T]], *prefix: T) -> Generator[T]:
@@ -44,6 +79,7 @@ def owned(source: object, consume: Callable[[], Iterable[T]], *prefix: T) -> Gen
             yield from prefix
             yield from consume()
         finally:
+            # A lazy source can acquire its handle on the first read.
             if callable(close := getattr(source, "close", None)):
                 close()
 
@@ -53,21 +89,15 @@ def owned(source: object, consume: Callable[[], Iterable[T]], *prefix: T) -> Gen
 
 
 def _responses(mode: Mode, callback: Callback) -> Callable[[Any], tuple[str | None, Any]]:
-    if mode not in (Mode.RESPONSES_TOOLS, Mode.RESPONSES_TOOLS_WITH_INBUILT_TOOLS):
+    if mode not in RESPONSES_MODES:
         raise TypeError(f"Expected a stream extractor for {mode}")
-    from openai.types.responses import (
-        ResponseFunctionCallArgumentsDeltaEvent,
-        ResponseReasoningSummaryTextDeltaEvent,
-        ResponseReasoningSummaryTextDoneEvent,
-    )
 
     def decode(event: Any) -> tuple[str | None, Any]:
-        if isinstance(event, ResponseFunctionCallArgumentsDeltaEvent):
-            return event.delta, None
-        if callback and isinstance(
-            event, (ResponseReasoningSummaryTextDeltaEvent, ResponseReasoningSummaryTextDoneEvent)
-        ):
-            return None, callback(event)
+        match getattr(event, "type", None):
+            case "response.function_call_arguments.delta":
+                return getattr(event, "delta", None), None
+            case "response.reasoning_summary_text.delta" | "response.reasoning_summary_text.done" if callback:
+                return None, callback(event)
         return None, None
 
     return decode
@@ -93,11 +123,7 @@ class Extract(Generic[T]):
         def consume() -> Generator[T]:
             chunks = _required(stream_extractor)(completion)
             # yield from already closes the parser on early exit.
-            with (
-                closing(chunks)
-                if chunks is not completion and callable(getattr(chunks, "close", None))
-                else nullcontext()
-            ):
+            with _ownership(chunks, completion, closing):
                 yield from parser(chunks, **kwargs)
 
         return owned(completion, consume)
@@ -118,15 +144,11 @@ class Extract(Generic[T]):
             try:
                 yield None
                 chunks = _required(stream_extractor)(completion)
-                async with _ownership(chunks, completion):
-                    items = parser(chunks, **kwargs)
-                    async with _ownership(items, chunks):
-                        async for item in items:
-                            yield item
+                async with _ownership(chunks, completion), _ownership(parser(chunks, **kwargs), chunks) as items:
+                    async for item in items:
+                        yield item
             finally:
-                close = getattr(completion, "aclose", None) or getattr(completion, "close", None)
-                if callable(close) and isawaitable(result := close()):
-                    await result
+                await _close_async(completion)
 
         stream = relay()
         # The first yield is unconditional and precedes every await. The awaitable
@@ -157,8 +179,8 @@ class Extract(Generic[T]):
             return
         decode = _responses(stream_extractor, on_event)
         async for event in completion:
-            delta, result = decode(event)
-            if delta is not None:
-                yield delta
-            elif isawaitable(result):
-                await result
+            match decode(event):
+                case (delta, _) if delta is not None:
+                    yield delta
+                case (_, result) if isawaitable(result):
+                    await result

@@ -9,9 +9,14 @@ from instructor.processing.multimodal import PDF
 
 PDF_BYTES = b"%PDF-1.4\ntest content"
 PDF_DATA = base64.b64encode(PDF_BYTES).decode("ascii")
+S3 = "s3://bucket/report.pdf"
 
 
-@pytest.mark.parametrize("s3_source", [False, True])
+@pytest.mark.parametrize(
+    "pdf,source",
+    [(PDF.from_raw_base64(PDF_DATA), {"bytes": PDF_BYTES}), (PDF(source=S3), {"s3Location": {"uri": S3}})],
+    ids=["bytes", "s3"],
+)
 @pytest.mark.parametrize(
     "name,expected",
     [
@@ -31,42 +36,22 @@ PDF_DATA = base64.b64encode(PDF_BYTES).decode("ascii")
         ("R\u00e9sum\u00e9_2026", "R\u00e9sum\u00e92026"),
     ],
 )
-def test_bedrock_pdf_name_constraints(name: str | None, expected: str, s3_source: bool) -> None:
-    """Sanitize names while preserving byte and S3 document payloads."""
-    pdf = PDF(source="s3://bucket/report.pdf") if s3_source else PDF.from_raw_base64(PDF_DATA)
+def test_bedrock_pdf_name_constraints(name, expected, pdf, source):
     original = pdf.model_dump()
-
-    document = pdf.to_bedrock(name=name)["document"]
-
-    assert document["name"] == expected
-    assert document["format"] == "pdf"
-    assert document["source"] == ({"s3Location": {"uri": pdf.source}} if s3_source else {"bytes": PDF_BYTES})
+    assert pdf.to_bedrock(name=name) == {"document": {"format": "pdf", "name": expected, "source": source}}
     assert pdf.model_dump() == original
 
 
-@pytest.mark.parametrize("string_path", [False, True])
-def test_bedrock_pdf_name_from_local_path(tmp_path: Path, string_path: bool) -> None:
-    """Sanitize the basename and keep the original bytes even if the file changes."""
+def test_bedrock_uses_the_same_basename_and_bytes_for_files_and_urls(tmp_path: Path):
     path = tmp_path / "monthly_report.pdf"
     path.write_bytes(PDF_BYTES)
-    pdf = PDF.from_path(str(path) if string_path else path)
-    path.write_bytes(b"")
-    document = pdf.to_bedrock()["document"]
-    assert PDF(source=str(path), data=PDF_DATA).to_bedrock()["document"] == document
-
-    assert document["name"] == "monthlyreportpdf"
-    assert document["source"] == {"bytes": PDF_BYTES}
-
-
-@pytest.mark.parametrize("scheme", ["https", "gs"])
-def test_bedrock_pdf_name_from_url_with_data(scheme: str) -> None:
-    """URL names use the same sanitizer without changing supplied PDF bytes."""
-    pdf = PDF(source=f"{scheme}://example.com/monthly_report.pdf", data=PDF_DATA)
-
-    document = pdf.to_bedrock()["document"]
-
-    assert document["name"] == "monthlyreportpdf"
-    assert document["source"] == {"bytes": PDF_BYTES}
+    files = [PDF.from_path(path), PDF.from_path(str(path))]
+    path.write_bytes(b"")  # The document must use the original bytes.
+    sources = (str(path), f"https://example.com/{path.name}", f"gs://bucket/{path.name}")
+    files.extend(PDF(source=source, data=PDF_DATA) for source in sources)
+    expected = {"format": "pdf", "name": "monthlyreportpdf", "source": {"bytes": PDF_BYTES}}
+    for pdf in files:
+        assert pdf.to_bedrock()["document"] == expected
 
 
 @pytest.mark.parametrize("source", [object(), "https://example.invalid/", f"data:application/pdf;base64,{PDF_DATA}"])

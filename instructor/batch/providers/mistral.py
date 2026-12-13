@@ -38,10 +38,9 @@ class MistralProvider(_SDKProvider[Any]):
         if job.status != "SUCCESS":
             raise RuntimeError(f"Batch not completed, status: {job.status}")
 
-        succeeded = getattr(job, "succeeded_requests", 0) or 0
-        failed = getattr(job, "failed_requests", 0) or 0
-        if failed and not succeeded:
-            total = getattr(job, "total_requests", succeeded + failed)
+        failed = getattr(job, "failed_requests", 0)
+        if failed and not getattr(job, "succeeded_requests", 0):
+            total = getattr(job, "total_requests", failed)
             raise RuntimeError(f"All {total} batch requests failed. No results will be available.")
 
         if not job.output_file:

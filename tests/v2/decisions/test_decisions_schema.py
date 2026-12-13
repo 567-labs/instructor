@@ -69,10 +69,7 @@ def test_choices_enum_values_descriptions_examples_and_typed_results() -> None:
         (PlainAction, {"allow": None, "review": None}, PlainAction.REVIEW),
         (Annotated[Literal["yes", "no"], Choice(description=["A rule"])], {"yes": ["A rule"], "no": ["A rule"]}, "yes"),
         (
-            Union[
-                Annotated[Literal["yes"], Choice(description="Accept")],
-                Annotated[Literal["no"], Choice(description="Reject", examples=[False])],
-            ],
+            Union[Annotated[Literal["yes"], Choice("Accept")], Annotated[Literal["no"], Choice("Reject", [False])]],
             {"yes": "Accept", "no": {"meaning": "Reject", "examples": ["False"]}},
             "no",
         ),
@@ -135,6 +132,11 @@ def test_examples_are_grouped_in_order_and_each_answer_has_independent_criteria(
     assert build_questions(model, context) != fields
 
 
+FLAG = decision_model(Annotated[float, Noul("Flag?")])
+RATING = decision_model(Annotated[float, Score("Rate", ["Low", "High"])])
+OK = decision_model(Literal["ok"])
+
+
 def parse(model, kind, value, *, strict=True):
     raw = reply(kind, value)
     result = parse_answers(model, build_questions(model, {}), raw, {}, strict)
@@ -149,24 +151,23 @@ def parse(model, kind, value, *, strict=True):
 def test_probabilities_and_scores_round_trip(count, ratio, low):
     levels = list(map(str, range(count)))
     wire = ratio * (count - 1)
-    assert parse(decision_model(Annotated[float, Noul("Flag?")]), "noul", ratio) == ratio
-    for scale in (None, (low, 10)):
+    assert parse(FLAG, "noul", ratio) == ratio
+    for scale, expected in ((None, wire), ((low, 10), low + (10 - low) * ratio)):
         model = decision_model(Annotated[float, Score("Rate", levels, scale=scale)])
-        expected = wire if scale is None else low + (10 - low) * ratio
         assert parse(model, "score", wire) == pytest.approx(expected)
 
 
 @pytest.mark.parametrize("value", [True, False, None, "0.5", [], {}, -0.01, 10**400, 1.01, nan, inf, -inf])
 def test_invalid_numeric_answers_even_when_pydantic_is_permissive(value):
-    for kind, spec in (("noul", Noul("Flag?")), ("score", Score("Rate", ["Low", "High"]))):
+    for kind, model in (("noul", FLAG), ("score", RATING)):
         with pytest.raises(ValueError, match=f"invalid {kind} answer"):
-            parse(decision_model(Annotated[float, spec]), kind, value, strict=False)
+            parse(model, kind, value, strict=False)
 
 
 @pytest.mark.parametrize("value", [None, "", "unknown", 1, True, [], {}])
 def test_undeclared_choices_never_coerce(value):
     with pytest.raises(ValueError, match="invalid choice answer"):
-        parse(decision_model(Literal["ok"]), "choice", value, strict=False)
+        parse(OK, "choice", value, strict=False)
 
 
 def test_missing_and_mismatched_answers_never_fall_back_to_model_defaults():
@@ -193,9 +194,9 @@ def test_aliases_change_the_validation_input_but_never_the_question(name, incomi
     model = create_model("Aliased", __config__=config, value=(Literal["ok"], field))
     (question,) = build_questions(model, {})
     using_alias = enable or "validate_by_alias" not in ConfigDict.__annotations__
-    key = incoming if incoming is not None else name
-    assert question.input_name == (key if key is not None and using_alias else "value")
-    assert question.name == "value" and parse(model, "choice", "ok") == "ok"
+    key = next((v for v in (incoming, name) if v is not None), "value")
+    assert (question.name, question.input_name) == ("value", key if using_alias else "value")
+    assert parse(model, "choice", "ok") == "ok"
     with pytest.raises(ValueError, match="missing or mismatched"):
         parse_answers(model, [question], {"answers": {"other": {"type": "choice", "choice": "ok"}}}, {}, True)
 
@@ -231,7 +232,7 @@ def invalid_specs():
     for value in (None, 1, True, "", [], {}, {"bad": inf}, {1: "bad"}):
         yield Annotated[Literal["ok"], Question(cast(Any, value))], "Instructions and criteria|require instructions"
     for meaning in (1, True, {"bad": nan}, {1: "bad"}):
-        yield Annotated[Literal["ok"], Choice(description=cast(Any, meaning))], "Instructions and criteria"
+        yield Annotated[Literal["ok"], Choice(cast(Any, meaning))], "Instructions and criteria"
 
 
 @pytest.mark.parametrize(
@@ -244,16 +245,16 @@ def invalid_specs():
         (Annotated[Literal["ok"], Choice(), Choice(description="Other")], "only one Choice annotation"),
         (Annotated[Literal["ok"], Question("First"), Question("Second")], "only one decision annotation"),
         (str, "Expected a string Literal"),
+        (Enum("Nonstring", {"A": 1}), "unique nonempty strings"),
+        (Enum("Repeated", {"A": "same", "B": "same"}), "unique nonempty strings"),
+        (Enum("Empty", {}), "between 1 and 255"),
         (Literal[1], "unique nonempty strings"),
         (Literal[""], "unique nonempty strings"),
         (Union[Literal["ok"], None], "Expected a string Literal"),
         (Annotated[str, Choice()], "Inline choices require"),
         (Annotated[Literal["ok"], Choice(value="other")], "only supported in Choices enums"),
         (
-            Union[
-                Annotated[Literal["ok"], Choice(description="First")],
-                Annotated[Literal["ok"], Choice(description="Second")],
-            ],
+            Union[Annotated[Literal["ok"], Choice("First")], Annotated[Literal["ok"], Choice("Second")]],
             "unique nonempty strings",
         ),
         (Annotated[int, Noul("Flag")], "Noul requires a float field"),
@@ -276,20 +277,19 @@ def test_invalid_question_schemas_fail_before_parsing(annotation: Any, message: 
 def test_context_must_be_losslessly_json_compatible():
     cyclic: dict[str, Any] = {}
     cyclic["next"] = [cyclic]
-    model = decision_model(Literal["ok"])
     for context in (cyclic, {1: "bad"}, {"nested": [nan]}, {"nested": {1, 2}}, {"tuple": (1, 2)}, {"object": object()}):
         with pytest.raises(ValueError, match="context must contain JSON-compatible values"):
-            build_questions(model, cast(Any, context))
+            build_questions(OK, cast(Any, context))
 
 
 def test_empty_model_invalid_model_and_non_dictionary_context_are_rejected() -> None:
     with pytest.raises(ValueError, match="at least one question"):
         build_questions(create_model("Empty"), {})
-    for invalid in (None, object, decision_model(Literal["ok"]).model_validate({"value": "ok"})):
+    for invalid in (None, object, OK.model_validate({"value": "ok"})):
         with pytest.raises(TypeError, match="Pydantic BaseModel"):
             build_questions(cast(Any, invalid), {})
     with pytest.raises(TypeError, match="context must be a dictionary"):
-        build_questions(decision_model(Literal["ok"]), cast(Any, []))
+        build_questions(OK, cast(Any, []))
 
 
 @pytest.mark.parametrize("alias", [AliasPath("nested", "value"), AliasChoices("a", "b")])
@@ -318,15 +318,12 @@ def test_choice_count_and_order(count):
     if count > 255:
         with pytest.raises(ValueError, match="between 1 and 255"):
             build_questions(model, {})
-    else:
-        (field,) = build_questions(model, {})
-        assert tuple(field.question["criteria"].items()) == tuple((key, None) for key in options)
+        return
+    (field,) = build_questions(model, {})
+    assert tuple(field.question["criteria"].items()) == tuple((key, None) for key in options)
 
 
 def test_enum_members_must_be_unique_nonempty_strings():
-    for members in ({"A": 1}, {"A": "same", "B": "same"}, {}):
-        with pytest.raises(ValueError, match="unique nonempty strings|between 1 and 255"):
-            build_questions(decision_model(Enum("Invalid", members)), {})
     with pytest.raises(TypeError, match="must be a Choice"):
         Choices("Invalid", {"A": "plain"})
     label = Choice(value="same")
@@ -407,7 +404,10 @@ def test_choices_membership_uses_final_wire_values(value):
         TAG = spec
 
     member = Labels["TAG"]
-    assert member.name == "TAG" and member.choice is spec
-    assert Labels(value) is member and member in Labels
+    assert member.name == "TAG"
+    assert member.choice is spec
+    assert Labels(value) is member
+    assert member in Labels
     if sys.version_info >= (3, 12):
-        assert value in Labels and spec not in Labels
+        assert value in Labels
+        assert spec not in Labels

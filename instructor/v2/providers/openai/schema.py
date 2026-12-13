@@ -10,6 +10,7 @@ from typing import Literal, TypeVar
 from pydantic import BaseModel
 
 from instructor.v2.core.protocols import Model, Payload
+from instructor.v2.core.utils import _unseen
 from instructor.v2.core.wire_schema import Schema, _local_ref, schema_children, tool_metadata, wire_schema
 from instructor.v2.core.wire_schema import default_description as _description
 
@@ -46,15 +47,13 @@ def set_chat_tools(
 
 
 def responses_tool(model: Model) -> Schema:
-    from openai import pydantic_function_tool
-
-    function = pydantic_function_tool(model)["function"]
+    """Responses uses the class name and the same strict schema as structured text."""
     return {
         "type": "function",
-        "name": function["name"],
+        "name": model.__name__,
         "strict": True,
-        "parameters": function.get("parameters", {}),
-        "description": function.get("description", _description(model)),
+        "parameters": wire_schema(model, strict_json_schema),
+        "description": model.__doc__ if model.__doc__ is not None else _description(model),
     }
 
 
@@ -69,44 +68,39 @@ def _recursive(schema: Schema, ref: str) -> bool:
     """Follow local references by identity, including equivalent pointer spellings."""
     target = _local_ref(schema, ref)
     pending = [target]
-    seen = set()
-    while pending:
-        node = pending.pop()
-        if isinstance(node, bool) or id(node) in seen:
-            continue
-        seen.add(id(node))
-        link = node.get("$ref")
-        if isinstance(link, str) and link.startswith("#"):
-            child = _local_ref(schema, link)
-            if child is target:
-                return True
-            pending.append(child)
+    objects = (node for node in _unseen(pending) if isinstance(node, dict))
+    for node in objects:
         pending.extend(value for _, value in schema_children(node))
+        link = node.get("$ref")
+        if not isinstance(link, str) or not link.startswith("#"):
+            continue
+        child = _local_ref(schema, link)
+        if child is target:
+            return True
+        pending.append(child)
     return False
 
 
-def _unwrap(node: Schema) -> None:
+def _unwrap_ref(node: Schema) -> object:
+    """Flatten single allOf wrappers and return the remaining reference, if any."""
     seen = {id(node)}
     while True:
         if node.get("default") is None:
             node.pop("default", None)
-        parts = node.get("allOf")
-        if not isinstance(parts, list) or len(parts) != 1 or not isinstance(inner := parts[0], dict):
-            return
-        if id(inner) in seen:
-            raise ValueError("Cyclic allOf object. Use a local $ref to express recursion.")
-        seen.add(id(inner))
-        del node["allOf"]
-        node.update(inner | node)
+        match node.get("allOf"):
+            case [dict() as inner] if id(inner) in seen:
+                raise ValueError("Cyclic allOf object. Use a local $ref to express recursion.")
+            case [dict() as inner]:
+                seen.add(id(inner))
+                del node["allOf"]
+                node.update(inner | node)
+            case _:
+                return node.get("$ref")
 
 
 def _expand(node: Schema, schema: Schema, outer: bool, recursive: Callable[[str], bool]) -> None:
     """Inline single wrappers and annotated references, keeping the nearest field metadata."""
-    while True:
-        _unwrap(node)
-        ref = node.get("$ref")
-        if not isinstance(ref, str) or len(node) == 1:
-            return
+    while isinstance(ref := _unwrap_ref(node), str) and len(node) > 1:
         target = _local_ref(schema, ref)
         # Recursive fields expose their shape once, at the document boundary.
         if isinstance(target, bool) or ((not outer or "$ref" in target) and recursive(ref)):
@@ -118,22 +112,25 @@ def _expand(node: Schema, schema: Schema, outer: bool, recursive: Callable[[str]
 
 def _close_object(node: Schema) -> None:
     properties = node.get("properties")
-    additional = node.get("additionalProperties")
     kind = node.get("type")
-    if (
-        isinstance(additional, dict)
-        or (additional is True and not properties)
-        or (kind == "object" and "properties" not in node and additional is None)
-        or node.get("patternProperties")
-    ):
+    match node.get("additionalProperties"):
+        case None:
+            mapping = kind == "object" and "properties" not in node
+        case True:
+            mapping = not properties
+        case additional:
+            mapping = isinstance(additional, dict)
+    if mapping or node.get("patternProperties"):
         raise ValueError(
             "Arbitrary mapping schemas are not supported by OpenAI "
             "strict mode; use a model with named fields or pass strict=False"
         )
-    if kind == "object" or (isinstance(kind, list) and "object" in kind) or isinstance(properties, dict):
-        node["additionalProperties"] = False
-    if isinstance(properties, dict):
-        node["required"] = list(properties)
+    types = kind if isinstance(kind, list) else (kind,)
+    match properties:
+        case dict():
+            node.update(additionalProperties=False, required=list(properties))
+        case _ if "object" in types:
+            node["additionalProperties"] = False
 
 
 def make_strict_schema(schema: _Node) -> _Node:

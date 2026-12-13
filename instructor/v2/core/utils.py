@@ -32,17 +32,20 @@ def is_model(hint: object) -> TypeIs[type[sdk.pydantic.BaseModel]]:
 def is_async(func: Callable[..., Any]) -> bool:
     """Detect async functions and callable instances through wrappers and partials."""
     seen: set[int] = set()
-    while id(func) not in seen:
-        seen.add(id(func))
-        if inspect.iscoroutinefunction(func) or inspect.iscoroutinefunction(type(func).__call__):
-            return True
-        wrapped = func.func if isinstance(func, partial) else getattr(func, "__wrapped__", None)
-        if not callable(wrapped):
-            break
-        func = wrapped
+    current: Any = func
+    while callable(current) and id(current) not in seen:
+        seen.add(id(current))
+        match current:
+            case _ if inspect.iscoroutinefunction(current) or inspect.iscoroutinefunction(type(current).__call__):
+                return True
+            case partial():
+                current = current.func
+            case _:
+                current = getattr(current, "__wrapped__", None)
     return False
 
 
+_SCHEMA_DATA = frozenset(("default", "metadata", "config", "serialization", "expected", "members"))
 _LEAVES = frozenset(map(id, (int, str, bool, float, list, dict, tuple, set)))
 
 
@@ -82,67 +85,66 @@ def _per_revision(model: type[sdk.pydantic.BaseModel], build: Callable[[type[sdk
     return results[build]
 
 
+def _unseen(pending: list[V], skip: Iterable[int] = ()) -> Iterator[V]:
+    """Pop each object once by identity. Callers push its children onto the same stack."""
+    seen = set(skip)
+    while pending:
+        node = pending.pop()
+        if id(node) not in seen:
+            seen.add(id(node))
+            yield node
+
+
 def _compiled_models(root: type[sdk.pydantic.BaseModel]) -> tuple[type[sdk.pydantic.BaseModel], ...]:
     """Use Pydantic's resolved types, including references to function-local classes."""
     models = {root: None}
-    visited: set[int] = set()
     pending: list[Any] = [root.__pydantic_core_schema__]
-    while pending:
-        node = pending.pop()
-        if not isinstance(node, (list, tuple, dict)) or id(node) in visited:
-            continue
-        visited.add(id(node))
-        if not isinstance(node, dict):
-            pending.extend(reversed(node))
-            continue
-        kind = node.get("type")
-        if kind == "model":
-            models[node["cls"]] = None
-        # A field map can have properties named default, metadata or config.
-        skipped = ("default", "metadata", "config", "serialization") if isinstance(kind, str) else ()
+    for node in _unseen(pending):
+        match node:
+            case list() | tuple():
+                pending.extend(reversed(node))
+                continue
+            case {"type": "model", "cls": cls}:
+                models[cls] = None
+            case _ if not isinstance(node, dict):
+                continue
+        # Literal/enum values are opaque. A field map can still use any of these names.
+        skipped = _SCHEMA_DATA if isinstance(node.get("type"), str) else ()
         pending.extend(value for key, value in reversed(node.items()) if key not in skipped)
     return tuple(models)
-
-
-def _field_hints(model: type[sdk.pydantic.BaseModel], metadata: bool) -> Iterator[Any]:
-    for field in reversed(model.model_fields.values()):
-        if metadata:
-            yield field
-            yield from field.metadata
-        yield field.annotation
 
 
 def type_nodes(root: Any, *, metadata: bool = False) -> Iterator[Any]:
     """Walk reachable models in field order, optionally including JSON schema metadata."""
     pending = [root]
-    seen = set(_LEAVES)
-    while pending:
-        node = pending.pop()
-        if id(node) in seen:
-            continue
-        seen.add(id(node))
-        if not is_model(node):
-            pending.extend(_hint_children(node))
-            if metadata:
-                yield node
-        elif not metadata and node.__pydantic_complete__:
-            yield from _per_revision(node, _compiled_models)
-        else:
+    for node in _unseen(pending, _LEAVES):
+        if metadata:
             yield node
-            pending.extend(_field_hints(node, metadata))
+        match is_model(node):
+            case False:
+                pending.extend(_hint_children(node))
+            case True if metadata:
+                fields = reversed(node.model_fields.values())
+                pending.extend(item for f in fields for item in (f, *f.metadata, f.annotation))
+            case True if node.__pydantic_complete__:
+                yield from _per_revision(node, _compiled_models)
+            case _:
+                yield node
+                pending.extend(f.annotation for f in reversed(node.model_fields.values()))
 
 
 def _hint_children(hint: Any) -> Iterable[Any]:
-    if isinstance(hint, TYPE_ALIASES):
-        return (hint.__value__,)
-    if isinstance(hint, typing.NewType):
-        return (hint.__supertype__,)
-    if isinstance(hint, TypeVar):
-        return (hint.__bound__, getattr(hint, "__default__", None), *hint.__constraints__)
-    if (origin := get_origin(hint)) is not None:
-        return (origin, *reversed(get_args(hint)))
-    if not isinstance(hint, type):
-        return getattr(hint, "models", ()) or ()
+    match hint:
+        case typing.NewType():
+            return (hint.__supertype__,)
+        case TypeVar():
+            return (hint.__bound__, getattr(hint, "__default__", None), *hint.__constraints__)
+        case _ if isinstance(hint, TYPE_ALIASES):
+            return (hint.__value__,)
+        case _ if (origin := get_origin(hint)) is not None:
+            return (origin, *reversed(get_args(hint)))
+        case _ if not isinstance(hint, type):
+            return getattr(hint, "models", ()) or ()
     record = is_typeddict(hint) or is_dataclass(hint)
     annotations = typing.get_type_hints(hint, include_extras=True) if record else getattr(hint, "__annotations__", {})
     return annotations.values()

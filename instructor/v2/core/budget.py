@@ -6,20 +6,25 @@ from typing import Any
 
 from instructor.v2.core.errors import FailedAttempt, TokenBudgetError, TokenBudgetExceeded, TokenUsageUnavailableError
 from instructor.v2.core.messages import extract_messages
+from instructor.v2.core.providers import Provider
 from instructor.v2.core.usage import _usage_snapshot, _usage_total_tokens
 
 
-def _validate_token_budget(token_budget: int | None, *, response_model: object, kwargs: dict[str, Any]) -> None:
-    if token_budget is None:
-        return
-    if isinstance(token_budget, bool) or not isinstance(token_budget, int):
-        raise TypeError("token_budget must be a positive integer or None")
-    if token_budget <= 0:
-        raise ValueError("token_budget must be greater than zero")
-    if response_model is None:
-        raise ValueError("token_budget requires a structured response_model")
-    if kwargs.get("stream"):
-        raise ValueError("token_budget is not supported for streaming responses")
+def _validate_token_budget(
+    token_budget: int | None, *, response_model: object, kwargs: dict[str, Any], provider: Provider | None = None
+) -> None:
+    match token_budget:
+        case None:
+            return
+        case _ if provider is Provider.XAI:
+            raise ValueError("token_budget is not supported for xAI requests")
+        case int() if not isinstance(token_budget, bool):
+            if token_budget <= 0:
+                raise ValueError("token_budget must be greater than zero")
+        case _:
+            raise TypeError("token_budget must be a positive integer or None")
+    if response_model is None or kwargs.get("stream"):
+        raise ValueError("token_budget requires a structured response_model and does not support streaming responses")
 
 
 def _budget_error(

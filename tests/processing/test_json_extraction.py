@@ -65,25 +65,24 @@ class Person(ResponseSchema):
     skills: list[str] = []
 
 
-@pytest.mark.parametrize("strict", [False, True])
 @given(age=st.integers(0, 125), control=st.integers(0, 31).map(chr))
-def test_strict_mode_controls_coercion_and_json_error_type(strict, age, control):
+def test_strict_mode_controls_coercion_and_json_error_type(age, control):
     """f5af0dda, b77fd5dd. Literal control characters are only valid in permissive legacy JSON."""
     literal = '{"age":0,"name":"' + control + '"}'
-    if strict:
-        with pytest.raises(ValidationError):
-            _validate_model_from_json(Person, literal, strict=True)
-    else:
-        assert _validate_model_from_json(Person, literal, strict=False).name == control
-    values = {"name": "Jane", "age": age if strict else str(age), "skills": ["python"]}
-    result = _validate_model_from_json(Person, json.dumps(values), strict=strict)
-    assert result.model_dump() == dict(values, age=age)
-    if strict:
-        with pytest.raises(ValidationError, match="Invalid JSON"):
-            _validate_model_from_json(Person, '{"name":', strict=True)
-    else:
-        with pytest.raises(json.JSONDecodeError):
-            _validate_model_from_json(Person, '{"name":', strict=False)
+    assert _validate_model_from_json(Person, literal, strict=False).name == control
+    with pytest.raises(ValidationError):
+        _validate_model_from_json(Person, literal, strict=True)
+    values = {"name": "Jane", "age": age, "skills": ["python"]}
+    assert _validate_model_from_json(Person, json.dumps(values), strict=True).model_dump() == values
+    encoded = json.dumps(dict(values, age=str(age)))
+    assert _validate_model_from_json(Person, encoded, strict=False).model_dump() == values
+
+
+def test_truncated_json_errors_by_validation_mode():
+    with pytest.raises(ValidationError, match="Invalid JSON"):
+        _validate_model_from_json(Person, '{"name":', strict=True)
+    with pytest.raises(json.JSONDecodeError):
+        _validate_model_from_json(Person, '{"name":', strict=False)
 
 
 @given(words, st.booleans(), st.integers(0, 4), st.booleans())

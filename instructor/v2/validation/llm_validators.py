@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
-from typing import TypedDict
+from typing import Literal
 
 import instructor
 from instructor import _optional as sdk
@@ -25,9 +25,13 @@ _PROMPT = (
 class _ClientModel(str):
     """Display the OpenAI fallback in the public signature and distinguish an explicit ID."""
 
-
-class _Sampling(TypedDict, total=False):
-    temperature: float
+    def resolve(self, client: instructor.Instructor) -> str:
+        configured = getattr(client, "default_model", None) or getattr(client, "kwargs", {}).get("model")
+        if configured:
+            return configured
+        if getattr(client, "provider", Provider.OPENAI) is Provider.OPENAI:
+            return str(self)
+        raise ConfigurationError("Set a model on the client or pass model= to llm_validator.")
 
 
 def llm_validator(
@@ -38,12 +42,8 @@ def llm_validator(
     temperature: float | None = None,
 ) -> Callable[[str], str]:
     """Validate a value with the client's model and sampling settings unless overridden."""
-    if isinstance(model, _ClientModel):
-        configured = getattr(client, "default_model", None) or getattr(client, "kwargs", {}).get("model")
-        if not configured and getattr(client, "provider", Provider.OPENAI) is not Provider.OPENAI:
-            raise ConfigurationError("Set a model on the client or pass model= to llm_validator.")
-        model = configured or _OPENAI_MODEL
-    sampling: _Sampling = {} if temperature is None else {"temperature": temperature}
+    model = model.resolve(client) if isinstance(model, _ClientModel) else model
+    sampling: dict[Literal["temperature"], float] = {} if temperature is None else {"temperature": temperature}
 
     def llm(v: str) -> str:
         payload = json.dumps({"validation_rule": statement, "candidate_value": v}, ensure_ascii=False)
@@ -53,10 +53,11 @@ def llm_validator(
             model=model,
             **sampling,
         )
-        if reply.is_valid:
-            return v
-        if allow_override and reply.fixed_value is not None:
-            return reply.fixed_value
+        match bool(reply.is_valid), bool(allow_override):
+            case True, _:
+                return v
+            case False, True if reply.fixed_value is not None:
+                return reply.fixed_value
         raise ValueError(reply.reason or "Value failed LLM validation")
 
     return llm
@@ -66,12 +67,10 @@ def openai_moderation(client: sdk.openai.OpenAI) -> Callable[[str], str]:
     """Create a validator backed by the OpenAI moderation endpoint."""
 
     def validate_message_with_openai_mod(v: str) -> str:
-        response = client.moderations.create(input=v)
-        out = response.results[0]
-        cats = out.categories.model_dump()
+        out = client.moderations.create(input=v).results[0]
         if out.flagged:
-            raise ValueError(f"`{v}` was flagged for {', '.join(cat for cat in cats if cats[cat])}")
-
+            categories = (cat for cat, applies in out.categories.model_dump().items() if applies)
+            raise ValueError(f"`{v}` was flagged for {', '.join(categories)}")
         return v
 
     return validate_message_with_openai_mod

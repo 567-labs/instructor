@@ -40,7 +40,7 @@ OPENAI_ENDPOINTS = {
 }
 
 ENDPOINT_HOSTS = {urlsplit(endpoint.base_url).hostname: provider for provider, endpoint in OPENAI_ENDPOINTS.items()}
-ENDPOINT_HOSTS["api.hubris.pw"] = Provider.HUBRIS
+ENDPOINT_HOSTS.update({"api.hubris.pw": Provider.HUBRIS, "x.ai": Provider.XAI})
 
 
 # Prefer Azure over OpenAI and specific Google services over the parent domain.

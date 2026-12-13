@@ -26,13 +26,14 @@ def client(monkeypatch, name):
     sdk.close.assert_called_once_with()
 
 
+SDK_ERRORS = {"OpenAI": Exception, "Anthropic": Exception, "Mistral": RuntimeError}
 OPERATIONS = [
     ("submit_batch", "create", "batch", ConnectionError),
     ("get_status", "retrieve", "batch status", ConnectionError),
     ("download_results", "results", "results", OSError),
     ("retrieve_results", "results", "results", OSError),
     ("cancel_batch", "cancel", "batch", PermissionError),
-    ("delete_batch", "retrieve", "batch", LookupError),
+    ("delete_batch", "delete", "batch", LookupError),
     ("list_batches", "list", "batches", TimeoutError),
 ]
 
@@ -43,28 +44,26 @@ def test_abstract_provider_contract():
         BatchProvider()  # ty: ignore[call-non-callable]
 
 
-@pytest.mark.parametrize("name", ["OpenAI", "Anthropic", "Mistral"])
+@pytest.mark.parametrize("name", SDK_ERRORS)
 @pytest.mark.parametrize("method,operation,resource,exception", OPERATIONS)
 def test_provider_failure(client, tmp_path, caplog, name, method, operation, resource, exception):
     provider, batches, files = client
-    if operation == "results":
-        endpoint = {"OpenAI": files.content, "Anthropic": batches.results, "Mistral": files.download}[name]
-    elif operation == "retrieve" and name == "Mistral":
-        endpoint = batches.delete if method == "delete_batch" else batches.get
-    else:
-        endpoint = getattr(batches, operation)
+    overrides = {
+        "OpenAI": {"delete": batches.retrieve, "results": files.content},
+        "Anthropic": {"delete": batches.retrieve},
+        "Mistral": {"retrieve": batches.get, "results": files.download},
+    }[name]
+    endpoint = overrides.get(operation, getattr(batches, operation))
     action = method.split("_")[0]
     cause = endpoint.side_effect = exception("private service detail")
-    kind = RuntimeError if name == "Mistral" or action == "submit" else Exception
+    kind = RuntimeError if action == "submit" else SDK_ERRORS[name]
+    arguments = {
+        "submit": {"file_path_or_buffer": io.BytesIO(b"{}"), "model": "test"},
+        "download": {"batch_id": "job", "file_path": str(tmp_path / "out")},
+        "list": {},
+    }
     with pytest.raises(kind) as caught:
-        if action == "submit":
-            provider.submit_batch(io.BytesIO(b"{}"), model="test")
-        elif action == "download":
-            provider.download_results("job", str(tmp_path / "out"))
-        elif action == "list":
-            provider.list_batches()
-        else:
-            getattr(provider, method)("job")
+        getattr(provider, method)(**arguments.get(action, {"batch_id": "job"}))
     assert type(caught.value) is kind
     assert str(caught.value) == f"Failed to {action} {name} {resource}: {cause}"
     assert caught.value.__cause__ is cause
@@ -89,26 +88,37 @@ def test_interrupted_download_keeps_previous_file(client, name, stream, tmp_path
     response.read.side_effect = failure
     if stream:
         response.iter_bytes = chunks
-    if name == "OpenAI":
-        files.with_streaming_response = SimpleNamespace(content=Mock(return_value=closing(response)))
-    else:
-        files.download.return_value = response
-    with pytest.raises(RuntimeError if name == "Mistral" else Exception, match="download interrupted") as caught:
+    files.with_streaming_response = SimpleNamespace(content=Mock(return_value=closing(response)))
+    files.download.return_value = response
+    with pytest.raises(SDK_ERRORS[name], match="download interrupted") as caught:
         provider.download_results("job", str(path))
     assert caught.value.__cause__ is failure
     response.close.assert_called_once_with()
-    assert path.read_bytes() == b"previous" and list(tmp_path.iterdir()) == [path]
+    assert {p: p.read_bytes() for p in tmp_path.iterdir()} == {path: b"previous"}
 
 
-@pytest.mark.parametrize("name", ["OpenAI", "Mistral"])
-@pytest.mark.parametrize("memory", [False, True], ids=["file", "rewound-buffer"])
-def test_upload_uses_complete_input_before_creating_job(client, tmp_path, name, memory):
+@pytest.mark.parametrize(
+    "name,memory,options",
+    [
+        ("OpenAI", False, {}),
+        ("OpenAI", True, {"completion_window": "48h", "metadata": {"source": "daily"}}),
+        ("Mistral", False, {"model": "small", "metadata": {"source": "daily"}}),
+        ("Mistral", True, {"model": "large", "endpoint": "/v1/embeddings"}),
+    ],
+    ids=["file-OpenAI", "rewound-buffer-OpenAI", "file-Mistral", "rewound-buffer-Mistral"],
+)
+def test_upload_uses_complete_input_before_creating_job(client, tmp_path, name, memory, options):
     provider, batches, files = client
     payload = b'{"custom_id": "one","body":{"messages":[]}}\n'
     path = tmp_path / "input.jsonl"
     path.write_bytes(payload)
     buffer = io.BytesIO(payload)
-    buffer.seek(5 if name == "OpenAI" else len(payload))
+    openai = dict(input_file_id="in", completion_window="24h", metadata={"description": "Instructor batch job"})
+    send, offset, defaults = {
+        "OpenAI": (files.create, 5, openai),
+        "Mistral": (files.upload, len(payload), dict(input_files=["in"], metadata={})),
+    }[name]
+    buffer.seek(offset)
     batches.create.return_value.id = "job"
 
     def upload(*, file, purpose):
@@ -118,19 +128,10 @@ def test_upload_uses_complete_input_before_creating_job(client, tmp_path, name, 
         elif memory:
             filename, file = file
             assert filename == "batch.jsonl"
-        assert file.read() == payload and purpose == "batch"
+        assert (file.read(), purpose) == (payload, "batch")
         batches.create.assert_not_called()
         return SimpleNamespace(id="in")
 
-    metadata = {"source": "daily"}
-    if name == "Mistral":
-        send = files.upload
-        defaults = dict(input_files=["in"], metadata={})
-        options = dict(model="large", endpoint="/v1/embeddings") if memory else dict(model="small", metadata=metadata)
-    else:
-        send = files.create
-        defaults = dict(input_file_id="in", completion_window="24h", metadata={"description": "Instructor batch job"})
-        options = dict(completion_window="48h", metadata=metadata) if memory else {}
     send.side_effect = upload
     assert provider.submit_batch(buffer if memory else str(path), **options) == "job"
     assert not buffer.closed

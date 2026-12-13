@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterator
 from functools import cache
 from inspect import Parameter, signature
 from typing import Any, TypeVar, cast
@@ -21,8 +21,8 @@ V = TypeVar("V")
 class AsyncValidationContext:
     """Carry context through async validation hooks."""
 
-    def __init__(self, context: dict[str, Any]):
-        self.context = context
+    def __init__(self, context: dict[str, Any] | None):
+        self.context = context if context is not None else {}
 
 
 def _unbound(member: Any) -> Any:
@@ -35,16 +35,16 @@ def _validator(member: T, *fields: str) -> T:
     if not fields and len(params) > 2:
         raise ValueError("Invalid Parameter Count!")
     needs_info = len(params) == (3 if fields else 2)
-    if needs_info:
-        if "info" not in params:
+    match needs_info, params.get("info"):
+        case True, None:
             raise ValueError("Async validator can only have a value parameter and an optional info parameter")
-        if params["info"].annotation not in (ValidationInfo, "ValidationInfo"):
+        case True, info if info.annotation in (ValidationInfo, "ValidationInfo"):
+            func.__async_keyword_info__ = info.kind is Parameter.KEYWORD_ONLY
+        case True, _:
             raise ValueError("Async validator info parameter must be of type ValidationInfo")
-        func.__async_keyword_info__ = params["info"].kind is Parameter.KEYWORD_ONLY
-    if fields:
-        setattr(func, ASYNC_VALIDATOR_KEY, (fields, func, needs_info))
-    else:
-        setattr(func, ASYNC_MODEL_VALIDATOR_KEY, (func, needs_info))
+    marker = func, needs_info
+    key, payload = (ASYNC_VALIDATOR_KEY, (fields, *marker)) if fields else (ASYNC_MODEL_VALIDATOR_KEY, marker)
+    setattr(func, key, payload)
     return member
 
 
@@ -90,8 +90,8 @@ def model_declares_async_validators(model_cls: Any) -> bool:
     return _find_validator(model_cls) is not None
 
 
-def _validators(methods: Iterable[Any], key: str) -> Iterator[Any]:
-    return (marker for method in methods if (marker := getattr(method, key, None)))
+def _validators(methods: dict[str, Any], *keys: str) -> Iterator[tuple[str, Any]]:
+    return ((name, marker) for name, fn in methods.items() for key in keys if (marker := getattr(fn, key, None)))
 
 
 class _Validation:
@@ -100,29 +100,33 @@ class _Validation:
         self.errors: list[ValueError] = []
         self.active: set[int] = set()
 
-    async def apply(self, info: AsyncValidationContext, check: Callable[..., Any], needs_info: bool, *args: Any) -> Any:
+    async def apply(
+        self, info: AsyncValidationContext, check: Callable[..., Any], needs_info: bool, *args: Any, default: Any = None
+    ) -> Any:
         try:
             if needs_info and getattr(check, "__async_keyword_info__", False):
-                return await check(*args, info=info)
-            return await check(*args, info) if needs_info else await check(*args)
+                result = await check(*args, info=info)
+            elif needs_info:
+                result = await check(*args, info)
+            else:
+                result = await check(*args)
         except ValueError as exc:
             self.errors.append(exc)
             return args[-1]
+        return default if result is None else result
 
     async def model(self, model: BaseModel) -> BaseModel:
         cls = type(model)
-        info = AsyncValidationContext(self.context if self.context is not None else {})
+        info = AsyncValidationContext(self.context)
         values = {key: await self.visit(getattr(model, key)) for key in cls.model_fields}
-        methods = _methods(cls).values()
-        for names, check, needs_info in _validators(methods, ASYNC_VALIDATOR_KEY):
-            for name in names:
-                if name in values:
-                    values[name] = await self.apply(info, check, needs_info, cls, values[name])
+        methods = _methods(cls)
+        for _, (names, check, needs_info) in _validators(methods, ASYNC_VALIDATOR_KEY):
+            for name in (n for n in names if n in values):
+                values[name] = await self.apply(info, check, needs_info, cls, values[name])
         changes = {k: v for k, v in values.items() if v is not getattr(model, k)}
         model = model.model_copy(update=changes) if changes else model
-        for marker in _validators(methods, ASYNC_MODEL_VALIDATOR_KEY):
-            if (result := await self.apply(info, *marker, model)) is not None:
-                model = result
+        for _, marker in _validators(methods, ASYNC_MODEL_VALIDATOR_KEY):
+            model = await self.apply(info, *marker, model, default=model)
         return model
 
     async def visit(self, item: Any) -> Any:
@@ -133,14 +137,15 @@ class _Validation:
             return item
         self.active.add(id(item))
         before = len(self.errors)
-        if isinstance(item, BaseModel):
-            updated = await self.model(item)
-        elif isinstance(item, dict):
-            updated = {k: await self.visit(v) for k, v in item.items()}
-        else:
-            # Use built-in containers. Subclass constructors may have other arguments.
-            container = next(cls for cls in (list, tuple, set, frozenset) if isinstance(item, cls))
-            updated = container([await self.visit(v) for v in item])
+        match item:
+            case BaseModel():
+                updated = await self.model(item)
+            case dict():
+                updated = {k: await self.visit(v) for k, v in item.items()}
+            case _:
+                # Subclass constructors may have other arguments.
+                container = next(cls for cls in (list, tuple, set, frozenset) if isinstance(item, cls))
+                updated = container([await self.visit(v) for v in item])
         self.active.remove(id(item))
         return updated if len(self.errors) == before else item
 
@@ -158,9 +163,9 @@ async def run_async_validators(value: V, *, context: dict[str, Any] | None) -> V
 def _find_validator(root: Any) -> str | None:
     # Inherited and nested validators can change without a model rebuild.
     for model in type_nodes(root):
-        for name, method in _methods(model).items():
-            if getattr(method, ASYNC_VALIDATOR_KEY, None) or getattr(method, ASYNC_MODEL_VALIDATOR_KEY, None):
-                return f"{model.__name__}.{name}"
+        markers = _validators(_methods(model), ASYNC_VALIDATOR_KEY, ASYNC_MODEL_VALIDATOR_KEY)
+        if match := next(markers, None):
+            return f"{model.__name__}.{match[0]}"
     return None
 
 

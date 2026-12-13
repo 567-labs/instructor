@@ -4,34 +4,27 @@ from operator import or_
 from typing import Any, cast
 
 import pytest
-from pydantic import BaseModel, ConfigDict, create_model
+from pydantic import ConfigDict, create_model
 
-from instructor import Mode
+from instructor import Mode, Provider
 from instructor.dsl.parallel import (
     AnthropicParallelModel,
     ParallelModel,
     handle_anthropic_parallel_model,
     handle_parallel_model,
 )
-from instructor.v2.core.providers import Provider
 from instructor.v2.core.registry import mode_registry
 from instructor.v2.core.response import process_response, process_response_async
-from tests.coverage._anthropic import message, tool
-from tests.coverage._openai import chat_completion, tool_call
+from tests._models import turn
+from tests.v2._answers import Value, sdk_response
 
 
-class DefaultName(BaseModel):
-    value: int
-
-
-class ConfiguredName(BaseModel):
+class ConfiguredName(Value):
     model_config = ConfigDict(title="extract_value")
-    value: int
 
 
-class SchemaExtraName(BaseModel):
+class SchemaExtraName(Value):
     model_config = ConfigDict(json_schema_extra={"title": "extra_value"})
-    value: int
 
 
 def entry(name, title):
@@ -41,49 +34,47 @@ def entry(name, title):
 @pytest.mark.parametrize(
     "models",
     [
-        (DefaultName,),
+        (Value,),
         (ConfiguredName,),
         (SchemaExtraName,),
         (entry("Entry", "first_entry"), entry("Entry", "second_entry")),
         (entry("First", "Second"), entry("Second", "First")),
     ],
 )
-@pytest.mark.parametrize("provider", [Provider.OPENAI, Provider.ANTHROPIC])
+@pytest.mark.parametrize(
+    "provider,declare,parallel,legacy",
+    [
+        (Provider.OPENAI, handle_parallel_model, ParallelModel, Mode.PARALLEL_TOOLS),
+        (Provider.ANTHROPIC, handle_anthropic_parallel_model, AnthropicParallelModel, Mode.ANTHROPIC_PARALLEL_TOOLS),
+    ],
+    ids=["openai", "anthropic"],
+)
 @pytest.mark.parametrize("path", ["legacy", "sync", "async", "tools"])
-async def test_dispatch_by_declared_name_even_when_class_names_collide(models, provider, path):
+async def test_dispatch_by_declared_name_even_when_class_names_collide(
+    models, provider, declare, parallel, legacy, path
+):
     schema = cast(Any, Iterable)[reduce(or_, models)]
     handlers = mode_registry.get_handlers(provider, Mode.PARALLEL_TOOLS)
-    _, request = handlers.request_handler(
-        response_model=schema, kwargs={"messages": [{"role": "user", "content": "Read"}]}
-    )
-    if provider is Provider.OPENAI:
-        tools = handle_parallel_model(schema) if path == "legacy" else request["tools"]
-        names = [t["function"]["name"] for t in tools]
-        response = chat_completion(tool_calls=[tool_call(n, {"value": i}, f"call_{i}") for i, n in enumerate(names, 1)])
-        parallel, mode = ParallelModel, Mode.PARALLEL_TOOLS
-    else:
-        tools = handle_anthropic_parallel_model(schema) if path == "legacy" else request["tools"]
-        names = [t["name"] for t in tools]
-        response = message(
-            *(tool(n, {"value": i}, f"toolu_{i}") for i, n in enumerate(names, 1)), stop_reason="tool_use"
-        )
-        parallel, mode = AnthropicParallelModel, Mode.ANTHROPIC_PARALLEL_TOOLS
+    _, request = handlers.request_handler(response_model=schema, kwargs={"messages": turn("Read")})
+    names = [entry.get("function", entry)["name"] for entry in request["tools"]]
     assert names == [m.model_json_schema()["title"] for m in models]
-    if path == "legacy":
-        items = parallel(schema).from_response(response, mode)
-    elif path == "async":
-        items = await process_response_async(
-            response, response_model=schema, mode=Mode.PARALLEL_TOOLS, provider=provider
-        )
-    else:
-        mode = Mode.TOOLS if path == "tools" else Mode.PARALLEL_TOOLS
-        items = process_response(response, response_model=schema, mode=mode, provider=provider, stream=False)
+    reply = sdk_response(provider, [(n, i) for i, n in enumerate(names, 1)])
+    match path:
+        case "legacy":
+            assert request["tools"] == declare(schema)
+            items = parallel(schema).from_response(reply, legacy)
+        case "async":
+            items = await process_response_async(
+                reply, response_model=schema, mode=Mode.PARALLEL_TOOLS, provider=provider
+            )
+        case _:
+            mode = {"sync": Mode.PARALLEL_TOOLS, "tools": Mode.TOOLS}[path]
+            items = process_response(reply, response_model=schema, mode=mode, provider=provider, stream=False)
     assert list(items) == [m(value=i) for i, m in enumerate(models, 1)]
 
 
 def test_vertexai_parallel_preserves_class_name_dispatch() -> None:
     from instructor.v2.providers.genai.handlers import GenAIParallelToolsHandler
-    from tests.v2.test_parallel_contracts import sdk_response
 
     handler = GenAIParallelToolsHandler()
     model, request = handler.prepare_request(Iterable[ConfiguredName], {"messages": []})

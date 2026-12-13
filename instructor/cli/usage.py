@@ -18,22 +18,20 @@ from rich.table import Table
 
 app = typer.Typer()
 console = Console()
+_REPORTS = {
+    False: ("usage/completions", "model", ("Model", "Requests", "Input tokens", "Output tokens")),
+    True: ("costs", "line_item", ("Line item", "Amount", "Currency")),
+}
 
 
 def _buckets(key: str, days: int, project: str | None, costs: bool) -> Iterator[dict[str, Any]]:
     end = int(datetime.now(timezone.utc).timestamp())
     start = (end // 86400 - max(1, days) + 1) * 86400
-    resource = "costs" if costs else "usage/completions"
-    params = {
-        "start_time": str(start),
-        "end_time": str(end + 1),
-        "group_by[]": "line_item" if costs else "model",
-        "bucket_width": "1d",
-        "limit": "31",
-    }
+    resource, group, _ = _REPORTS[costs]
+    params = {"start_time": start, "end_time": end + 1, "group_by[]": group, "bucket_width": "1d", "limit": 31}
     if project is not None:
         params["project_ids[]"] = project
-    seen = set()
+    seen = {""}  # The first page has no cursor.
     # HTTPSConnection uses a fixed origin and never follows redirects.
     with closing(HTTPSConnection("api.openai.com", timeout=30)) as client:
         while True:
@@ -44,20 +42,20 @@ def _buckets(key: str, days: int, project: str | None, costs: bool) -> Iterator[
                     raise RuntimeError(f"OpenAI {resource} returned HTTP {response.status}")
                 page = json.load(response, parse_float=Decimal)
             yield from page["data"]
-            if not page["has_more"]:
-                return
-            cursor = page.get("next_page")
-            if not isinstance(cursor, str) or not cursor or cursor in seen:
-                raise ValueError("OpenAI usage pagination returned a missing or repeated cursor")
-            seen.add(cursor)
-            params["page"] = cursor
+            match bool(page["has_more"]), page.get("next_page"):
+                case False, _:
+                    return
+                case True, str(cursor) if cursor not in seen:
+                    seen.add(cursor)
+                    params["page"] = cursor
+                case _:
+                    raise ValueError("OpenAI usage pagination returned a missing or repeated cursor")
 
 
 def _columns(row: dict[str, Any], costs: bool) -> tuple[str, ...]:
     if costs:
-        return row.get("line_item") or "unknown", str(row["amount"]["value"]), row["amount"]["currency"]
-    counts = (str(row[k]) for k in ("num_model_requests", "input_tokens", "output_tokens"))
-    return row.get("model") or "unknown", *counts
+        return str(row["amount"]["value"]), row["amount"]["currency"]
+    return tuple(str(row[k]) for k in ("num_model_requests", "input_tokens", "output_tokens"))
 
 
 @app.command(help="Show daily OpenAI completions usage or billed costs. Requires OPENAI_ADMIN_KEY.")
@@ -69,15 +67,19 @@ def list(
     key = os.getenv("OPENAI_ADMIN_KEY")
     if not key:
         raise typer.BadParameter("Set OPENAI_ADMIN_KEY to read usage. Project API keys cannot access this report.")
-    if (project_id is not None and not project_id.strip()) or (project_id is None and os.getenv("OPENAI_API_KEY")):
-        raise typer.BadParameter("Supply --project-id or unset OPENAI_API_KEY for organization-wide reporting.")
-    headers = ("Line item", "Amount", "Currency") if costs else ("Model", "Requests", "Input tokens", "Output tokens")
-    scope = "Project" if project_id else "Organization"
-    table = Table("Date (UTC)", *headers, title=f"{scope} {'costs' if costs else 'usage'}")
+    match project_id:
+        case None if not os.getenv("OPENAI_API_KEY"):
+            scope = "Organization"
+        case str() if project_id.strip():
+            scope = "Project"
+        case _:
+            raise typer.BadParameter("Supply --project-id or unset OPENAI_API_KEY for organization-wide reporting.")
+    resource, group, headers = _REPORTS[costs]
+    table = Table("Date (UTC)", *headers, title=f"{scope} {resource.partition('/')[0]}")
     for bucket in _buckets(key, n, project_id, costs):
         day = datetime.fromtimestamp(bucket["start_time"], timezone.utc).date().isoformat()
         for row in bucket["results"]:
-            table.add_row(day, *_columns(row, costs))
+            table.add_row(day, row.get(group) or "unknown", *_columns(row, costs))
     console.print(table)
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+from contextlib import nullcontext
 from functools import partial
 from itertools import chain, repeat
 from pathlib import Path
@@ -61,15 +62,12 @@ def test_never_download_missing_or_duplicate_result_files(output, error, complet
     """60437eff. A finished request needs its file before either result is downloaded."""
 
     job = batch(status=status, output_file_id=output, error_file_id=error, counts=(2, int(completed), int(failed)))
-    files = _result_ids(job)
-    missing = any(needed and not ref for ref, needed in ((output, completed), (error, failed)))
-    if missing or status == "completed" and not (output or error):
-        assert files is None
-    else:
-        assert files is not None and all(files) and len(files) == len(set(files))
-        assert set(files) == {ref for ref in (output, error) if ref}
-        if output:
-            assert files[0] == output
+    available = [ref for ref in (output, error) if ref]
+    required = [ref for ref, needed in ((output, completed), (error, failed)) if needed]
+    if not all(required) or status == "completed" and not available:
+        assert _result_ids(job) is None
+        return
+    assert _result_ids(job) == tuple(dict.fromkeys(available))
 
 
 @pytest.mark.parametrize("status", ["cancelled", "expired", "completed"])
@@ -86,15 +84,18 @@ def test_joined_outputs_and_polling(sdk, tmp_path, capsys, status, delayed, down
     assert ("Result files now available" in output) == delayed
 
 
-@pytest.mark.parametrize("failed", [False, True])
-def test_single_output_keeps_utf8_and_final_newline(sdk, monkeypatch, tmp_path, download, failed):
+@pytest.mark.parametrize(
+    "job,ref",
+    [(batch(counts=(1, 1, 0)), "out"), (batch(output_file_id=None, error_file_id="err", counts=(3, 0, 3)), "err")],
+    ids=["output", "error"],
+)
+def test_single_output_keeps_utf8_and_final_newline(sdk, monkeypatch, tmp_path, download, job, ref):
     monkeypatch.setattr("instructor.batch.providers.openai.open", partial(open, encoding="ascii"), raising=False)
-    job = batch(output_file_id=None, error_file_id="err", counts=(3, 0, 3)) if failed else batch(counts=(1, 1, 0))
     sdk.batches.retrieve.return_value = job
     text = sdk.files.content.return_value.text = '{"content": "Café ☕ 東京"}\n'
     assert read(OpenAIProvider(), tmp_path, download) == text
     sdk.batches.retrieve.assert_called_once_with(job.id)
-    sdk.files.content.assert_called_once_with("err" if failed else "out")
+    sdk.files.content.assert_called_once_with(ref)
 
 
 @pytest.mark.parametrize("status", ["cancelled", "expired"])
@@ -139,21 +140,19 @@ def test_job_actions(sdk):
     sdk.batches.list.assert_called_once_with(limit=3)
 
 
-@pytest.mark.parametrize("write_fails", [False, True])
-def test_download_results_replaces_existing_file_only_after_full_write(sdk, tmp_path: Path, write_fails: bool) -> None:
-    # A lone surrogate cannot be encoded, so the write fails mid-download.
-    sdk.files.content.return_value.text = "new\ud800" if write_fails else "new\n"
-    provider = OpenAIProvider()
+@pytest.mark.parametrize(
+    "text,expected,outcome",
+    [("new\n", "new\n", nullcontext()), ("new\ud800", "previous\n", pytest.raises(Exception, match="encode"))],
+    ids=["written", "interrupted"],
+)
+def test_download_results_replaces_existing_file_only_after_full_write(sdk, tmp_path: Path, text, expected, outcome):
+    sdk.files.content.return_value.text = text
     destination = tmp_path / "results.jsonl"
     destination.write_text("previous\n")
 
-    if write_fails:
-        with pytest.raises(Exception, match="encode"):
-            provider.download_results("batch_1", str(destination))
-    else:
-        provider.download_results("batch_1", str(destination))
-
-    assert destination.read_text() == ("previous\n" if write_fails else "new\n")
+    with outcome:
+        OpenAIProvider().download_results("batch_1", str(destination))
+    assert destination.read_text() == expected
     assert list(tmp_path.iterdir()) == [destination]
 
 

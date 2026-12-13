@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator
 from copy import deepcopy
-from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
@@ -36,37 +35,27 @@ def _completion(call_id: str, *, valid: bool) -> ChatCompletion:
     return chat_completion(tool_calls=[tool_call("Answer", answer, call_id)], usage=usage)
 
 
-@dataclass
-class RetryEndpoint:
-    url: str = ""
-    responses: list[ChatCompletion] = field(default_factory=list)
-    calls: list[dict[str, Any]] = field(default_factory=list)
-
-
 @pytest.fixture
-def retry_endpoint() -> Iterator[RetryEndpoint]:
-    endpoint = RetryEndpoint()
+def retry_endpoint(succeeds: bool) -> Iterator[tuple[str, list[dict[str, Any]]]]:
+    replies = [_completion(f"call_{i}", valid=valid) for i, valid in enumerate([False, succeeds] * 2, 1)]
+    calls = []
 
     class Handler(QuietHandler):
         def do_POST(self) -> None:
-            endpoint.calls.append({"path": self.path, "body": self.read_json()})
-            if not endpoint.responses:
+            calls.append({"path": self.path, "body": self.read_json()})
+            if not replies:
                 self.send_error(500, "No response queued for this request")
                 return
-            self.send_json(endpoint.responses.pop(0).model_dump(mode="json"))
+            self.send_json(replies.pop(0).model_dump(mode="json"))
 
     with serve(Handler) as url:
-        endpoint.url = url + "/v1"
-        yield endpoint
+        yield url + "/v1", calls
+    assert not replies
 
 
 @pytest.mark.parametrize("succeeds", [False, True], ids=["exhausted", "recovered"])
-async def test_public_retries_isolate_reused_caller_history_over_http(
-    retry_endpoint: RetryEndpoint, asynchronous: bool, succeeds: bool
-) -> None:
-    retry_endpoint.responses = [
-        _completion(f"call_{index}", valid=succeeds and index % 2 == 0) for index in range(1, 5)
-    ]
+async def test_public_retries_isolate_reused_caller_history_over_http(retry_endpoint, asynchronous, succeeds):
+    url, calls = retry_endpoint
     messages = [
         {"role": "system", "content": "Extract the person."},
         {"role": "user", "content": [{"type": "text", "text": "Ada is 37 years old."}]},
@@ -77,8 +66,8 @@ async def test_public_retries_isolate_reused_caller_history_over_http(
         "tools": [{"type": "function", "function": {"name": "Answer", "parameters": Answer.model_json_schema()}}],
     }
     snapshot = deepcopy(kwargs)
-    failures = []
-    async with httpx.connected(retry_endpoint.url, asynchronous) as client:
+    previous = messages
+    async with httpx.connected(url, asynchronous) as client:
         retry = retry_async if asynchronous else retry_sync
 
         async def run():
@@ -94,29 +83,29 @@ async def test_public_retries_isolate_reused_caller_history_over_http(
                 with pytest.raises(InstructorRetryException) as failure:
                     await run()
                 exc = failure.value
-                assert exc.failed_attempts and len(exc.failed_attempts) == exc.n_attempts == 2
+                assert exc.failed_attempts is not None
+                assert len(exc.failed_attempts) == exc.n_attempts == 2
                 assert exc.create_kwargs is not None
                 history = exc.create_kwargs["messages"]
-                assert history is not messages and len(history) == len(messages) + 4
-                failures.append(history)
+                assert history is not previous
+                assert len(history) == len(messages) + 4
+                previous = history
             assert kwargs == snapshot
             assert kwargs["messages"] is messages
 
-    assert len(retry_endpoint.calls) == 4
-    assert retry_endpoint.responses == []
+    assert len(calls) == 4
     for index in (1, 3):
-        initial, correction = retry_endpoint.calls[index - 1 : index + 1]
+        initial, correction = calls[index - 1 : index + 1]
         assert initial["path"] == correction["path"] == "/v1/chat/completions"
         assert initial["body"]["tools"] == correction["body"]["tools"] == snapshot["tools"]
         *prefix, assistant, feedback = correction["body"]["messages"]
         assert prefix == initial["body"]["messages"] == snapshot["messages"]
-        assert assistant["role"] == "assistant" and feedback["role"] == "tool"
+        assert (assistant["role"], feedback["role"]) == ("assistant", "tool")
         tool = assistant["tool_calls"][0]
         assert tool["id"] == feedback["tool_call_id"] == f"call_{index}"
         assert json.loads(tool["function"]["arguments"]) == {"name": "Ada"}
-        assert "age" in feedback["content"] and "Field required" in feedback["content"]
-    if failures:
-        assert failures[0] is not failures[1]
+        assert "age" in feedback["content"]
+        assert "Field required" in feedback["content"]
 
 
 def test_handle_reask_isolates_all_history_lists_with_real_sdk_response() -> None:

@@ -107,6 +107,12 @@ def check_stop(response: Any, reason: str | None, refusal: str | None = None) ->
     return reason in _LIMITS
 
 
+def require_complete(response: Any, reason: str | None, refusal: str | None = None) -> None:
+    """Reject truncation immediately for a non-streaming response."""
+    if check_stop(response, reason, refusal):
+        raise IncompleteOutputException(last_completion=response)
+
+
 class _AttemptDetails(TypedDict, total=False):
     last_completion: Any
     messages: list[Any] | None

@@ -16,6 +16,9 @@ class Choice:
     examples: list[Any] = field(default_factory=list)
     value: str | None = None
 
+    def _label(self, name: str) -> str:
+        return name.lower() if self.value is None else self.value
+
 
 class _ChoicesMeta(EnumMeta):
     def __new__(metacls, name, bases, namespace, **kwargs):
@@ -23,17 +26,16 @@ class _ChoicesMeta(EnumMeta):
         # desynchronizes lookup, membership and pickling on newer Python versions.
         wire = super().__prepare__(name, bases, **kwargs)
         for key, value in namespace.items():
-            if isinstance(value, Choice):
-                value = key.lower() if value.value is None else value.value
-            wire[key] = value
+            wire[key] = value._label(key) if isinstance(value, Choice) else value
         cls = super().__new__(metacls, name, bases, wire, **kwargs)
         for key, member in cast("type[Choices]", cls).__members__.items():
-            spec = namespace[key]
-            if not isinstance(spec, Choice):
-                raise TypeError(f"{name}.{key} must be a Choice")
-            if not isinstance(member.value, str) or not member.value or member.name != key:
-                raise ValueError(f"{name}: choice values must be unique nonempty strings")
-            member.choice = spec
+            match namespace[key], member.name == key, member.value:
+                case Choice() as spec, True, str() as value if value:
+                    member.choice = spec
+                case Choice(), _, _:
+                    raise ValueError(f"{name}: choice values must be unique nonempty strings")
+                case _:
+                    raise TypeError(f"{name}.{key} must be a Choice")
         return cls
 
 

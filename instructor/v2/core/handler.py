@@ -10,7 +10,7 @@ from pydantic import BaseModel
 from instructor.v2.dsl.iterable import IterableBase
 from instructor.v2.dsl.parallel import ParallelBase
 from instructor.v2.dsl.response_list import ListResponse
-from instructor.v2.dsl.simple_type import AdapterBase, unwrap_adapter
+from instructor.v2.dsl.simple_type import unwrap_adapter
 
 from .protocols import Context, Model, Payload, Request, Validation
 
@@ -84,17 +84,20 @@ class CompletionHandler(ModeHandler):
 
 def _finish(parsed: Any, raw: Any, usage: Any = None, *, wrapped: bool = True, parallel: bool = False) -> Any:
     """Unwrap DSL containers and preserve lazy iterators at every provider boundary."""
-    mro = type(parsed).__mro__
-    if IterableBase in mro:
+    if IterableBase in type(parsed).__mro__:
         items = map(unwrap_adapter, parsed.tasks)
         return ListResponse(items, raw, usage) if wrapped else list(items)
-    if AdapterBase in mro and not parallel:
-        parsed = parsed.content
-        mro = type(parsed).__mro__
-    if wrapped and list in mro and ListResponse not in mro:
-        return ListResponse(parsed, raw, usage)
-    if BaseModel in mro or (wrapped and ListResponse in mro):
-        object.__setattr__(parsed, "_raw_response", raw)
-        if usage is not None or "_total_usage" in parsed.__dict__:
-            object.__setattr__(parsed, "_total_usage", usage)
-    return parsed
+    return _attach_metadata(parsed if parallel else unwrap_adapter(parsed), raw, usage, wrapped)
+
+
+def _attach_metadata(value: Any, raw: Any, usage: Any, wrapped: bool) -> Any:
+    match value:
+        case list() if wrapped:
+            if ListResponse not in type(value).__mro__:
+                return ListResponse(value, raw, usage)
+        case _ if BaseModel not in type(value).__mro__:
+            return value
+    object.__setattr__(value, "_raw_response", raw)
+    if usage is not None or "_total_usage" in value.__dict__:
+        object.__setattr__(value, "_total_usage", usage)
+    return value

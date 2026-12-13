@@ -23,7 +23,7 @@ if TYPE_CHECKING:
     from instructor.v2.core.protocols import Model
     from instructor.v2.core.registry import ModeHandlers
 
-    _Prepared = tuple[ModeHandlers, Model | None, Payload]
+    _Resolver = Callable[[str | None], ModeHandlers]
 
 _OpenAI = Union["sdk.openai.OpenAI", "sdk.openai.AsyncOpenAI"]
 Client = TypeVar("Client", bound=_OpenAI)
@@ -107,21 +107,13 @@ def patch(
 ) -> _OpenAI | InstructorChatCompletionCreate | AsyncInstructorChatCompletionCreate:
     """Patch chat-completion create methods with v2 registry handlers."""
 
-    logger.debug("Patching client.chat.completions.create with %s", mode)
-
-    if create is not None:
-        func = create
-    elif client is not None:
-        func = client.chat.completions.create
-    else:
-        raise ValueError("Either client or create must be provided")
-
-    new_create = patch_v2(func=func, provider=provider, mode=mode)
-
-    if client is not None:
-        cast(Any, client.chat.completions).create = new_create
-        return client
-    return new_create
+    if client is None:
+        if create is None:
+            raise ValueError("Either client or create must be provided")
+        return patch_v2(create, provider, mode)
+    endpoint = client.chat.completions
+    cast(Any, endpoint).create = patch_v2(create if create is not None else endpoint.create, provider, mode)
+    return client
 
 
 @deprecated("apatch is deprecated, use patch instead")
@@ -132,44 +124,44 @@ def apatch(
     return patch(client, mode=mode, provider=provider)
 
 
-def _validate_options(
-    kwargs: Payload, model: TypeForm[Any] | None, budget: int | None, provider: Provider, namespace: str, feedback: str
-) -> None:
-    if feedback not in ("full", "compact"):
-        raise ValueError("validation_feedback must be 'full' or 'compact'")
-    if budget is not None:
+class _RequestPolicy:
+    def __init__(self, provider: Provider, mode: Mode, default: str | None, resolve: _Resolver | None, single: bool):
         from instructor.v2.core.budget import _validate_token_budget
+        from instructor.v2.core.registry import mode_registry
 
-        if provider is Provider.XAI:
-            raise ValueError("token_budget is not supported for xAI requests")
-        _validate_token_budget(budget, response_model=model, kwargs=kwargs)
-    if not isinstance(namespace, str) or not namespace:
-        raise ValueError("cache_namespace must be a non-empty string")
+        self.validate_budget = _validate_token_budget
+        self.default_model = default
+        self.provider = provider
+        self.single = single
+        self.resolve = resolve or (lambda _: mode_registry.get_handlers(provider, mode))
+        self.chat = provider is Provider.OPENAI and mode not in RESPONSES_MODES
+        self.parallel = mode in Mode.parallel_modes()
 
+    def options(self, kwargs: Payload, model: object, context: Context, namespace: str, feedback: str) -> Context:
+        legacy = kwargs.pop("validation_context", None)
+        if legacy is not None and (model is not None or not self.single):
+            context = RegistryValidationMixin.validate_context_parameters(context, legacy)
+        if feedback not in ("full", "compact"):
+            raise ValueError("validation_feedback must be 'full' or 'compact'")
+        if not isinstance(namespace, str) or not namespace:
+            raise ValueError("cache_namespace must be a non-empty string")
+        return context
 
-def _request_preparer(
-    provider: Provider, mode: Mode, default_model: str | None, resolve: Callable[[str | None], ModeHandlers] | None
-) -> Callable[[TypeForm[Any] | None, Payload, object, Context], _Prepared]:
-    from instructor.v2.core.registry import mode_registry
-    from instructor.v2.core.templating import handle_templating
-
-    chat = provider is Provider.OPENAI and mode not in RESPONSES_MODES
-    parallel = mode in Mode.parallel_modes()
-
-    def prepare(model: TypeForm[Any] | None, kwargs: Payload, strict: object, context: Context) -> _Prepared:
-        if default_model is not None:
-            kwargs.setdefault("model", default_model)
-        handlers = resolve(kwargs.get("model")) if resolve else mode_registry.get_handlers(provider, mode)
+    def prepare(
+        self, model: TypeForm[Any] | None, kwargs: Payload, strict: object, compact: bool, budget: int | None
+    ) -> tuple[ModeHandlers, Model | None, Payload]:
+        if self.single and compact:
+            raise ValueError("Native xAI validation feedback requires PARALLEL_TOOLS mode")
+        self.validate_budget(budget, response_model=model, kwargs=kwargs, provider=self.provider)
+        if self.default_model is not None:
+            kwargs.setdefault("model", self.default_model)
+        handlers = self.resolve(kwargs.get("model"))
         if isinstance(strict, bool) and model is not None and handlers.supports_schema_strict:
             kwargs["strict"] = strict
-        model, kwargs = handlers.prepare(model, kwargs, parallel)
-        if chat:
-            chat_defaults(kwargs, structured=model is not None)
-        if context:
-            kwargs = handle_templating(kwargs, mode=mode, provider=provider, context=context)
-        return handlers, model, kwargs
-
-    return prepare
+        prepared, kwargs = handlers.prepare(model, kwargs, self.parallel)
+        if self.chat:
+            chat_defaults(kwargs, structured=prepared is not None)
+        return handlers, prepared, kwargs
 
 
 def _create_wrapper(
@@ -177,20 +169,19 @@ def _create_wrapper(
     provider: Provider,
     mode: Mode,
     default_model: str | None,
-    resolve: Callable[[str | None], ModeHandlers] | None = None,
+    resolve: _Resolver | None = None,
     *,
     single_attempt: Callable[..., Any] | None = None,
 ) -> Callable[..., Any]:
     from pydantic_core import PydanticUndefined, PydanticUndefinedType
 
     from instructor.v2.core.retry import retry_async_v2, retry_sync_v2
+    from instructor.v2.core.templating import handle_templating
     from instructor.v2.core.utils import is_async
     from instructor.v2.providers._clients import as_async
 
-    prepare = _request_preparer(provider, mode, default_model, resolve)
+    policy = _RequestPolicy(provider, mode, default_model, resolve, single_attempt is not None)
     cache_scope = uuid4().hex
-    asynchronous = is_async(func)
-    execute = partial(single_attempt or (retry_async_v2 if asynchronous else retry_sync_v2), func)
 
     def create(
         response_model: TypeForm[Any] | None = None,
@@ -207,14 +198,11 @@ def _create_wrapper(
         _raw_completion: deque[Any] | None = None,
         **kwargs: Any,
     ) -> Any:
-        legacy = kwargs.pop("validation_context", None)
-        if legacy is not None and (response_model is not None or single_attempt is None):
-            context = RegistryValidationMixin.validate_context_parameters(context, legacy)
-        _validate_options(kwargs, response_model, token_budget, provider, cache_namespace, validation_feedback)
-        handlers, model, kwargs = prepare(response_model, kwargs, strict, context)
-        if validation_feedback == "compact":
-            if single_attempt:
-                raise ValueError("Native xAI validation feedback requires PARALLEL_TOOLS mode")
+        context = policy.options(kwargs, response_model, context, cache_namespace, validation_feedback)
+        compact = validation_feedback == "compact"
+        handlers, model, kwargs = policy.prepare(response_model, kwargs, strict, compact, token_budget)
+        kwargs = handle_templating(kwargs, mode=mode, provider=provider, context=context)
+        if compact:
             from instructor.v2.core.feedback import compact_reasks
 
             handlers = compact_reasks(handlers, model)
@@ -227,6 +215,7 @@ def _create_wrapper(
         send = partial(execute, *call, token_budget=token_budget, _handlers=handlers)
         return _cached_call(call, send, func, response_model, hooks, _raw_completion, cache, cache_namespace, cache_ttl)
 
-    wrapped = as_async(create) if asynchronous else create
+    retry, wrapped = (retry_async_v2, as_async(create)) if is_async(func) else (retry_sync_v2, create)
+    execute = partial(single_attempt or retry, func)
     cast(Any, wrapped)._instructor_patched_create = True
     return wraps(func)(wrapped)

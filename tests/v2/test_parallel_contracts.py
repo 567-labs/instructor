@@ -3,8 +3,9 @@ from __future__ import annotations
 from collections import deque
 from collections.abc import Generator, Iterable
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from datetime import date
+from functools import partial
 from typing import Any, cast
 
 import pytest
@@ -12,16 +13,16 @@ from hypothesis import given, settings, strategies as st
 from pydantic import BaseModel, ConfigDict, ValidationError, ValidationInfo, field_validator
 
 import instructor
-from instructor import Mode
+from instructor import Mode, Provider
 from instructor.v2.core.errors import InstructorRetryException, ResponseParsingError
-from instructor.v2.core.providers import Provider
 from instructor.v2.core.registry import mode_registry
 from instructor.v2.core.retry import retry_async_v2, retry_sync_v2
 from instructor.v2.dsl.parallel import VertexAIParallelModel
 from tests._http_server import QuietHandler, serve
+from tests._models import turn
 from tests.coverage._openai import chat_completion
 from tests.coverage._streams import resolve
-from tests.v2._answers import sdk_response
+from tests.v2._answers import PARALLEL_CASES, sdk_response
 
 
 class Contract(BaseModel):
@@ -31,22 +32,14 @@ class Contract(BaseModel):
     @field_validator("value")
     @classmethod
     def apply_context(cls, value: bool, info: ValidationInfo) -> bool:
-        return not value if (info.context or {}).get("invert") else value
+        return value != bool((info.context or {}).get("invert"))
 
 
 class ExtraTitle(Contract):
     model_config = ConfigDict(json_schema_extra={"title": "extra_contract"})
 
 
-CASES = [
-    (Provider.OPENAI, Mode.TOOLS),
-    (Provider.OPENAI, Mode.PARALLEL_TOOLS),
-    (Provider.ANTHROPIC, Mode.TOOLS),
-    (Provider.ANTHROPIC, Mode.PARALLEL_TOOLS),
-    (Provider.MISTRAL, Mode.TOOLS),
-    (Provider.XAI, Mode.PARALLEL_TOOLS),
-    (Provider.VERTEXAI, Mode.PARALLEL_TOOLS),
-]
+CASES = [*PARALLEL_CASES, (Provider.VERTEXAI, Mode.PARALLEL_TOOLS)]
 
 
 class Untitled(Contract):
@@ -85,10 +78,13 @@ def test_declared_name_context_and_strict_validation(provider, mode, model):
         assert result.value is False
     with pytest.raises(ValidationError):
         parse(provider, mode, sdk_response(provider, [(name, True), (name, "true")]), model)
-    if provider is not Provider.VERTEXAI:
-        _, request = mode_registry.get_handlers(provider, mode).request_handler(cast(Any, Iterable)[model], {})
-        (tool,) = request.get("tools") or request["_xai_tools"]
-        assert tool.get("function", tool)["name"] == name
+    _, request = mode_registry.get_handlers(provider, mode).request_handler(cast(Any, Iterable)[model], {})
+    if provider is Provider.VERTEXAI:
+        (tool,) = request["config"].tools
+        assert [f.name for f in tool.function_declarations] == [name]
+        return
+    (tool,) = request.get("tools", request.get("_xai_tools"))
+    assert tool.get("function", tool)["name"] == name
 
 
 @pytest.mark.parametrize("provider,mode", CASES)
@@ -102,7 +98,8 @@ def test_unknown_call_rejected_before_any_item_escapes(provider, mode, values, p
     response = sdk_response(provider, calls)
     with pytest.raises(ResponseParsingError, match="Unknown") as exc:
         parse(provider, mode, response)
-    assert exc.value.raw_response is response and name in str(exc.value)
+    assert exc.value.raw_response is response
+    assert name in str(exc.value)
 
 
 @given(st.text(max_size=32))
@@ -115,15 +112,15 @@ def test_missing_choices_or_calls_are_retryable(content):
         assert exc.value.raw_response is response
 
 
-@contextmanager
-def http_service(requests, replies) -> Generator[str, None, None]:
+def http_service(requests, replies) -> AbstractContextManager[str]:
     class Handler(QuietHandler):
         def do_POST(self):
-            requests.append(self.read_json())
+            body = self.read_json()
+            names = [tool.get("function", tool)["name"] for tool in body["tools"]]
+            requests.append((names, len(body["messages"])))
             self.send_json(replies.popleft())
 
-    with serve(Handler) as url:
-        yield url
+    return serve(Handler)
 
 
 @contextmanager
@@ -133,7 +130,7 @@ def xai_service(requests, replies) -> Generator[str, None, None]:
 
     class Handler(service.ChatServicer):
         def GetCompletion(self, request, _context):
-            requests.append(request)
+            requests.append(([t.function.name for t in request.tools], len(request.messages)))
             return replies.popleft()
 
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -147,11 +144,7 @@ def xai_service(requests, replies) -> Generator[str, None, None]:
             server.stop(0).wait()
 
 
-async def bind(own_sdk, provider: Provider, mode: Mode, url: str, asynchronous: bool) -> tuple[Any, Any]:
-    if provider is Provider.XAI:
-        module = pytest.importorskip("xai_sdk.aio.client" if asynchronous else "xai_sdk.sync.client")
-        sdk = await own_sdk(module.Client(api_key="local-only", api_host=url, timeout=5))
-        return instructor.from_xai(sdk, mode), None
+async def bind(own_sdk, provider: Provider, mode: Mode, url: str, asynchronous: bool) -> instructor.Instructor[Any]:
     if provider is Provider.MISTRAL:
         import httpx
 
@@ -160,65 +153,64 @@ async def bind(own_sdk, provider: Provider, mode: Mode, url: str, asynchronous: 
         client = await own_sdk(httpx.Client(trust_env=False))
         async_client = await own_sdk(httpx.AsyncClient(trust_env=False))
         sdk = Mistral(api_key="local-only", server_url=url, client=client, async_client=async_client)
-        return instructor.from_mistral(
-            sdk, mode, use_async=asynchronous
-        ), sdk.chat.complete_async if asynchronous else sdk.chat.complete
+        return instructor.from_mistral(sdk, mode, use_async=asynchronous)
 
-    sdk_module = pytest.importorskip(provider.value)
-    name = "OpenAI" if provider is Provider.OPENAI else "Anthropic"
-    cls = getattr(sdk_module, "Async" + name if asynchronous else name)
-    sdk = await own_sdk(cls(api_key="local-only", base_url=url, max_retries=0))
-    if provider is Provider.OPENAI:
-        return instructor.from_openai(sdk, mode), sdk.chat.completions.create
-    return instructor.from_anthropic(sdk, mode), sdk.messages.create
+    options: dict[str, Any] = (
+        dict(api_host=url, timeout=5) if provider is Provider.XAI else dict(base_url=url, max_retries=0)
+    )
+    wrapped = instructor.from_provider(
+        f"{provider.value}/local-model", asynchronous, api_key="local-only", mode=mode, **options
+    )
+    assert isinstance(wrapped, instructor.Instructor)
+    await own_sdk(wrapped.client)
+    return wrapped
 
 
-@pytest.mark.parametrize("provider,mode", [c for c in CASES if c[0] is not Provider.VERTEXAI])
-@pytest.mark.parametrize("fault", ["unknown", "exhaust", "empty"])
-async def test_parallel_retries_through_real_sdks(provider, mode, asynchronous, fault, own_sdk):
-    good = [("extract_contract", True)]
-    exhaust = fault == "exhaust"
-    bad = sdk_response(provider, [] if fault == "empty" else [*good, ("Unknown", True)], wire=True)
-    replies = deque([bad, bad if exhaust else sdk_response(provider, good, wire=True)])
+KNOWN = [("extract_contract", True)]
+UNKNOWN = [*KNOWN, ("Unknown", True)]
+
+
+@pytest.mark.parametrize("provider,mode", PARALLEL_CASES)
+@pytest.mark.parametrize(
+    "attempts,expected",
+    [
+        pytest.param((UNKNOWN, KNOWN), nullcontext(), id="unknown"),
+        pytest.param((UNKNOWN, UNKNOWN), pytest.raises(InstructorRetryException), id="exhaust"),
+        pytest.param(([], KNOWN), nullcontext(), id="empty"),
+    ],
+)
+async def test_parallel_retries_through_real_sdks(provider, mode, asynchronous, attempts, expected, own_sdk):
+    replies = deque(sdk_response(provider, calls, wire=True) for calls in attempts)
     requests = []
-    serve_local = xai_service if provider is Provider.XAI else http_service
+    native = provider is Provider.XAI
+    serve_local = xai_service if native else http_service
+    retry = retry_async_v2 if asynchronous else retry_sync_v2
     with serve_local(requests, replies) as url:
-        wrapped, endpoint = await bind(own_sdk, provider, mode, url, asynchronous)
-        options = dict(messages=[{"role": "user", "content": "Extract"}], model="local-model", max_tokens=64)
+        wrapped = await bind(own_sdk, provider, mode, url, asynchronous)
+        options = dict(messages=turn("Extract"), model="local-model", max_tokens=64)
         context = {"invert": True}
-
-        async def call():
-            if mode is Mode.PARALLEL_TOOLS:
-                result = wrapped.create(
-                    response_model=Iterable[Contract], context=context, strict=True, max_retries=1, **options
-                )
-            else:
-                # Public TOOLS wraps Iterable in a tasks field. Direct handlers support multiple tool calls.
-                prepare = mode_registry.get_handlers(provider, mode).request_handler
-                model, request = prepare(cast(Any, Iterable[Contract]), options)
-                retry = retry_async_v2 if asynchronous else retry_sync_v2
-                result = retry(endpoint, model, provider, mode, context, 1, (), request, True)
-            return await resolve(result, asynchronous)
-
-        if exhaust:
-            with pytest.raises(InstructorRetryException) as exc:
-                await call()
-            failures = exc.value.failed_attempts
-            assert (
-                failures and len(failures) == 2 and all(isinstance(f.exception, ResponseParsingError) for f in failures)
-            )
+        target = Iterable[Contract]
+        if mode is Mode.TOOLS:
+            # Legacy TOOLS dispatches multiple calls through the raw endpoint, without a tasks envelope.
+            model, request = mode_registry.get_handlers(provider, mode).request_handler(cast(Any, target), options)
+            endpoint = partial(wrapped.create, response_model=None)
+            call = partial(retry, endpoint, model, provider, mode, context, 1, (), request, True)
         else:
-            (item,) = await call()
+            call = partial(
+                wrapped.create, response_model=target, context=context, strict=True, max_retries=1, **options
+            )
+        with expected as exc:
+            (item,) = await resolve(call(), asynchronous)
             assert item.model_dump() == {"value": False}
-            if provider is Provider.XAI:
+            if native:
                 assert item._raw_response.id == "local"
                 assert [c.function.name for c in item._raw_response.tool_calls] == ["extract_contract"]
-    first, second = requests
+    if exc is not None:
+        failures = exc.value.failed_attempts
+        assert failures is not None
+        assert len(failures) == 2
+        assert all(isinstance(f.exception, ResponseParsingError) for f in failures)
+    (names, initial), (retry_names, corrected) = requests
     assert not replies
-    if provider is Provider.XAI:
-        assert [t.function.name for t in first.tools] == ["extract_contract"]
-        assert len(second.messages) > len(first.messages)
-    else:
-        (tool,) = first["tools"]
-        assert tool.get("function", tool)["name"] == "extract_contract"
-        assert len(second["messages"]) > len(first["messages"])
+    assert names == retry_names == ["extract_contract"]
+    assert corrected > initial

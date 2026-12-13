@@ -14,7 +14,7 @@ from uuid import UUID
 import pytest
 from hypothesis import given, settings, strategies as st
 from pydantic import BaseModel, Field, ValidationError
-from pydantic_core import core_schema
+from pydantic_core import core_schema, to_jsonable_python
 from typing_extensions import NotRequired, TypeAliasType, TypedDict
 
 from instructor.dsl import Partial, is_simple_type
@@ -71,6 +71,9 @@ def test_invalid_iterable_member():
         prepare_response_model(list[Unsupported])
 
 
+NATIVE_TYPES = (Color, date, Decimal, UUID, Point)
+
+
 @pytest.mark.parametrize(
     "hint",
     [
@@ -78,24 +81,14 @@ def test_invalid_iterable_member():
         int,
         float,
         bool,
-        Color,
-        date,
-        Decimal,
-        UUID,
+        *NATIVE_TYPES,
         Annotated[int, Field(gt=0)],
         Literal[1, 2],
         int | str,
         dict[str, int],
         set[int],
         tuple[int, str],
-        list[Color],
-        list[date],
-        list[Decimal],
-        list[UUID],
-        Point,
-        list[Point],
-        list[Custom],
-        list[object],
+        *(list[t] for t in (*NATIVE_TYPES, Custom, object)),
         list[Annotated[A, Field()]],
         list[Literal["yes"]],
         list[int | str],
@@ -215,7 +208,8 @@ class Row(TypedDict, typing.Generic[K, V]):
 @given(key=st.integers(), value=st.text(), extras=st.booleans())
 def test_typed_dict_generic_parameters_bind_in_field_order(key, value, extras):
     hint = Row[int, str]
-    assert is_typed_dict(hint) and not is_simple_type(list[hint])
+    assert is_typed_dict(hint)
+    assert not is_simple_type(list[hint])
     data = {"key": key, "reversed": (value, key), "note": "test"}
     if extras:
         data["metadata"] = {"items": [value]}
@@ -231,37 +225,37 @@ def test_typed_dict_generic_parameters_bind_in_field_order(key, value, extras):
 
 
 @pytest.mark.parametrize("provider", ["openai", "anthropic"])
+@pytest.mark.parametrize(
+    "hint,record", [(A | None, A), (A | None, None), (Point | None, Point), (Point | None, None), (Point, Point)]
+)
 @settings(max_examples=32)
-@given(value=st.integers(-1000, 1000), missing=st.booleans())
-async def test_nullable_records_and_frozen_dataclasses_keep_their_native_type(asynchronous, provider, value, missing):
+@given(data=st.data())
+async def test_nullable_records_and_frozen_dataclasses_keep_their_native_type(
+    asynchronous, provider, hint, record, data
+):
     """A null value is a validated result. The raw completion is still available."""
     from instructor import AsyncInstructor, Instructor, Mode, Provider
     from instructor.cache import AutoCache
     from instructor.v2.core.patch import patch_v2
-    from tests.coverage._streams import resolve
+    from tests.coverage._streams import mock_call, resolve, tool_name
     from tests.v2._answers import sdk_response
+
+    expected = record(x=data.draw(st.integers(-1000, 1000))) if record is not None else None
+    content = to_jsonable_python(expected)
+    sdk = Provider(provider)
 
     def reply(**kwargs):
         assert "_raw_completion" not in kwargs
-        (tool,) = kwargs["tools"]
-        name = (tool if sdk is Provider.ANTHROPIC else tool["function"])["name"]
-        data = {"content": None if missing else {"x": value}}
-        return sdk_response(sdk, [(name, data)])
+        return sdk_response(sdk, [(tool_name(sdk, kwargs), {"content": content})])
 
-    async def areply(**kwargs):
-        return reply(**kwargs)
-
-    sdk = Provider(provider)
-    client_type = AsyncInstructor if asynchronous else Instructor
-    client = client_type(None, patch_v2(areply if asynchronous else reply, sdk, Mode.TOOLS), provider=sdk)
+    send = mock_call(asynchronous, spec_set=[], side_effect=reply)
+    client = (AsyncInstructor if asynchronous else Instructor)(None, patch_v2(send, sdk, Mode.TOOLS), provider=sdk)
     calls = []
     client.on("completion:response", calls.append)
-    for hint in (A | None, Point | None) if missing else (A | None, Point | None, Point):
-        cache = AutoCache()
-        calls.clear()
-        model = A if hint == A | None else Point
-        expected = None if missing else model(x=value)
-        for _ in range(2):
-            result, raw = await resolve(client.create_with_completion([], hint, cache=cache), asynchronous)
-            assert len(calls) == 1 and raw.id == calls[0].id
-            assert type(result) is type(expected) and result == expected
+    cache = AutoCache()
+    for _ in range(2):
+        result, raw = await resolve(client.create_with_completion([], hint, cache=cache), asynchronous)
+        assert len(calls) == 1
+        assert raw.id == calls[0].id
+        assert type(result) is type(expected)
+        assert result == expected

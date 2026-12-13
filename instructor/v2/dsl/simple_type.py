@@ -4,7 +4,7 @@ import typing
 from dataclasses import is_dataclass
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
-from enum import Enum
+from enum import EnumMeta
 from inspect import isclass
 from uuid import UUID
 
@@ -65,25 +65,33 @@ _CONTAINERS = (dict, set, frozenset, tuple)
 def is_simple_type(response_model: TypeForm[typing.Any]) -> bool:
     """Decide whether Python and Pydantic can represent a single content field."""
     origin = typing.get_origin(response_model)
-    if origin not in (list, typing.Iterable, Partial):
-        target = origin or response_model
-        return (
-            response_model in _SCALARS + _CONTAINERS
-            or origin in (typing.Annotated, typing.Literal, *UNION_ORIGINS, *_CONTAINERS)
-            or isinstance(target, _NAMED)
-            or is_dataclass(target)
-            or isclass(response_model)
-            and issubclass(response_model, Enum)
-        )
-    args = typing.get_args(response_model)
-    if len(args) != 1:
-        return origin is list and not args
-    item = args[0]
+    if origin in (list, typing.Iterable, Partial):
+        args = typing.get_args(response_model)
+        if len(args) != 1:
+            return origin is list and not args
+        return _simple_item(args[0], origin)
+    target = origin or response_model
+    return (
+        response_model in _SCALARS + _CONTAINERS
+        or origin in (typing.Annotated, typing.Literal, *UNION_ORIGINS, *_CONTAINERS)
+        or isinstance(target, _NAMED)
+        or is_dataclass(target)
+        or isinstance(response_model, EnumMeta)
+    )
+
+
+def is_typed_dict(cls: typing.Any) -> bool:
+    return is_typeddict(typing.get_origin(cls) or cls)
+
+
+def _simple_item(item: typing.Any, origin: object) -> bool:
     base = typing.get_origin(item)
     if item in _SCALARS or base in UNION_ORIGINS:
         return True
-    if origin is not list or is_typeddict(base or item):
+    if origin is not list or is_typed_dict(item):
         return False
-    if base is not None or isinstance(item, _NAMED):
-        return True
-    return isclass(item) and BaseModel not in item.__mro__ and has_pydantic_schema(item)
+    return (
+        base is not None
+        or isinstance(item, _NAMED)
+        or (isclass(item) and BaseModel not in item.__mro__ and has_pydantic_schema(item))
+    )

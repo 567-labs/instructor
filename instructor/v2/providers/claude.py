@@ -42,15 +42,14 @@ def _blocks(system: System) -> list[SystemMessage]:
 
 def combine_system_messages(existing_system: System | None, new_system: System) -> System:
     """Keep string-only systems flat and preserve native blocks in mixed systems."""
-    if not isinstance(new_system, (str, list)) or not isinstance(existing_system, (str, list, type(None))):
-        raise ValueError(
-            f"System messages must be strings or lists, got {type(existing_system)} and {type(new_system)}"
-        )
-    if existing_system is None:
-        return new_system
-    if isinstance(existing_system, str) and isinstance(new_system, str):
-        return f"{existing_system}\n\n{new_system}"
-    return _blocks(existing_system) + _blocks(new_system)
+    match existing_system, new_system:
+        case None, str() | list():
+            return new_system
+        case str(), str():
+            return f"{existing_system}\n\n{new_system}"
+        case str() | list(), str() | list():
+            return _blocks(existing_system) + _blocks(new_system)
+    raise ValueError(f"System messages must be strings or lists, got {type(existing_system)} and {type(new_system)}")
 
 
 def extract_system_messages(messages: list[dict[str, Any]]) -> list[SystemMessage]:
@@ -58,12 +57,12 @@ def extract_system_messages(messages: list[dict[str, Any]]) -> list[SystemMessag
 
 
 def _system_parts(content: Any) -> Iterator[SystemMessage]:
-    for part in content if isinstance(content, list) else (content,):
-        if not part:
-            continue
-        if isinstance(part, str):
-            yield {"type": "text", "text": part}
-        elif isinstance(part, dict):
-            yield SystemMessage(**part)
-        else:
-            raise ValueError(f"Unsupported content type: {type(part)}")
+    parts = content if isinstance(content, list) else (content,)
+    for part in filter(None, parts):
+        match part:
+            case str():
+                yield {"type": "text", "text": part}
+            case dict():
+                yield SystemMessage(**part)
+            case _:
+                raise ValueError(f"Unsupported content type: {type(part)}")

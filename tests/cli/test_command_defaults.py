@@ -15,22 +15,22 @@ from instructor.cli.cli import app
 
 @pytest.mark.parametrize("provider", list(batch.PROVIDER_MODEL_MAP))
 def test_batch_refresh_uses_the_requested_provider(monkeypatch, provider: str) -> None:
-    calls = []
+    jobs = Mock(return_value=[])
     monkeypatch.setenv(batch.PROVIDER_API_KEYS[provider], "offline")
-    monkeypatch.setattr(batch, "get_jobs", lambda _, name: calls.append(name) or [])
+    monkeypatch.setattr(batch, "get_jobs", jobs)
     batch.watch(limit=1, provider=provider)
     result = CliRunner().invoke(app, ["batch", "list", "--provider", provider])
     assert result.exit_code == 0, result.output
-    assert calls == [provider, provider]
+    assert jobs.call_args_list == [call(1, provider), call(10, provider)]
 
 
 def test_deprecated_flag_still_selects_anthropic(monkeypatch) -> None:
-    calls = []
+    jobs = Mock(return_value=[])
     monkeypatch.setenv("ANTHROPIC_API_KEY", "offline")
-    monkeypatch.setattr(batch, "get_jobs", lambda _, name: calls.append(name) or [])
+    monkeypatch.setattr(batch, "get_jobs", jobs)
     with pytest.warns(DeprecationWarning, match="--use-anthropic"):
         batch.watch(use_anthropic=True)
-    assert calls == ["anthropic"]
+    jobs.assert_called_once_with(10, "anthropic")
 
 
 def test_unsupported_batch_delete_does_not_claim_success(monkeypatch) -> None:
@@ -47,11 +47,11 @@ def test_failed_batch_creation_exits_nonzero_and_preserves_output(tmp_path, miss
     if not missing:
         source.write_bytes(b'[]\n\n{"truncated":')
     target.write_bytes(b"previous")
+    before = {p: p.read_bytes() for p in tmp_path.iterdir()}
     args = ["batch", "create", "--messages-file", str(source), "--output-file", str(target)]
     result = CliRunner().invoke(app, [*args, "--response-model", "instructor.batch.models.BatchErrorInfo"])
     assert result.exit_code == 1 and "Error creating batch" in result.output
-    assert target.read_bytes() == b"previous"
-    assert set(tmp_path.iterdir()) == ({target} if missing else {source, target})
+    assert {p: p.read_bytes() for p in tmp_path.iterdir()} == before
 
 
 @given(size=st.integers(1, 180), duration=st.integers(0, 600))
@@ -64,7 +64,7 @@ def test_full_batch_ids_and_elapsed_time(size, duration):
     assert list(short.columns[0]._cells) == [ref if size <= 18 else ref[:15] + "..."]
     assert list(short.columns[4]._cells) == [f"{duration}m" if duration < 60 else f"{duration / 60:.1f}h"]
     full = batch.generate_table([job], "openai", full_id=True)
-    assert list(full.columns[0]._cells) == [ref] and full.columns[0].max_width is None
+    assert (list(full.columns[0]._cells), full.columns[0].max_width) == ([ref], None)
     terminal = Console(width=80)
     with terminal.capture() as display:
         terminal.print(full)

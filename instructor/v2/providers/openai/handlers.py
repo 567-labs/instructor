@@ -3,29 +3,35 @@
 from __future__ import annotations
 
 import inspect as inspect
-import logging
 from typing import Any, cast
 
 from instructor.v2.core.decorators import _publish
 from instructor.v2.core.errors import malformed
 from instructor.v2.core.messages import convert_messages as convert_messages_v1
 from instructor.v2.core.messages import reask_tools, replay_chat, tool_correction, with_messages
+from instructor.v2.core.mode import RESPONSES_MODES
 from instructor.v2.core.openai_endpoints import OPENAI_ENDPOINTS, _protocol
 from instructor.v2.core.protocols import Model, Payload, Request, Validation
 from instructor.v2.core.provider_specs import PROVIDER_SPECS
 from instructor.v2.core.providers import Mode, Provider
 from instructor.v2.core.registry import ModeHandlers
 from instructor.v2.core.response_model import _ensure_schema
-from instructor.v2.core.streaming import JSONPromptHandler
+from instructor.v2.core.streaming import JSONPromptHandler, StreamDecoder, _slots, _StreamOptions
+from instructor.v2.core.tools import ResultTool, class_name, field, tool_selection
 from instructor.v2.core.wire_schema import wire_schema
 from instructor.v2.dsl.parallel import ParallelBase as ParallelBase
 from instructor.v2.dsl.simple_type import AdapterBase as AdapterBase
 from instructor.v2.providers._chat import ChatHandler
-from instructor.v2.providers.openai._responses import _FUNCTIONS, _empty_args, _item_dict, response_json, response_tool
+from instructor.v2.providers.openai._responses import (
+    ResponsesStream,
+    _empty_args,
+    _item_dict,
+    _response_calls,
+    response_json,
+    response_tool,
+)
+from instructor.v2.providers.openai._responses import _filter_responses_tool_calls as _filter_responses_tool_calls
 from instructor.v2.providers.openai.schema import function_tool, responses_tool, set_chat_tools, strict_json_schema
-
-logger = logging.getLogger("instructor")
-
 
 # Compatibility lists include gateways that specialize a single Chat mode.
 OPENAI_COMPAT_PROVIDERS = [
@@ -41,17 +47,9 @@ OPENAI_PARALLEL_TOOL_PROVIDERS = [
 ]
 
 
-def _filter_responses_tool_calls(output_items: list[Any]) -> list[Any]:
-    return [
-        item
-        for item in output_items
-        if (kind := getattr(item, "type", None)) in _FUNCTIONS or (kind is None and hasattr(item, "arguments"))
-    ]
-
-
 def _format_responses_tool_call_details(tool_call: Any) -> str:
-    name = getattr(tool_call, "name", None)
-    identifier = next((ref for k in ("id", "call_id", "tool_call_id") if (ref := getattr(tool_call, k, None))), None)
+    name = field(tool_call, "name")
+    identifier = next((ref for k in ("id", "call_id", "tool_call_id") if (ref := field(tool_call, k))), None)
     details = ", ".join(f"{key}={value}" for key, value in (("name", name), ("id", identifier)) if value)
     return f" (tool call {details})" if details else ""
 
@@ -62,33 +60,26 @@ def _ensure_text_format_config(new_kwargs: Payload, response_model: type[Any], p
     text = new_kwargs.get("text")
     if not isinstance(text, dict):
         text = {}
-    existing = text.get("format")
-    if existing == desired:
-        return
-    if isinstance(existing, dict):
-        logger.debug("Overriding user-provided text.format with the structured tool schema")
-    new_kwargs["text"] = {**text, "format": desired}
+    if text.get("format") != desired:
+        new_kwargs["text"] = {**text, "format": desired}
 
 
 def reask_responses_tools(kwargs: Payload, response: Any, exception: Exception) -> Payload:
     """Correct only the structured response, never a caller tool's arguments."""
-    options = kwargs.get("text")
-    fmt = options.get("format") if isinstance(options, dict) else None
-    target = fmt.get("name") if isinstance(fmt, dict) else None
-    if not target and (tools := kwargs.get("tools")):
-        target = tools[-1].get("name")
+    expected = field(field(kwargs.get("text"), "format"), "name")
+    target, require_name = tool_selection(kwargs, expected)
     text = tool_correction(exception)
     missing = ". You MUST populate ALL required fields. Do not return empty arguments."
+    calls = _response_calls(response, target, require_name)
+    if not calls:
+        hint = f"{text}. Return the {target} result." if target else text
+        return with_messages(kwargs, {"role": "user", "content": hint})
     corrections = []
-    for call in _filter_responses_tool_calls(getattr(response, "output", None) or []):
-        if target and getattr(call, "name", None) not in (None, target):
-            continue
-        args = getattr(call, "arguments", "")
-        suffix = missing if _empty_args(args) else f" with {args}"
-        corrections.append(text + suffix + _format_responses_tool_call_details(call))
-    if not corrections:
-        corrections.append(f"{text}. Return the {target} result." if target else text)
-    return with_messages(kwargs, *({"role": "user", "content": hint} for hint in corrections))
+    for call in calls:
+        args = field(call, "arguments")
+        hint = missing if _empty_args(args) else f" with {args}"
+        corrections.append({"role": "user", "content": text + hint + _format_responses_tool_call_details(call)})
+    return with_messages(kwargs, *corrections)
 
 
 def reask_md_json(kwargs: Payload, response: Any, exception: Exception) -> Payload:
@@ -113,11 +104,17 @@ def handle_openrouter_structured_outputs(response_model: type[Any], new_kwargs: 
     return model, new_kwargs
 
 
-_prepare_json_schema = handle_openrouter_structured_outputs
-
-
 class OpenAIHandlerBase(ChatHandler):
+    _openai_stream = True
+    _text_only = False
     _reask = staticmethod(reask_md_json)
+
+    def _decoder(self, name: str | None, options: _StreamOptions) -> StreamDecoder:
+        if self.mode not in RESPONSES_MODES:
+            return super()._decoder(name, options)
+        if self._text_only:
+            return ResponsesStream(None, True, True)
+        return ResponsesStream(_slots(name, False, options), False, options.get("require_complete", False))
 
     def convert_messages(self, messages: list[Payload], autodetect_images: bool = False) -> list[Payload]:
         return convert_messages_v1(messages, self.mode, autodetect_images=autodetect_images)
@@ -152,7 +149,7 @@ class OpenAIJSONSchemaHandler(OpenAIHandlerBase):
         if response_model is None:
             return None, kwargs
 
-        model, prepared = _prepare_json_schema(response_model, with_messages(kwargs))
+        model, prepared = handle_openrouter_structured_outputs(response_model, with_messages(kwargs))
         self._register_streaming_from_kwargs(model, prepared)
         return model, prepared
 
@@ -174,12 +171,14 @@ class OpenAIParallelToolsHandler(OpenAIToolsHandler):
 
 def _responses_aliases(request: Payload) -> None:
     # Explicit Responses options take precedence over Chat aliases.
-    for key in ("max_completion_tokens", "max_tokens"):
-        if (limit := request.pop(key, None)) is not None:
-            request.setdefault("max_output_tokens", limit)
-    for key, group, field in (("reasoning_effort", "reasoning", "effort"), ("verbosity", "text", "verbosity")):
+    limit = request.pop("max_completion_tokens", None)
+    legacy = request.pop("max_tokens", None)
+    limit = legacy if limit is None else limit
+    if limit is not None:
+        request.setdefault("max_output_tokens", limit)
+    for key, group, attr in (("reasoning_effort", "reasoning", "effort"), ("verbosity", "text", "verbosity")):
         if (value := request.pop(key, None)) is not None:
-            request[group] = {field: value, **(request.get(group) or {})}
+            request[group] = {attr: value, **(request.get(group) or {})}
 
 
 def _responses_options(kwargs: Payload) -> Payload:
@@ -199,7 +198,7 @@ def _reask_response_text(kwargs: Payload, response: Any, exception: Exception) -
     if kwargs.get("conversation"):
         # The server has already appended the previous input and output.
         return {**kwargs, "messages": [feedback]}
-    replay = map(_item_dict, getattr(response, "output", None) or ())
+    replay = map(_item_dict, field(response, "output") or ())
     return with_messages(kwargs, *replay, feedback)
 
 
@@ -207,7 +206,10 @@ class _ResponsesSchema(OpenAIHandlerBase):
     """Extract a record from text.format without adding a synthetic function tool."""
 
     mode = Mode.RESPONSES_TOOLS
-    _text_only = supports_schema_strict = True
+    _named_modes = (mode,)
+    _name = staticmethod(class_name)
+    _text_only = True
+    supports_schema_strict = True
 
     def prepare_request(self, response_model: Model | None, kwargs: Payload) -> Request:
         request = _responses_options(kwargs)
@@ -227,29 +229,31 @@ class _ResponsesSchema(OpenAIHandlerBase):
     _reask = staticmethod(_reask_response_text)
 
     def _parse_completion(self, response: Any, model: Model, validate: Validation) -> Any:
-        name = None if self._text_only else validate.tool_name or model.__name__
-        args = response_json(response, name)
+        name = None if self._text_only else self._name(model, validate.tool_name)
+        args = response_json(response, name, require_name=validate.require_name)
         if not args and self._text_only:
             raise malformed(response, self.mode.value, "No structured text in the Responses answer")
-        return validate.json(model, args or self._extract_tool_call_json(response, name))
+        return validate.json(model, args or self._extract_tool_call_json(response, name, **validate.tool_options()))
 
 
 class OpenAIResponsesToolsHandler(_ResponsesSchema):
-    _text_only = supports_schema_strict = False
+    _text_only = False
     _reask = staticmethod(reask_responses_tools)
 
     def _schema(self, model: Model, request: Payload) -> Payload | None:
         function_only = _protocol(request.get("model")) == "responses_function"
-        if function_only:
-            request.pop("strict", None)
+        if function_only or request.get("strict") is False:
             tool: Payload = dict(function_tool(model)["function"], type="function", name=model.__name__, strict=False)
         else:
-            tool = wire_schema(model, responses_tool)
+            tool = responses_tool(model)
         caller_tools = request.get("tools") or []
-        request["tools"] = [*caller_tools, tool]
+        request["tools"] = [*caller_tools, ResultTool(tool)]
         if not caller_tools:
             request.setdefault("tool_choice", {"type": "function", "name": tool["name"]})
-        return None if function_only else tool["parameters"]
+        if function_only:
+            request.pop("strict", None)
+            return None
+        return tool["parameters"]
 
 
 _NATIVE_TEXT = ModeHandlers._bind(_ResponsesSchema())

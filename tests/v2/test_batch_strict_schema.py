@@ -64,7 +64,9 @@ def test_batch_schema_and_saved_envelope_match_sdk():
     data = json.loads(output.getvalue())
     assert data == row.to_openai_format()
     schema = strict(Document)
-    assert schema == to_strict_json_schema(Document)
+    from instructor.v2.providers.openai.schema import responses_tool
+
+    assert schema == responses_tool(Document)["parameters"] == to_strict_json_schema(Document)
     assert schema["required"] == ["documentLabel", "child", "described", "entries"]
     assert schema["$defs"]["Child"]["required"] == ["label", "tags"]
     assert schema["$defs"]["Alternative"]["required"] == ["count"]
@@ -220,16 +222,25 @@ def test_ref_wrappers_preserve_the_nearest_description(text):
 
 def test_boolean_references_and_cyclic_aliases_survive_rewriting():
     source = {
-        "$defs": {"a": {"$ref": "#/$defs/b"}, "b": {"$ref": "#/$defs/a"}, "flag": False},
+        "$defs": {
+            "a": {"$ref": "#/$defs/b"},
+            "b": {"$ref": "#/$defs/a"},
+            "flag": False,
+            "via": {"$ref": "#/$defs/flag"},
+        },
         "type": "object",
         "properties": {
             "loop": {"$ref": "#/$defs/a", "description": "Unproductive cycle"},
             "absent": {"$ref": "#/$defs/flag", "default": None},
+            "indirect": {"$ref": "#/$defs/via", "description": "Never"},
+            "empty": {"type": ["object", "null"], "additionalProperties": False},
         },
     }
     fields = strict(shared(source))["properties"]
     assert fields["loop"] == source["properties"]["loop"]
     assert fields["absent"] == {"$ref": "#/$defs/flag"}
+    assert fields["indirect"] == {"$ref": "#/$defs/flag", "description": "Never"}
+    assert fields["empty"] == source["properties"]["empty"]
 
 
 @given(st.integers(1, 20), st.integers(0, 20))

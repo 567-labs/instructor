@@ -6,9 +6,8 @@ import mimetypes
 import re
 from collections.abc import Callable, Mapping
 from contextlib import suppress
-from importlib import import_module
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple, TypedDict, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple, TypedDict, TypeGuard, cast
 from urllib.parse import urlparse
 
 from pydantic import BaseModel, Field
@@ -26,6 +25,7 @@ from instructor.v2.core.media_http import (
     is_http_url,
     probe_remote_content_type,
 )
+from instructor.v2.core.messages import _adapter
 from instructor.v2.core.messages import convert_messages as convert_messages
 from instructor.v2.core.mode import RESPONSES_MODES, Mode
 from instructor.v2.core.protocols import Payload
@@ -39,7 +39,15 @@ mimetypes.add_type("image/webp", ".webp")
 
 # OpenAI source: https://developers.openai.com/api/docs/guides/images-vision
 # Anthropic source: https://platform.claude.com/docs/en/build-with-claude/vision
-VALID_MIME_TYPES = ["image/jpeg", "image/png", "image/gif", "image/webp"]
+_SIGNATURES = {
+    "application/pdf": (b"%PDF-",),
+    "image/jpeg": (b"\xff\xd8\xff",),
+    "image/png": (b"\x89PNG\r\n\x1a\n",),
+    "image/gif": (b"GIF87a", b"GIF89a"),
+    "image/webp": (b"RIFF",),
+}
+_HEADER_TYPES = {header[:3]: mime for mime, signatures in _SIGNATURES.items() for header in signatures}
+VALID_MIME_TYPES = [mime for mime in _SIGNATURES if mime.startswith("image/")]
 VALID_AUDIO_MIME_TYPES = [
     "audio/" + name for name in ("aac", "flac", "mp3", "m4a", "mpeg", "mpga", "mp4", "opus", "pcm", "wav", "webm")
 ]
@@ -53,9 +61,9 @@ _BASE64_DATA_URI = re.compile(
 )
 
 
-def _bare(source: str) -> bool:
+def _bare(source: object) -> TypeGuard[str]:
     """No scheme and no file extension. This could be text or raw base64."""
-    return ":" not in source and ("." not in source or source.endswith("."))
+    return isinstance(source, str) and ":" not in source and ("." not in source or source.endswith("."))
 
 
 def _base64_media_type(source: str) -> str:
@@ -75,7 +83,7 @@ _AUDIO_ALIASES = {
 
 def _normalize_audio_media_type(media_type: str | None) -> str | None:
     mime = _normalize_media_type(media_type)
-    return _AUDIO_ALIASES.get(mime, mime) if mime else mime
+    return _AUDIO_ALIASES.get(mime, mime)
 
 
 # Used when the platform mimetypes database has no entry for the suffix.
@@ -91,25 +99,6 @@ class ImageParams(ImageParamsBase, total=False):
     cache_control: CacheControlType
 
 
-_SIGNATURES = {
-    b"%PDF-": "application/pdf",
-    b"\xff\xd8\xff": "image/jpeg",
-    b"\x89PNG\r\n\x1a\n": "image/png",
-    b"GIF87a": "image/gif",
-    b"GIF89a": "image/gif",
-    b"RIFF": "image/webp",
-}
-# Three decoded bytes correspond to exactly four base64 characters.
-_RAW_PREFIXES = {_encode(magic[:3]) for magic in _SIGNATURES}
-
-
-def _signature(data: bytes) -> str | None:
-    for magic, mime in _SIGNATURES.items():
-        if data.startswith(magic) and (magic != b"RIFF" or data[8:12] == b"WEBP"):
-            return mime
-    return None
-
-
 class _Format(NamedTuple):
     kind: Literal["image", "audio", "PDF"]
     allowed: list[str]
@@ -118,19 +107,15 @@ class _Format(NamedTuple):
     def check(self, mime: str | None, *, inline: bool = False) -> str:
         if self.kind == "audio":
             mime = _normalize_audio_media_type(mime)
-        if mime is not None and mime in self.allowed:
+        if mime in self.allowed:
             return mime
         reason = f"Unsupported {self.kind} format: {mime}"
-        if inline and self.kind == "image":
-            raise MultimodalError(f"{reason}. Supported formats: {', '.join(self.allowed)}", content_type="image")
-        if self.kind == "audio" and not inline:
-            reason += f". Must be one of: {', '.join(self.allowed)}"
+        match self.kind, inline:
+            case "image", True:
+                raise MultimodalError(f"{reason}. Supported formats: {', '.join(self.allowed)}", content_type="image")
+            case "audio", False:
+                reason += f". Must be one of: {', '.join(self.allowed)}"
         raise ValueError(reason)
-
-
-def _encoders(provider: Literal["anthropic", "genai", "mistral", "openai"]):
-    """Load only the selected backend, even when media is constructed before a client."""
-    return import_module(f"instructor.v2.providers.{provider}.multimodal")
 
 
 class _Media(BaseModel):
@@ -144,7 +129,7 @@ class _Media(BaseModel):
         data: str | None
 
     def _encoder(self, provider: Literal["anthropic", "genai", "openai"]) -> Callable[..., Any]:
-        return getattr(_encoders(provider), f"{self._format.kind.lower()}_to_{provider}")
+        return getattr(_adapter(provider, "multimodal"), f"{self._format.kind.lower()}_to_{provider}")
 
     def to_openai(self, mode: Mode) -> Payload:
         return self._encoder("openai")(self, mode)
@@ -176,14 +161,12 @@ class _Media(BaseModel):
             raise FileNotFoundError(f"{label} file not found: {path}")
         if not path.stat().st_size:
             raise ValueError(f"{label} file is empty")
+        source: str | Path = path
         mime = mimetypes.guess_type(str(path))[0]
-        if kind == "audio" and not mime:
-            mime = _AUDIO_SUFFIX_MEDIA_TYPES.get(path.suffix.lower())
-        return cls(
-            source=str(path) if kind == "audio" else path,
-            media_type=cls._format.check(mime),
-            data=_encode(path.read_bytes()),
-        )
+        if kind == "audio":
+            source = str(path)
+            mime = mime or _AUDIO_SUFFIX_MEDIA_TYPES.get(path.suffix.lower())
+        return cls(source=source, media_type=cls._format.check(mime), data=_encode(path.read_bytes()))
 
     @classmethod
     def from_gs_url(cls, data_uri: str, timeout: int = 30) -> Self:
@@ -221,17 +204,18 @@ class _Media(BaseModel):
 
     @classmethod
     def autodetect(cls, source: str | Path | bytes) -> Self:
-        if isinstance(source, Path):
-            return cls.from_path(source)
-        if isinstance(source, bytes) and issubclass(cls, Image):
-            return cls._binary(source)
-        if not isinstance(source, str):
-            raise ValueError(f"Unsupported {cls._format.kind} source type: {type(source).__name__}")
-        if cls.is_base64(source):
-            return cls.from_base64(source)
-        if is_http_url(source) or source.startswith("gs://"):
-            return cls.from_url(source)
-        return cls._from_file_or_raw(source)
+        match source:
+            case str() if cls.is_base64(source):
+                return cls.from_base64(source)
+            case str() if is_http_url(source) or source.startswith("gs://"):
+                return cls.from_url(source)
+            case str():
+                return cls._from_file_or_raw(source)
+            case Path():
+                return cls.from_path(source)
+            case bytes() if issubclass(cls, Image):
+                return cls._binary(source)
+        raise ValueError(f"Unsupported {cls._format.kind} source type: {type(source).__name__}")
 
     @classmethod
     def _from_file_or_raw(cls, source: str) -> Self:
@@ -247,27 +231,26 @@ class _Media(BaseModel):
 
     @classmethod
     def autodetect_safely(cls, source: str | Path | bytes) -> Self | str:
-        try:
-            if isinstance(source, str) and _bare(source):
-                prefix = source[:4]
-                # Non-alphanumeric characters may be skipped by the permissive decoder.
-                if not source.isascii() or (prefix.isalnum() and prefix not in _RAW_PREFIXES):
-                    return source
-                return cls.from_raw_base64(source) if issubclass(cls, _BinaryMedia) else source
-            return cls.autodetect(source)
-        except ValueError:
+        if not _bare(source):
+            expected = (ValueError, OSError) if isinstance(source, Path) else (ValueError,)
+            with suppress(*expected):
+                return cls.autodetect(source)
             return str(source)
-        except OSError:
-            if isinstance(source, Path):
-                return str(source)
-            raise
+        prefix = source[:4]
+        # Non-alphanumeric characters may be skipped by the permissive decoder.
+        possible = prefix in _RAW_PREFIXES or not prefix.isalnum()
+        if possible and source.isascii() and issubclass(cls, _BinaryMedia):
+            with suppress(ValueError):
+                return cls.from_raw_base64(source)
+        return source
 
 
 class _BinaryMedia(_Media):
     @classmethod
     def _binary(cls, decoded: bytes, data: str | None = None) -> Self:
-        mime = _signature(decoded)
-        if mime is None or mime not in cls._format.allowed:
+        mime = _HEADER_TYPES.get(decoded[:3], "")
+        wrong_riff = mime == "image/webp" and decoded[8:12] != b"WEBP"
+        if wrong_riff or mime not in cls._format.allowed or not decoded.startswith(_SIGNATURES.get(mime, ())):
             raise ValueError(f"Invalid or unsupported base64 {cls._format.kind} data")
         data = _encode(decoded) if data is None else data
         return cls(source=data, media_type=mime, data=data)
@@ -293,8 +276,7 @@ class Image(_BinaryMedia):
     @staticmethod
     def url_to_base64(url: str) -> str:
         """Safely fetch an image URL and return its base64 representation."""
-        response = fetch_remote_content(url, max_bytes=MAX_IMAGE_BYTES, timeout=30)
-        return _encode(response.content)
+        return _encode(fetch_remote_content(url, max_bytes=MAX_IMAGE_BYTES, timeout=30).content)
 
 
 class Audio(_Media):
@@ -318,7 +300,7 @@ class ImageWithCacheControl(Image):
         return cls(**image.model_dump(), cache_control=image_params.get("cache_control"))
 
     def to_anthropic(self) -> Payload:
-        return _encoders("anthropic").image_with_cache_control_to_anthropic(self)
+        return _adapter("anthropic", "multimodal").image_with_cache_control_to_anthropic(self)
 
 
 class PDF(_BinaryMedia):
@@ -338,18 +320,19 @@ class PDF(_BinaryMedia):
         raise MultimodalError(message, content_type="pdf", file_path=source) from error
 
     def to_mistral(self) -> Payload:
-        return _encoders("mistral").pdf_to_mistral(self)
+        return _adapter("mistral", "multimodal").pdf_to_mistral(self)
 
     def _filename(self) -> str:
         source = self.source
-        if not isinstance(source, str):
-            return source.name if isinstance(source, Path) else "document"
-        if is_http_url(source) or source.startswith("gs://"):
-            return Path(urlparse(source).path).name
-        if source != self.data and not self.is_base64(source):
-            with suppress(OSError, ValueError):
-                if (path := Path(source)).exists():
-                    return path.name
+        match source:
+            case Path():
+                return source.name
+            case str() if is_http_url(source) or source.startswith("gs://"):
+                return Path(urlparse(source).path).name
+            case str() if source != self.data and not self.is_base64(source):
+                with suppress(OSError, ValueError):
+                    if (path := Path(source)).exists():
+                        return path.name
         return "document"
 
     def to_bedrock(self, name: str | None = None) -> Payload:
@@ -358,14 +341,15 @@ class PDF(_BinaryMedia):
         name = re.sub(r"[^\w\s\-()\[\]]|_", "", name)
         name = " ".join(name.split())[:200].rstrip() or "document"
         content: Payload
-        if isinstance(source, str) and source.startswith("s3://"):
-            if not re.match(r"s3://[^/]+/.", source):
-                raise ValueError(f"Invalid S3 URI format: {source}")
-            content = {"s3Location": {"uri": source}}
-        elif self.data:
-            content = {"bytes": base64.b64decode(self.data)}
-        else:
-            raise ValueError("PDF data is missing. Provide base64-encoded data or use an s3:// source.")
+        match source:
+            case str() if source.startswith("s3://"):
+                if not re.match(r"s3://[^/]+/.", source):
+                    raise ValueError(f"Invalid S3 URI format: {source}")
+                content = {"s3Location": {"uri": source}}
+            case _ if self.data:
+                content = {"bytes": base64.b64decode(self.data)}
+            case _:
+                raise ValueError("PDF data is missing. Provide base64-encoded data or use an s3:// source.")
         return {"document": {"format": "pdf", "name": name, "source": content}}
 
 
@@ -373,34 +357,40 @@ class PDFWithCacheControl(PDF):
     """PDF with Anthropic prompt caching support."""
 
     def to_anthropic(self) -> Payload:
-        return _encoders("anthropic").pdf_with_cache_control_to_anthropic(self)
+        return _adapter("anthropic", "multimodal").pdf_with_cache_control_to_anthropic(self)
 
 
 class PDFWithGenaiFile(PDF):
     @classmethod
     def from_new_genai_file(cls, file_path: str, retry_delay: int = 10, max_retries: int = 20) -> PDFWithGenaiFile:
-        return _encoders("genai").upload_new_pdf_file(cls, file_path, retry_delay, max_retries)
+        return _adapter("genai", "multimodal").upload_new_pdf_file(cls, file_path, retry_delay, max_retries)
 
     @classmethod
     def from_existing_genai_file(cls, file_name: str) -> PDFWithGenaiFile:
-        return _encoders("genai").load_existing_pdf_file(cls, file_name)
+        return _adapter("genai", "multimodal").load_existing_pdf_file(cls, file_name)
 
     def to_genai(self) -> _Part:
-        return _encoders("genai").uploaded_pdf_to_genai(self)
+        return _adapter("genai", "multimodal").uploaded_pdf_to_genai(self)
 
 
+_KINDS = (Image, Audio, PDF)
+# Four base64 characters identify three bytes. Try only plausible decoders for known signatures.
+_RAW_PREFIXES = {
+    _encode(header): (PDF if mime == "application/pdf" else Image,) for header, mime in _HEADER_TYPES.items()
+}
 _Content = str | Payload | Image | Audio | PDF
 
 
 def _media_block(item: Image | Audio | PDF, mode: Mode) -> Payload:
-    if not isinstance(item, (Image, Audio, PDF)):
+    if not isinstance(item, _KINDS):
         raise ValueError(f"Unsupported content type: {type(item)}")
-    if mode in (Mode.ANTHROPIC_JSON, Mode.ANTHROPIC_TOOLS, Mode.ANTHROPIC_REASONING_TOOLS):
-        return item.to_anthropic()
-    if mode in (Mode.GEMINI_JSON, Mode.GEMINI_TOOLS):
-        raise NotImplementedError("Gemini is not supported yet")
-    if isinstance(item, PDF) and mode in (Mode.MISTRAL_STRUCTURED_OUTPUTS, Mode.MISTRAL_TOOLS):
-        return item.to_mistral()
+    match mode:
+        case Mode.ANTHROPIC_JSON | Mode.ANTHROPIC_TOOLS | Mode.ANTHROPIC_REASONING_TOOLS:
+            return item.to_anthropic()
+        case Mode.GEMINI_JSON | Mode.GEMINI_TOOLS:
+            raise NotImplementedError("Gemini is not supported yet")
+        case Mode.MISTRAL_STRUCTURED_OUTPUTS | Mode.MISTRAL_TOOLS if isinstance(item, PDF):
+            return item.to_mistral()
     return item.to_openai(mode)
 
 
@@ -409,54 +399,54 @@ def convert_contents(contents: _Content | list[_Content], mode: Mode) -> str | l
     if isinstance(contents, str):
         return contents
     blocks = [contents] if isinstance(contents, (Image, Audio, PDF, dict)) else contents
-    responses = mode in RESPONSES_MODES
-    if responses:
-        from instructor.v2.providers.openai._responses import response_block
-    text = "input_text" if responses else "text"
+    adapter, text_type = (_adapter("openai", "_responses"), "input_text") if mode in RESPONSES_MODES else (None, "text")
     result: list[Payload] = []
     for item in blocks:
-        if isinstance(item, str):
-            block = {"type": text, "text": item}
-        elif isinstance(item, dict):
-            block = response_block(item) if responses else item
-        else:
-            block = _media_block(item, mode)
-        result.append(block)
+        match item:
+            case str():
+                item = {"type": text_type, "text": item}
+            case _ if not isinstance(item, dict):
+                item = _media_block(item, mode)
+            case _ if adapter:
+                item = adapter.response_block(item)
+        result.append(item)
     return result
 
 
 def _probe_media(source: str) -> Image | Audio | PDF | str | None:
     """Probe a URL at most once. Unknown URLs must never trigger a speculative download."""
-    remote = is_http_url(source)
-    inline = _base64_media_type(source)
-    if remote:
+    url = None
+    mime = inline = _base64_media_type(source)
+    if is_http_url(source):
+        url = source
         mime = mimetypes.guess_type(urlparse(source).path)[0] or probe_remote_content_type(source, timeout=30)
-    else:
-        mime = inline or mimetypes.guess_type(source)[0]
+    elif not inline:
+        mime = mimetypes.guess_type(source)[0]
     mime = _normalize_audio_media_type(mime) or ""
-    cls = next((kind for kind in (Image, Audio, PDF) if mime in kind._format.allowed), None)
-    if cls is None:
-        return source if remote else None
-    if inline:
-        return cls(source=source, media_type=mime, data=source.partition(",")[2])
-    if remote and cls is not Audio:
-        return cls(source=source, media_type=mime)
+    cls = next((kind for kind in _KINDS if mime in kind._format.allowed), None)
+    match cls:
+        case None:
+            return url
+        case _ if inline:
+            return cls(source=source, media_type=mime, data=source.partition(",")[2])
+        case _ if url and cls is not Audio:
+            return cls(source=source, media_type=mime)
     return cls.autodetect_safely(source)
 
 
 def autodetect_media(source: str | Path | Image | Audio | PDF) -> Image | Audio | PDF | str:
     """Recognize media or leave unrecognized text alone."""
-    if isinstance(source, (Image, Audio, PDF)):
-        return source
-    source = source if isinstance(source, str) else str(source)
-    bare = _bare(source)
-    if bare and source.startswith("JVBE"):  # %PD: avoid decoding a large PDF twice.
-        return PDF.autodetect_safely(source)
-    if not bare and (known := _probe_media(source)) is not None:
-        return known
-    for cls in (Image, Audio, PDF):
-        item = cls.autodetect_safely(source)
-        if not isinstance(item, str):
+    source = source if isinstance(source, (str, Image, Audio, PDF)) else str(source)
+    candidates = _KINDS
+    match source:
+        case str() if _bare(source):
+            candidates = _RAW_PREFIXES.get(source[:4], _KINDS)
+        case str() if (known := _probe_media(source)) is not None:
+            return known
+        case _Media():
+            return source
+    for cls in candidates:
+        if not isinstance(item := cls.autodetect_safely(source), str):
             return item
     return source
 
@@ -471,7 +461,7 @@ def _detect_content(item: _Content) -> _Content:
 
 def extract_genai_multimodal_content(contents: list[Any], autodetect_images: bool = True) -> list[Any]:
     """Compatibility wrapper for the GenAI-owned multimodal converter."""
-    return _encoders("genai").extract_multimodal_content(contents, autodetect_images)
+    return _adapter("genai", "multimodal").extract_multimodal_content(contents, autodetect_images)
 
 
 def __getattr__(name: str):

@@ -33,10 +33,11 @@ class _Connection:
     kwargs: Payload
 
 
-def _missing_sdk(name: str, missing: str) -> str | None:
+def _missing_sdk(name: str, sdk: str, exc: Exception) -> str | None:
     """Recognize the SDK's own modules without masking missing transport dependencies."""
+    if not isinstance(exc, ImportError) or not (missing := exc.name):
+        return None
     spec = PROVIDER_SPECS[ALIAS_TO_PROVIDER[name]]
-    sdk = spec.sdk_module or name
     if name == "bedrock" and missing.partition(".")[0] == "boto3":
         sdk = "boto3"
     if not (missing == sdk or sdk.startswith(missing + ".") or missing.startswith(sdk + ".")):
@@ -72,13 +73,14 @@ def _create_client(
 
     spec = PROVIDER_SPECS[provider]
     mode = require_mode(provider, mode or spec.default_mode(model))
-    build = _CONSTRUCTORS.get(spec.sdk_module or prefix, _native)
+    module = spec.sdk_module or prefix
+    build = _CONSTRUCTORS.get(module, _native)
     try:
         wrap = _factory(spec)
         sdk = build(_Connection(spec, async_client, key, kwargs))
         client = wrap(sdk, model=model, mode=mode, **kwargs)
     except Exception as exc:
-        if isinstance(exc, ImportError) and exc.name and (message := _missing_sdk(prefix, exc.name)):
+        if message := _missing_sdk(prefix, module, exc):
             raise ConfigurationError(message) from exc
         log_provider_initialization_error(logger, prefix, exc, info)
         raise
@@ -124,34 +126,37 @@ def _isolate_gateway(client: Any, sdk: Payload) -> None:
         client._custom_headers = dict(sdk.get("default_headers") or {})
 
 
-def _azure_openai(config: _Connection) -> Any:
-    from openai import AsyncAzureOpenAI, AzureOpenAI
-
-    kwargs = config.kwargs
-    key = config.api_key
-    sdk = _http(kwargs, *_OPENAI_KEYS, "azure_deployment", "azure_ad_token", "azure_ad_token_provider")
+def _azure_key(key: str | None, sdk: Payload) -> str | None:
     token_provider = sdk.get("azure_ad_token_provider")
     credentials = (key, sdk.get("azure_ad_token"), token_provider)
     if sum(value is not None for value in credentials) > 1:
         raise ConfigurationError("Pass only one of api_key, azure_ad_token and azure_ad_token_provider.")
-    if not any(credentials) and not (environ.get("AZURE_OPENAI_AD_TOKEN") or environ.get("AZURE_OPENAI_API_KEY")):
+    ambient_token, ambient_key = environ.get("AZURE_OPENAI_AD_TOKEN"), environ.get("AZURE_OPENAI_API_KEY")
+    if not any((*credentials, ambient_token, ambient_key)):
         raise ConfigurationError("AZURE_OPENAI_API_KEY is not set. Supply a key or an Azure AD token.")
-    endpoint = kwargs.pop("azure_endpoint", environ.get("AZURE_OPENAI_ENDPOINT"))
-    if not endpoint:
-        raise ConfigurationError("AZURE_OPENAI_ENDPOINT is not set. Pass azure_endpoint.")
-    if token_provider and environ.get("AZURE_OPENAI_API_KEY"):
+    if token_provider and ambient_key:
         # Older SDKs otherwise send the ambient key alongside the token provider's bearer token.
         from openai.lib.azure import API_KEY_SENTINEL
 
-        key = API_KEY_SENTINEL
+        return API_KEY_SENTINEL
+    return key
+
+
+def _azure_openai(config: _Connection) -> Any:
+    from openai import AsyncAzureOpenAI, AzureOpenAI
+
+    kwargs = config.kwargs
+    sdk = _http(kwargs, *_OPENAI_KEYS, "azure_deployment", "azure_ad_token", "azure_ad_token_provider")
+    key = _azure_key(config.api_key, sdk)
+    endpoint = kwargs.pop("azure_endpoint", environ.get("AZURE_OPENAI_ENDPOINT"))
+    if not endpoint:
+        raise ConfigurationError("AZURE_OPENAI_ENDPOINT is not set. Pass azure_endpoint.")
     cls = AsyncAzureOpenAI if config.async_client else AzureOpenAI
     version = kwargs.pop("api_version", None) or environ.get("OPENAI_API_VERSION") or "2024-10-21"
     client = cls(api_key=key, azure_endpoint=endpoint, api_version=version, **sdk)
+    if key or sdk.get("azure_ad_token_provider"):
+        client._azure_ad_token = None  # The SDK reads the ambient token even when given a principal.
     _isolate_gateway(client, sdk)
-    if (key or token_provider) and environ.get("AZURE_OPENAI_AD_TOKEN"):
-        # OpenAI 2.x also reads this variable when another principal was selected.
-        # Clear only the new client's ambient token. Never patch the process environment.
-        client._azure_ad_token = None
     return client
 
 
@@ -166,6 +171,7 @@ _CHAT_URLS = {
     "perplexity": "https://api.perplexity.ai",
     "ollama": "http://localhost:11434/v1",
 }
+_CHAT_KEYS = {p.value: e.key_variables for p, e in OPENAI_ENDPOINTS.items()}
 _LABELS = {
     "openrouter": "OpenRouter",
     "deepseek": "DeepSeek",
@@ -200,22 +206,21 @@ def _openai_compatible(config: _Connection) -> Any:
     key = config.api_key
     # An empty URL must never route a gateway key to the OpenAI SDK's default.
     url = kwargs.pop("base_url", None) or _CHAT_URLS[name]
-    if provider is Provider.ANYSCALE and not url:
-        raise ConfigurationError("Pass base_url for your Anyscale deployment.")
     sdk = _http(kwargs, *_OPENAI_KEYS)
     cls = openai.AsyncOpenAI if config.async_client else openai.OpenAI
-    if provider is Provider.OPENAI:
-        return cls(api_key=key, base_url=url, **sdk)
-    if provider is Provider.DATABRICKS:
-        key = _key(key, "DATABRICKS_TOKEN", "DATABRICKS_API_KEY")
-        url = _workspace_url(url)
-        sdk.update(_take(kwargs, "app_info"))
-    elif provider is Provider.OLLAMA:
-        key = key or "ollama"
-    else:
-        endpoint = OPENAI_ENDPOINTS.get(provider)
-        names = endpoint.key_variables if endpoint else (f"{name.upper()}_API_KEY",)
-        key = _key(key, *names)
+    match provider:
+        case Provider.OPENAI:
+            return cls(api_key=key, base_url=url, **sdk)
+        case Provider.ANYSCALE if not url:
+            raise ConfigurationError("Pass base_url for your Anyscale deployment.")
+        case Provider.DATABRICKS:
+            key = _key(key, "DATABRICKS_TOKEN", "DATABRICKS_API_KEY")
+            url = _workspace_url(url)
+            sdk.update(_take(kwargs, "app_info"))
+        case Provider.OLLAMA:
+            key = key or "ollama"
+        case _:
+            key = _key(key, *_CHAT_KEYS.get(name, (f"{name.upper()}_API_KEY",)))
     client = cls(api_key=key, base_url=url, **sdk)
     _isolate_gateway(client, sdk)
     return client
@@ -245,11 +250,12 @@ def _native(config: _Connection) -> Any:
     name = config.spec.provider.value
     module = config.spec.sdk_module
     assert module
+    symbol = "ClientV2" if name == "cohere" else name.capitalize()
     if name == "xai":
         module += ".aio.client" if config.async_client else ".sync.client"
         symbol = "Client"
-    else:
-        symbol = ("Async" if config.async_client else "") + ("ClientV2" if name == "cohere" else name.capitalize())
+    elif config.async_client:
+        symbol = "Async" + symbol
     sdk = __import__(module, fromlist=[symbol])
     client_type = getattr(sdk, symbol, None)
     if client_type is None:
@@ -264,19 +270,18 @@ def _google(config: _Connection) -> Any:
         warn_deprecated("The 'generative-ai' provider is deprecated. Use 'google' instead.")
     import google.genai as genai
 
-    enterprise = kwargs.pop("enterprise", None)
-    vertex = kwargs.pop("vertexai", None)
-    if enterprise is not None and vertex is not None and enterprise != vertex:
+    flags = {v for key in ("enterprise", "vertexai") if (v := kwargs.pop(key, None)) is not None}
+    if len(flags) > 1:
         raise ConfigurationError("Conflicting enterprise and vertexai options.")
-    backend = vertex if vertex is not None else enterprise
-    vertex = name == "vertexai" if backend is None else backend
-    if name == "vertexai" and not vertex:
-        raise ConfigurationError("The vertexai/ prefix requires the Vertex AI backend.")
+    vertex = next(iter(flags), name == "vertexai")
     sdk = _take(kwargs, "debug_config", "http_options", "credentials", "project", "location")
-    if name == "vertexai":
-        if not sdk.setdefault("project", environ.get("GOOGLE_CLOUD_PROJECT")):
+    match name:
+        case "vertexai" if not vertex:
+            raise ConfigurationError("The vertexai/ prefix requires the Vertex AI backend.")
+        case "vertexai" if not sdk.setdefault("project", environ.get("GOOGLE_CLOUD_PROJECT")):
             raise ValueError("Project ID is required for Vertex AI. Set GOOGLE_CLOUD_PROJECT or pass project.")
-        sdk.setdefault("location", environ.get("GOOGLE_CLOUD_LOCATION", "us-central1"))
+        case "vertexai":
+            sdk.setdefault("location", environ.get("GOOGLE_CLOUD_LOCATION", "us-central1"))
     # Project-based Vertex requests use ADC. Never supply an ambient Developer API key.
     key = config.api_key or (None if vertex else environ.get("GOOGLE_API_KEY"))
     kwargs["use_async"] = config.async_client

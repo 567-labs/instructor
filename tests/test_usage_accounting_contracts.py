@@ -1,8 +1,7 @@
 """Usage is cumulative for retries, per-row for batches and historical on cache hits."""
 
-from __future__ import annotations
-
 import json
+from collections import Counter
 from typing import Any
 
 import pytest
@@ -10,76 +9,75 @@ from hypothesis import given, strategies as st
 from openai.types import CompletionUsage
 from openai.types.chat import ChatCompletion, ChatCompletionChunk
 from openai.types.responses import Response, ResponseUsage
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel
 
-from instructor.v2.core.providers import Provider
+from instructor import Provider
 from instructor.v2.core.retry import _initialize_usage, _usage_snapshot, _usage_total_tokens
 from instructor.v2.core.usage import _accumulate_models, _first_usage, has_compatible_usage, update_total_usage
+from instructor.v2.providers.anthropic import usage as messages
+from tests.coverage._batch import Person, blocks, chat
 from tests.coverage._openai import chat_completion
+from tests.v2._answers import sdk_response
+
+_count = st.integers(0, 1_000_000)
+_detail = _count | st.booleans() | st.none()
+_CHAT = dict(prompt_tokens=1, completion_tokens=2, total_tokens=3)
 
 
-def anthropic_message(usage: dict[str, Any]) -> Any:
-    types = pytest.importorskip("anthropic.types")
-    from tests.coverage._anthropic import message
-
-    return message(usage=types.Usage.model_validate(usage))
+def add_usage(total: BaseModel, response: Any) -> None:
+    record = response.usage
+    assert has_compatible_usage(response, total)
+    assert update_total_usage(response, total) is response
+    assert response.usage is record
 
 
 def test_openai_subsets_are_not_added_again_to_total() -> None:
-    usage = CompletionUsage.model_validate(
-        {
-            "prompt_tokens": 100,
-            "completion_tokens": 50,
-            "total_tokens": 150,
-            "prompt_tokens_details": {"cached_tokens": 80, "audio_tokens": 10},
-            "completion_tokens_details": {
-                "reasoning_tokens": 30,
-                "accepted_prediction_tokens": 5,
-                "rejected_prediction_tokens": 3,
-            },
-            "is_billable": True,
-        }
+    fields = dict(
+        prompt_tokens=100,
+        completion_tokens=50,
+        total_tokens=150,
+        prompt_tokens_details=dict(cached_tokens=80, audio_tokens=10),
+        completion_tokens_details=dict(reasoning_tokens=30, accepted_prediction_tokens=5, rejected_prediction_tokens=3),
+        is_billable=True,
     )
     total = _initialize_usage(Provider.OPENAI)
-    for _ in range(2):
-        update_total_usage(chat_completion(usage=usage.model_copy(deep=True)), total)
-    assert _usage_total_tokens(total) == 300
-    assert total.prompt_tokens_details.cached_tokens == 160
-    assert total.completion_tokens_details.reasoning_tokens == 60
-    assert total.model_extra["is_billable"] is True
+    for n in (1, 2):
+        add_usage(total, chat_completion(usage=CompletionUsage.model_validate(fields)))
+        assert _usage_total_tokens(total) == 150 * n
+        assert total.prompt_tokens_details.cached_tokens == 80 * n
+        assert total.completion_tokens_details.reasoning_tokens == 30 * n
+        assert total.model_extra["is_billable"] is True
 
 
-_count = st.integers(0, 1_000_000)
-
-
-@pytest.mark.parametrize("responses", [False, True])
-@given(attempts=st.lists(st.tuples(*[_count | st.none()] * 3), min_size=1, max_size=8), omit=st.booleans())
-def test_missing_counts_do_not_erase_previous_usage(responses, attempts, omit):
+@pytest.mark.parametrize(
+    "record,reply,keys",
+    [
+        (CompletionUsage, ChatCompletion, ("prompt_tokens", "completion_tokens")),
+        (ResponseUsage, Response, ("input_tokens", "output_tokens")),
+    ],
+    ids=["chat", "responses"],
+)
+@given(data=st.data())
+def test_missing_counts_do_not_erase_previous_usage(record, reply, keys, data):
     """4cd06cda, 422d9f52. Compatible endpoints can omit even SDK-required counters."""
     total = CompletionUsage(prompt_tokens=0, completion_tokens=0, total_tokens=0)
-    usage_type, reply_type, names = (
-        (ResponseUsage, Response, ("input_tokens", "output_tokens"))
-        if responses
-        else (CompletionUsage, ChatCompletion, ("prompt_tokens", "completion_tokens"))
-    )
-    read = written = charged = 0
-    for prompt, output, reported in attempts:
-        pairs = zip((*names, "total_tokens"), (prompt, output, reported), strict=True)
-        fields = {key: value for key, value in pairs if value is not None or not omit}
-        usage = usage_type.model_construct(**fields)
-        response = reply_type.model_construct(usage=usage)
-        minimum = (prompt or 0) + (output or 0)
-        infer = responses and reported is None and prompt is not None and output is not None
-        count = minimum if infer else reported
-        assert _usage_total_tokens(usage) == count
-        assert _usage_total_tokens(usage, verify=True) == (count if count is not None and count >= minimum else None)
-        read += prompt or 0
-        written += output or 0
-        charged += count or 0
-        update_total_usage(response, total)
-        assert total.prompt_tokens == getattr(usage, names[0]) == read
-        assert total.completion_tokens == getattr(usage, names[1]) == written
-        assert total.total_tokens == usage.total_tokens == charged
+    incoming, outgoing = keys
+    attempt = st.fixed_dictionaries({}, optional=dict.fromkeys((*keys, "total_tokens"), _count | st.none()))
+    cumulative = Counter()
+    for fields in data.draw(st.lists(attempt, min_size=1, max_size=8)):
+        usage = record.model_construct(**fields)
+        known = Counter({k: v for k, v in fields.items() if v is not None})
+        minimum = known[incoming] + known[outgoing]
+        if {"input_tokens", "output_tokens"} <= known.keys():
+            known.setdefault("total_tokens", minimum)
+        charged = known.get("total_tokens")
+        assert _usage_total_tokens(usage) == charged
+        assert _usage_total_tokens(usage, verify=True) == (charged if known["total_tokens"] >= minimum else None)
+        cumulative.update(known)
+        add_usage(total, reply.model_construct(usage=usage))
+        assert total.prompt_tokens == getattr(usage, incoming) == cumulative[incoming]
+        assert total.completion_tokens == getattr(usage, outgoing) == cumulative[outgoing]
+        assert total.total_tokens == usage.total_tokens == cumulative["total_tokens"]
 
 
 @given(st.lists(st.tuples(_count, _count, _count, _count, st.booleans()), min_size=1, max_size=16))
@@ -88,48 +86,40 @@ def test_openai_responses_api_usage_accumulates_into_chat_total(attempts) -> Non
     total = CompletionUsage(prompt_tokens=0, completion_tokens=0, total_tokens=0)
     read = written = cached = writes = reasoning = 0
     for prompt, output, cache, think, details in attempts:
-        fields = dict(
+        counts = dict(
             input_tokens=prompt + cache, output_tokens=output + think, total_tokens=prompt + cache + output + think
         )
+        read += prompt + cache
+        written += output + think
         if details:
-            usage = ResponseUsage.model_validate(
-                {
-                    **fields,
-                    "input_tokens_details": {"cached_tokens": cache, "cache_write_tokens": prompt // 2},
-                    "output_tokens_details": {"reasoning_tokens": think},
-                }
+            counts.update(
+                input_tokens_details=dict(cached_tokens=cache, cache_write_tokens=prompt // 2),
+                output_tokens_details=dict(reasoning_tokens=think),
             )
             writes += prompt // 2
             cached += cache
             reasoning += think
+            usage = ResponseUsage.model_validate(counts)
         else:
-            usage = ResponseUsage.model_construct(**fields)
-        read += prompt + cache
-        written += output + think
-        response = Response.model_construct(usage=usage)
-        assert has_compatible_usage(response, total)
-        assert update_total_usage(response, total) is response
+            usage = ResponseUsage.model_construct(**counts)
+        add_usage(total, Response.model_construct(usage=usage))
         assert usage.input_tokens == total.prompt_tokens == read
         assert usage.output_tokens == total.completion_tokens == written
         assert usage.total_tokens == _usage_total_tokens(total) == read + written
-        assert total.prompt_tokens_details and total.prompt_tokens_details.cached_tokens == cached
-        assert total.completion_tokens_details and total.completion_tokens_details.reasoning_tokens == reasoning
+        inputs, outputs = total.prompt_tokens_details, total.completion_tokens_details
+        assert inputs is not None
+        assert outputs is not None
+        assert (inputs.cached_tokens, outputs.reasoning_tokens) == (cached, reasoning)
         if details:
             assert usage.input_tokens_details.cached_tokens == cached
-            assert (
-                usage.input_tokens_details.cache_write_tokens
-                == total.prompt_tokens_details.cache_write_tokens
-                == writes
-            )
+            assert usage.input_tokens_details.cache_write_tokens == inputs.cache_write_tokens == writes
             assert "audio_tokens" not in usage.input_tokens_details.model_dump()
             assert usage.output_tokens_details.reasoning_tokens == reasoning
 
 
 @given(st.lists(st.tuples(_count, _count, _count, st.booleans()), min_size=1, max_size=12))
 def test_anthropic_totals_count_caches_once_and_echo_nested_details(attempts):
-    from instructor.v2.providers.anthropic.usage import initialize_usage, update_total_usage as accumulate
-
-    total = initialize_usage()
+    total = messages.initialize_usage()
     assert _usage_total_tokens(total) == 0
     assert total.cache_creation_input_tokens == total.cache_read_input_tokens == 0
     total.cache_creation_input_tokens = total.cache_read_input_tokens = None
@@ -148,59 +138,52 @@ def test_anthropic_totals_count_caches_once_and_echo_nested_details(attempts):
                 cache_creation={"ephemeral_1h_input_tokens": size, "ephemeral_5m_input_tokens": 2 * size},
             )
             cache += size
-        usage = anthropic_message(fields).usage
-        assert accumulate(usage, total)
+        usage = type(total).model_validate(fields)
+        assert messages.update_total_usage(usage, total)
         read += prompt
         written += output
         assert _usage_total_tokens(total) == read + written + 4 * cache
         assert (total.input_tokens, total.output_tokens) == (read, written)
-        assert usage.model_dump() == total.model_dump()
-        assert total.model_dump()["output_tokens_details"]["thinking_tokens"] == written
-        assert total.server_tool_use and total.server_tool_use.web_fetch_requests == n
-        assert total.server_tool_use.web_search_requests == 2 * n
+        totals = total.model_dump()
+        assert usage.model_dump() == totals
+        assert totals["output_tokens_details"]["thinking_tokens"] == written
+        assert total.server_tool_use is not None
+        assert (total.server_tool_use.web_fetch_requests, total.server_tool_use.web_search_requests) == (n, 2 * n)
         if total.cache_creation:
             assert total.cache_creation.ephemeral_1h_input_tokens == cache
             assert total.cache_creation.ephemeral_5m_input_tokens == 2 * cache
-    assert not accumulate(usage, object()) and not accumulate(object(), total)
-
-
-_detail = _count | st.booleans() | st.none()
+    assert not messages.update_total_usage(usage, object())
+    assert not messages.update_total_usage(object(), total)
 
 
 @given(previous=_detail, current=_detail)
 def test_legacy_anthropic_details_only_add_integer_counts(previous, current):
-    from instructor.v2.providers.anthropic.usage import initialize_usage, update_total_usage as accumulate
-
-    total = initialize_usage()
+    total = messages.initialize_usage()
     for count, tag in [(previous, "old"), (current, "new")]:
-        usage = anthropic_message({"input_tokens": 1, "output_tokens": 2}).usage
+        usage: Any = type(total)(input_tokens=1, output_tokens=2)
         usage.output_tokens_details = {"thinking_tokens": count, "metadata": tag}
-        assert accumulate(usage, total)
-    expected = previous + current if type(previous) is int and type(current) is int else current
+        assert messages.update_total_usage(usage, total)
+    expected = previous + current if type(previous) is type(current) is int else current
     for value in (total, usage):
-        assert value.input_tokens == 2 and value.output_tokens == 4
+        assert (value.input_tokens, value.output_tokens) == (2, 4)
         details = value.output_tokens_details
-        assert isinstance(details, dict) and details == {"thinking_tokens": expected, "metadata": "new"}
+        assert isinstance(details, dict)
+        assert details == {"thinking_tokens": expected, "metadata": "new"}
         assert type(details["thinking_tokens"]) is type(expected)
     assert total.output_tokens_details is not usage.output_tokens_details
 
 
-@pytest.mark.parametrize("provider", [Provider.OPENAI, Provider.ANTHROPIC])
-def test_supported_usage_keeps_sdk_identity_and_isolates_snapshots(provider: Provider) -> None:
-    if provider is Provider.ANTHROPIC:
-        response = anthropic_message({"input_tokens": 10, "output_tokens": 5})
-    else:
-        response = chat_completion(usage=CompletionUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15))
-    usage_type = type(response.usage)
+@pytest.mark.parametrize("provider,tokens", [(Provider.OPENAI, 12), (Provider.ANTHROPIC, 18)])
+def test_supported_usage_keeps_sdk_identity_and_isolates_snapshots(provider, tokens):
+    response = sdk_response(provider, [("Value", 7)])
     total = _initialize_usage(provider)
-    assert update_total_usage(response, total) is response
-    assert type(response.usage) is usage_type
-    assert _usage_total_tokens(total) == 15
+    add_usage(total, response)
+    assert _usage_total_tokens(total) == tokens
     snapshot = _usage_snapshot(total)
     assert snapshot.model_dump() == total.model_dump()
-    update_total_usage(response.model_copy(deep=True), total)
-    assert _usage_total_tokens(total) == 30
-    assert _usage_total_tokens(snapshot) == 15
+    add_usage(total, response.model_copy(deep=True))
+    assert _usage_total_tokens(total) == 2 * tokens
+    assert _usage_total_tokens(snapshot) == tokens
 
 
 def test_absent_responses_sdk_leaves_unknown_usage_unchanged(monkeypatch):
@@ -216,24 +199,32 @@ def test_absent_responses_sdk_leaves_unknown_usage_unchanged(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "payload",
+    "provider,fields",
     [
-        {"metadata": {"nested": []}},
-        {"prompt_tokens_details": {"other": [1]}},
-        {"total_tokens": "bad"},
-        {"completion_tokens_details": "unknown"},
+        (Provider.OPENAI, dict(_CHAT, metadata={"nested": []})),
+        (Provider.OPENAI, dict(_CHAT, prompt_tokens_details={"other": [1]})),
+        (Provider.OPENAI, dict(_CHAT, total_tokens="bad")),
+        (Provider.OPENAI, dict(_CHAT, completion_tokens_details="unknown")),
+        (Provider.ANTHROPIC, dict(input_tokens=1, output_tokens=2, server_tool_use={"web_search_requests": 3})),
     ],
 )
-def test_nonstandard_usage_is_handled_by_the_general_accumulator(payload):
-    fields: dict[str, Any] = {"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3, **payload}
-    raw = CompletionUsage.model_construct(**fields)
-    assert _first_usage(raw) is None
+def test_nonstandard_usage_is_handled_by_the_general_accumulator(provider, fields):
+    raw = type(_initialize_usage(provider)).model_construct(**fields)
+    original = raw.model_copy(deep=True)
+    assert _first_usage(raw, messages=provider is Provider.ANTHROPIC) is None
+    assert raw == original
 
 
 def test_extra_metadata_and_upgraded_detail_types_stay_independent():
-    class Old(BaseModel):
-        model_config = ConfigDict(extra="allow")
+    class Old(BaseModel, extra="allow"):
         count: int
+
+    detail = Old(count=1)
+    raw = CompletionUsage.model_construct(
+        prompt_tokens=1, completion_tokens=1, total_tokens=2, prompt_tokens_details=detail
+    )
+    assert _first_usage(raw) is not None
+    assert detail.model_dump() == {"count": 1, "audio_tokens": 0, "cached_tokens": 0}
 
     class New(Old):
         cost: float
@@ -249,24 +240,18 @@ def test_extra_metadata_and_upgraded_detail_types_stay_independent():
     assert total.details.model_dump() == {"count": 4, "cost": 0.7, "metadata": [1]}
 
 
-def test_malformed_counter_does_not_erase_prior_usage():
+@pytest.mark.parametrize("count", [0, 4])
+def test_malformed_counter_does_not_erase_prior_usage(count):
     class Usage(BaseModel):
         count: Any
         details: Any
 
-    total = Usage(count=4, details=Usage(count=3, details=None))
+    total = Usage(count=count, details=Usage(count=3, details=None))
     malformed = Usage(count=False, details="unknown")
     _accumulate_models(malformed, total)
-    assert malformed.count == 4
+    assert (type(malformed.count), malformed.count) == (int, count)
     assert malformed.details.count == 3
     assert malformed.details is not total.details
-
-
-def test_opaque_anthropic_details_require_the_full_accumulator():
-    from anthropic.types import Usage
-
-    usage = Usage.model_construct(input_tokens=1, output_tokens=2, server_tool_use={"web_search_requests": 3})
-    assert _first_usage(usage, messages=True) is None
 
 
 @pytest.mark.parametrize("provider", [Provider.GROQ, Provider.ANTHROPIC])
@@ -278,32 +263,30 @@ def test_native_and_beta_usage_accumulates_without_losing_provider_fields(provid
 
     total = _initialize_usage(provider)
     charged = 0
-    for prompt, output in attempts:
+    for n, (prompt, output) in enumerate(attempts, 1):
+        charged += prompt + output
         if provider == Provider.GROQ:
             record = GroqUsage(
                 prompt_tokens=prompt, completion_tokens=output, total_tokens=prompt + output, queue_time=0.5
             )
-            response = GroqCompletion.model_construct(usage=record)
+            add_usage(total, GroqCompletion.model_construct(usage=record))
+            assert total.queue_time == n / 2
         else:
             record = BetaUsage(input_tokens=prompt, output_tokens=output, cache_read_input_tokens=1)
-            response = BetaMessage.model_construct(usage=record)
-        assert has_compatible_usage(response, total)
-        update_total_usage(response, total)
-        charged += prompt + output + (provider == Provider.ANTHROPIC)
+            add_usage(total, BetaMessage.model_construct(usage=record))
+            charged += 1
         assert _usage_total_tokens(total, verify=True) == _usage_total_tokens(record) == charged
-    if provider == Provider.GROQ:
-        assert total.queue_time == 0.5 * len(attempts)
 
 
 @given(st.lists(st.integers(0, 1000), min_size=2, max_size=8))
 def test_upstream_costs_add_without_summing_metadata(charges):
     total = _initialize_usage(Provider.OPENAI)
+    details = {"upstream_inference_prompt_cost": 0.125}
     for i, charge in enumerate(charges):
-        details = {"upstream_inference_cost": charge / 4, "revision": i}
-        if i == 0:
-            details["upstream_inference_prompt_cost"] = 0.125
+        details.update(upstream_inference_cost=charge / 4, revision=i)
         fields = dict(prompt_tokens=1, completion_tokens=0, total_tokens=1, cost=charge / 4, cost_details=details)
-        update_total_usage(chat_completion(usage=CompletionUsage.model_validate(fields)), total)
+        add_usage(total, chat_completion(usage=CompletionUsage.model_validate(fields)))
+        details = {}
     assert total.cost_details == dict(
         upstream_inference_cost=sum(charges) / 4, upstream_inference_prompt_cost=0.125, revision=i
     )
@@ -320,14 +303,13 @@ def test_independent_usage_listeners(tokens):
     hooks.on("completion:usage", lambda data: setattr(data, "total_tokens", -1))
     hooks.on("completion:usage", lambda data: seen.append(data.total_tokens))
     hooks.emit_completion_usage(usage)
-    assert seen == [tokens] and usage.total_tokens == tokens
+    assert seen == [usage.total_tokens] == [tokens]
 
 
 @pytest.mark.parametrize("provider", ["openai", "anthropic", "mistral"])
 @given(_count)
 def test_batch_usage_is_per_row_and_excluded_from_original_json(provider, tokens):
     from instructor.batch import BatchProcessor, BatchSuccess
-    from tests.coverage._batch import Person, blocks, chat
 
     payload = {"name": "Lee", "age": 30}
     if provider == "anthropic":
@@ -339,9 +321,11 @@ def test_batch_usage_is_per_row_and_excluded_from_original_json(provider, tokens
         body = data["response"]["body"]
     body["usage"] = {"output_tokens": tokens}
     result = BatchProcessor(f"{provider}/local", Person).parse_results(json.dumps(data))[0]
-    assert isinstance(result, BatchSuccess) and result.usage == body["usage"]
+    assert isinstance(result, BatchSuccess)
+    assert result.usage == body["usage"]
     plain = BatchSuccess(custom_id=result.custom_id, result=result.result)
-    assert plain.usage is None and plain == result
+    assert plain.usage is None
+    assert plain == result
     assert set(type(result).model_fields) == set(result.model_dump()) == {"custom_id", "result", "success"}
     assert not hasattr(result.result, "_raw_response")
 
@@ -361,12 +345,12 @@ async def test_usage_only_events_do_not_become_json_text(asynchronous):
 def test_cache_hit_preserves_historical_usage_without_charging_twice(tokens):
     from instructor.cache import AutoCache, load_cached_response, store_cached_response
     from instructor.v2.core.retry import _finalize_parsed_response
-    from tests.coverage._batch import Person
 
     raw = chat_completion(usage=CompletionUsage(prompt_tokens=tokens, completion_tokens=0, total_tokens=tokens))
     cache = AutoCache()
     model = _finalize_parsed_response(Person(name="Lee", age=30), raw, raw.usage)
     store_cached_response(cache, "row", model)
     restored = load_cached_response(cache, "row", Person)
-    assert restored is not None and vars(restored)["_raw_response"].usage.total_tokens == tokens
+    assert restored is not None
+    assert vars(restored)["_raw_response"].usage.total_tokens == tokens
     assert not hasattr(restored, "_total_usage")

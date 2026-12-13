@@ -1,6 +1,7 @@
 """The codeblock API picks the last answer. Streams can preserve all answers."""
 
 import json
+from itertools import cycle, islice
 
 import pytest
 from hypothesis import example, given, strategies as st
@@ -47,12 +48,11 @@ async def test_final_candidate_keeps_its_whole_root(asynchronous, value, array, 
 @example([False], 129, False)
 def test_depth_limit_includes_overwritten_duplicate_keys(objects, depth, overwrite):
     """5ea35cdb. Every container contributes a level, including values hidden by a duplicate key."""
+    endings = ',"a":0}' if overwrite else "}"
     payload = "0"
-    for i in range(depth):
-        if objects[i % len(objects)]:
-            payload = '{"a": \t' + payload + (',"a":0}' if overwrite else "}")
-        else:
-            payload = f"[{payload}]"
+    for is_object in islice(cycle(objects), depth):
+        left, right = ('{"a": \t', endings) if is_object else ("[", "]")
+        payload = left + payload + right
     if depth > MAX_JSON_DEPTH:
         with pytest.raises(ValueError, match="128 level limit"):
             extract_json_from_codeblock(payload)

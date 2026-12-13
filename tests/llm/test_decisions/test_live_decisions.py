@@ -26,32 +26,34 @@ def assert_distribution(answer: dict[str, Any], keys: set[str], ordered: bool) -
         assert isinstance(probabilities, list) and len(probabilities) == len(keys)
         probabilities = {str(item["value"]): item["probability"] for item in probabilities}
     assert set(probabilities) == keys
-    for value in (*probabilities.values(), answer["confidence"]):
-        assert type(value) in (float, int) and 0 <= value <= 1
+    assert all(type(v) in (int, float) and 0 <= v <= 1 for v in (*probabilities.values(), answer["confidence"]))
     assert sum(probabilities.values()) == pytest.approx(1, abs=1e-5)
 
 
 def assert_live_contract(provider: str, result: TicketDecision, raw: dict[str, Any]) -> None:
     assert isinstance(result, TicketDecision)
-    assert result.department == "billing" and 0.5 < result.refund <= 1 and 0 <= result.urgency <= 10
+    assert 0.5 < result.refund <= 1
+    assert 0 <= result.urgency <= 10
     assert isinstance(raw["model"], str) and raw["model"]
-    answers = raw["answers"]
+    answers, usage = raw["answers"], raw["usage"]
     ordered = provider in ORDERED_ANSWERS
     if ordered:
-        assert isinstance(answers, list) and [answer["name"] for answer in answers] == list(TicketDecision.model_fields)
-        answers = {answer["name"]: answer for answer in answers}
+        assert isinstance(answers, list) and [a["name"] for a in answers] == list(TicketDecision.model_fields)
+        department, refund, urgency = answers
+        assert (refund["type"], refund["probability"]) == ("predicate", result.refund)
+        assert usage["output_tokens"] == 0
     else:
-        assert set(answers["urgency"]["legend"]) == {"0", "1", "2"}
-    assert answers["department"]["type"] == "choice" and answers["department"]["choice"] == result.department
-    kind, key = ("predicate", "probability") if ordered else ("noul", "noul")
-    assert answers["refund"]["type"] == kind and answers["refund"][key] == result.refund
-    assert answers["urgency"]["type"] == "score" and result.urgency == pytest.approx(answers["urgency"]["score"] * 5)
-    assert_distribution(answers["department"], {"billing", "technical"}, ordered)
-    assert_distribution(answers["urgency"], {"0", "1", "2"}, ordered)
-    usage = raw["usage"]
-    assert type(usage["input_tokens"]) is int and usage["input_tokens"] > 0
-    assert type(usage["output_tokens"]) is int
-    assert usage["output_tokens"] == 0 if ordered else usage["output_tokens"] > 0
+        department, refund, urgency = answers["department"], answers["refund"], answers["urgency"]
+        assert set(urgency["legend"]) == {"0", "1", "2"}
+        assert (refund["type"], refund["noul"]) == ("noul", result.refund)
+        assert usage["output_tokens"] > 0
+    assert (department["type"], urgency["type"]) == ("choice", "score")
+    assert department["choice"] == result.department == "billing"
+    assert result.urgency == pytest.approx(urgency["score"] * 5)
+    assert_distribution(department, {"billing", "technical"}, ordered)
+    assert_distribution(urgency, {"0", "1", "2"}, ordered)
+    assert type(usage["input_tokens"]) is type(usage["output_tokens"]) is int
+    assert usage["input_tokens"] > 0
     if provider in METERED:
         assert type(usage["cost"]) in (int, float) and 0 <= usage["cost"] < float("inf")
 

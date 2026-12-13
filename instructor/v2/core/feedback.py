@@ -8,7 +8,7 @@ from pydantic_core import ErrorType
 
 from instructor.v2.core.registry import ModeHandlers
 
-_CODES = frozenset(get_args(ErrorType))
+_CODES = {code: code for code in get_args(ErrorType)}
 
 
 def _summary(exception: Exception, model: Any) -> str:
@@ -16,14 +16,13 @@ def _summary(exception: Exception, model: Any) -> str:
     if not isinstance(exception, ValidationError):
         return text
 
-    fields = getattr(model, "model_fields", {})
+    fields = {name: name[:48] for name in getattr(model, "model_fields", ()) if name.isidentifier()}
     problems: dict[str, None] = {}
     for issue in exception.errors(include_input=False, include_context=False, include_url=False):
         # Nested dictionary keys, custom codes and rendered messages can come from input.
-        key = issue["loc"][0] if issue["loc"] else None
-        field = key if isinstance(key, str) and key in fields and key.isidentifier() else "result"
-        code = issue["type"] if issue["type"] in _CODES else "invalid"
-        problems[f"{field[:48]} ({code})"] = None
+        field = fields.get(next(iter(issue["loc"]), None), "result")
+        code = _CODES.get(issue["type"], "invalid")
+        problems[f"{field} ({code})"] = None
         if len(problems) == 6:
             break
     return text + " Correct " + ", ".join(problems) + "."

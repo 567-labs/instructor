@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 from hypothesis import given, strategies as st
 from openai.types.responses import (
+    Response,
     ResponseFunctionToolCall,
     ResponseOutputItemAddedEvent,
     ResponseOutputMessage,
@@ -25,6 +26,7 @@ from instructor.v2.providers.openai.handlers import (
     reask_responses_tools,
     reask_tools,
 )
+from tests._models import turn
 from tests.coverage._openai import chat_chunk, chat_completion, response_deltas, tool_call
 from tests.coverage._streams import collect_chunks, parse_stream
 from tests.v2._answers import User
@@ -36,12 +38,34 @@ def base_handler(mode: Mode) -> OpenAIHandlerBase:
     return handler
 
 
-def test_responses_tool_filter_accepts_legacy_items_and_formats_missing_details() -> None:
-    legacy_call = SimpleNamespace(arguments='{"name":"Ada"}')
-    ignored_message = SimpleNamespace(type="message", content="hello")
+@pytest.mark.parametrize("shape", [SimpleNamespace, dict])
+def test_text_retry_keeps_native_items(shape):
+    item = {"type": "reasoning", "encrypted_content": "replay"}
+    retry = handlers._reask_response_text({}, shape(output=[item]), ValueError("invalid"))
+    assert retry["messages"][:-1] == [item]
 
-    assert handlers._filter_responses_tool_calls([ignored_message, legacy_call]) == [legacy_call]
+
+@pytest.mark.parametrize("shape", [SimpleNamespace, dict])
+def test_responses_tool_filter_accepts_legacy_items_and_formats_missing_details(shape):
+    legacy_call = shape(arguments='{"name":"Ada"}')
+    output = [shape(), shape(type="message", content="hello"), legacy_call]
+    assert handlers._filter_responses_tool_calls(output) == [legacy_call]
+    assert OpenAIResponsesToolsHandler().parse_response(shape(output=output), User) == User(name="Ada")
     assert handlers._format_responses_tool_call_details(legacy_call) == ""
+    private = shape(type="function_call", name="search", arguments="private")
+    conflict = {"text": {"format": {"name": "User"}}, "tools": [{"name": "search"}]}
+    assert "private" not in repr(reask_responses_tools(conflict, shape(output=[private]), ValueError()))
+    assert not handlers._filter_responses_tool_calls([private, legacy_call])
+    assert not handlers._filter_responses_tool_calls([legacy_call] * 2)
+    unknown = {"tools": [{"type": "web_search"}, {"type": "function"}]}
+    builtin = {"tools": [shape(type="web_search")]}
+    for declared in (unknown, builtin, {"tools": [shape(name="search")]}):
+        ambiguous = shape(output=[legacy_call], **declared)
+        with pytest.raises(ResponseParsingError):
+            OpenAIResponsesToolsHandler().parse_response(ambiguous, User)
+        assert "Ada" not in repr(reask_responses_tools({}, ambiguous, ValueError("ambiguous")))
+    for request in (unknown, builtin, {**conflict, **builtin}):
+        assert "Ada" not in repr(reask_responses_tools(request, shape(output=[legacy_call]), ValueError()))
 
 
 @pytest.mark.parametrize("retry", [reask_tools, reask_default, handlers.reask_md_json])
@@ -50,30 +74,25 @@ def test_missing_or_malformed_chat_messages_still_receive_feedback(retry, detail
     """bf9421b1, 1b6d8253, 8ee9c5d1. Preserve the correction on replies without choices."""
     broken = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=detail))])
     valid = chat_completion(content=detail)
-    original = {"messages": [{"role": "user", "content": "extract"}]}
+    original = {"messages": turn("extract")}
     replay = [{"role": "assistant", "content": detail}]
     for reply, expected in ((broken, replay), (valid, replay), (iter(()), []), (None, [])):
         *history, feedback = retry(original, reply, ValueError("bad answer"))["messages"]
-        assert original["messages"] == [{"role": "user", "content": "extract"}]
+        assert original["messages"] == turn("extract")
         assert history == original["messages"] + expected
-        assert feedback["role"] == "user" and "bad answer" in feedback["content"]
+        assert feedback["role"] == "user"
+        assert "bad answer" in feedback["content"]
         assert "errorsexceptions" not in feedback["content"]
 
 
-def test_responses_reask_uses_legacy_arguments_without_inventing_call_details() -> None:
-    response = SimpleNamespace(output=[SimpleNamespace(arguments='{"name": 3}')])
-
-    result = reask_responses_tools({"messages": []}, response, ValueError("name must be a string"))
-
-    assert result["messages"] == [
-        {
-            "role": "user",
-            "content": (
-                "Validation Error found:\nname must be a string\n"
-                'Recall the function correctly, fix the errors with {"name": 3}'
-            ),
-        }
-    ]
+@pytest.mark.parametrize("shape", [SimpleNamespace, dict])
+@pytest.mark.parametrize("options", [{}, {"tools": [{"type": "function", "name": "User"}]}])
+def test_responses_reask_uses_legacy_arguments_without_inventing_call_details(shape, options):
+    response = shape(output=[shape(arguments='{"name": 3}')])
+    result = reask_responses_tools(dict(messages=[], **options), response, ValueError("name must be a string"))
+    assert result["messages"] == turn(
+        'Validation Error found:\nname must be a string\nRecall the function correctly, fix the errors with {"name": 3}'
+    )
 
 
 @pytest.mark.parametrize("mode", [Mode.FUNCTIONS, Mode.TOOLS])
@@ -132,27 +151,23 @@ def test_malformed_tool_calls(reply, error, reason):
 def test_responses_tools_fall_back_to_chat_when_no_output_call_matches():
     handler = OpenAIResponsesToolsHandler()
     prepared, request = handler.prepare_request(User, {"max_tokens": 64})
-    assert prepared is not None and prepared.model_fields["name"].annotation is str
-    assert request["max_output_tokens"] == 64 and "max_tokens" not in request
+    assert prepared is not None
+    assert prepared.model_fields["name"].annotation is str
+    assert request["max_output_tokens"] == 64
+    assert "max_tokens" not in request
     chat = chat_completion(tool_calls=[tool_call("User", {"name": "Ada"})])
-    message = ResponseOutputMessage(
-        id="msg",
-        role="assistant",
-        status="completed",
-        type="message",
-        content=[ResponseOutputText(annotations=[], text="No output", type="output_text")],
-    )
+    text = ResponseOutputText(annotations=[], text="No output", type="output_text")
+    message = ResponseOutputMessage(id="msg", role="assistant", status="completed", type="message", content=[text])
     for fields in ({}, {"output": []}, {"output": [message]}):
         reply = chat.model_copy(update=fields)
         parsed = handler.parse_response(reply, prepared, validation_context={"source": "fallback"}, strict=True)
-        assert parsed.model_dump() == {"name": "Ada"} and parsed._raw_response is reply
+        assert parsed.model_dump() == {"name": "Ada"}
+        assert parsed._raw_response is reply
 
 
 def test_responses_tools_skips_an_empty_call_and_parses_the_next_call(caplog: pytest.LogCaptureFixture) -> None:
     empty = ResponseFunctionToolCall(arguments="", call_id="call_empty", name="User", type="function_call")
-    valid = ResponseFunctionToolCall(
-        arguments='{"name":"Ada"}', call_id="call_valid", name="User", type="function_call"
-    )
+    valid = empty.model_copy(update={"arguments": '{"name":"Ada"}', "call_id": "call_valid"})
     response = SimpleNamespace(output=[empty, valid])
 
     with caplog.at_level("WARNING", logger="instructor"):
@@ -165,31 +180,45 @@ def test_responses_tools_skips_an_empty_call_and_parses_the_next_call(caplog: py
 
 
 @pytest.mark.parametrize("model", ["gpt-6-luna", "gpt-5.4-pro"])
+@pytest.mark.parametrize(
+    "envelope,call,stub",
+    [(Response.model_construct, ResponseFunctionToolCall.model_construct, SimpleNamespace), (dict, dict, dict)],
+    ids=["sdk", "wire"],
+)
 @given(st.lists(st.sampled_from(("reasoning", "message", "function_call"))), st.text(max_size=50))
-def test_responses_tools_selects_only_the_response_model_function(model, kinds, name):
+def test_responses_tools_selects_only_the_response_model_function(model, envelope, call, stub, kinds, name):
     """9eca15c0, e3d7d5c2, cd698be4, ccd3629a. Ignore caller tools when parsing and correcting replies."""
     handler = OpenAIResponsesToolsHandler()
     tools = [{"type": "function", "name": "search"}]
     _, request = handler.prepare_request(User, {"model": model, "tools": tools})
-    assert request["tools"][:-1] == tools and len(tools) == 1 and "tool_choice" not in request
-    foreign = [SimpleNamespace(type=k, name="search", arguments='{"name":"private query"}') for k in kinds]
+    assert request["tools"][:-1] == tools == [{"type": "function", "name": "search"}]
+    assert "tool_choice" not in request
+    private = '{"name":"private query"}'
+    foreign = [stub(type=k, name="search", arguments=private) for k in kinds]
+    side = call(type="function_call", call_id="side", arguments=private)
+    target = dict(type="function_call", call_id="target", name="User")
     result = User(name=name)
-    target = ResponseFunctionToolCall(
-        type="function_call", call_id="target", name="User", arguments=result.model_dump_json()
-    )
-    response = SimpleNamespace(output=[*foreign, target])
+    payload = result.model_dump_json()
+    response = envelope(tools=request["tools"], output=[*foreign, side, call(**target, arguments=payload)])
     parsed = handler.parse_response(response, User)
-    assert parsed == result and parsed._raw_response is response
-    text_response = SimpleNamespace(output=foreign, output_text=result.model_dump_json())
-    assert handler.parse_response(text_response, User) == result
+    assert parsed == result
+    assert parsed._raw_response is response
+    assert handler.parse_response(stub(output=foreign, output_text=payload), User) == result
     with pytest.raises(ResponseParsingError):
-        handler.parse_response(SimpleNamespace(output=foreign), User)
-    for invalid in ([], [target.model_copy(update={"arguments": "{}"})]):
-        reply = SimpleNamespace(output=foreign + invalid)
-        (feedback,) = reask_responses_tools(request, reply, ValueError("missing name"))["messages"]
+        handler.parse_response(stub(output=foreign), User)
+    with pytest.raises(ResponseParsingError):
+        handler.parse_response(envelope(tools=request["tools"], output=[side]), User)
+    mixed = [*foreign, side, call(**target, arguments="{}")]
+    for invalid, matched in ((foreign, False), ([side], False), (mixed, True)):
+        correction = reask_responses_tools(request, envelope(output=invalid), ValueError("missing name"))
+        assert "private query" not in repr(correction)
+        (feedback,) = correction["messages"]
         detail = feedback["content"]
-        assert feedback["role"] == "user" and "missing name" in detail and "User" in detail
-        assert ("empty arguments" in detail) == bool(invalid) and "private query" not in detail
+        assert feedback["role"] == "user"
+        assert all(fragment in detail for fragment in ("missing name", "User"))
+        assert ("empty arguments" in detail) == matched
+        assert ("id=target" in detail) == matched
+        assert "id=side" not in detail
         assert request["messages"] == []
 
 

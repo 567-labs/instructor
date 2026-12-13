@@ -8,20 +8,21 @@ from instructor._types import TypeForm
 
 from .provider_specs import PROVIDER_SPECS
 from .providers import Mode, Provider
-from .schema_analyzer import MAX_DEPTH_WARNING, MAX_SIMPLE_SCORE, SchemaAnalysis, _analysis_for
+from .schema_analyzer import MAX_SIMPLE_SCORE, SchemaAnalysis, _analysis_for
 from .schema_analyzer import analyze_schema as analyze_schema
 
 
 def _preferences(analysis: SchemaAnalysis, strict: bool) -> tuple[Mode, ...]:
-    if analysis.has_recursion:
-        return Mode.MD_JSON, Mode.JSON, Mode.JSON_SCHEMA, Mode.TOOLS
-    if strict and analysis.recommended_mode == "JSON_SCHEMA":
-        return Mode.JSON_SCHEMA, Mode.TOOLS, Mode.MD_JSON, Mode.JSON
-    if not strict and analysis.complexity_score > MAX_SIMPLE_SCORE:
-        return Mode.MD_JSON, Mode.JSON_SCHEMA, Mode.TOOLS, Mode.JSON
-    if strict or analysis.max_depth > MAX_DEPTH_WARNING:
-        return Mode.TOOLS, Mode.JSON_SCHEMA, Mode.MD_JSON, Mode.JSON
-    return Mode.TOOLS, Mode.MD_JSON, Mode.JSON_SCHEMA, Mode.JSON
+    match analysis.recommended_mode:
+        case "MD_JSON":
+            return Mode.MD_JSON, Mode.JSON, Mode.JSON_SCHEMA, Mode.TOOLS
+        case "JSON_SCHEMA" if strict:
+            return Mode.JSON_SCHEMA, Mode.TOOLS, Mode.MD_JSON, Mode.JSON
+        case "JSON_SCHEMA" if analysis.complexity_score > MAX_SIMPLE_SCORE:
+            return Mode.MD_JSON, Mode.JSON_SCHEMA, Mode.TOOLS, Mode.JSON
+        case None if not strict:
+            return Mode.TOOLS, Mode.MD_JSON, Mode.JSON_SCHEMA, Mode.JSON
+    return Mode.TOOLS, Mode.JSON_SCHEMA, Mode.MD_JSON, Mode.JSON
 
 
 def select_mode(

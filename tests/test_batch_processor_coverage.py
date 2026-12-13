@@ -37,12 +37,17 @@ def chat_result(custom_id: str, content: str) -> str:
 def test_batch_and_chat_share_the_model_name_grammar(model):
     """40fc8c8e. An empty provider or model is invalid on both entry points."""
     proc = BatchProcessor("openai/" + model, Person)
-    assert proc.provider_name == "openai" and proc.model_name == model
+    assert (proc.provider_name, proc.model_name) == ("openai", model)
     for invalid in ("name", "openai/", "/" + model):
         with pytest.raises(ValueError, match='Model string must be in format "provider/model-name"'):
             BatchProcessor(invalid, Person)
         with pytest.raises(ConfigurationError, match="both parts non-empty"):
             from_provider(invalid)
+
+
+PERSON_SCHEMA = dict(Person.model_json_schema(), additionalProperties=False)
+JSON_FORMAT = {"type": "json_schema", "json_schema": {"name": "Person", "strict": True, "schema": PERSON_SCHEMA}}
+TOOL = {"name": "extract_data", "description": "Extract data matching the Person schema", "input_schema": PERSON_SCHEMA}
 
 
 @pytest.mark.parametrize("family", ["openai", "anthropic", "mistral"])
@@ -63,36 +68,34 @@ def test_bulk_rows_match_file_and_rewound_buffer_appends(family, texts, temperat
         pytest.importorskip("mistralai.extra")
     processor = BatchProcessor(family + "/test-model", Person)
     turns = [[{"role": "user", "content": text}] for text in texts]
-    prefix = ("id_" if family == "anthropic" else texts[0]) if custom else "request-"
-    ids = [prefix + str(i) for i in range(len(turns))]
     options: dict[str, Any] = dict(max_tokens=321, temperature=temperature)
-    endpoint = {"method": "POST", "url": "/v1/chat/completions"} if family == "openai" else {}
-    settings = options.copy() if family == "mistral" else dict(options, model="test-model")
-    if family == "anthropic" and temperature is None:
-        del settings["temperature"]
+    model = {"model": "test-model", **options}
+    claude = {"tools": [TOOL], "tool_choice": {"type": "tool", "name": "extract_data"}, **model}
+    if temperature is None:
+        del claude["temperature"]
+    post = {"method": "POST", "url": "/v1/chat/completions"}
+    prefix, route, field, params = {
+        "openai": (texts[0], post, "body", dict(model, response_format=JSON_FORMAT)),
+        "anthropic": ("id_", {}, "params", claude),
+        "mistral": (texts[0], {}, "body", dict(options, response_format=JSON_FORMAT)),
+    }[family]
+    prefix = prefix if custom else "request-"
+    ids = [prefix + str(i) for i in range(len(turns))]
     rows = processor.create_batch_from_messages(iter(turns), custom_ids=ids if custom else None, **options)
-    assert isinstance(rows, io.BytesIO) and rows.tell() == 0
+    assert isinstance(rows, io.BytesIO)
+    assert rows.tell() == 0
     expected = rows.read()
     records = list(map(json.loads, expected.splitlines()))
     memory = io.BytesIO()
     with TemporaryDirectory() as folder:
         path = Path(folder, "batch.jsonl")
         for ref, messages, row in zip(ids, turns, records, strict=True):
-            request = BatchRequest(
-                custom_id=ref, messages=messages, model="test-model", response_model=Person, **options
-            )
+            request = BatchRequest(custom_id=ref, messages=messages, response_model=Person, **model)
             memory.seek(0)
             request.save_to_file(memory, family)
             request.save_to_file(str(path), family)
             assert row == getattr(request, f"to_{family}_format")()
-            body = row.pop("params" if family == "anthropic" else "body")
-            assert row == {"custom_id": ref, **endpoint}
-            if family == "anthropic":
-                (tool,) = body.pop("tools")
-                assert body.pop("tool_choice") == {"type": "tool", "name": tool["name"]}
-            else:
-                assert body.pop("response_format")["type"] == "json_schema"
-            assert body == dict(messages=messages, **settings)
+            assert row == {"custom_id": ref, **route, field: {"messages": messages, **params}}
         assert memory.getvalue() == path.read_bytes() == expected
         path.write_bytes(b"replace me")
         assert processor.create_batch_from_messages(turns, str(path), custom_ids=ids, **options) == str(path)
@@ -101,16 +104,20 @@ def test_bulk_rows_match_file_and_rewound_buffer_appends(family, texts, temperat
 
 def test_new_file_and_buffer_report_row_count_and_use_defaults(capsys, tmp_path):
     for cls in (BatchSuccess, BatchRequest):
-        assert "Config" not in vars(cls) and cls.model_config["arbitrary_types_allowed"]
+        assert "Config" not in vars(cls)
+        assert cls.model_config["arbitrary_types_allowed"]
     proc = BatchProcessor("anthropic/test-model", Person)
     path = str(tmp_path / "new")
     assert proc.create_batch_from_messages([[]], path) == path
     buffer = proc.create_batch_from_messages([[]])
-    assert isinstance(buffer, io.BytesIO) and buffer.read() == Path(path).read_bytes()
+    assert isinstance(buffer, io.BytesIO)
+    assert buffer.read() == Path(path).read_bytes()
     data = json.loads(buffer.getvalue())["params"]
     assert (data["temperature"], data["max_tokens"]) == (0.1, 1000)
-    output = capsys.readouterr().out
-    assert "Created batch file" in output and "Created batch buffer with 1 requests" in output
+    assert capsys.readouterr().out.splitlines() == [
+        f"Created batch file {path} with 1 requests",
+        "Created batch buffer with 1 requests",
+    ]
 
 
 @pytest.mark.parametrize("family", ["openai", "anthropic"])
@@ -184,11 +191,12 @@ def test_malformed_rows_do_not_erase_other_outcomes(family, name, age):
     rows = [chat_result("ok", person.model_dump_json()), "  ", chat_result("invalid", json.dumps(bad)), "not-json"]
     ok, invalid, broken = BatchProcessor(f"{family}/local", Person).parse_results("\n".join(rows))
     assert ok == BatchSuccess(custom_id="ok", result=person)
-    assert isinstance(invalid, BatchError) and invalid.custom_id == "invalid"
-    assert invalid.error_type == "parsing_error" and invalid.raw_data == bad
+    assert isinstance(invalid, BatchError)
+    assert (invalid.custom_id, invalid.error_type, invalid.raw_data) == ("invalid", "parsing_error", bad)
     assert "Failed to parse into Person" in invalid.error_message
-    assert isinstance(broken, BatchError) and broken.custom_id == "unknown"
-    assert broken.error_type == "json_parse_error" and broken.raw_data == {"raw_line": "not-json"}
+    assert isinstance(broken, BatchError)
+    assert (broken.custom_id, broken.error_type) == ("unknown", "json_parse_error")
+    assert broken.raw_data == {"raw_line": "not-json"}
 
 
 @pytest.mark.parametrize("item", [{"type": "tool_use", "input": {}}, {"type": "text", "text": "{}"}])
@@ -200,7 +208,8 @@ def test_anthropic_skips_bad_text_but_honors_token_limits(item):
     assert processor.parse_results(json.dumps(row)) == [BatchSuccess(custom_id="unknown", result=DefaultedResult())]
     row["result"]["message"]["stop_reason"] = "max_tokens"
     (short,) = processor.parse_results(json.dumps(row))
-    assert not short.success and short.error_type == "incomplete_output" and short.raw_data == row
+    assert not short.success
+    assert (short.error_type, short.raw_data) == ("incomplete_output", row)
 
 
 @pytest.mark.parametrize("family", ["anthropic", "openai", "mistral"])
@@ -259,24 +268,26 @@ def test_unknown_provider_cannot_encode_or_extract(monkeypatch):
     monkeypatch.setattr(processor_module, "get_provider", lambda _: object())
     other = BatchProcessor("other/local", Person)
     assert other._extract_from_response({}) is None
+    (error,) = other.parse_results(chat_result("job", '{"name":"Ada","age":32}'))
+    assert isinstance(error, BatchError)
+    assert error.error_type == "extraction_error"
     with pytest.raises(ValueError, match="Unsupported provider"):
         other.create_batch_from_messages([[]])
 
 
-@pytest.mark.parametrize("exists", [False, True])
-def test_batch_publish_is_atomic_and_preserves_mode(exists, tmp_path):
+@pytest.mark.parametrize("exists,mode", [(False, 0o600), (True, 0o644)], ids=["new", "existing"])
+def test_batch_publish_is_atomic_and_preserves_mode(exists, mode, tmp_path):
     path = tmp_path / "requests"
     batch = BatchProcessor("openai/local", Person)
     if exists:
         path.write_text("previous")
         path.chmod(0o644)
+    before = {p: p.read_bytes() for p in tmp_path.iterdir()}
     with pytest.raises(TypeError):
         batch.create_batch_from_messages([[], [{"role": "user", "content": object()}]], str(path))
-    assert list(tmp_path.iterdir()) == ([path] if exists else [])
-    if exists:
-        assert path.read_text() == "previous"
+    assert {p: p.read_bytes() for p in tmp_path.iterdir()} == before
     batch.create_batch_from_messages([[]], str(path))
-    assert path.stat().st_mode & 0o777 == (0o644 if exists else 0o600)
+    assert path.stat().st_mode & 0o777 == mode
 
 
 def test_atomic_batch_write_replaces_a_symlink_without_touching_its_target(tmp_path: Path) -> None:
@@ -332,9 +343,10 @@ def test_an_unreadable_line_never_hides_the_next_row():
 
     processor = BatchProcessor("openai/local", Person)
     bad, valid = processor.parse_results(source)
-    assert not bad.success and bad.raw_data == {"raw_line": broken}
-    assert valid.success and valid.result == person
+    assert bad.success is False
+    assert bad.raw_data == {"raw_line": broken}
+    assert valid == BatchSuccess(custom_id="ok", result=person)
     (escaped,) = processor.parse_results(chat_result("\\ud800", person.model_dump_json()))
-    assert escaped.custom_id == "\\ud800" and escaped.success
+    assert escaped == BatchSuccess(custom_id="\\ud800", result=person)
     (invalid_id,) = processor.parse_results('{"custom_id": false}')
-    assert not invalid_id.success and invalid_id.custom_id == "unknown"
+    assert (invalid_id.success, invalid_id.custom_id) == (False, "unknown")

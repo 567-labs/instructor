@@ -4,18 +4,17 @@ import json
 from itertools import pairwise
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, Mock
 
 import pytest
 from pydantic import BaseModel
 
-from instructor.mode import Mode
-from instructor.utils.providers import Provider
+from instructor import Mode, Provider
 from instructor.v2 import from_genai
 from instructor.v2.core import mode_registry
 from instructor.v2.core.errors import InstructorRetryException
 from tests._models import turn
-from tests.coverage._streams import async_items, collect_items, resolve
+from tests.coverage._streams import collect_items, mock_call, resolve, stream_source
+from tests.v2._answers import genai_response
 from tests.v2._modes import mode_warning
 
 types = pytest.importorskip("google.genai.types")
@@ -33,8 +32,7 @@ def wire_response(item_id, signature, mode=Mode.TOOLS):
     else:
         part = types.Part(text=json.dumps(value))
     part.thought_signature = signature
-    turn = types.Content(role="model", parts=[thought, part])
-    return types.GenerateContentResponse(candidates=[types.Candidate(content=turn)])
+    return genai_response(thought, part)
 
 
 def client_for(monkeypatch, asynchronous, mode, **methods):
@@ -49,10 +47,10 @@ def client_for(monkeypatch, asynchronous, mode, **methods):
 @pytest.mark.parametrize("mode", [Mode.TOOLS, Mode.JSON])
 async def test_retry_budget_and_signed_wire_history(monkeypatch, asynchronous, success, failures, mode):
     bad = [wire_response(None, bytes([i]), mode) for i in range(failures)]
-    responses = bad + [wire_response("ok", b"valid", mode)] if success else bad
-    generate = (AsyncMock if asynchronous else Mock)(side_effect=responses)
+    attempts = failures + success
+    generate = mock_call(asynchronous, side_effect=[*bad, wire_response("ok", b"valid", mode)])
     client = client_for(monkeypatch, asynchronous, mode, generate_content=generate)
-    options: dict[str, Any] = dict(messages=turn("pick"), response_model=WireResult, max_retries=len(responses) - 1)
+    options: dict[str, Any] = dict(messages=turn("pick"), response_model=WireResult, max_retries=attempts - 1)
     if success:
         result = await resolve(client.create(**options), asynchronous)
         assert result.item_id == "ok"
@@ -60,21 +58,22 @@ async def test_retry_budget_and_signed_wire_history(monkeypatch, asynchronous, s
         with pytest.raises(InstructorRetryException) as exc:
             await resolve(client.create(**options), asynchronous)
         assert exc.value.n_attempts == failures
-    assert generate.call_count == len(responses)
+    assert generate.call_count == attempts
     histories = [call.kwargs["contents"] for call in generate.call_args_list]
     assert histories[0] == [types.Content(role="user", parts=[types.Part(text="pick")])]
     for i, (before, after) in enumerate(pairwise(histories)):
         *prefix, previous, correction = after
-        assert prefix == before and previous == bad[i].candidates[0].content
+        assert (prefix, previous) == (before, bad[i].candidates[0].content)
         assert previous.parts[1].thought_signature == bytes([i])
         assert correction.role == "user"
         (part,) = correction.parts
-        if mode is Mode.TOOLS:
-            error = part.function_response
+        error = part.function_response
+        assert (error is not None) == (mode is Mode.TOOLS)
+        reason = part.text
+        if error is not None:
             assert (error.name, error.id) == ("WireResult", bytes([i]).hex())
-            assert "Validation Error found" in error.response["error"]
-        else:
-            assert part.function_response is None and "Validation Error found" in part.text
+            reason = error.response["error"]
+        assert "Validation Error found" in reason
 
 
 @pytest.mark.parametrize(
@@ -82,9 +81,8 @@ async def test_retry_budget_and_signed_wire_history(monkeypatch, asynchronous, s
 )
 async def test_raw_calls_route_streams_and_model_overrides(monkeypatch, asynchronous, mode):
     response = wire_response("ok", b"valid")
-    mock = AsyncMock if asynchronous else Mock
-    generate = mock(return_value=response)
-    stream = mock(return_value=async_items([response]) if asynchronous else iter([response]))
+    generate = mock_call(asynchronous, return_value=response)
+    stream = mock_call(asynchronous, return_value=stream_source([response], asynchronous))
     with mode_warning(mode):
         client = client_for(monkeypatch, asynchronous, mode, generate_content=generate, generate_content_stream=stream)
         assert mode_registry.is_registered(Provider.GENAI, mode)

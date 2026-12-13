@@ -124,18 +124,22 @@ class BatchJobInfo(BaseModel):
             error = {f"error_{key}": detail.get(key) for key in ("type", "code", "message")}
         counts = _select(batch_data.get("request_counts") or {}, "total", "completed", "failed")
         files = _select(batch_data, "input_file_id", "output_file_id", "error_file_id")
-        return cls._job(batch_data, "openai", times, counts, files, error)
+        fields = dict(
+            id=batch_data["id"], files=files, error=error, completion_window=batch_data.get("completion_window")
+        )
+        return cls._job(batch_data, "openai", batch_data["status"], times, counts, fields)
 
     @classmethod
     def from_anthropic(cls, batch_data: Payload) -> Self:
         source = batch_data.get("request_counts") or {}
         counts = _select(source, "processing", "succeeded", "errored", "expired", cancelled="canceled")
-        counts["total"] = sum(n or 0 for n in counts.values())
+        counts["total"] = sum(filter(None, counts.values()))
         times = _select(
             batch_data, "created_at", "expires_at", completed_at="ended_at", cancelled_at="cancel_initiated_at"
         )
         times["started_at"] = times["created_at"]
-        return cls._job(batch_data, "anthropic", times, counts, _select(batch_data, "results_url"))
+        fields = dict(id=batch_data["id"], files=_select(batch_data, "results_url"))
+        return cls._job(batch_data, "anthropic", batch_data["processing_status"], times, counts, fields)
 
     @classmethod
     def from_mistral(cls, batch_data: Payload) -> Self:
@@ -146,26 +150,17 @@ class BatchJobInfo(BaseModel):
         error = None
         if (errors := batch_data.get("errors")) and isinstance(errors[0], dict):
             error = {"error_type": "mistral_error", "error_message": errors[0].get("message")}
-        return cls._job(batch_data, "mistral", times, counts, files, error)
+        fields = dict(id=batch_data["id"], files=files, error=error, model=batch_data.get("model"))
+        return cls._job(batch_data, "mistral", batch_data.get("status", "QUEUED"), times, counts, fields)
 
     @classmethod
     def _job(
-        cls,
-        data: Payload,
-        provider: _Provider,
-        times: Payload,
-        counts: Payload,
-        files: Payload,
-        error: Payload | None = None,
+        cls, data: Payload, provider: _Provider, raw: str, times: Payload, counts: Payload, fields: Payload
     ) -> Self:
-        fields = dict(provider=provider, id=data["id"], raw_data=data, files=files, request_counts=counts)
-        if provider == "anthropic":
-            raw = data["processing_status"]
-        else:
-            raw = data.get("status", "QUEUED") if provider == "mistral" else data["status"]
-            fields.update(_select(data, "endpoint", "model" if provider == "mistral" else "completion_window"))
-            fields.update(metadata=data.get("metadata") or {}, error=error)
-        fields.update(raw_status=raw, status=_STATUSES[provider].get(raw, BatchStatus.PENDING))
+        fields.update(provider=provider, raw_data=data, request_counts=counts, raw_status=raw)
+        if provider != "anthropic":
+            fields.update(endpoint=data.get("endpoint"), metadata=data.get("metadata") or {})
+        fields["status"] = _STATUSES[provider].get(raw, BatchStatus.PENDING)
         fields["timestamps"] = _timestamps(times, epoch=provider != "anthropic")
         return cls.model_validate(fields)
 

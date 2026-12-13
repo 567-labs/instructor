@@ -6,10 +6,8 @@ import warnings
 from collections.abc import Iterable
 from types import GenericAlias, SimpleNamespace
 from typing import Any, ForwardRef, cast, get_args
-from unittest.mock import AsyncMock, Mock
 
 import pytest
-from anthropic.types import TextBlock
 from hypothesis import given, strategies as st
 from pydantic import BaseModel, ValidationError, ValidationInfo, field_validator
 from typing_extensions import TypedDict
@@ -29,8 +27,8 @@ from instructor.v2.core.response_model import prepare_response_model
 from instructor.v2.core.schema import generate_gemini_schema
 from instructor.v2.dsl.iterable import IterableBase
 from instructor.v2.providers.openai.handlers import OpenAIToolsHandler
-from tests.coverage._anthropic import message, tool
 from tests.coverage._openai import chat_completion, function_response, tool_call
+from tests.v2._answers import sdk_response
 
 
 class Answer(ResponseSchema):
@@ -49,26 +47,10 @@ class Row(TypedDict):
     value: int
 
 
-def _text(text: str):
-    return message(TextBlock(text=text, type="text"))
-
-
-def _tool():
-    return message(tool("Answer", {"value": 7}), stop_reason="tool_use")
-
-
-@pytest.mark.parametrize(
-    "complete,partial",
-    [
-        (
-            chat_completion(content="complete", finish_reason="stop"),
-            chat_completion(content="partial", finish_reason="length"),
-        ),
-        (_text("complete"), _text("partial").model_copy(update={"stop_reason": "max_tokens"})),
-    ],
-    ids=["openai", "anthropic"],
-)
-def test_only_incomplete_outputs_raise_with_the_original_response(complete, partial):
+@pytest.mark.parametrize("provider", [Provider.OPENAI, Provider.ANTHROPIC])
+def test_only_incomplete_outputs_raise_with_the_original_response(provider):
+    complete = sdk_response(provider, [], text="complete")
+    partial = sdk_response(provider, [], text="partial", limited=True)
     assert _handle_incomplete_output(complete) is None
     with pytest.raises(IncompleteOutputException) as error:
         _handle_incomplete_output(partial)
@@ -76,7 +58,7 @@ def test_only_incomplete_outputs_raise_with_the_original_response(complete, part
 
 
 def test_extract_text_content_returns_empty_for_anthropic_tool_only_response() -> None:
-    completion = _tool()
+    completion = sdk_response(Provider.ANTHROPIC, [("Answer", 7)])
 
     assert completion.content[0].type == "tool_use"
     assert _extract_text_content(completion) == ""
@@ -108,17 +90,18 @@ def test_model_and_type_adapter_preserve_strict_pydantic_validation_errors(n: in
 
 
 @pytest.mark.parametrize(
-    ("method_name", "completion"),
+    ("method_name", "make_reply"),
     [
-        ("parse_anthropic_tools", _tool()),
-        ("parse_anthropic_json", _text('{"value": 7}')),
-        ("parse_functions", chat_completion(function_call=("Answer", '{"value": 7}'))),
-        ("parse_responses_tools", function_response("test", "Answer", '{"value": 7}')),
-        ("parse_tools", chat_completion(tool_calls=[tool_call("Answer", '{"value": 7}')])),
-        ("parse_json", chat_completion(content='{"value": 7}')),
+        ("parse_anthropic_tools", lambda: sdk_response(Provider.ANTHROPIC, [("Answer", 7)])),
+        ("parse_anthropic_json", lambda: sdk_response(Provider.ANTHROPIC, [], text='{"value": 7}')),
+        ("parse_functions", lambda: chat_completion(function_call=("Answer", '{"value": 7}'))),
+        ("parse_responses_tools", lambda: function_response("test", "Answer", '{"value": 7}')),
+        ("parse_tools", lambda: chat_completion(tool_calls=[tool_call("Answer", '{"value": 7}')])),
+        ("parse_json", lambda: chat_completion(content='{"value": 7}')),
     ],
 )
-def test_legacy_parsers_accept_real_provider_response_shapes(method_name: str, completion: Any) -> None:
+def test_legacy_parsers_accept_real_provider_response_shapes(method_name, make_reply):
+    completion = make_reply()
     with pytest.warns(DeprecationWarning) as warnings:
         parsed = getattr(Answer, method_name)(completion, validation_context={"source": "coverage"}, strict=True)
 
@@ -154,18 +137,20 @@ def test_multimodal_error_with_only_file_path_preserves_context() -> None:
     assert str(error) == "Unable to read file (file: /tmp/report.pdf)"
 
 
-@given(st.lists(st.integers(), max_size=12))
-def test_prepare_response_model_keeps_model_lists_and_converts_typed_dicts(numbers):
+@pytest.mark.parametrize("declared", [list[Answer], Iterable[Row]], ids=["models", "typed-dicts"])
+@given(numbers=st.lists(st.integers(), max_size=12))
+def test_prepare_response_model_keeps_model_lists_and_converts_typed_dicts(declared, numbers):
     """1d0ab9f2. Iterable envelopes keep the declared members and validate every item in order."""
-    for declared in (list[Answer], Iterable[Row]):
-        prepared = prepare_response_model(declared)
-        assert prepared is not None and issubclass(prepared, IterableBase) and issubclass(prepared, BaseModel)
-        annotation = prepared.model_fields["tasks"].annotation
-        assert (
-            annotation == list[Answer] if declared == list[Answer] else issubclass(get_args(annotation)[0], BaseModel)
-        )
-        reply = prepared.model_validate({"tasks": [{"value": str(i)} for i in numbers]})
-        assert reply.model_dump()["tasks"] == [{"value": i} for i in numbers]
+    prepared = prepare_response_model(declared)
+    assert prepared is not None
+    assert issubclass(prepared, IterableBase)
+    assert issubclass(prepared, BaseModel)
+    annotation = prepared.model_fields["tasks"].annotation
+    assert issubclass(get_args(annotation)[0], BaseModel)
+    if declared == list[Answer]:
+        assert annotation == declared
+    reply = prepared.model_validate({"tasks": [{"value": str(i)} for i in numbers]})
+    assert reply.model_dump()["tasks"] == [{"value": i} for i in numbers]
 
 
 def test_prepare_response_model_preserves_model_list_when_type_is_broadly_classified(
@@ -235,11 +220,11 @@ async def test_legacy_context_reaches_both_template_and_validator_without_leakin
     """a6803a28, 8ced667c. Patched sync and async calls must pass context to Pydantic."""
 
     from instructor import AsyncInstructor, Instructor, Message, patch
-    from tests.coverage._streams import resolve
+    from tests.coverage._streams import mock_call, resolve
 
     context = {"source": "coverage", "n": value, "offset": 1}
     raw = chat_completion(tool_calls=[tool_call("Answer", {"value": value})])
-    send = (AsyncMock if asynchronous else Mock)(return_value=raw)
+    send = mock_call(asynchronous, return_value=raw)
     create = patch(create=send)
     messages: list[Message] = [{"role": "user", "content": "{{ source }} {{ n }}"}]
     cls = AsyncInstructor if asynchronous else Instructor

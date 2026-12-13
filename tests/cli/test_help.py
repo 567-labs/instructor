@@ -18,9 +18,9 @@ from instructor.cli import cli, files, main, usage
 
 @pytest.fixture
 def anonymous(monkeypatch):
-    for key in list(os.environ):
-        if key.startswith(("OPENAI_", "ANTHROPIC_", "AZURE_OPENAI_")):
-            monkeypatch.delenv(key)
+    credentials = [k for k in os.environ if k.startswith(("OPENAI_", "ANTHROPIC_", "AZURE_OPENAI_"))]
+    for key in credentials:
+        monkeypatch.delenv(key)
     monkeypatch.setattr(files, "client", None)
 
 
@@ -28,7 +28,7 @@ COMMANDS = ["", "files", *("files " + name for name in get_group(files.app).comm
 
 
 @pytest.mark.usefixtures("anonymous")
-@given(st.sampled_from(COMMANDS))
+@pytest.mark.parametrize("args", COMMANDS)
 def test_help_never_constructs_a_client(args):
     """6192284d. Every file command serves help before credentials are available."""
     result = CliRunner().invoke(cli.app, [*args.split(), "--help"])

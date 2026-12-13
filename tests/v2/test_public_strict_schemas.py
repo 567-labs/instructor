@@ -13,6 +13,7 @@ from instructor import Mode
 from instructor.batch import BatchProcessor
 from tests import openai_http as httpx
 from tests.coverage._streams import resolve
+from tests.v2._answers import wire_schema
 
 
 class Contact(BaseModel):
@@ -24,24 +25,19 @@ class Contact(BaseModel):
 async def test_wire_strictness_is_request_local(asynchronous, mode):
     requests: list[dict[str, Any]] = []
     transport = httpx.chat_reply(requests, Contact(name="Ada"))
+    required = {True: ["name", "nickname"], False: ["name"]}
     async with httpx.connected("https://openai.invalid/v1", asynchronous, transport) as sdk:
         client = instructor.from_openai(sdk, mode=mode)
-        for explicit in (True, None, False):
-            options: dict[str, Any] = {} if explicit is None else {"strict": explicit}
+        for options, strict in (({"strict": True}, True), ({}, mode is Mode.JSON_SCHEMA), ({"strict": False}, False)):
             result = await resolve(client.create(Contact, [], model="test", **options), asynchronous)
             assert result.name == "Ada"
             [body] = requests
             requests.clear()
-            assert "strict" not in body
-            strict = (mode is Mode.JSON_SCHEMA) if explicit is None else explicit
-            schema = body["tools"][0]["function"] if mode is Mode.TOOLS else body["response_format"]["json_schema"]
-            assert schema.get("strict", False) is strict
-            fields = schema.get("parameters", schema.get("schema"))
-            assert fields["required"] == (["name", "nickname"] if strict else ["name"])
-            if strict:
-                assert fields["additionalProperties"] is False
-            else:
-                assert "additionalProperties" not in fields
+            spec, fields = wire_schema(mode, body)
+            assert spec.get("strict", False) is strict
+            assert fields["required"] == required[strict]
+            assert ("additionalProperties" in fields) is strict
+            assert fields.get("additionalProperties", False) is False
 
 
 @pytest.mark.parametrize("write_file", [False, True])

@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 from typing import Any, cast
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 from hypothesis import given, strategies as st
@@ -21,7 +21,7 @@ from instructor.v2.dsl.parallel import ParallelBase
 from instructor.v2.dsl.response_list import ListResponse
 from instructor.v2.dsl.simple_type import ModelAdapter
 from tests.coverage._openai import value_reply
-from tests.coverage._streams import resolve
+from tests.coverage._streams import mock_call, resolve
 from tests.v2._answers import Value
 
 MESSAGES = [{"role": "user", "content": "extract"}]
@@ -73,29 +73,31 @@ def test_patch_requires_a_target():
         without_target()
 
 
-@pytest.mark.parametrize("backend", ["working", "uninstalled", "unsupported"])
-async def test_patch_caching_and_backend_fallback(asynchronous, backend, monkeypatch):
-    cache = Mock() if backend == "unsupported" else AutoCache()
-    save = Mock(wraps=cache.set, side_effect=ModuleNotFoundError if backend == "uninstalled" else None)
+@pytest.mark.parametrize(
+    "backend,ttl,error,sends,reads,writes",
+    [
+        pytest.param(AutoCache, 45, None, 1, 2, [45], id="working"),
+        pytest.param(AutoCache, "invalid", ModuleNotFoundError, 2, 2, [None, None], id="uninstalled"),
+        pytest.param(Mock, 45, None, 2, 0, [], id="unsupported"),
+    ],
+)
+async def test_patch_caching_and_backend_fallback(asynchronous, backend, ttl, error, sends, reads, writes, monkeypatch):
+    cache = backend()
+    save = Mock(wraps=cache.set, side_effect=error)
     read = Mock(wraps=cache.get)
     monkeypatch.setattr(cache, "set", save)
     monkeypatch.setattr(cache, "get", read)
-    send = (AsyncMock if asynchronous else Mock)(spec_set=[], return_value=value_reply(11))
+    send = mock_call(asynchronous, spec_set=[], return_value=value_reply(11))
     create = patch_v2(send, Provider.OPENAI, Mode.JSON, default_model="default")
-    ttl: Any = "invalid" if backend == "uninstalled" else 45
     for _ in range(2):
         result = await resolve(create(Value, messages=MESSAGES, cache=cache, cache_ttl=ttl), asynchronous)
-        assert isinstance(result, Value) and result.value == 11
-    assert send.call_count == (1 if backend == "working" else 2)
+        assert isinstance(result, Value)
+        assert result.value == 11
+    assert (send.call_count, read.call_count) == (sends, reads)
     request = send.call_args.kwargs
-    assert request["model"] == "default" and request["response_format"] == {"type": "json_object"}
-    assert "cache" not in request and "cache_ttl" not in request
-    assert read.call_count == (0 if backend == "unsupported" else 2)
-    assert [c.kwargs["ttl"] for c in save.call_args_list] == {
-        "unsupported": [],
-        "working": [45],
-        "uninstalled": [None, None],
-    }[backend]
+    assert (request["model"], request["response_format"]) == ("default", {"type": "json_object"})
+    assert {"cache", "cache_ttl"}.isdisjoint(request)
+    assert [c.kwargs["ttl"] for c in save.call_args_list] == writes
 
 
 def test_patch_accepts_a_create_function():
@@ -117,7 +119,7 @@ async def run(send, model=Value, *, request=None, **options):
 
 async def test_legacy_retry_forwards_raw_args_without_parsing(asynchronous):
     raw = object()
-    send = (AsyncMock if asynchronous else Mock)(return_value=raw)
+    send = mock_call(asynchronous, return_value=raw)
     assert await run(send, None, request={"timeout": 15}) is raw
     send.assert_called_once_with("request-id", messages=MESSAGES, timeout=15)
 
@@ -137,42 +139,45 @@ async def test_legacy_retries_are_strict_unless_overridden(asynchronous, strict,
             return value
 
     raw = [value_reply("bad"), value_reply(str(number))]
-    send = (AsyncMock if asynchronous else Mock)(side_effect=raw)
+    send = mock_call(asynchronous, side_effect=raw)
     hooks = Hooks()
     requests, responses, errors, last = Mock(), Mock(), Mock(), Mock()
     hooks.on("completion:kwargs", requests)
     hooks.on("completion:response", responses)
     hooks.on("parse:error", errors)
     hooks.on("completion:last_attempt", last)
-    options = {} if strict else {"strict": False, "request": {"stream": True, "timeout": 30}}
-    pending = run(send, Contextual, context=context, hooks=hooks, **options)
+    options, request = ({}, {}) if strict else ({"strict": False}, {"stream": True, "timeout": 30})
+    pending = run(send, Contextual, context=context, hooks=hooks, request=request, **options)
     if strict:
         with pytest.raises(InstructorRetryException) as caught:
             await pending
-        assert caught.value.n_attempts == len(caught.value.failed_attempts or ()) == 2
+        assert caught.value.failed_attempts is not None
+        assert caught.value.n_attempts == errors.call_count == len(caught.value.failed_attempts) == 2
         assert last.call_args_list == [errors.call_args]
     else:
         assert await pending == Contextual.model_construct(value=number)
         last.assert_not_called()
+        assert errors.call_count == 1
     assert send.call_count == requests.call_count == responses.call_count == len(observed) == 2
     assert all(c is context for c in observed)
     for sdk_call, hook in zip(send.call_args_list, requests.call_args_list, strict=True):
-        assert sdk_call.args == ("request-id",) and sdk_call.kwargs == hook.kwargs
-        assert hook.kwargs.get("timeout") == (None if strict else 30)
-        assert hook.kwargs.get("stream") is (None if strict else True)
+        assert sdk_call == call("request-id", **hook.kwargs)
+        assert hook.kwargs.get("timeout") == request.get("timeout")
+        assert hook.kwargs.get("stream") is request.get("stream")
     assert requests.call_args_list[0].kwargs["messages"] == MESSAGES
     first, assistant, feedback = requests.call_args.kwargs["messages"]
-    assert first == MESSAGES[0] and assistant == {"role": "assistant", "content": raw[0].choices[0].message.content}
-    assert feedback["role"] == "user" and "Correct your JSON ONLY RESPONSE" in feedback["content"]
-    assert errors.call_count == (2 if strict else 1)
+    assert [first, assistant] == [*MESSAGES, {"role": "assistant", "content": raw[0].choices[0].message.content}]
+    assert feedback["role"] == "user"
+    assert "Correct your JSON ONLY RESPONSE" in feedback["content"]
     for attempt, error in enumerate(errors.call_args_list, 1):
-        assert isinstance(error.args[0], ValidationError) and "valid integer" in str(error.args[0])
+        assert isinstance(error.args[0], ValidationError)
+        assert "valid integer" in str(error.args[0])
         assert error.kwargs == {"attempt_number": attempt, "max_attempts": 2, "is_last_attempt": attempt == 2}
 
 
 async def test_truncated_stream_is_terminal(asynchronous):
     raw = value_reply("partial", "length")
-    send = (AsyncMock if asynchronous else Mock)(return_value=raw)
+    send = mock_call(asynchronous, return_value=raw)
     with pytest.raises(IncompleteOutputException) as caught:
         await run(send, request={"stream": True}, max_retries=3)
     assert caught.value.last_completion is raw
@@ -181,14 +186,17 @@ async def test_truncated_stream_is_terminal(asynchronous):
 
 async def test_api_errors_preserve_request_and_cause_without_hooks(asynchronous):
     fault = ConnectionError()
-    send = (AsyncMock if asynchronous else Mock)(side_effect=fault)
+    send = mock_call(asynchronous, side_effect=fault)
     with pytest.raises(InstructorRetryException) as caught:
         await run(send, request={"timeout": 15}, max_retries=0)
     error = caught.value
-    assert error.__cause__ is fault and error.n_attempts == 1
-    assert error.last_completion is None and error.failed_attempts == []
-    assert error.messages == MESSAGES and error.create_kwargs == {"messages": MESSAGES, "timeout": 15}
+    assert error.__cause__ is fault
+    assert error.n_attempts == 1
+    assert error.last_completion is None
+    assert error.failed_attempts == []
     send.assert_called_once_with("request-id", messages=MESSAGES, timeout=15)
+    assert error.messages == MESSAGES
+    assert error.create_kwargs == send.call_args.kwargs
 
 
 @given(prior=st.one_of(st.none(), st.text()), billed=st.integers(0, 10**12), label=st.text())

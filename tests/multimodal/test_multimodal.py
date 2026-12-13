@@ -63,7 +63,7 @@ def test_inline_and_local_sources(cls, suffix, mime, body, tmp_path):
     if cls is PDF:
         assert local.to_openai(Mode.RESPONSES_TOOLS)["filename"] == path.name
     assert cls.autodetect(uri) == autodetect_media(uri) == inline
-    assert inline.source == uri and inline.data == local.data == data
+    assert (inline.source, inline.data, local.data) == (uri, data, data)
     assert inline.media_type == local.media_type == mime
     assert autodetect_media(inline) is inline
     if cls is not Audio:
@@ -96,14 +96,11 @@ def test_http_selection_and_timeouts(cls, suffix, mime, body, named, http):
     assert (item.source, item.media_type) == (url, mime)
     if cls is PDF:
         assert convert_contents(item, Mode.MISTRAL_TOOLS) == [{"type": "document_url", "document_url": url}]
-    probes = 1 if cls is Audio else 2
+    # from_url and autodetect both keep known image/document URLs. Only audio needs bytes.
+    probes, downloads, data = (1, 2, encoded(body)) if cls is Audio else (2, 0, None)
     assert head.call_args_list == ([] if named else [call(url, timeout=30)] * probes)
-    if cls is Audio:
-        assert item.data == encoded(body)
-        assert get.call_args_list == [call(url, timeout=30, max_bytes=media.MAX_AUDIO_BYTES)] * 2
-    else:
-        assert item.data is None
-        get.assert_not_called()
+    assert get.call_args_list == [call(url, timeout=30, max_bytes=media.MAX_AUDIO_BYTES)] * downloads
+    assert item.data == data
 
 
 @samples
@@ -117,7 +114,7 @@ def test_public_gcs_download(cls, suffix, mime, body, timeout, tail):
     get.return_value = RemoteContent(body, mime, url)
     with patch.multiple(media, fetch_remote_content=get, probe_remote_content_type=head):
         item = cls.from_gs_url(uri, timeout=timeout)
-        assert item.source == uri and item.data == encoded(body) and item.media_type == mime
+        assert (item.source, item.data, item.media_type) == (uri, encoded(body), mime)
         assert cls.from_url(uri) == cls.autodetect(uri) == item
     limits = {Image: media.MAX_IMAGE_BYTES, PDF: media.MAX_PDF_BYTES, Audio: media.MAX_AUDIO_BYTES}
     assert get.call_args_list == [call(url, timeout=t, max_bytes=limits[cls]) for t in (timeout, 30, 30)]
@@ -256,16 +253,18 @@ def test_data_uri_payload_survives_normalization(cls, mime: str, raw: bytes, par
     request = [{"role": "user", "content": [uri]}]
     block = convert_messages(request, Mode.TOOLS, autodetect_images=True)[0]["content"][0]
     canonical = f"data:{mime};base64,{data}"
-    if cls is Image:
-        assert Image(source=uri, media_type=mime).to_anthropic()["source"]["data"] == data
-        assert block["image_url"] == {"url": canonical}
-    elif cls is PDF:
-        assert PDF(source=uri).to_anthropic()["source"]["data"] == data
-        assert PDF(source=uri).to_openai(Mode.RESPONSES_TOOLS)["file_data"] == canonical
-        assert block["file"] == {"filename": uri if len(uri) <= 255 else "document.pdf", "file_data": canonical}
-    else:
-        assert block["input_audio"] == {"format": "wav", "data": data}
     assert request[0]["content"] == [uri]
+    if cls is Audio:
+        assert block == {"type": "input_audio", "input_audio": {"format": "wav", "data": data}}
+        return
+    inline = cls(source=uri, media_type=mime)
+    assert inline.to_anthropic()["source"]["data"] == data
+    if cls is Image:
+        assert block == {"type": "image_url", "image_url": {"url": canonical}}
+        return
+    assert inline.to_openai(Mode.RESPONSES_TOOLS)["file_data"] == canonical
+    filename = uri if len(uri) <= 255 else "document.pdf"
+    assert block == {"type": "file", "file": {"filename": filename, "file_data": canonical}}
 
 
 def test_bad_or_mismatched_data_uris_are_rejected() -> None:
@@ -308,10 +307,14 @@ def test_suffixless_text_and_line_wrapped_base64_never_probe_local_files(cls, mi
         assert autodetect_media(wrapped) == cls(source=wrapped, data=wrapped, media_type=mime)
 
 
-def test_plain_text_never_probes_local_files():
+@pytest.mark.parametrize(
+    "text",
+    ["Explain this chart.", "背景に何がありますか？", "Which image is this?", "JVBERi" + "!" * 4100],
+    ids=["period", "unicode", "question", "bad-pdf"],
+)
+def test_plain_text_never_probes_local_files(text):
     with patch.object(Path, "is_file", side_effect=AssertionError("unexpected access to local filesystem")):
-        for text in ("Explain this chart.", "背景に何がありますか？", "Which image is this?", "JVBERi" + "!" * 4100):
-            assert autodetect_media(text) is text
+        assert autodetect_media(text) is text
 
 
 @given(payload=st.binary(min_size=1, max_size=128), detect=st.booleans())

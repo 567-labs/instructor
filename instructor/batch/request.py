@@ -91,48 +91,45 @@ class BatchRequest(_Row, Generic[T]):
         return wire_schema(self.response_model)
 
     def _envelope(self, provider: str) -> tuple[str, Payload]:
-        if _uses_responses(provider, self.model):
-            from instructor.v2.providers.openai.handlers import _native_handler
-
-            options = dict(model=self.model, store=False, max_tokens=self.max_tokens, strict=self.strict)
-            _, prepared = _native_handler(self.model).request_handler(
-                response_model=self.response_model, kwargs=options
-            )
-            prepared.pop("messages")
-            return _RESPONSES, prepared
+        model, strict = self.response_model, self.strict
         body: Payload = {"max_tokens": self.max_tokens, "temperature": self.temperature}
-        if provider == "mistral":
-            from mistralai.extra import response_format_from_pydantic_model
+        match provider:
+            case "openai" if _uses_responses(provider, self.model):
+                from instructor.v2.providers.openai.handlers import _native_handler
 
-            fmt = response_format_from_pydantic_model(self.response_model)
-            body["response_format"] = (
-                fmt.model_dump(by_alias=True, exclude_none=True) if isinstance(fmt, BaseModel) else fmt
-            )
-            return provider, body
-        if provider not in ("anthropic", "openai"):
-            raise ValueError(f"Unsupported provider: {provider}")
-        body["model"] = self.model
-        schema = self.get_json_schema()
-        name = self.response_model.__name__
-        if provider == "anthropic":
-            tool = {
-                "name": "extract_data",
-                "description": f"Extract data matching the {name} schema",
-                "input_schema": {"type": "object", "additionalProperties": False, **schema},
-            }
-            default = adaptive_tool_choice(self.model)
-            choice = {"type": "auto"} if default == "auto" else {"type": "tool", "name": tool["name"]}
-            body.update(tools=[tool], tool_choice=choice)
-            if self.temperature is None or default is not None:
-                del body["temperature"]
-            return provider, body
+                options = dict(model=self.model, store=False, max_tokens=self.max_tokens, strict=strict)
+                _, prepared = _native_handler(self.model).request_handler(response_model=model, kwargs=options)
+                prepared.pop("messages")
+                return _RESPONSES, prepared
+            case "openai":
+                from instructor.v2.providers.openai.schema import make_strict_schema
 
-        from instructor.v2.providers.openai.schema import make_strict_schema
+                body["model"] = self.model
+                schema = self.get_json_schema()
+                chat_defaults(body)
+                spec = dict(name=model.__name__, strict=strict, schema=make_strict_schema(schema) if strict else schema)
+                body["response_format"] = {"type": "json_schema", "json_schema": spec}
+            case "anthropic":
+                self._anthropic_tool(body)
+            case "mistral":
+                from instructor.v2.providers.mistral.handlers import mistral_response_format
 
-        chat_defaults(body)
-        spec = {"name": name, "strict": self.strict, "schema": make_strict_schema(schema) if self.strict else schema}
-        body["response_format"] = {"type": "json_schema", "json_schema": spec}
+                body["response_format"] = mistral_response_format(model)
+            case _:
+                raise ValueError(f"Unsupported provider: {provider}")
         return provider, body
+
+    def _anthropic_tool(self, body: Payload) -> None:
+        tool = {
+            "name": "extract_data",
+            "description": f"Extract data matching the {self.response_model.__name__} schema",
+            "input_schema": {"type": "object", "additionalProperties": False, **self.get_json_schema()},
+        }
+        default = adaptive_tool_choice(self.model)
+        choice = {"type": "auto"} if default == "auto" else {"type": "tool", "name": tool["name"]}
+        body.update(model=self.model, tools=[tool], tool_choice=choice)
+        if self.temperature is None or default is not None:
+            del body["temperature"]
 
     def to_openai_format(self) -> Payload:
         return self._record(*self._envelope("openai"))
@@ -148,11 +145,7 @@ class BatchRequest(_Row, Generic[T]):
         # options inside it. IDs, messages and options all use the JSON encoder.
         provider, options = self._envelope(provider)
         suffix = b", " + json.dumps(options)[1:].encode() + b"}\n"
-
-        def encode(row: _Row) -> bytes:
-            return json.dumps(row._record(provider, {}))[:-2].encode() + suffix
-
-        return encode
+        return lambda row: json.dumps(row._record(provider, {}))[:-2].encode() + suffix
 
     def save_to_file(self, file_path_or_buffer: Source, provider: str) -> None:
         """Append one JSONL record. A caller-owned buffer is left open."""

@@ -45,11 +45,9 @@ class CitationMixin(BaseModel):
         regex = require("regex", "citations")
 
         literal = regex.escape(quote)
-        for errors in range(1, budget + 1):
-            match = regex.search(f"({literal}){{e<={errors}}}", context)
-            if match is not None:
-                yield match.span()
-                return
+        matches = (regex.search(f"({literal}){{e<={n}}}", context) for n in range(1, budget + 1))
+        if match := next(filter(None, matches), None):
+            yield match.span()
 
     def get_spans(self, context: str) -> Generator[tuple[int, int]]:
         for quote in self.substring_quotes:

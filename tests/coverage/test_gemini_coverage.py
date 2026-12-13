@@ -45,35 +45,42 @@ def test_genai_rejects_invalid_messages(message, error, reason):
         utils.convert_to_genai_messages([message])
 
 
-@pytest.mark.parametrize("tools", [False, True])
+@pytest.mark.parametrize(
+    "tools,prepare,handler",
+    [
+        (False, utils.handle_genai_structured_outputs, GenAIStructuredOutputsHandler),
+        (True, utils.handle_genai_tools, GenAIToolsHandler),
+    ],
+    ids=["json", "tools"],
+)
 @given(limit=st.integers(1, 1000), explicit=st.booleans())
 @settings(max_examples=12)
-def test_genai_prepares_raw_and_streaming_requests(tools, limit, explicit):
+def test_genai_prepares_raw_and_streaming_requests(tools, prepare, handler, limit, explicit):
     """187517bf, d670d1b6, ee7c522f. Raw calls omit a schema. Streaming wraps the model and keeps native settings."""
-    prepare = utils.handle_genai_tools if tools else utils.handle_genai_structured_outputs
     options: dict[str, Any] = dict(messages=turn("hello"), generation_config={"max_tokens": limit})
+    instruction = None
     if explicit:
+        instruction = "explicit\n\nhistory\n\n"
         options["messages"].append(dict(role="system", content="history"))
         options["system"] = "explicit"
-    handler = GenAIToolsHandler() if tools else GenAIStructuredOutputsHandler()
-    for make in (prepare, handler.prepare_request):
+    for make in (prepare, handler().prepare_request):
         model, raw = make(None, {**options, "temperature": 0.2})
-        assert model is None and raw["contents"][0].parts[0].text == "hello"
-        assert "system" not in raw and "temperature" not in raw
+        assert model is None
+        assert raw["contents"][0].parts[0].text == "hello"
+        assert raw.keys().isdisjoint({"system", "temperature"})
         assert raw["config"].max_output_tokens == limit
-        assert raw["config"].system_instruction == ("explicit\n\nhistory\n\n" if explicit else None)
+        assert raw["config"].system_instruction == instruction
     model, req = prepare(Answer, dict(stream=True, messages=[], config={"thinking_config": {"thinking_budget": limit}}))
     config = req["config"]
-    assert model and issubclass(model, PartialBase)
-    assert config.thinking_config.thinking_budget == limit and config.system_instruction is None
+    assert issubclass(model, PartialBase)
+    assert (config.thinking_config.thinking_budget, config.system_instruction) == (limit, None)
     if tools:
         declaration = config.tools[0].function_declarations[0]
-        assert (
-            declaration.name == model.__name__ and declaration.parameters.properties["value"].type is types.Type.INTEGER
-        )
+        assert declaration.name == model.__name__
+        assert declaration.parameters.properties["value"].type is types.Type.INTEGER
         assert config.tool_config.function_calling_config.mode is types.FunctionCallingConfigMode.ANY
-    else:
-        assert config.response_mime_type == "application/json" and config.response_schema == model.model_json_schema()
+        return
+    assert (config.response_mime_type, config.response_schema) == ("application/json", model.model_json_schema())
 
 
 def test_genai_tools_preserve_native_models_and_raw_conversion_hook(monkeypatch):

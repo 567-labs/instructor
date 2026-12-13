@@ -120,22 +120,21 @@ def _local_ref(schema: Schema, ref: str) -> Schema | bool:
 def schema_children(schema: Schema) -> Iterator[tuple[str, Schema]]:
     """Visit schema positions only. Property names, examples and defaults are data."""
     for key, value in schema.items():
-        if key in _MAPS and isinstance(value, dict):
-            yield from ((f"{key}.{name}", child) for name, child in value.items() if isinstance(child, dict))
-        elif key not in _SUBSCHEMAS:
-            continue
-        elif isinstance(value, dict):
-            yield key, value
-        elif isinstance(value, list):
-            yield from ((f"{key}[{i}]", child) for i, child in enumerate(value) if isinstance(child, dict))
+        match value:
+            case dict() if key in _MAPS:
+                yield from ((f"{key}.{name}", child) for name, child in value.items() if isinstance(child, dict))
+            case dict() if key in _SUBSCHEMAS:
+                yield key, value
+            case list() if key in _SUBSCHEMAS:
+                yield from ((f"{key}[{i}]", child) for i, child in enumerate(value) if isinstance(child, dict))
 
 
 def _title(model: Model) -> str:
     return model.model_json_schema().get("title", model.__name__)
 
 
-def schema_title(model: Model) -> str:
-    return _derived_schema(model, _title)
+def schema_title(model: Model, submitted: str | None = None) -> str:
+    return submitted or _derived_schema(model, _title)
 
 
 def default_description(model: Model) -> str:
@@ -149,13 +148,12 @@ def tool_metadata(model: Model, schema: Schema, parameters: Schema | None = None
         from docstring_parser import parse
 
         doc = parse(model.__doc__)
-    fallback = (doc and doc.short_description) or default_description(model)
-    result = {"name": schema.get("title", model.__name__), "description": schema.get("description", fallback)}
-    if doc is None or parameters is None or "properties" not in parameters:
-        return result
-    properties = parameters["properties"] = parameters["properties"].copy()
-    for param in doc.params:
-        prop = properties.get(param.arg_name)
-        if isinstance(prop, dict) and "description" not in prop and param.description:
-            properties[param.arg_name] = dict(prop, description=param.description)
-    return result
+    fallback = getattr(doc, "short_description", None) or default_description(model)
+    match parameters:
+        case {"properties": properties} if doc is not None:
+            parameters["properties"] = properties | {
+                p.arg_name: dict(prop, description=p.description)
+                for p in reversed(doc.params)
+                if p.description and isinstance(prop := properties.get(p.arg_name), dict) and "description" not in prop
+            }
+    return {"name": schema.get("title", model.__name__), "description": schema.get("description", fallback)}

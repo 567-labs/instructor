@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 from collections.abc import AsyncGenerator, Generator, Iterable
 from types import SimpleNamespace
 
@@ -91,59 +89,65 @@ STREAMS += [(Provider.OPENAI, Mode.JSON), (Provider.OPENAI, Mode.RESPONSES_TOOLS
 STREAMS += [(Provider.ANTHROPIC, mode) for mode in (Mode.TOOLS, Mode.JSON)]
 ADA = User(name="Ada", age=36)
 NUMBER = NumericAnswer(answer=12)
+USERS, INTS = IterableModel(User), IterableModel(int)
+ONE_USER = USERS(tasks=[ADA])
+TWO_USERS = USERS(tasks=[ADA, User(name="Lin", age=29)])
 
 
 def check_stream_request(provider, mode, request, name):
     assert request["stream"] is True
-    if mode is Mode.MD_JSON:
-        assert [row["role"] for row in request["messages"]] == ["system", "user"]
-        assert "json_schema" in request["messages"][0]["content"]
-    elif provider is Provider.XAI and mode is Mode.JSON_SCHEMA:
-        assert request["_xai_json_schema"]["name"] == name
-    elif mode is Mode.TOOLS and provider is not Provider.XAI:
-        (tool,) = request["tools"]
-        assert (tool if provider is Provider.ANTHROPIC else tool["function"])["name"] == name
-        if provider is Provider.OPENAI:
-            assert request["tool_choice"] != "auto"
+    match mode:
+        case Mode.MD_JSON:
+            assert [row["role"] for row in request["messages"]] == ["system", "user"]
+            assert "json_schema" in request["messages"][0]["content"]
+        case Mode.JSON_SCHEMA if provider is Provider.XAI:
+            assert request["_xai_json_schema"]["name"] == name
+        case Mode.TOOLS if provider is not Provider.XAI:
+            assert streams.tool_name(provider, request) == name
+            if provider is Provider.OPENAI:
+                assert request["tool_choice"] != "auto"
 
 
 @pytest.mark.parametrize("provider,mode", STREAMS, ids=lambda p: p.value)
 @given(
-    reply=st.sampled_from([ADA, NUMBER, [ADA], [ADA, User(name="Lin", age=29)]]) | st.lists(st.integers(), max_size=8),
+    reply=st.sampled_from([ADA, NUMBER, ONE_USER, TWO_USERS])
+    | st.builds(INTS, tasks=st.lists(st.integers(), max_size=8)),
     cuts=st.lists(st.integers(0, 1000), max_size=32),
 )
 @example(reply=ADA, cuts=[11])
-@example(reply=[ADA], cuts=[15])
+@example(reply=ONE_USER, cuts=[15])
 @example(reply=NUMBER, cuts=[11, 19])
-@example(reply=[1, 23], cuts=[11, 13])
+@example(reply=INTS(tasks=[1, 23]), cuts=[11, 13])
 async def test_stream_parser_consumes_request_marker(provider, mode, asynchronous, reply, cuts):
     """aa0db2ae, d6561c7a. The prepared schema owns the legacy stream marker for any split."""
     handler_type = mode_registry.get_handler_class(provider, mode)
     assert handler_type
     handler = handler_type()
-    many = isinstance(reply, list)
-    if many:
-        item = type(reply[0]) if reply else int
-        use_hint = mode is Mode.TOOLS and item is User and len(reply) == 1
-        schema = Iterable[User] if use_hint else IterableModel(item)
-    else:
-        schema = streams.partial_api(type(reply))
+    match reply:
+        case IterableBase(tasks=[User()]) if mode is Mode.TOOLS:
+            schema = Iterable[User]
+        case IterableBase():
+            schema = type(reply)
+        case _:
+            schema = streams.partial_api(type(reply))
     model, request = handler.prepare_request(schema, {"stream": True, "messages": []})
-    assert model and issubclass(model, IterableBase) == many
+    assert model
+    assert issubclass(model, IterableBase) == isinstance(reply, IterableBase)
     check_stream_request(provider, mode, request, model.__name__)
-    text = (model(tasks=reply) if many else reply).model_dump_json()
+    text = reply.model_dump_json()
     parts = streams.partition(f"```json\n{text}\n```" if mode is Mode.MD_JSON else text, cuts)
     events = streams.chat_events(provider, mode, model.__name__, parts)
-    source = streams.async_items(events) if asynchronous else iter(events)
+    source = streams.stream_source(events, asynchronous)
     records = handler.parse_response(source, model, validation_context={"id": "stream"}, strict=True)
-    if asynchronous:
-        assert isinstance(records, AsyncGenerator)
-    elif many:
-        assert isinstance(records, Generator)
+    assert isinstance(records, AsyncGenerator) == asynchronous
     items = await streams.collect_items(records, asynchronous)
     if parts[0] == '{"name":"Ad':
         assert items[0].name == "Ad"
-    assert (items if many else items[-1]) == reply
+    if isinstance(reply, IterableBase):
+        assert isinstance(records, (AsyncGenerator, Generator))
+        assert items == reply.tasks
+    else:
+        assert items[-1] == reply
     assert not handler._consume_streaming_flag(model)
 
 
@@ -176,9 +180,9 @@ async def test_iterable_stream_yields_before_reading_ahead_and_closes_its_source
     assert not await streams.parse_stream(handler, model, [], asynchronous, stream=True, strict=None)
     parts = ['{"tasks":[' + ADA.model_dump_json() + ",", "{}]}"]
     chunks = iter(streams.chat_events(provider, Mode.JSON_SCHEMA, model.__name__, parts))
-    source = streams.async_items(chunks) if asynchronous else (chunk for chunk in chunks)
+    source = streams.stream_source(chunks, asynchronous)
     items = handler.parse_response(source, model, stream=True)
-    assert (await anext(items) if asynchronous else next(items)) == ADA
+    assert await streams.next_item(items, asynchronous) == ADA
     assert len(list(chunks)) == 1
-    await streams.resolve(items.aclose() if asynchronous else items.close(), asynchronous)
+    await streams.close_items(items, asynchronous)
     assert getattr(source, "ag_frame" if asynchronous else "gi_frame") is None

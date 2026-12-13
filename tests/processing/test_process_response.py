@@ -52,14 +52,15 @@ async def test_log_visibility_is_independent_of_provider_headers_and_payload(tok
         else:
             env.setenv(key, opt)
         _, opts = handle_response_model(Value, messages=[], extra_headers=headers, api_key=secret)
-        assert opts["extra_headers"] == headers and opts["api_key"] == secret
+        assert (opts["extra_headers"], opts["api_key"]) == (headers, secret)
         assert process_response(raw, response_model=None, stream=False) is raw
         assert await process_response_async(raw, response_model=None) is raw
     record = next(r for r in logs.records if r.getMessage().startswith("Instructor Request"))
     assert (vars(record)["mode"], vars(record)["response_model"]) == (Mode.TOOLS.value, "Value")
+    expected = 2 if opt == "1" else 0
     for entries in (logs.output, [repr(vars(r)) for r in logs.records]):
         assert all(secret not in line for line in entries)
-        assert sum(answer in line for line in entries) == (2 if opt == "1" else 0)
+        assert sum(answer in line for line in entries) == expected
 
 
 @given(

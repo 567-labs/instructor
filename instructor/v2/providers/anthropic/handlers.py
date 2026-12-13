@@ -40,17 +40,21 @@ from instructor.v2.providers.claude import (
 )
 from instructor.v2.providers.claude import extract_system_messages as extract_system_messages
 
+_TOOLS = (Mode.TOOLS, Mode.PARALLEL_TOOLS)
+_JSON = (Mode.JSON, Mode.JSON_SCHEMA)
+
 
 def serialize_message_content(content: Any) -> Any:
     """Preserve native blocks and recursively encode Chat content."""
-    if isinstance(content, str):
-        return {"type": "text", "text": content}
-    if isinstance(content, list):
-        return [serialize_message_content(item) for item in content]
-    if isinstance(content, dict):
-        if isinstance(content.get("type"), str):
+    match content:
+        case str():
+            return {"type": "text", "text": content}
+        case list():
+            return list(map(serialize_message_content, content))
+        case {"type": str()}:
             return content
-        return {k: serialize_message_content(v) for k, v in content.items()}
+        case dict():
+            return {k: serialize_message_content(v) for k, v in content.items()}
     return _model_content(content)
 
 
@@ -78,7 +82,9 @@ def process_messages_for_anthropic(messages: list[Payload]) -> list[Payload]:
     return [_turn(m) for m in messages]
 
 
-def _turn(message: Payload, detect: bool = False) -> Payload:
+def _turn(message: Payload, detect: bool = False, serialize: bool = True) -> Payload:
+    if not serialize:
+        return message
     turn = message.copy()
     value = message.get("content")
     if isinstance(value, list):
@@ -97,8 +103,8 @@ def _prepare(kwargs: Payload, prompt: str | None = None, *, serialize: bool = Tr
     for message in kwargs.get("messages", ()):
         if message["role"] == "system":
             system.extend(_system_parts(message.get("content")))
-        else:
-            turns.append(_turn(message, detect) if serialize else message)
+            continue
+        turns.append(_turn(message, detect, serialize))
     options = {**kwargs, "messages": turns}
     if prompt:
         system.append({"type": "text", "text": prompt})
@@ -123,20 +129,23 @@ class AnthropicHandlerBase(TextStream):
         return check_stop(chunk, reason)
 
     def _extract_chunk_json(self, chunk: Any, slots: ToolSlots | None = None) -> str | None:
-        if self.mode in (Mode.JSON, Mode.JSON_SCHEMA):
+        if self.mode in _JSON:
             return chunk.delta.text or None
-        if self.mode not in (Mode.TOOLS, Mode.PARALLEL_TOOLS):
+        if self.mode not in _TOOLS:
             return None
-        if slots and getattr(chunk, "type", None) == "content_block_start":
-            if chunk.content_block.type == "tool_use":
+        if slots is None:
+            return chunk.delta.partial_json
+        match getattr(chunk, "type", None):
+            case "content_block_start" if chunk.content_block.type == "tool_use":
                 slots.accept(chunk.index, chunk.content_block.name)
-            return None
+                return None
+            case "content_block_start":
+                return None
         value = chunk.delta.partial_json
-        return value if slots is None or slots.accept(getattr(chunk, "index", 0), None) else None
+        return value if slots.accept(getattr(chunk, "index", 0), None) else None
 
     def convert_messages(self, messages: list[Payload], autodetect_images: bool = False) -> list[Payload]:
-        tools = self.mode in (Mode.TOOLS, Mode.PARALLEL_TOOLS)
-        mode = Mode.ANTHROPIC_TOOLS if tools else Mode.ANTHROPIC_JSON
+        mode = Mode.ANTHROPIC_TOOLS if self.mode in _TOOLS else Mode.ANTHROPIC_JSON
         return convert_messages_v1(messages, mode, autodetect_images=autodetect_images)
 
     def handle_reask(self, kwargs: Payload, response: Message, exception: Exception) -> Payload:
@@ -183,15 +192,13 @@ class AnthropicToolsHandler(AnthropicHandlerBase):
         auto = not explicit and choose and requires_auto_tool_choice(kwargs.get("model"), kwargs.get("thinking"))
         prompt = "Return only the tool call and no additional text." if auto else None
         kwargs = _prepare(kwargs, prompt, serialize=not explicit)
-        tools = handle_anthropic_parallel_model(model) if parallel else [tool_schema(model)]
-        kwargs["tools"] = tools
-        if choose:
-            # Schema titles can differ from class names. Force one call only for single models.
-            kwargs["tool_choice"] = (
-                {"type": "auto"}
-                if auto or parallel
-                else {"type": "tool", "name": tools[0]["name"], "disable_parallel_tool_use": True}
-            )
+        tools = kwargs["tools"] = handle_anthropic_parallel_model(model) if parallel else [tool_schema(model)]
+        kwargs.setdefault(
+            "tool_choice",
+            {"type": "auto"}
+            if auto or parallel
+            else {"type": "tool", "name": tools[0]["name"], "disable_parallel_tool_use": True},
+        )
         return model, kwargs
 
     def handle_reask(self, kwargs: Payload, response: Message, exception: Exception) -> Payload:
@@ -199,20 +206,19 @@ class AnthropicToolsHandler(AnthropicHandlerBase):
         if not getattr(response, "content", None):
             return with_messages(kwargs, {"role": "user", "content": hint})
 
-        blocks, results = [], []
+        blocks = []
         for block in response.content:
             try:
                 blocks.append(block.model_dump(exclude_none=True))
             except TypeError:
                 blocks.append(block.model_dump())
-            # Every tool_use must have its own tool_result, even after a validation error.
-            if block.type == "tool_use":
-                results.append({"type": "tool_result", "tool_use_id": block.id, "content": hint, "is_error": True})
-        return with_messages(
-            kwargs,
-            {"role": "assistant", "content": blocks},
-            {"role": "user", "content": results or tool_correction(exception, missing=True)},
-        )
+        results = [
+            {"type": "tool_result", "tool_use_id": block.id, "content": hint, "is_error": True}
+            for block in response.content
+            if block.type == "tool_use"
+        ]
+        feedback = results or tool_correction(exception, missing=True)
+        return with_messages(kwargs, {"role": "assistant", "content": blocks}, {"role": "user", "content": feedback})
 
     def _parse_completion(self, response: Any, model: Model, validate: Validation) -> Any:
         if self.mode == Mode.PARALLEL_TOOLS or self._parallel(model):
@@ -220,9 +226,9 @@ class AnthropicToolsHandler(AnthropicHandlerBase):
                 response, self.mode, validate.context, validate.strict
             )
 
-        name = validate.tool_name or schema_title(model)
+        name = schema_title(model, validate.tool_name)
         blocks = [c for c in getattr(response, "content", None) or () if getattr(c, "type", None) == "tool_use"]
-        calls = named(blocks, name)
+        calls = named(blocks, name, allow_unnamed=not validate.require_name)
         if len(calls) != 1:
             # Preserve the original Pydantic error and its input on invalid cardinality.
             self._single_call.validate_python([json.dumps(c.input) for c in calls])

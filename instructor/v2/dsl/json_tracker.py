@@ -35,21 +35,26 @@ def _open_key(data: dict[str, Any], complete: bool) -> str | None:
     return None if complete else next(reversed(data), None)
 
 
+def _child_path(path: str, key: str | int) -> str:
+    if isinstance(key, str):
+        return f"{path}.{key}" if path else key
+    return f"{path}[{key}]"
+
+
 def _location(data: Any, parts: Sequence[str | int], complete: bool) -> tuple[Any, str, bool] | None:
     """Resolve an exact location and its legacy spelling. Negative indices count from the end."""
     path = ""
     for key in parts:
-        if isinstance(data, dict) and isinstance(key, str) and key in data:
-            path = f"{path}.{key}" if path else key
-            complete = key != _open_key(data, complete)
-            data = data[key]
-        elif isinstance(data, (list, tuple)) and type(key) is int and -len(data) <= key < len(data):
-            index = key if key >= 0 else len(data) + key
-            path += f"[{index}]"
-            complete = complete or index < len(data) - 1
-            data = data[key]
-        else:
-            return None
+        match data:
+            case dict() if isinstance(key, str) and key in data:
+                complete = key != _open_key(data, complete)
+            case list() | tuple() if type(key) is int and -len(data) <= key < len(data):
+                key %= len(data)  # Normalize a negative index.
+                complete = complete or key < len(data) - 1
+            case _:
+                return None
+        data = data[key]
+        path = _child_path(path, key)
     return data, path, complete
 
 
@@ -83,45 +88,47 @@ class JsonCompleteness:
             self._shared_json = json_str
         self._walk(self._data, "", self.document_complete, defer=True)
 
-    def _expand(self, path: str) -> None:
+    def _detach(self) -> None:
         if self._shared_json is not None:
             # A validator may have mutated a shared subtree. Rebuild once from
             # the original JSON before inspecting any descendants.
             self.analyze(self._shared_json)
+
+    def _expand(self, path: str) -> None:
+        self._detach()
         for data in self._complete_subtrees.pop(path, ()):
             self._walk(data, path, complete=True)
 
     def _walk(self, data: Any, path: str, complete: bool = False, defer: bool = False) -> None:
         if complete:
             self._complete_paths.add(path)
-        if not isinstance(data, (dict, list)) or not data:
-            return
-        if complete and defer:
-            self._complete_subtrees.setdefault(path, []).append(data)
-            self._prefix_lengths.add(len(path))
-            return
-        last = len(data) - 1
-        items = data.items() if isinstance(data, dict) else enumerate(data)
+        match data:
+            case dict() | list() if complete and defer and data:
+                self._complete_subtrees.setdefault(path, []).append(data)
+                self._prefix_lengths.add(len(path))
+                return
+            case dict():
+                items = data.items()
+            case list():
+                items = enumerate(data)
+            case _:
+                return
+        last_open = None if complete else len(data) - 1
         for index, (key, child) in enumerate(items):
-            if isinstance(key, str):
-                name = f"{path}.{key}" if path else key
-            else:
-                name = f"{path}[{key}]"
-            self._walk(child, name, complete or index < last, defer)
+            self._walk(child, _child_path(path, key), index != last_open, defer)
 
     def is_path_complete(self, path: str | tuple[str | int, ...]) -> bool:
         """Use an exact tuple of keys and indices, or a legacy dotted/indexed string."""
         if isinstance(path, tuple):
-            if self._shared_json is not None:
-                self.analyze(self._shared_json)
+            self._detach()
             match = _location(self._data, path, self.document_complete)
             return match is not None and match[2]
         if path in self._complete_paths:
             return True
         # Bound prefix checks by actual ancestors, even for keys made of punctuation.
-        for n in self._prefix_lengths:
-            if (not n or path[n : n + 1] in (".", "[")) and path[:n] in self._complete_subtrees:
-                self._expand(path[:n])
+        ancestors = (path[:n] for n in self._prefix_lengths if not n or path.startswith((".", "["), n))
+        for prefix in self._complete_subtrees.keys() & ancestors:
+            self._expand(prefix)
         return path in self._complete_paths
 
     def get_complete_paths(self) -> set[str]:

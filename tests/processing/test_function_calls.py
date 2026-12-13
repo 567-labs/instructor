@@ -3,14 +3,13 @@
 import json
 
 import pytest
-from anthropic.types import TextBlock
 from hypothesis import given, strategies as st
 from pydantic import BaseModel, ValidationError
 
 from instructor import Mode, OpenAISchema, Provider, ResponseSchema, openai_schema, response_schema
 from instructor.core.exceptions import IncompleteOutputException, InstructorError
-from tests.coverage._anthropic import message
 from tests.coverage._openai import chat_completion, tool_call
+from tests.v2._answers import sdk_response
 
 
 class Answer(ResponseSchema):
@@ -64,9 +63,9 @@ def test_length_takes_precedence_even_when_the_payload_is_valid(legacy, data):
 @given(st.integers(0, 31))
 def test_anthropic_preserves_escaped_controls_and_only_relaxes_raw_controls_when_requested(code):
     value = f"before{chr(code)}after"
-    escaped = message(TextBlock(type="text", text=json.dumps({"data": value})))
+    escaped = sdk_response(Provider.ANTHROPIC, [], text=json.dumps({"data": value}))
     assert Answer.from_response(escaped, mode=Mode.JSON, provider=Provider.ANTHROPIC, strict=True).data == value
-    raw = message(TextBlock(type="text", text='{"data":"' + value + '"}'))
+    raw = sdk_response(Provider.ANTHROPIC, [], text='{"data":"' + value + '"}')
     assert Answer.from_response(raw, mode=Mode.JSON, provider=Provider.ANTHROPIC, strict=False).data == value
     with pytest.raises(ValidationError) as failure:
         Answer.from_response(raw, mode=Mode.JSON, provider=Provider.ANTHROPIC, strict=True)

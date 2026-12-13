@@ -36,7 +36,10 @@ Check tool names in custom gateways and saved replies. Chat and Messages
 use the JSON schema title. Google and Bedrock use the class name. Native
 xAI uses the class name for a single tool and the title for parallel tools.
 Responses reads the first matching call with arguments in tool mode.
-A single unnamed call still works in older Chat recordings.
+If a request hook renames the result tool, the submitted name takes precedence.
+A single unnamed call still works in older Chat recordings with no competing
+tools. When a request declares several tools, the result must identify its
+function. A stream can omit the name on later fragments of that same call.
 
 On Chat Completions, Mistral and Writer, each replayed call gets a result.
 Retries omit undeclared calls and text-only retries omit all calls. Instructor

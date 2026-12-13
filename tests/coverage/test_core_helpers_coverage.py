@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-import builtins
 import json
 import logging
+import sys
 import threading
 import warnings
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -194,18 +195,8 @@ def test_update_total_usage_accepts_missing_response() -> None:
 def test_update_total_usage_tolerates_missing_optional_anthropic_support(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    class Response:
-        usage = {"input_tokens": 2, "output_tokens": 3}
-
-    real_import = builtins.__import__
-
-    def import_without_anthropic_usage(name: str, *args: Any, **kwargs: Any) -> Any:
-        if name == "instructor.v2.providers.anthropic.usage":
-            raise ImportError("anthropic usage support is unavailable")
-        return real_import(name, *args, **kwargs)
-
-    response = Response()
-    monkeypatch.setattr(builtins, "__import__", import_without_anthropic_usage)
+    response = SimpleNamespace(usage={"input_tokens": 2, "output_tokens": 3})
+    monkeypatch.setitem(sys.modules, "instructor.v2.providers.anthropic.usage", None)
     caplog.set_level(logging.DEBUG, logger="instructor")
 
     total_usage = CompletionUsage(prompt_tokens=0, completion_tokens=0, total_tokens=0)

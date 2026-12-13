@@ -43,24 +43,24 @@ def _binary_part(media: Image | PDF, limit: int, *, prefer_url: bool = False) ->
 
 
 def _wait_for_active_file(file: Any, get_file: Any, retry_delay: float = 10, max_retries: int = 20) -> Any:
-    """Poll an uploaded GenAI file until it is ACTIVE; fail fast on FAILED."""
+    """Poll only pending files. A terminal state takes precedence over the retry limit."""
     import time
 
     from google.genai.types import FileState
 
-    while file.state != FileState.ACTIVE:
-        if file.state == FileState.FAILED:
-            detail = getattr(file, "error", None) or file.name
-            raise ValueError(f"GenAI file processing failed: {detail}")
-        file_name = file.name
-        if file_name is None:
-            raise ValueError("Cannot poll a pending GenAI file without a file name")
-        if max_retries <= 0:
-            raise Exception("Max retries reached. File upload has been started but is still pending")
+    while True:
+        match file.state:
+            case FileState.ACTIVE:
+                return file
+            case FileState.FAILED:
+                raise ValueError(f"GenAI file processing failed: {getattr(file, 'error', None) or file.name}")
+            case _ if (name := file.name) is None:
+                raise ValueError("Cannot poll a pending GenAI file without a file name")
+            case _ if max_retries <= 0:
+                raise Exception("Max retries reached. File upload has been started but is still pending")
         time.sleep(retry_delay)
-        file = get_file(name=file_name)
+        file = get_file(name=name)
         max_retries -= 1
-    return file
 
 
 _P = TypeVar("_P")
@@ -104,16 +104,17 @@ def extract_multimodal_content(contents: list[Any], autodetect_images: bool = Tr
     types = _types()
     result: list[Any] = []
     for content in contents:
-        if isinstance(content, types.File):
-            result.append(content)
-            continue
-        if not isinstance(content, types.Content):
-            raise ValueError(
-                f"Unsupported content type: {type(content)}. This should only be used for the Google types"
-            )
-        if not content.parts:
-            raise ValueError("Content parts are empty")
-        # Retain SDK subclasses and metadata, with a private list for converted parts.
-        parts = list(map(_detect_part, content.parts)) if autodetect_images else list(content.parts)
-        result.append(content.model_copy(update={"parts": parts}))
+        match content:
+            case types.File():
+                result.append(content)
+            case types.Content(parts=parts) if parts:
+                # Preserve native subclasses and metadata, using a fresh list of parts.
+                items = list(map(_detect_part, parts)) if autodetect_images else list(parts)
+                result.append(content.model_copy(update={"parts": items}))
+            case types.Content():
+                raise ValueError("Content parts are empty")
+            case _:
+                raise ValueError(
+                    f"Unsupported content type: {type(content)}. This should only be used for the Google types"
+                )
     return result

@@ -31,17 +31,15 @@ class Person(BaseModel):
 def test_response_tool_is_appended_without_overriding_caller_choice(count, choice):
     """20c01558. Extra tools and choices cannot strip a response model description."""
     tools = [{"type": "function", "name": f"extra{i}"} for i in range(count)]
-    options: dict[str, Any] = {"tools": tools} if tools else {}
-    if choice:
-        options["tool_choice"] = choice
+    options: dict[str, Any] = {k: v for k, v in {"tools": tools, "tool_choice": choice}.items() if v}
     _, request = handler.prepare_request(Person, options)
     function = pydantic_function_tool(Person)["function"]
     assert len(tools) == count
     assert request["tools"][:-1] == tools
     tool = request["tools"][-1]
     assert tool["description"] == function["description"]
-    assert tool["type"] == "function" and tool["name"] == "Person"
-    assert request.get("tool_choice") == (choice or (None if tools else {"type": "function", "name": "Person"}))
+    assert (tool["type"], tool["name"]) == ("function", "Person")
+    assert request.get("tool_choice") == (choice if options else {"type": "function", "name": "Person"})
 
 
 @pytest.mark.parametrize(
@@ -56,7 +54,8 @@ def test_reconcile_text_with_the_tool_schema_without_mutating_the_input(format):
         "verbosity": "low",
         "format": {"type": "json_schema", "name": "Person", "strict": True, "schema": schema},
     }
-    assert text["format"] is format and request["text"] is not text
+    assert text["format"] is format
+    assert request["text"] is not text
     assert request["text"]["format"]["schema"] == request["tools"][0]["parameters"]
     _, matching = handler.prepare_request(Person, {"text": request["text"]})
     assert matching["text"] is request["text"]
@@ -83,16 +82,17 @@ def test_corrections_skip_reasoning_and_identify_each_failed_call(arguments):
     for i, message in enumerate(messages[1:]):
         assert message["role"] == "user"
         text = message["content"]
-        assert "Field required" in text and "Validation Error found" in text
+        assert "Field required" in text
+        assert "Validation Error found" in text
         if not arguments:
             assert "Recall the function correctly" in text
             continue
         assert f"tool call name=Person, id=id{i}" in text
-        if arguments[i] and "name" in arguments[i]:
-            assert "fix the errors with" in text and arguments[i] in text
-        else:
-            assert "empty arguments" in text and "MUST populate ALL required fields" in text
-            assert "fix the errors with" not in text
+        invalid = arguments[i] == '{"name": 123}'
+        assert ("fix the errors with" in text) == invalid
+        assert ('{"name": 123}' in text) == invalid
+        assert ("empty arguments" in text) != invalid
+        assert ("MUST populate ALL required fields" in text) != invalid
 
 
 def completion(arguments, *, incomplete=False, reason=None):
@@ -134,7 +134,8 @@ def test_incomplete_fails_before_validation(answer, reason, arguments):
     original = response.model_dump()
     with pytest.raises(IncompleteOutputException, match="incomplete") as caught:
         handler.parse_response(response, model)
-    assert caught.value.last_completion is response and response.model_dump() == original
+    assert caught.value.last_completion is response
+    assert response.model_dump() == original
     assert reason in str(caught.value) if reason else "max_tokens" not in str(caught.value)
     assert calls == []
 
@@ -143,6 +144,7 @@ def test_empty_completed_call_warns_and_validates_default(answer, caplog):
     model, calls = answer
     response = completion("{}")
     result = handler.parse_response(response, model)
-    assert type(result) is model and result.name == "Ada"
-    assert calls == ["Ada"] and result._raw_response is response
+    assert type(result) is model
+    assert calls == [result.name] == ["Ada"]
+    assert result._raw_response is response
     assert "empty arguments" in caplog.text

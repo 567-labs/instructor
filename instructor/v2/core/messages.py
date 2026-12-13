@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable, Mapping
+from functools import lru_cache
+from importlib import import_module
+from types import ModuleType
 from typing import TYPE_CHECKING, Any, Literal
 
 from instructor.v2.core.errors import IncompleteOutputException, check_stop, malformed
@@ -18,6 +21,12 @@ if TYPE_CHECKING:
 ChatFamily = Literal["OpenAI", "Mistral", "xAI", "Writer", "Anthropic"]
 
 
+@lru_cache(maxsize=16)
+def _adapter(provider: str, feature: Literal["templating", "multimodal", "_responses"]) -> ModuleType:
+    """Load the selected adapter on demand. Only module references are cached."""
+    return import_module(f"instructor.v2.providers.{provider}.{feature}")
+
+
 def optional_message(response: Any) -> Any:
     choices = getattr(response, "choices", None)
     return getattr(choices[0], "message", None) if choices else None
@@ -28,8 +37,9 @@ def first_message(response: Any, family: ChatFamily, mode: Mode) -> Any:
     choices = getattr(response, "choices", None)
     choice = choices[0] if choices else None
     message = getattr(choice, "message", None)
+    completion = choice if family == "Anthropic" else response
     if check_stop(response, getattr(choice, "finish_reason", None), getattr(message, "refusal", None)):
-        raise IncompleteOutputException(last_completion=choice if family == "Anthropic" else response)
+        raise IncompleteOutputException(last_completion=completion)
     if message is not None:
         return message
     label = mode.name if family in ("Mistral", "Anthropic") else mode.value
@@ -56,14 +66,15 @@ def append_system_instruction(message: Payload, instruction: str) -> None:
     if not isinstance(content, list):
         message["content"] = f"{content}\n\n{instruction}" if isinstance(content, str) and content else instruction
         return
-    for part in content:
-        if isinstance(part, dict) and isinstance(part.get("text"), str):
-            part["text"] += f"\n\n{instruction}"
-            return
+    parts = (p for p in content if isinstance(p, dict) and isinstance(p.get("text"), str))
+    if (part := next(parts, None)) is not None:
+        part["text"] += f"\n\n{instruction}"
+        return
     content.append({"type": "text", "text": instruction})
 
 
 _HISTORY = ("messages", "contents", "chat_history")
+_PLAIN = {"role", "content"}
 
 
 def extract_messages(kwargs: Payload) -> Any:
@@ -76,6 +87,8 @@ def copy_blocks(parts: list[Any]) -> list[Any]:
 
 def copy_message(message: Payload) -> Payload:
     """Detach writable text blocks and preserve opaque SDK objects."""
+    if not isinstance(message, dict):
+        return message
     copied = message.copy()
     for field in ("content", "parts"):
         if isinstance(parts := copied.get(field), list):
@@ -84,7 +97,7 @@ def copy_message(message: Payload) -> Payload:
 
 
 def copy_messages_for_mutation(messages: list[Payload]) -> list[Payload]:
-    return [copy_message(m) if isinstance(m, dict) else m for m in messages]
+    return list(map(copy_message, messages))
 
 
 def json_correction(exception: Exception, attempt: Any) -> Payload:
@@ -102,6 +115,18 @@ def with_messages(kwargs: Payload, *messages: Any) -> Payload:
     return {**kwargs, "messages": [*kwargs.get("messages", ()), *messages]}
 
 
+def _tool_replies(assistant: Payload, message: Any, text: str, tools: Iterable[Any] | None) -> list[Payload]:
+    if isinstance(reasoning := getattr(message, "reasoning_content", None), str):
+        assistant["reasoning_content"] = reasoning
+    if not (calls := assistant.pop("tool_calls", ())):
+        return []
+    names = {read_field(read_field(tool, "function"), "name") for tool in tools or ()}
+    selected = [c for c in calls if not names or c.get("function", {}).get("name") in names]
+    if selected:
+        assistant["tool_calls"] = selected
+    return [{"role": "tool", "tool_call_id": c["id"], "name": c["function"]["name"], "content": text} for c in selected]
+
+
 def replay_chat(kwargs: Payload, response: Any, text: str, *, tools: bool = False) -> Payload:
     """Replay complete calls with their results. A partial reply gets plain feedback."""
     feedback = {"role": "user", "content": text}
@@ -109,19 +134,9 @@ def replay_chat(kwargs: Payload, response: Any, text: str, *, tools: bool = Fals
         return with_messages(kwargs, feedback)
     try:
         assistant: Payload = dict(dump_message(message))
-        if tools and isinstance(reasoning := getattr(message, "reasoning_content", None), str):
-            assistant["reasoning_content"] = reasoning
-        calls = assistant.pop("tool_calls", ())
-        if tools and calls:
-            names = {read_field(read_field(tool, "function"), "name") for tool in kwargs.get("tools") or ()}
-            selected = [c for c in calls if not names or c.get("function", {}).get("name") in names]
-            if selected:
-                assistant["tool_calls"] = selected
-                replies = [
-                    {"role": "tool", "tool_call_id": c["id"], "name": c["function"]["name"], "content": text}
-                    for c in selected
-                ]
-                return with_messages(kwargs, assistant, *replies)
+        if tools and (replies := _tool_replies(assistant, message, text, kwargs.get("tools"))):
+            return with_messages(kwargs, assistant, *replies)
+        assistant.pop("tool_calls", None)
     except (AttributeError, KeyError, TypeError):
         assistant = {"role": getattr(message, "role", "assistant"), "content": getattr(message, "content", "") or ""}
     return with_messages(kwargs, assistant, feedback)
@@ -145,38 +160,41 @@ def dump_message(message: ChatCompletionMessage) -> ChatCompletionMessageParam:
     reply: ChatCompletionMessageParam = {"role": message.role, "content": content}
     if getattr(message, "tool_calls", None) is not None:
         reply["tool_calls"] = message.model_dump()["tool_calls"]
-    if getattr(message, "function_call", None) is not None:
-        if not isinstance(content, str):
-            content = "".join(
-                part.get(kind, "")
-                for part in content
-                if isinstance(part, dict) and (kind := part.get("type")) in ("text", "refusal")
-            )
-        reply["content"] = content + json.dumps(message.model_dump()["function_call"])
+    if getattr(message, "function_call", None) is None:
+        return reply
+    if not isinstance(content, str):
+        content = "".join(
+            part.get(kind, "")
+            for part in content
+            if isinstance(part, dict) and (kind := part.get("type")) in ("text", "refusal")
+        )
+    reply["content"] = content + json.dumps(message.model_dump()["function_call"])
     return reply
 
 
 def merge_consecutive_messages(messages: list[Payload]) -> list[Payload]:
-    """Join adjacent plain turns without crossing tool or metadata boundaries."""
+    """Merge adjacent plain turns only. Keep metadata-bearing turns separate."""
     flat = all(isinstance(m.get("content", ""), str) for m in messages)
-    turns: list[Payload] = []
-    can_merge = False
+    append = list.append if flat else _append_blocks
+    groups: list[tuple[Payload, list[Any]]] = []
+    previous, mergeable = None, False
     for message in messages:
         role = message.get("role", "user")
-        content = message.get("content", "")
-        if not flat and (isinstance(content, str) or content is None):
-            content = {"type": "text", "text": content or ""}
-        parts = content if isinstance(content, list) else [content]
-        plain = message.keys() <= {"role", "content"}
-        if can_merge and plain and turns[-1]["role"] == role:
-            turns[-1]["content"].extend(parts)
-        else:
-            turns.append(dict(message, role=role, content=list(parts)))
-        can_merge = plain
-    if flat:
-        for turn in turns:
-            turn["content"] = "\n\n".join(turn["content"])
-    return turns
+        plain = _PLAIN.issuperset(message)
+        if role != previous or not mergeable or not plain:
+            previous, mergeable, parts = role, plain, []
+            groups.append((message, parts))
+        append(parts, message.get("content", ""))
+    return [dict(m, role=m.get("role", "user"), content="\n\n".join(parts) if flat else parts) for m, parts in groups]
+
+
+def _append_blocks(parts: list[Any], value: Any) -> None:
+    if isinstance(value, list):
+        parts.extend(value)
+    elif isinstance(value, str) or value is None:
+        parts.append({"type": "text", "text": value or ""})
+    else:
+        parts.append(value)
 
 
 def get_message_content(message: Mapping[str, object] | None) -> list[Any]:
@@ -200,40 +218,38 @@ def with_instruction(
     return merge_consecutive_messages(messages) if merge else messages
 
 
-def _convert_content(content: Any, mode: Mode, autodetect: bool) -> str | list[Payload]:
+def _convert_turn(message: Payload, mode: Mode, autodetect: bool) -> Payload:
+    msg = message.copy()
+    if msg["role"] == "assistant" and msg.get("content") is None and any(map(msg.get, ("tool_calls", "function_call"))):
+        return msg
+    content = msg["content"]
     if not content:
-        return []
+        msg["content"] = []
+        return msg
     if isinstance(content, str) and not autodetect:
-        return content
+        return msg
 
     from instructor.v2.core.multimodal import _detect_content, convert_contents
 
-    if autodetect:
-        content = [_detect_content(item) for item in content] if isinstance(content, list) else _detect_content(content)
-    return convert_contents(content, mode)
+    match content:
+        case list() if autodetect:
+            content = list(map(_detect_content, content))
+        case _ if autodetect:
+            content = _detect_content(content)
+    msg["content"] = convert_contents(content, mode)
+    return msg
 
 
 def convert_messages(messages: Iterable[Payload], mode: Mode, autodetect_images: bool = False) -> list[Payload]:
     """Convert media on demand and preserve all provider metadata, including empty tool turns."""
     responses = mode in RESPONSES_MODES
     if responses:
-        from instructor.v2.providers.openai._responses import response_inputs
-
-        messages = response_inputs(messages)
+        messages = _adapter("openai", "_responses").response_inputs(messages)
     converted = []
     for message in messages:
-        if "type" in message:
-            if not responses and message["type"] not in {"audio", "image"}:
-                raise ValueError(f"Unsupported message type: {message['type']}")
-            converted.append(message)
-            continue
-        turn = message.copy()
-        converted.append(turn)
-        if (
-            turn["role"] == "assistant"
-            and turn.get("content") is None
-            and (turn.get("tool_calls") or turn.get("function_call"))
-        ):
-            continue
-        turn["content"] = _convert_content(turn["content"], mode, autodetect_images)
+        if "type" not in message:
+            message = _convert_turn(message, mode, autodetect_images)
+        elif not responses and message["type"] not in {"audio", "image"}:
+            raise ValueError(f"Unsupported message type: {message['type']}")
+        converted.append(message)
     return converted

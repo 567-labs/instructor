@@ -12,7 +12,8 @@ provider and validate the returned data locally.
 
 `from_provider()` looks up the exact prefix before the first slash in
 `ProviderSpec`. That entry names the SDK, wrapper and [default mode](concepts/from_provider.md#supported-providers).
-The factory checks the requested mode before loading the SDK.
+The factory checks the requested mode before loading the SDK. Groq, Fireworks
+and Cerebras use their own SDKs with the OpenAI Chat handlers.
 
 For `openrouter/google/gemini-3.8-flash`, it creates an OpenAI client with
 [OpenRouter’s URL and key](integrations/openrouter.md), then calls `from_openrouter`
@@ -88,7 +89,9 @@ and share the same preparation, parsing and usage accounting.
 ### Streaming Iterable
 
 [Iterable results](concepts/iterable.md) yield validated items as they close.
-Each request owns its parser state. Close the iterator if you stop early.
+Each request owns its decoder. Sync and async streams both call `feed()`
+for each event and `finish()` at the end to check for incomplete output.
+Close the iterator if you stop early.
 
 ### Partial Objects
 

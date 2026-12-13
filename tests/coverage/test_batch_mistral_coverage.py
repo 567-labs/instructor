@@ -7,6 +7,7 @@ job-status normalization, without contacting the API.
 from __future__ import annotations
 
 import io
+import json
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any, cast
@@ -14,9 +15,9 @@ from unittest.mock import Mock, patch
 
 import pytest
 from hypothesis import given, settings, strategies as st
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from instructor.batch import BatchProcessor
+from instructor.batch import BatchProcessor, BatchRequest
 from instructor.batch.models import BatchJobInfo, BatchStatus
 from instructor.batch.providers import mistral as mistral_module
 from instructor.batch.providers.mistral import MistralProvider
@@ -85,12 +86,11 @@ def test_missing_key(monkeypatch, sdk):
     sdk.jobs.get.assert_not_called()
 
 
-@pytest.mark.parametrize("model", [None, "other"])
-def test_processor_forwards_model(sdk, model):
+@pytest.mark.parametrize("options,expected", [({}, "small"), ({"model": "other"}, "other")])
+def test_processor_forwards_model(sdk, options, expected):
     processor = BatchProcessor("mistral/small", Person)
-    options = {"model": model} if model else {}
     assert processor.submit_batch(io.BytesIO(b"{}"), **options) == "batch_123"
-    assert sdk.jobs.create.call_args.kwargs["model"] == (model or "small")
+    assert sdk.jobs.create.call_args.kwargs["model"] == expected
 
 
 def test_refuse_invalid_submission(sdk):
@@ -224,16 +224,24 @@ def test_mistral_timestamp_encodings(epoch, invalid):
         assert job.timestamps.completed_at is None
 
 
-def test_sdk_one_response_format_serializes_aliases(monkeypatch: pytest.MonkeyPatch) -> None:
-    from mistralai import extra
-    from pydantic import Field
+def test_immediate_and_batch_schemas_close_objects_without_rewriting_defaults_or_examples():
+    from instructor.v2.providers.mistral.handlers import MistralJSONSchemaHandler
 
-    from instructor.batch.request import BatchRequest
+    class Item(BaseModel):
+        type: str = "object"
+        value: float | None = Field(default=None, ge=0, le=9.5)
 
-    class LegacyFormat(BaseModel):
-        schema_value: dict[str, str] = Field(alias="schema")
+    class Result(BaseModel):
+        item: Item = Field(default=Item(), alias="record", examples=[{"type": "object"}])
 
-    legacy = LegacyFormat.model_validate({"schema": {"type": "object"}})
-    monkeypatch.setattr(extra, "response_format_from_pydantic_model", lambda _model: legacy)
-    request = BatchRequest[Person](custom_id="r", model="mistral", response_model=Person, messages=[])
-    assert request.to_mistral_format()["body"]["response_format"] == {"schema": {"type": "object"}}
+    schema = Result.model_json_schema()
+    schema["additionalProperties"] = schema["$defs"]["Item"]["additionalProperties"] = False
+    expected = {"type": "json_schema", "json_schema": {"name": "Result", "schema": schema, "strict": True}}
+    _, request = MistralJSONSchemaHandler().prepare_request(Result, {})
+    batch = BatchRequest(custom_id="r", model="mistral", response_model=Result, messages=[])
+    serialized = batch.to_mistral_format()["body"]["response_format"]
+    assert request["response_format"] == serialized == expected
+    request["response_format"]["json_schema"]["schema"]["properties"]["record"].clear()
+    buffer = io.BytesIO()
+    batch.save_to_file(buffer, "mistral")
+    assert json.loads(buffer.getvalue())["body"]["response_format"] == serialized == expected

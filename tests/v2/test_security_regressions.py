@@ -24,7 +24,7 @@ from instructor.v2.providers.anthropic.multimodal import pdf_to_anthropic
 from instructor.v2.validation.async_validators import async_field_validator, async_model_validator
 from tests._http_server import QuietHandler, serve
 from tests.coverage._openai import chat_completion
-from tests.coverage._streams import resolve
+from tests.coverage._streams import collect_items, resolve
 from tests.v2._answers import Value as Answer
 
 
@@ -189,6 +189,9 @@ async def test_cache_rejects_marked_model(local_provider, asynchronous):
         for stream in (False, True):
             with pytest.raises(ValueError, match="async validators are not supported"):
                 await resolve(client.create(Nested, messages, cache=cache, stream=stream), asynchronous)
+        for create in (client.create_partial, client.create_iterable):
+            with pytest.raises(ValueError, match="async validators are not supported"):
+                await collect_items(create(messages=messages, response_model=Nested, cache=cache), asynchronous)
         lookup.assert_not_called()
     assert not calls
 

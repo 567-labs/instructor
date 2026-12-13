@@ -31,12 +31,11 @@ def test_fenced_examples_preserve_diagnostic_line_numbers(tmp_path, monkeypatch,
 
 def test_install_commands_refer_to_published_extras():
     extras = set(metadata("instructor").get_all("Provides-Extra") or ())
-    paths = [*Path(".").glob("README*.md"), Path("docs/llms.txt"), *Path("docs").rglob("*.md")]
-    for path in paths:
-        if path.parts[1:2] in (("blog",), ("templates",)):
-            continue
-        for group in re.findall(r"instructor\[([\w,-]+)\]", path.read_text()):
-            assert set(group.replace("_", "-").split(",")) <= extras, (path, group)
+    guides = (p for p in Path("docs").rglob("*.md") if p.parts[1] not in {"blog", "templates"})
+    for path in (*Path(".").glob("README*.md"), Path("docs/llms.txt"), *guides):
+        groups = re.findall(r"instructor\[([\w,-]+)\]", path.read_text())
+        requested = {name.replace("_", "-") for group in groups for name in group.split(",")}
+        assert requested <= extras, (path, requested - extras)
 
 
 @pytest.mark.parametrize("path", [*sorted(Path("docs/cli").glob("*.md")), Path("docs/concepts/batch.md")], ids=str)

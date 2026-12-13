@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Sequence
 from copy import deepcopy
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
+from instructor import _optional as sdk
 from instructor._types import Message
 from instructor.v2.core import multimodal
 from instructor.v2.core.errors import ConfigurationError
@@ -17,13 +18,6 @@ from instructor.v2.dsl.parallel import google_calls
 from instructor.v2.dsl.partial import _partials
 from instructor.v2.providers.genai.request import OPENAI_TO_GEMINI_MAP
 from instructor.v2.providers.genai.request import update_genai_kwargs as update_genai_kwargs
-
-if TYPE_CHECKING:
-    from google.genai import types as genai_types
-    from google.genai.types import Content as GenAIContent
-    from google.genai.types import File as GenAIFile
-else:
-    GenAIContent = GenAIFile = Any
 
 
 def first_candidate(response: Any) -> Any:
@@ -37,12 +31,13 @@ def extract_gemini_chunk_text(chunk: Any) -> str | None:
     except (AttributeError, ValueError):
         candidate = first_candidate(chunk)
         parts = getattr(getattr(candidate, "content", None), "parts", None) or ()
-        if not parts and getattr(candidate, "finish_reason", None) in ("STOP", "MAX_TOKENS"):
-            return None  # The stream decoder handles token limits separately.
         text = "".join(getattr(p, "text", None) or "" for p in parts if not getattr(p, "thought", False))
-        if text:
-            return text
-        raise
+        match text:
+            case "" if not parts and getattr(candidate, "finish_reason", None) in ("STOP", "MAX_TOKENS"):
+                return None  # The stream decoder handles token limits separately.
+            case "":
+                raise
+        return text
 
 
 def finish_reason(response: Any) -> str:
@@ -87,7 +82,11 @@ _PARAMETERS = frozenset(
 )
 
 
-def _schema_target(schema: Payload, ref: str) -> Payload:
+def _schema_target(schema: Payload, ref: str, active: frozenset[str], remaining: int) -> Payload:
+    if ref in active:
+        raise ConfigurationError("Recursive references cannot be expanded into Google tool parameters")
+    if not remaining:
+        raise ConfigurationError("Google tool schema reference expansion limit exceeded")
     try:
         target = _local_ref(schema, ref)
         if not isinstance(target, dict):
@@ -98,17 +97,17 @@ def _schema_target(schema: Payload, ref: str) -> Payload:
 
 
 def _project(node: Payload) -> None:
-    variants = node.get("anyOf", ())
-    non_null = [item for item in variants if item.get("type") != "null"] if len(variants) == 2 else ()
-    if len(non_null) == 1:
-        del node["anyOf"]
-        node.update(non_null[0] | node, nullable=True)
-    if "const" in node and node.get("type") in ("integer", "string"):
-        node.setdefault("enum", [node["const"]])
+    match node.get("anyOf"):
+        case [{"type": "null"}, value] | [value, {"type": "null"}] if value.get("type") != "null":
+            del node["anyOf"]
+            node.update(value | node, nullable=True)
+    match node:
+        case {"type": "integer"} if "enum" in node or "const" in node:
+            node["enum"] = list(map(str, node.get("enum", [node.get("const")])))
+        case {"type": "string", "const": value}:
+            node.setdefault("enum", [value])
     if "enum" in node:
         node.setdefault("format", "enum")
-        if node.get("type") == "integer":
-            node["enum"] = [str(value) for value in node["enum"]]
     unsupported = [key for key, value in node.items() if key not in _PARAMETERS or value is None]
     for key in unsupported:
         del node[key]
@@ -123,13 +122,9 @@ def map_to_gemini_function_schema(obj: Payload) -> Payload:
     def visit(node: Payload, active: frozenset[str]) -> None:
         nonlocal remaining
         while isinstance(ref := node.get("$ref"), str):
-            if ref in active:
-                raise ConfigurationError("Recursive references cannot be expanded into Google tool parameters")
-            if not remaining:
-                raise ConfigurationError("Google tool schema reference expansion limit exceeded")
+            target = _schema_target(obj, ref, active, remaining)
             remaining -= 1
             active = active | {ref}
-            target = _schema_target(obj, ref)
             del node["$ref"]
             node.update(deepcopy(target) | node)
         node.pop("$defs", None)
@@ -145,11 +140,9 @@ def _google_parameters(model: Model) -> Payload:
     return map_to_gemini_function_schema(model.model_json_schema())
 
 
-def map_to_genai_schema(obj: Payload | Model) -> genai_types.Schema:
-    from google.genai import types
-
+def map_to_genai_schema(obj: Payload | Model) -> sdk.genai.types.Schema:
     schema = wire_schema(obj, _google_parameters) if isinstance(obj, type) else map_to_gemini_function_schema(obj)
-    return types.Schema.model_validate(schema)
+    return sdk.genai.types.Schema.model_validate(schema)
 
 
 def extract_genai_system_message(messages: Sequence[object]) -> str:
@@ -161,49 +154,48 @@ def extract_genai_system_message(messages: Sequence[object]) -> str:
     return system
 
 
-def _part(item: Any) -> genai_types.Part:
-    from google.genai import types
+def _part(item: Any) -> sdk.genai.types.Part:
+    types = sdk.genai.types
+    match _unpack_text(item):
+        case types.Part() as part:
+            return part
+        case str(text):
+            return types.Part.from_text(text=text)
+        case (multimodal.Image() | multimodal.Audio() | multimodal.PDF()) as media:
+            return media.to_genai()
+        case unknown:
+            raise ValueError(f"Unsupported content item type: {type(unknown)}")
 
-    if isinstance(item, types.Part):
-        return item
-    item = _unpack_text(item)
-    if isinstance(item, str):
-        return types.Part.from_text(text=item)
-    if isinstance(item, (multimodal.Image, multimodal.Audio, multimodal.PDF)):
-        return item.to_genai()
-    raise ValueError(f"Unsupported content item type: {type(item)}")
 
-
-def _role_content(message: Any) -> tuple[str, Any]:
-    if isinstance(message, str):
-        return "user", message
-    if not isinstance(message, dict):
-        raise ValueError(f"Unsupported message type: {type(message)}")
+def _content(message: Payload) -> sdk.genai.types.Content:
     if "role" not in message or "content" not in message:
         raise AssertionError("GenAI messages need both role and content")
-    role = message["role"]
-    if role not in ("assistant", "model", "system", "user"):
+    role, content = message["role"], message["content"]
+    if role not in ("assistant", "model", "user"):
         raise ValueError(f"Unsupported role: {role}")
-    return "model" if role == "assistant" else role, message["content"]
+    if not isinstance(content, (list, str)):
+        raise ValueError(f"Unsupported content type: {type(content)}")
+    parts = [_part(content)] if isinstance(content, str) else list(map(_part, content))
+    return sdk.genai.types.Content(role="model" if role == "assistant" else role, parts=parts)
 
 
 def convert_to_genai_messages(
-    messages: Sequence[str | Payload | GenAIContent | GenAIFile],
-) -> list[GenAIContent | GenAIFile]:
-    from google.genai import types
-
-    result: list[GenAIContent | GenAIFile] = []
+    messages: Sequence[str | Payload | sdk.genai.types.Content | sdk.genai.types.File],
+) -> list[sdk.genai.types.Content | sdk.genai.types.File]:
+    types = sdk.genai.types
+    result: list[sdk.genai.types.Content | sdk.genai.types.File] = []
     for message in messages:
-        if isinstance(message, (types.Content, types.File)):
-            result.append(message)
-            continue
-        role, content = _role_content(message)
-        if role == "system":
-            continue
-        if not isinstance(content, (list, str)):
-            raise ValueError(f"Unsupported content type: {type(content)}")
-        parts = [_part(content)] if isinstance(content, str) else list(map(_part, content))
-        result.append(types.Content(role=role, parts=parts))
+        match message:
+            case types.Content() | types.File():
+                result.append(message)
+            case str():
+                result.append(types.Content(role="user", parts=[_part(message)]))
+            case dict({"role": "system", "content": _}):
+                continue
+            case dict():
+                result.append(_content(message))
+            case _:
+                raise ValueError(f"Unsupported message type: {type(message)}")
     return result
 
 
@@ -214,23 +206,24 @@ def _system(kwargs: Payload) -> str | None:
 
 
 _RESERVED = {"generation_config", "safety_settings", "thinking_config", "cached_content", "response_model", "kwargs"}
-_GENERATION_KEYS = _RESERVED.union(OPENAI_TO_GEMINI_MAP)
+_GENERATION_KEYS = _RESERVED.union(OPENAI_TO_GEMINI_MAP, {"autodetect_images"})
 
 
 def _configure_genai(
     options: Payload, schema: Payload | None, autodetect_images: bool, *, tools: tuple[Model, ...] = ()
 ) -> Payload:
-    from google.genai import types
-
+    types = sdk.genai.types
+    config = update_genai_kwargs(options, schema)
+    options = {k: v for k, v in options.items() if k not in _GENERATION_KEYS}
     system = _system(options)
     if "messages" in options or "contents" not in options:
         turns = convert_to_genai_messages(options.pop("messages", []))
         options["contents"] = multimodal.extract_genai_multimodal_content(turns, autodetect_images)
-    config = update_genai_kwargs(options, schema)
-    cached = config.get("cached_content") is not None
-    if system and not cached:
+    if config.get("cached_content") is not None:
+        system, tools = None, ()
+    if system:
         config["system_instruction"] = system
-    if tools and not cached:
+    if tools:
         config["tools"] = [types.Tool(function_declarations=list(map(generate_gemini_schema, tools)))]
         policy = types.FunctionCallingConfig(
             mode=types.FunctionCallingConfigMode.ANY, allowed_function_names=[model.__name__ for model in tools]
@@ -238,8 +231,6 @@ def _configure_genai(
         config.setdefault("tool_config", types.ToolConfig(function_calling_config=policy))
     if config:
         options["config"] = types.GenerateContentConfig(**config)
-    for key in options.keys() & _GENERATION_KEYS:
-        del options[key]
     return options
 
 
@@ -247,11 +238,9 @@ def handle_genai_message_conversion(new_kwargs: Payload, autodetect_images: bool
     return _configure_genai(new_kwargs, {}, autodetect_images)
 
 
-def generate_gemini_schema(model: Model) -> genai_types.FunctionDeclaration:
+def generate_gemini_schema(model: Model) -> sdk.genai.types.FunctionDeclaration:
     """Declare one function for either Google backend using the Gen AI SDK."""
-    from google.genai import types
-
-    return types.FunctionDeclaration(
+    return sdk.genai.types.FunctionDeclaration(
         name=model.__name__, description=model.__doc__, parameters=map_to_genai_schema(model)
     )
 
@@ -288,40 +277,36 @@ def candidate_content(response: Any) -> Any:
 
 
 def _correction(kwargs: Payload, content: Any, *parts: Any) -> Payload:
-    from google.genai import types
-
     turns: list[Any] = list(kwargs.get("contents") or ())
     if content is not None:
         turns.append(content)
-    turns.append(types.Content(role="user", parts=list(parts)))
+    turns.append(sdk.genai.types.Content(role="user", parts=list(parts)))
     return dict(kwargs, contents=turns)
 
 
-def reask_genai_tools(kwargs: Payload, response: Any, exception: Exception) -> Payload:
-    from google.genai import types
+def _tool_error(call: Any, message: str) -> sdk.genai.types.Part:
+    types = sdk.genai.types
+    reply = types.FunctionResponse(name=call.name, response={"error": message})
+    if call_id := getattr(call, "id", None):
+        reply.id = call_id
+    return types.Part(function_response=reply)
 
+
+def reask_genai_tools(kwargs: Payload, response: Any, exception: Exception) -> Payload:
     message = tool_correction(exception)
     first = None
     for candidate in getattr(response, "candidates", None) or ():
         content = getattr(candidate, "content", None)
         if first is None:
             first = content
-        errors = []
-        for call in google_calls(content):
-            reply = types.FunctionResponse(name=call.name, response={"error": message})
-            if call_id := getattr(call, "id", None):
-                reply.id = call_id
-            errors.append(types.Part(function_response=reply))
-        if errors:
+        if errors := [_tool_error(call, message) for call in google_calls(content)]:
             return _correction(kwargs, content, *errors)
-    return _correction(kwargs, first, types.Part.from_text(text=message))
+    return _correction(kwargs, first, sdk.genai.types.Part.from_text(text=message))
 
 
 def reask_genai_structured_outputs(kwargs: Payload, response: Any, exception: Exception) -> Payload:
-    from google.genai import types
-
     previous = candidate_content(response)
-    part = types.Part.from_text(
+    part = sdk.genai.types.Part.from_text(
         text=f"Validation Error found:\n{exception}\n"
         "Generate a response that fixes these errors and matches the response model."
     )

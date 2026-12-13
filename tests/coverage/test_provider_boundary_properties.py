@@ -21,13 +21,14 @@ from tests.coverage._streams import async_items, chat_events, collect_chunks
 from tests.v2._answers import Value, sdk_response
 
 
-@given(st.lists(st.tuples(st.integers(0, 4), st.text(max_size=16)), max_size=20), st.booleans())
-async def test_calls_flush_in_index_order_before_truncation(fragments: list[tuple[int, str]], single: bool) -> None:
+@pytest.mark.parametrize("single,count", [(True, 1), (False, 5)])
+@given(fragments=st.lists(st.tuples(st.integers(0, 4), st.text(max_size=16)), max_size=20))
+async def test_calls_flush_in_index_order_before_truncation(fragments: list[tuple[int, str]], single: bool, count: int):
     """ec68a915. Interleaved calls must retain both boundaries and fragment order."""
     chunks = [chat_chunk({"tool_calls": [{"index": i, "function": {"arguments": text}}]}) for i, text in fragments]
     chunks.append(chat_chunk({}, finish_reason="length"))
     expected = []
-    for index in range(1 if single else 5):
+    for index in range(count):
         group = [text for i, text in fragments if i == index]
         expected.extend((text, index > 0 and n == 0) for n, text in enumerate(group))
 
@@ -73,14 +74,10 @@ async def test_async_iterable_keeps_explicit_token_budget(budget: int) -> None:
     assert [item async for item in stream] == [budget]
 
 
-@given(
-    st.lists(
-        st.sampled_from(["enum", "format", "anyOf", "minLength", "properties", "items"]),
-        min_size=1,
-        max_size=6,
-        unique=True,
-    )
-)
+schema_keywords = ("enum", "format", "anyOf", "minLength", "properties", "items")
+
+
+@given(st.lists(st.sampled_from(schema_keywords), min_size=1, unique=True))
 def test_google_schema_keeps_literal_property_names(names: list[str]) -> None:
     pytest.importorskip("google.genai")
     from instructor.v2.providers.gemini.utils import map_to_genai_schema
@@ -91,7 +88,8 @@ def test_google_schema_keeps_literal_property_names(names: list[str]) -> None:
         "required": names,
     }
     schema = map_to_genai_schema({"type": "array", "items": record})
-    assert schema.items is not None and schema.items.properties is not None
+    assert schema.items is not None
+    assert schema.items.properties is not None
     assert list(schema.items.properties) == schema.items.required == names
     assert all(prop.format == "enum" for prop in schema.items.properties.values())
 
@@ -119,7 +117,7 @@ def test_batch_template_is_local_and_never_shares_system_turns(prompts: list[str
     with patch.object(Value, "model_json_schema", wraps=Value.model_json_schema) as render:
         output = BatchProcessor("anthropic/local", Value).create_batch_from_messages(turns)
     assert isinstance(output, io.BytesIO)
-    assert render.call_count == (1 if prompts else 0)
+    assert render.call_count == int(bool(prompts))
     expected = [
         BatchRequest(
             custom_id=f"request-{i}", model="local", messages=messages, response_model=Value
@@ -148,16 +146,17 @@ def test_google_retry_keeps_prose_and_history(history, text, tools):
 
     from instructor.v2.providers.genai.handlers import reask_genai_structured_outputs, reask_genai_tools
 
-    parts = [types.Part.from_text(text=text)] if text else []
-    content = types.Content(role="model", parts=parts)
-    response = types.GenerateContentResponse(candidates=[types.Candidate(content=content)] if text else [])
+    content = types.Content(role="model", parts=[types.Part.from_text(text=text)])
+    candidates = [types.Candidate(content=content)] if text else []
+    response = types.GenerateContentResponse(candidates=candidates)
     turns = list(history)
     reask = reask_genai_tools if tools else reask_genai_structured_outputs
     reply = reask({"contents": turns}, response, ValueError("Fix this"))["contents"]
-    assert reply[:-1] == history + ([content] if text else [])
-    assert turns == history and "Fix this" in reply[-1].parts[0].text
+    assert turns == history
+    assert "Fix this" in reply.pop().parts[0].text
     if text:
-        assert reply[-2] is content
+        assert reply.pop() is content
+    assert reply == history
 
 
 @pytest.mark.parametrize(
@@ -181,9 +180,7 @@ async def test_streams_skip_empty_events_and_signal_limits(provider, mode, parts
         empty = SimpleNamespace(delta=SimpleNamespace(text=""))
         limit = SimpleNamespace(delta=SimpleNamespace(stop_reason="max_tokens"))
         events = [SimpleNamespace(delta=SimpleNamespace(text=p, partial_json=p)) for p in parts]
-    chunks = [object(), empty]
-    for event in events:
-        chunks.extend([event, empty])
+    chunks = [object(), empty, *(item for event in events for item in (event, empty))]
     assert await collect_chunks(handler, chunks, asynchronous) == parts
     with pytest.raises(IncompleteOutputException) as exc:
         await collect_chunks(handler, [*chunks, limit, empty], asynchronous, require_complete=True)
@@ -209,13 +206,13 @@ def test_extension_receives_provider_extractor_and_explicit_validation_options(
     kind = mode_registry.get_handler_class(provider, mode)
     assert kind
     events = chat_events(provider, mode, "Value", ['{"value": 2}'])
-    context = None if strict is None else {"request_id": "custom"}
+    expected = {} if strict is None else {"context": {"request_id": "custom"}, "strict": strict}
 
     class Extension(Value):
         @classmethod
         def from_streaming_response(cls, response, *, stream_extractor, **options):
             assert response is events
-            assert options == ({} if context is None else {"context": context, "strict": strict})
+            assert options == expected
             yield cls.model_validate_json("".join(stream_extractor(response)), **options)
             yield cls(value=3)
 
@@ -230,4 +227,7 @@ def test_extension_receives_provider_extractor_and_explicit_validation_options(
     model = Extension if signature == "absent" else WithMode
     if signature == "opaque":
         monkeypatch.setattr("inspect.signature", Mock(side_effect=ValueError))
-    assert kind()._parse_streaming_response(model, events, context, strict) == [model(value=2), model(value=3)]
+    assert kind()._parse_streaming_response(model, events, expected.get("context"), strict) == [
+        model(value=2),
+        model(value=3),
+    ]

@@ -8,8 +8,8 @@ from instructor.v2.core.multimodal import PDF, Image, PDFWithGenaiFile
 from instructor.v2.providers.genai import multimodal
 
 
-@pytest.mark.parametrize(("cls", "mime"), [(Image, "image/png"), (PDF, "application/pdf")])
-def test_media_source_precedence(monkeypatch, cls, mime):
+@pytest.mark.parametrize("cls,mime,preferred", [(Image, "image/png", b"remote"), (PDF, "application/pdf", b"A")])
+def test_media_source_precedence(monkeypatch, cls, mime, preferred):
     fetch = Mock(return_value=SimpleNamespace(content=b"remote"))
     monkeypatch.setattr(multimodal, "fetch_remote_content", fetch)
     for source, data in [(f"data:{mime};base64,QQ==", None), ("gs://file", "QQ==")]:
@@ -24,7 +24,7 @@ def test_media_source_precedence(monkeypatch, cls, mime):
     assert (part.inline_data.data, part.inline_data.mime_type) == (b"remote", mime)
     fetch.assert_called_once_with(url, max_bytes=cls._format.limit, timeout=30)
     part = cls(source=url, media_type=mime, data="QQ==").to_genai()
-    assert part.inline_data.data == (b"remote" if cls is Image else b"A")
+    assert part.inline_data.data == preferred
 
 
 def test_only_google_file_uris_bypass_pdf_decoding():
@@ -36,18 +36,13 @@ def test_only_google_file_uris_bypass_pdf_decoding():
         assert part == types.Part.from_bytes(data=b"A", mime_type="application/pdf")
 
 
-@pytest.mark.parametrize("uploaded", [False, True])
-@pytest.mark.parametrize("active", [False, True])
-def test_existing_file_must_be_uploaded_and_active(monkeypatch, uploaded, active):
+@pytest.mark.parametrize("source", ["GENERATED", "UPLOADED"])
+@pytest.mark.parametrize("state", ["PROCESSING", "ACTIVE"])
+def test_existing_file_must_be_uploaded_and_active(monkeypatch, source, state):
     client = Mock()
     monkeypatch.setattr("google.genai.Client", lambda: client)
-    client.files.get.return_value = types.File(
-        source=types.FileSource.UPLOADED if uploaded else types.FileSource.GENERATED,
-        state=types.FileState.ACTIVE if active else types.FileState.PROCESSING,
-        uri="gs://pdf",
-        mime_type="application/pdf",
-    )
-    if uploaded and active:
+    client.files.get.return_value = types.File(source=source, state=state, uri="gs://pdf", mime_type="application/pdf")
+    if (source, state) == ("UPLOADED", "ACTIVE"):
         assert PDFWithGenaiFile.from_existing_genai_file("files/1") == PDFWithGenaiFile(source="gs://pdf")
     else:
         with pytest.raises(ValueError, match="uploaded PDFs"):
@@ -62,9 +57,12 @@ def test_media_extraction_preserves_other_parts():
     content = types.UserContent(parts=[inline, text])
     (converted,) = multimodal.extract_multimodal_content([content])
     image, other = converted.parts
-    assert isinstance(converted, types.UserContent) and converted.parts is not content.parts
-    assert image.inline_data.data == b"A" and other is text
-    assert content.parts and content.parts[0] is inline
+    assert isinstance(converted, types.UserContent)
+    assert converted.parts is not content.parts
+    assert image.inline_data.data == b"A"
+    assert other is text
+    assert content.parts is not None
+    assert content.parts[0] is inline
     with pytest.raises(ValueError, match="Unsupported content type"):
         multimodal.extract_multimodal_content([object()])
     with pytest.raises(ValueError, match="Content parts are empty"):

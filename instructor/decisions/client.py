@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sys
 from collections.abc import Callable
+from functools import partial
 from importlib.util import find_spec
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, Generic, Literal, Protocol, TypeVar, cast
@@ -18,7 +19,7 @@ from instructor.models import _OPENAI_MODEL
 from instructor.v2.core.protocols import Context, Payload
 
 from .openai import DecisionInput, answer_envelope, request_body
-from .schema import _prepare, parse_answers
+from .schema import _Field, _prepare, parse_answers
 
 if TYPE_CHECKING:
     import openai
@@ -98,18 +99,17 @@ class _Client(Generic[_HTTP, _SDK]):
         self.model, self.endpoint = model, endpoint
         self._provider, self._api_key = provider, api_key
         self._sdk = _sdk_client
-        self._owned = _sdk_client is None and http_client is None
-        self._client: _HTTP | _SDK
         if _sdk_client is not None:
-            self._client = _sdk_client
+            self._owned = False
+            self._client: _HTTP | _SDK = _sdk_client
             return
         http = _transport(http_client)
         factory = http.AsyncClient if self._async else http.Client
         if http_client is not None and not isinstance(http_client, factory):
             raise TypeError(f"decisions require an {http.__name__}.{factory.__name__}")
-        default = isinstance(timeout, PydanticUndefinedType)
-        self._timeout = http.USE_CLIENT_DEFAULT if default else timeout
-        self._client = http_client if http_client is not None else factory(timeout=60.0 if default else timeout)
+        self._timeout, timeout = (http.USE_CLIENT_DEFAULT, 60.0) if timeout is PydanticUndefined else (timeout, timeout)
+        self._owned = http_client is None
+        self._client = http_client if http_client is not None else factory(timeout=timeout)
 
     def _post(self, body: Payload) -> Any:
         if self._sdk is None:
@@ -122,11 +122,16 @@ class _Client(Generic[_HTTP, _SDK]):
         # OpenAI SDKs that predate the decisions resource can post this route.
         return self._sdk.post("/decisions", cast_to=object, body=body)
 
-    def _raw(self, response: Any) -> Payload:
+    def _parse(
+        self, model: type[T], fields: list[_Field], state: Payload, strict: bool, openai: bool, response: Any
+    ) -> tuple[T, Payload]:
         if self._sdk is None:
             response.raise_for_status()
-            return response.json()
-        return response.http_response.json() if hasattr(response, "http_response") else response
+            raw = response.json()
+        else:
+            raw = response.http_response.json() if hasattr(response, "http_response") else response
+        answers = answer_envelope(fields, raw) if openai else raw
+        return parse_answers(model, fields, answers, state, strict), raw
 
     def _submit(
         self,
@@ -138,26 +143,21 @@ class _Client(Generic[_HTTP, _SDK]):
         **options: Unpack[_OpenAIOptions],
     ) -> tuple[Any, Callable[[Any], tuple[T, Payload]]]:
         openai = self._provider == "openai"
-        for option in options:
-            if option not in _OpenAIOptions.__optional_keys__:
-                raise TypeError(f"Decisions got an unexpected keyword argument {option!r}")
+        unknown = next((key for key in options if key not in _OpenAIOptions.__optional_keys__), None)
+        if unknown is not None:
+            raise TypeError(f"Decisions got an unexpected keyword argument {unknown!r}")
         if (input is not None or options) and not openai:
             raise TypeError(
                 "input and cache or safety options are supported only for OpenAI Decisions. Use context for Jev."
             )
-        state, fields = _prepare(model, {} if input is not None and context is None else context)
-        body = (
-            {**request_body(self.model, fields, state, input), **options}
-            if openai
-            else {"model": self.model, "state": state, "questions": {field.name: field.question for field in fields}}
-        )
+        state, fields = _prepare(model, context, has_input=input is not None)
+        if openai:
+            body = request_body(self.model, fields, state, input)
+            body.update(options)
+        else:
+            body = {"model": self.model, "state": state, "questions": {f.name: f.question for f in fields}}
 
-        def parse(response: Any) -> tuple[T, Payload]:
-            raw = self._raw(response)
-            answers = answer_envelope(fields, raw) if openai else raw
-            return parse_answers(model, fields, answers, state, strict), raw
-
-        return self._post(body), parse
+        return self._post(body), partial(self._parse, model, fields, state, strict, openai)
 
 
 class DecisionsClient(_Client["_SyncHTTP", "openai.OpenAI"]):

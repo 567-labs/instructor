@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import Mock
 
 import cohere
 import httpx
@@ -12,11 +12,8 @@ import pytest
 from hypothesis import given, strategies as st
 from pydantic import BaseModel
 
-from instructor import Partial
-from instructor.v2.core.client import AsyncInstructor, Instructor
+from instructor import AsyncInstructor, Instructor, Mode, Partial, Provider
 from instructor.v2.core.errors import ConfigurationError, ResponseParsingError
-from instructor.v2.core.mode import Mode
-from instructor.v2.core.providers import Provider
 from instructor.v2.dsl.iterable import IterableModel
 from instructor.v2.providers.cohere.client import from_cohere
 from instructor.v2.providers.cohere.handlers import (
@@ -28,7 +25,7 @@ from instructor.v2.providers.cohere.handlers import (
     _extract_text_from_stream_chunk,
 )
 from tests._models import turn
-from tests.coverage._streams import async_items, collect_items, parse_stream, resolve
+from tests.coverage._streams import collect_items, mock_call, parse_stream, resolve, stream_source
 
 
 class Answer(BaseModel):
@@ -47,48 +44,38 @@ def _v2_response(text: str) -> cohere.ChatResponse:
     )
 
 
-def _v2_delta(text: str | None) -> cohere.ContentDeltaV2ChatStreamResponse:
-    return cohere.ContentDeltaV2ChatStreamResponse(
-        delta=cohere.ChatContentDeltaEventDelta(
-            message=cohere.ChatContentDeltaEventDeltaMessage(
-                content=cohere.ChatContentDeltaEventDeltaMessageContent(text=text)
-            )
-        )
-    )
+def _v2_delta(text: str | None) -> cohere.ContentDeltaStreamedChatResponseV2:
+    return cohere.ContentDeltaStreamedChatResponseV2.model_validate({"delta": {"message": {"content": {"text": text}}}})
 
 
 def _stream_events(answer: int) -> list[Any]:
-    return [_v2_delta('{"tasks":['), cohere.ContentEndV2ChatStreamResponse(), _v2_delta(f'{{"answer":{answer}}}]}}')]
+    return [_v2_delta('{"tasks":['), cohere.ContentEndStreamedChatResponseV2(), _v2_delta(f'{{"answer":{answer}}}]}}')]
 
 
 @pytest.mark.parametrize("version", ["v1", "v2"])
 async def test_cohere_clients_retry_and_stream(version: str, asynchronous: bool, own_sdk) -> None:
-    clients = (cohere.Client, cohere.AsyncClient) if version == "v1" else (cohere.ClientV2, cohere.AsyncClientV2)
-    response = _v1_response if version == "v1" else _v2_response
-    http = httpx.AsyncClient if asynchronous else httpx.Client
+    clients, response = {
+        "v1": ((cohere.Client, cohere.AsyncClient), _v1_response),
+        "v2": ((cohere.ClientV2, cohere.AsyncClientV2), _v2_response),
+    }[version]
+    http, wrapper = (httpx.AsyncClient, AsyncInstructor) if asynchronous else (httpx.Client, Instructor)
     transport = await own_sdk(http(trust_env=False))
     raw = clients[asynchronous](api_key="test-key", base_url="http://127.0.0.1:9", httpx_client=transport)
-    chat = (AsyncMock if asynchronous else Mock)(side_effect=[response('{"answer":"wrong"}'), response('{"answer":7}')])
-    raw.chat = chat
-    events = _stream_events(8)
-    raw.chat_stream = Mock(return_value=async_items(events) if asynchronous else iter(events))
+    chat = raw.chat = mock_call(asynchronous, side_effect=[response('{"answer":"wrong"}'), response('{"answer":7}')])
+    raw.chat_stream = Mock(return_value=stream_source(_stream_events(8), asynchronous))
     wrapped = from_cohere(raw, mode=Mode.TOOLS)
-    assert isinstance(wrapped, AsyncInstructor if asynchronous else Instructor)
-    assert (wrapped.provider, wrapped.mode, wrapped.kwargs["_cohere_client_version"]) == (
-        Provider.COHERE,
-        Mode.TOOLS,
-        version,
-    )
+    assert isinstance(wrapped, wrapper)
+    assert (wrapped.provider, wrapped.mode) == (Provider.COHERE, Mode.TOOLS)
+    assert wrapped.kwargs["_cohere_client_version"] == version
     answer = await resolve(
         wrapped.create(Answer, turn("Give the answer"), model_name="command-r", max_retries=1), asynchronous
     )
-    assert isinstance(answer, Answer) and answer.model_dump() == {"answer": 7}
+    assert isinstance(answer, Answer)
+    assert answer.model_dump() == {"answer": 7}
     items = wrapped.create_iterable(turn("Stream the answer"), Answer, model_name="command-r", max_retries=0)
     assert await collect_items(items, asynchronous) == [Answer(answer=8)]
-    assert (chat.await_count if asynchronous else chat.call_count) == 2
-    assert raw.chat_stream.call_count == 1
-    retry_kwargs = raw.chat.call_args_list[1].kwargs
-    stream_kwargs = raw.chat_stream.call_args.kwargs
+    assert (chat.call_count, raw.chat_stream.call_count) == (2, 1)
+    retry_kwargs, stream_kwargs = chat.call_args.kwargs, raw.chat_stream.call_args.kwargs
     assert retry_kwargs["model"] == stream_kwargs["model"] == "command-r"
     assert "model_name" not in retry_kwargs
     assert "stream" not in stream_kwargs
@@ -101,57 +88,36 @@ async def test_cohere_clients_retry_and_stream(version: str, asynchronous: bool,
         assert "Correct the following JSON response" in retry_kwargs["messages"][-1]["content"]
         assert stream_kwargs["messages"][-1]["content"] == "Stream the answer"
     if isinstance(wrapped, AsyncInstructor):
+        assert chat.await_count == 2
         raw.chat = Mock(return_value=response('{"answer":13}'))
         fallback = await wrapped.create(Answer, turn("Give the answer"), model_name="command-r", max_retries=0)
         assert fallback.model_dump() == {"answer": 13}
         raw.chat.assert_called_once()
 
 
-def test_cohere_v1_conversion_and_invalid_response_shapes() -> None:
-    converted = _convert_messages_to_cohere_v1(
-        {
-            "_cohere_client_version": "v1",
-            "messages": [
-                {"role": "user", "content": "First"},
-                {"role": "assistant", "content": "Second"},
-                {"role": "user", "content": "Third"},
-            ],
-            "model_name": "command-r",
-            "strict": True,
-        }
-    )
-
-    assert converted == {
+def test_cohere_v1_conversion_and_invalid_response_shapes():
+    messages = [*turn("First"), {"role": "assistant", "content": "Second"}, *turn("Third")]
+    options = dict(_cohere_client_version="v1", messages=messages, model_name="command-r", strict=True)
+    assert _convert_messages_to_cohere_v1(options) == {
         "message": "Third",
         "chat_history": [{"role": "user", "message": "First"}, {"role": "assistant", "message": "Second"}],
         "model": "command-r",
     }
-    with pytest.raises(ResponseParsingError, match="Could not extract text"):
-        _extract_text_from_response(object())
-    with pytest.raises(ResponseParsingError, match="Could not extract text"):
-        _extract_text_from_response(
-            SimpleNamespace(
-                message=SimpleNamespace(
-                    content=[SimpleNamespace(type="thinking", text="ignored"), SimpleNamespace(type="image")]
-                )
-            )
-        )
+    opaque = [SimpleNamespace(type="thinking", text="ignored"), SimpleNamespace(type="image")]
+    for reply in (object(), SimpleNamespace(message=SimpleNamespace(content=opaque))):
+        with pytest.raises(ResponseParsingError, match="Could not extract text"):
+            _extract_text_from_response(reply)
 
 
 def test_cohere_stream_chunk_shapes_and_sync_extractor() -> None:
-    v1_text = cohere.TextGenerationStreamedChatResponse(text="v1 text")
-    v2_text = _v2_delta("v2 text")
-    empty_delta = _v2_delta(None)
-    content_end = cohere.ContentEndV2ChatStreamResponse()
-
-    assert _extract_text_from_stream_chunk(v1_text) == "v1 text"
-    assert _extract_text_from_stream_chunk(v2_text) == "v2 text"
-    assert _extract_text_from_stream_chunk(empty_delta) is None
-    assert _extract_text_from_stream_chunk(content_end) is None
-    assert list(CohereToolsHandler().extract_streaming_json([content_end, v1_text, empty_delta, v2_text])) == [
-        "v1 text",
-        "v2 text",
+    chunks = [
+        cohere.ContentEndStreamedChatResponseV2(),
+        cohere.TextGenerationStreamedChatResponse(text="v1 text"),
+        _v2_delta(None),
+        _v2_delta("v2 text"),
     ]
+    assert list(map(_extract_text_from_stream_chunk, chunks)) == [None, "v1 text", None, "v2 text"]
+    assert list(CohereToolsHandler().extract_streaming_json(chunks)) == ["v1 text", "v2 text"]
 
 
 @pytest.mark.parametrize("caller_async", [False, True])
@@ -174,18 +140,17 @@ def test_cohere_tools_falls_back_when_tool_call_has_no_parameters() -> None:
 
 @pytest.mark.parametrize("handler", [CohereJSONSchemaHandler(), CohereMDJSONHandler()])
 def test_cohere_json_handlers_reask_v1_and_reject_streaming(handler: Any) -> None:
-    without_history = handler.handle_reask({"message": "Original question"}, object(), ValueError("invalid field"))
-    with_history = handler.handle_reask(
-        {"message": "Original question", "chat_history": [{"role": "assistant", "message": "Earlier"}]},
-        _v1_response('{"answer":"wrong"}'),
-        ValueError("invalid field"),
-    )
-
-    assert without_history["chat_history"] == [{"role": "user", "message": "Original question"}]
-    assert "invalid field" in without_history["message"]
-    assert "object object" in without_history["message"]
-    assert with_history["chat_history"][-1] == {"role": "user", "message": "Original question"}
-    assert 'JSON:\n{"answer":"wrong"}' in with_history["message"]
+    prior = {"role": "assistant", "message": "Earlier"}
+    user = {"role": "user", "message": "Original question"}
+    invalid = ValueError("invalid field")
+    bare = handler.handle_reask({"message": user["message"]}, object(), invalid)
+    legacy = {"message": user["message"], "chat_history": [prior]}
+    retry = handler.handle_reask(legacy, _v1_response('{"answer":"wrong"}'), invalid)
+    assert bare["chat_history"] == [user]
+    assert "invalid field" in bare["message"]
+    assert "object object" in bare["message"]
+    assert retry["chat_history"] == [prior, user]
+    assert 'JSON:\n{"answer":"wrong"}' in retry["message"]
     with pytest.raises(ConfigurationError, match="Streaming is not supported"):
         handler.parse_response(iter(_stream_events(15)), Answer, stream=True)
 

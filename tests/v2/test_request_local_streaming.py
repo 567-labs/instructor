@@ -19,9 +19,14 @@ from instructor.v2.core.streaming import StreamingModelState
 from instructor.v2.dsl.iterable import IterableModel
 from instructor.v2.dsl.parallel import ParallelBase
 from instructor.v2.dsl.partial import Partial
-from instructor.v2.providers.openai.handlers import OpenAIHandlerBase, OpenAIJSONHandler, OpenAIJSONSchemaHandler
+from instructor.v2.providers.openai.handlers import (
+    OpenAIHandlerBase,
+    OpenAIJSONHandler,
+    OpenAIJSONSchemaHandler,
+    OpenAIMDJSONHandler,
+)
 from tests.coverage._openai import chat_chunk, function_response
-from tests.coverage._streams import async_items, chat_events, collect_items
+from tests.coverage._streams import async_items, chat_events, collect_items, stream_source
 from tests.coverage._xai import xai_event
 from tests.v2._answers import sdk_response
 
@@ -55,20 +60,17 @@ partial_person = Partial[Person]
 
 def payloads(handler: Any, name: str = "Ada") -> tuple[Any, Any]:
     text = Person(name=name).model_dump_json()
-    if handler.mode is Mode.MD_JSON and isinstance(handler, OpenAIHandlerBase):
+    if isinstance(handler, OpenAIMDJSONHandler):
         text = f"```json\n{text}\n```"
     provider = HANDLERS[type(handler)]
-    calls = [("PartialPerson", {"name": name})] if handler.mode is Mode.TOOLS else []
+    calls, content = ([("PartialPerson", {"name": name})], None) if handler.mode is Mode.TOOLS else ([], text)
     if handler.mode is Mode.RESPONSES_TOOLS:
         reply = function_response("local", "PartialPerson", text)
     else:
-        reply = sdk_response(provider, calls, text=None if calls else text)
-    if provider is Provider.XAI:
-        tool = dict(id="call_local", function=dict(name="PartialPerson", arguments=text))
-        part: dict[str, Any] = dict(tool_calls=[tool]) if calls else dict(content=text)
-        chunk = xai_event(chunk=True, wire=True, **part)
-    else:
-        (chunk,) = chat_events(provider, handler.mode, "PartialPerson", [text])
+        reply = sdk_response(provider, calls, text=content)
+        if provider is Provider.XAI:
+            return reply, xai_event(chunk=True, wire=True, tool_calls=reply.tool_calls, content=reply.content)
+    (chunk,) = chat_events(provider, handler.mode, "PartialPerson", [text])
     return reply, chunk
 
 
@@ -179,27 +181,27 @@ def test_streaming_flag_is_consumed_once_under_interleaving():
 @cases
 async def test_validation_timing_and_context_are_local_to_the_request(handler_type, asynchronous):
     handler = handler_type()
+    strict = {"full_name": True}
 
-    def parse(name, strict):
+    def parse(name, context):
         _, chunk = payloads(handler, name)
-        events = async_items([chunk]) if asynchronous else iter([chunk])
-        context = {"full_name": True} if strict else None
+        events = stream_source([chunk], asynchronous)
         return handler.parse_response(events, partial_person, stream=True, validation_context=context)
 
     handler.mark_streaming_model(partial_person, True)
     if asynchronous:
-        deferred = parse("Ada", True)
+        deferred = parse("Ada", strict)
         with pytest.raises(ValidationError, match="current request context"):
             await anext(deferred)
     else:
         with pytest.raises(ValidationError, match="current request context"):
-            list(parse("Ada", True))
+            list(parse("Ada", strict))
     assert not handler._consume_streaming_flag(partial_person)
-    for name, strict in [("Ada", False), ("Ada Lovelace", True)]:
-        result = parse(name, strict)
-        if isinstance(handler, OpenAIHandlerBase) and not asynchronous:
-            assert isinstance(result, Generator)
-        assert (await collect_items(result, asynchronous))[-1] == Person(name=name)
+    results = [parse("Ada", None), parse("Ada Lovelace", strict)]
+    if isinstance(handler, OpenAIHandlerBase) and not asynchronous:
+        assert all(isinstance(result, Generator) for result in results)
+    final = [(await collect_items(result, asynchronous))[-1] for result in results]
+    assert final == [Person(name="Ada"), Person(name="Ada Lovelace")]
 
 
 async def test_same_model_across_providers_and_modes() -> None:

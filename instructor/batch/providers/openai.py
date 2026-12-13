@@ -5,47 +5,39 @@ from __future__ import annotations
 import io
 import time
 from collections.abc import Iterable
-from typing import TYPE_CHECKING, Any, BinaryIO
+from typing import Any, BinaryIO
 
+from instructor import _optional as sdk
 from instructor.v2.core.protocols import Payload
 
 from ..models import BatchJobInfo
 from .base import Source, _SDKProvider, _source
 
-if TYPE_CHECKING:
-    from openai import OpenAI
-    from openai.types import Batch
+_FINISHED = {"completed", "expired", "cancelled"}
 
 
-def _result_ids(batch: Batch) -> tuple[str, ...] | None:
+def _result_ids(batch: sdk.openai.types.Batch) -> tuple[str, ...] | None:
     """None means wait. A cancelled or expired job may finish with no files."""
     output, error = batch.output_file_id, batch.error_file_id
-    counts = batch.request_counts
-    if counts is not None and ((counts.completed and not output) or (counts.failed and not error)):
+    files = tuple(dict.fromkeys(filter(None, (output, error))))
+    if (counts := batch.request_counts) is None:
+        return files or None
+    required = ((counts.completed, output), (counts.failed, error))
+    if any(count and not ref for count, ref in required):
         return None
-    if output or error:
-        return tuple(dict.fromkeys(ref for ref in (output, error) if ref))
-    return () if counts is not None and batch.status in {"cancelled", "expired"} else None
+    return files if files or batch.status in {"cancelled", "expired"} else None
 
 
-def _wait_for_files(client: OpenAI, batch_id: str) -> tuple[str, ...]:
-    for attempt in range(11):
-        if attempt:
-            wait = 4 + attempt
-            print(f"Result files not ready, waiting {wait}s (attempt {attempt}/10)...")
-            time.sleep(wait)
+def _wait_for_files(client: sdk.openai.OpenAI, batch_id: str) -> tuple[str, ...]:
+    for attempt, wait in enumerate(range(5, 15), 1):
+        print(f"Result files not ready, waiting {wait}s (attempt {attempt}/10)...")
+        time.sleep(wait)
         batch = client.batches.retrieve(batch_id)
-        if batch.status not in {"completed", "expired", "cancelled"}:
-            raise Exception(
-                f"Batch status changed to {batch.status} while waiting for result files"
-                if attempt
-                else f"Batch not completed, status: {batch.status}"
-            )
-        if (files := _result_ids(batch)) is None:
-            continue
-        if attempt:
+        if batch.status not in _FINISHED:
+            raise Exception(f"Batch status changed to {batch.status} while waiting for result files")
+        if (files := _result_ids(batch)) is not None:
             print("Result files now available")
-        return files
+            return files
     raise RuntimeError(
         f"No result files available after 10 retries over 95 seconds. Batch status: {batch.status}, Request counts: {batch.request_counts}."
     )
@@ -53,17 +45,18 @@ def _wait_for_files(client: OpenAI, batch_id: str) -> tuple[str, ...]:
 
 def _copy_file(chunks: Iterable[bytes], output: BinaryIO, *, trim: bool) -> None:
     """Preserve single files. Trim only the trailing line feeds of joined files."""
+    if not trim:
+        return output.writelines(chunks)
     end = output.tell()
     for chunk in chunks:
-        if trim and (length := len(chunk.rstrip(b"\n"))):
+        if length := len(chunk.rstrip(b"\n")):
             end = output.tell() + length
         output.write(chunk)
-    if trim:
-        output.seek(end)
-        output.truncate()
+    output.seek(end)
+    output.truncate()
 
 
-def _download(client: OpenAI, ref: str, output: BinaryIO, *, trim: bool = False) -> None:
+def _download(client: sdk.openai.OpenAI, ref: str, output: BinaryIO, *, trim: bool = False) -> None:
     streaming = getattr(client.files, "with_streaming_response", None)
     if streaming is None:
         response = client.files.content(ref)
@@ -74,13 +67,11 @@ def _download(client: OpenAI, ref: str, output: BinaryIO, *, trim: bool = False)
             _copy_file(result.iter_bytes(chunk_size=65536), output, trim=trim)
 
 
-class OpenAIProvider(_SDKProvider["OpenAI"]):
+class OpenAIProvider(_SDKProvider["sdk.openai.OpenAI"]):
     _name = "OpenAI"
 
-    def _client(self) -> OpenAI:
-        from openai import OpenAI
-
-        return OpenAI()
+    def _client(self) -> sdk.openai.OpenAI:
+        return sdk.openai.OpenAI()
 
     def submit_batch(self, file_path_or_buffer: Source, metadata: Payload | None = None, **kwargs: Any) -> str:
         if not isinstance(file_path_or_buffer, (str, io.BytesIO)):
@@ -102,8 +93,12 @@ class OpenAIProvider(_SDKProvider["OpenAI"]):
             counts = {key: getattr(batch.request_counts, key, 0) for key in ("total", "completed", "failed")}
             return dict(id=batch.id, status=batch.status, created_at=batch.created_at, request_counts=counts)
 
-    def _write(self, client: OpenAI, batch_id: str, output: BinaryIO) -> None:
-        files = _wait_for_files(client, batch_id)
+    def _write(self, client: sdk.openai.OpenAI, batch_id: str, output: BinaryIO) -> None:
+        batch = client.batches.retrieve(batch_id)
+        if batch.status not in _FINISHED:
+            raise Exception(f"Batch not completed, status: {batch.status}")
+        if (files := _result_ids(batch)) is None:
+            files = _wait_for_files(client, batch_id)
         for index, ref in enumerate(files):
             if index:
                 output.write(b"\n")

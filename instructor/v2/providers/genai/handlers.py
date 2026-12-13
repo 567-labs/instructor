@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import json
-from operator import attrgetter
 from typing import Any
 
 from pydantic import BaseModel
 
+from instructor import _optional as sdk
 from instructor.v2.core.decorators import _publish
 from instructor.v2.core.errors import ConfigurationError, ResponseParsingError, check_stop
 from instructor.v2.core.handler import CorrectionHandler
@@ -13,7 +13,7 @@ from instructor.v2.core.protocols import Context, Model, Payload, Request, Valid
 from instructor.v2.core.providers import Mode
 from instructor.v2.core.response_model import _ensure_schema
 from instructor.v2.core.streaming import TextStream
-from instructor.v2.core.tools import ToolSlots, named
+from instructor.v2.core.tools import ToolSlots, class_name, named
 from instructor.v2.dsl.parallel import VertexAIParallelBase, google_calls
 from instructor.v2.providers.genai import utils
 from instructor.v2.providers.genai.utils import reask_genai_structured_outputs, reask_genai_tools
@@ -38,11 +38,9 @@ def parse_genai_tools(
     name: str | None = None,
 ) -> BaseModel:
     """Require one named function call even when Python assertions are disabled."""
-    from google.genai import types
-
-    name = name or response_model.__name__
-    if isinstance(completion, types.GenerateContentResponse) and len(completion.candidates or ()) == 1:
-        calls = named(list(google_calls(completion.candidates[0].content)), name)
+    name = class_name(response_model, name)
+    if isinstance(completion, sdk.genai.types.GenerateContentResponse) and len(completion.candidates or ()) == 1:
+        calls = named(list(google_calls(completion.candidates[0].content)), name, allow_unnamed=False)
         if len(calls) == 1:
             return Validation(validation_context, strict).decoded(response_model, calls[0].args)
     raise _InvalidTool(f"Expected one call to {name}", mode="GENAI_TOOLS", raw_response=completion)
@@ -75,9 +73,12 @@ class GenAIHandlerBase(CorrectionHandler, TextStream):
             return utils.extract_gemini_chunk_text(chunk) or None
         calls = google_calls(utils.candidate_content(chunk))
         matches = [call for call in calls if not slots or slots.accept(call.name, call.name)]
-        if slots and len(matches) > 1:
-            raise _InvalidTool(f"Expected one call to {slots.name}", mode="GENAI_TOOLS", raw_response=chunk)
-        return json.dumps(matches[0].args) if matches and matches[0].args is not None else None
+        match matches:
+            case [_, _, *_] if slots:
+                raise _InvalidTool(f"Expected one call to {slots.name}", mode="GENAI_TOOLS", raw_response=chunk)
+            case [call, *_] if call.args is not None:
+                return json.dumps(call.args)
+        return None
 
     def _parse_completion(self, response: Any, model: Any, validate: Validation) -> Any:
         if self.mode is Mode.PARALLEL_TOOLS:
@@ -95,20 +96,19 @@ class GenAIHandlerBase(CorrectionHandler, TextStream):
 
 class _GenAIRequestHandler(GenAIHandlerBase):
     def prepare_request(self, response_model: Any, kwargs: Payload) -> tuple[Any, Payload]:
-        options = kwargs.copy()
-        detect = bool(options.pop("autodetect_images", False))
+        detect = bool(kwargs.get("autodetect_images"))
         if response_model is None:
-            return None, utils._configure_genai(options, None, detect)
+            return None, utils._configure_genai(kwargs, None, detect)
         if self.mode is Mode.PARALLEL_TOOLS:
-            if options.get("stream"):
+            if kwargs.get("stream"):
                 raise ConfigurationError("stream=True is not supported when using PARALLEL_TOOLS mode")
             calls = VertexAIParallelBase._resolve(response_model)
-            return calls, utils._configure_genai(options, {}, detect, tools=calls.models)
-        return utils._handle_genai(_ensure_schema(response_model), options, detect, tools=self.mode == Mode.TOOLS)
+            return calls, utils._configure_genai(kwargs, {}, detect, tools=calls.models)
+        return utils._handle_genai(_ensure_schema(response_model), kwargs, detect, tools=self.mode == Mode.TOOLS)
 
 
 class GenAIToolsHandler(_GenAIRequestHandler):
-    _stream_name = attrgetter("__name__")
+    _stream_name = staticmethod(class_name)
     mode = Mode.TOOLS
     _reask = staticmethod(reask_genai_tools)
 

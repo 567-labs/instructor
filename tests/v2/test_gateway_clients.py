@@ -6,7 +6,6 @@ from unittest.mock import patch
 import openai
 import pytest
 from hypothesis import given, settings, strategies as st
-from pydantic import BaseModel
 
 import instructor
 from instructor import Mode, Provider
@@ -17,6 +16,7 @@ from tests._http_server import QuietHandler, serve
 from tests._models import turn
 from tests.coverage._openai import chat_completion, tool_call
 from tests.coverage._streams import resolve
+from tests.v2._answers import User
 from tests.v2._modes import mode_warning
 
 CASES = [
@@ -48,10 +48,6 @@ def test_hubris_legacy_url_is_identified_without_rewriting_it():
         assert str(sdk.base_url).rstrip("/") == url
 
 
-class Contact(BaseModel):
-    name: str
-
-
 @pytest.fixture(scope="module")
 def wire_server():
     received: list[tuple[str, dict[str, str], dict[str, Any]]] = []
@@ -61,7 +57,7 @@ def wire_server():
             payload = self.read_json()
             received.append((self.path, {k.lower(): v for k, v in self.headers.items()}, payload))
             arguments = '{"name":"Ada"}'
-            calls = [tool_call("Contact", arguments, "call-1")] if "tools" in payload else None
+            calls = [tool_call("User", arguments, "call-1")] if "tools" in payload else None
             response = chat_completion(content=f"```json\n{arguments}\n```", tool_calls=calls, finish_reason="stop")
             response.model = payload["model"]
             self.send_json(response.model_dump(mode="json"))
@@ -71,32 +67,25 @@ def wire_server():
 
 
 @pytest.mark.parametrize(("name", "host", "key", "default"), CASES)
-def test_provider_default_and_exact_host(
-    monkeypatch: pytest.MonkeyPatch, name: str, host: str, key: str, default: Mode
-) -> None:
+def test_provider_default_and_exact_host(monkeypatch, name: str, host: str, key: str, default: Mode):
     monkeypatch.setenv(key, "gateway-test")
     client = instructor.from_provider(name + "/org/model")
     assert isinstance(client.client, openai.OpenAI)
     with client.client:
-        assert client.provider == Provider(name)
-        assert client.mode == default
+        assert (client.provider, client.mode) == (Provider(name), default)
         assert client.client.base_url.host == host
         assert get_provider(str(client.client.base_url)) == Provider(name)
         assert get_provider("https://" + host + ".example.invalid/v1") == Provider.UNKNOWN
         assert get_provider("https://example.invalid/v1?endpoint=" + host) == Provider.UNKNOWN
 
 
-@pytest.mark.parametrize(("name", "_host", "key", "_default"), CASES)
-def test_unrelated_key_cannot_authenticate(
-    monkeypatch: pytest.MonkeyPatch, name: str, _host: str, key: str, _default: Mode
-) -> None:
+@pytest.mark.parametrize("name,key", [(name, key) for name, _, key, _ in CASES])
+def test_unrelated_key_cannot_authenticate(monkeypatch, name, key):
     monkeypatch.setenv("OPENAI_API_KEY", "other-service")
+    monkeypatch.setenv("ZAI_API_KEY", "different-region")
+    monkeypatch.setenv("ZHIPUAI_API_KEY", "different-region")
     monkeypatch.delenv(key, raising=False)
     monkeypatch.delenv("BIGMODEL_API_KEY", raising=False)
-    if name == "zhipuai":
-        monkeypatch.setenv("ZAI_API_KEY", "different-region")
-    if name == "zai":
-        monkeypatch.setenv("ZHIPUAI_API_KEY", "different-region")
     with pytest.raises(ConfigurationError, match=key):
         instructor.from_provider(name + "/model")
 
@@ -106,19 +95,21 @@ def test_unrelated_key_cannot_authenticate(
 async def test_gateway_wire(wire_server, monkeypatch, own_sdk, name, _host, key, default, existing, asynchronous):
     base_url, received = wire_server
     factory = getattr(instructor, "from_" + name)
-    monkeypatch.setenv(key, "key-for-" + name)
+    token = "key-for-" + name
+    monkeypatch.setenv(key, token)
+    cls = openai.AsyncOpenAI if asynchronous else openai.OpenAI
     if existing:
-        cls = openai.AsyncOpenAI if asynchronous else openai.OpenAI
-        client = factory(await own_sdk(cls(api_key="explicit-key", base_url=base_url)), model="org/model")
+        token = "explicit-key"
+        client = factory(await own_sdk(cls(api_key=token, base_url=base_url)), model="org/model")
     else:
         client = factory("org/model", base_url=base_url, async_client=asynchronous)
         await own_sdk(client.client)
-    assert client.provider is Provider(name) and client.mode is default
+    assert client.provider is Provider(name)
+    assert client.mode is default
     previous = len(received)
-    assert (await resolve(client.create(Contact, turn("Ada")), asynchronous)).name == "Ada"
+    assert (await resolve(client.create(User, turn("Ada")), asynchronous)).name == "Ada"
     [(path, headers, body)] = received[previous:]
-    assert path == "/v1/chat/completions" and body["model"] == "org/model"
-    assert headers["authorization"] == "Bearer " + ("explicit-key" if existing else "key-for-" + name)
+    assert (path, body["model"], headers["authorization"]) == ("/v1/chat/completions", "org/model", "Bearer " + token)
     assert ("tools" in body) == (default is Mode.TOOLS)
 
 
@@ -167,14 +158,15 @@ async def test_only_explicit_account_options_cross_gateways(
     )
     sdk = await own_sdk(client.client)
     assert isinstance(sdk, openai.AsyncOpenAI if asynchronous else openai.OpenAI)
-    assert (await resolve(client.create(Contact, turn("Ada"), max_retries=0), asynchronous)).name == "Ada"
+    assert (await resolve(client.create(User, turn("Ada"), max_retries=0), asynchronous)).name == "Ada"
     _, headers, body = received[-1]
     assert "other-account" not in repr(headers)
     assert headers.get("openai-organization") == options.get("organization")
     assert headers.get("openai-project") == options.get("project")
-    assert "x-secret" not in headers and headers["x-own"] == "ok"
+    assert "x-secret" not in headers
+    assert headers["x-own"] == "ok"
     assert not {"organization", "project"}.intersection(body)
-    assert not getattr(sdk, "admin_api_key", None) and not getattr(sdk, "webhook_secret", None)
+    assert not any(getattr(sdk, key, None) for key in ("admin_api_key", "webhook_secret"))
 
 
 @pytest.mark.parametrize("name", ["anyscale", "together", "databricks", "deepseek"])

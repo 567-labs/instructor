@@ -5,25 +5,24 @@ from __future__ import annotations
 import base64
 import json
 import mimetypes
-from typing import Any, TypeVar
+from typing import Any
 
-from pydantic import BaseModel
 from typing_extensions import override
 
 from instructor.v2.core.decorators import _publish
-from instructor.v2.core.errors import ConfigurationError, IncompleteOutputException, check_stop, malformed
-from instructor.v2.core.handler import CompletionHandler, CorrectionHandler, Model, Payload, Request
+from instructor.v2.core.errors import ConfigurationError, malformed, require_complete
+from instructor.v2.core.handler import CompletionHandler, CorrectionHandler
 from instructor.v2.core.json import extract_json_from_codeblock
 from instructor.v2.core.media_http import MAX_IMAGE_BYTES, fetch_remote_content
 from instructor.v2.core.messages import tool_correction, with_messages
-from instructor.v2.core.protocols import Validation
+from instructor.v2.core.protocols import Model, Payload, Request, T, Validation
 from instructor.v2.core.providers import Mode
 from instructor.v2.core.response_model import _ensure_schema
+from instructor.v2.core.tools import class_name, field, named
 from instructor.v2.core.wire_schema import default_description, schema_children, schema_instruction, wire_schema
 from instructor.v2.dsl.json_tracker import is_json_complete
 from instructor.v2.providers.claude import requires_auto_tool_choice
 
-_Model = TypeVar("_Model", bound=BaseModel)
 _UNSUPPORTED = {"minimum", "maximum", "multipleOf", "minLength", "maxLength"}
 
 
@@ -33,13 +32,13 @@ def _strict_node(node: Payload, path: str) -> None:
         raise ConfigurationError(f"{prefix} do not support the `{min(invalid)}` JSON Schema constraint at {path}.")
     if (n := node.get("minItems")) not in (None, 0, 1):
         raise ConfigurationError(f"{prefix} only support `minItems` values of 0 or 1 at {path}, got {n}.")
-    additional = node.get("additionalProperties")
-    if additional is not None and additional is not False:
-        raise ConfigurationError(
-            f"{prefix} do not support free-form mappings at {path}. `additionalProperties` must be false."
-        )
-    if node.get("type") == "object" or "properties" in node:
-        node["additionalProperties"] = False
+    match node:
+        case {"additionalProperties": additional} if additional is not None and additional is not False:
+            raise ConfigurationError(
+                f"{prefix} do not support free-form mappings at {path}. `additionalProperties` must be false."
+            )
+        case {"type": "object"} | {"properties": _}:
+            node["additionalProperties"] = False
     for suffix, child in schema_children(node):
         _strict_node(child, f"{path}.{suffix}")
 
@@ -93,15 +92,17 @@ def _inline_image(url: str) -> tuple[str | None, bytes]:
     mime, *options = header.split(";")
     if "base64" not in options:
         raise ValueError("Only base64 data URLs are supported for Bedrock")
-    if "/" not in mime:
-        for name in (option[5:] for option in options if option.startswith("name=")):
-            if mime := mimetypes.guess_type(name.strip().strip('"'))[0]:
-                break
-    return mime, base64.b64decode(data)
+    content = base64.b64decode(data)
+    if "/" in mime:
+        return mime, content
+    for name in (option[5:] for option in options if option.startswith("name=")):
+        if mime := mimetypes.guess_type(name.strip().strip('"'))[0]:
+            break
+    return mime, content
 
 
 def _openai_image_part_to_bedrock(part: Payload, *, remote: bool = True) -> Payload:
-    url = (part.get("image_url") or {}).get("url")
+    url = field(part.get("image_url"), "url")
     if not url:
         raise ValueError("image_url.url is required for OpenAI-style image parts")
     if url.startswith("data:"):
@@ -118,13 +119,13 @@ def _openai_image_part_to_bedrock(part: Payload, *, remote: bool = True) -> Payl
 def _converse_block(part: Any, remote: bool) -> Payload:
     if not isinstance(part, dict):
         raise ValueError(f"Unsupported content part for Bedrock: {type(part)}")
-    kind = part.get("type")
-    if kind in ("text", "input_text"):
-        return {"text": part.get("text") or part.get("input_text") or ""}
-    if kind == "image_url":
-        return _openai_image_part_to_bedrock(part, remote=remote)
-    if "type" in part:
-        raise ValueError(f"Unsupported OpenAI-style part type for Bedrock: {kind}")
+    match part:
+        case {"type": "text" | "input_text"}:
+            return {"text": part.get("text") or part.get("input_text") or ""}
+        case {"type": "image_url"}:
+            return _openai_image_part_to_bedrock(part, remote=remote)
+        case {"type": kind}:
+            raise ValueError(f"Unsupported OpenAI-style part type for Bedrock: {kind}")
     if (
         isinstance(part.get("text"), str)
         and len(part) == 1
@@ -143,8 +144,9 @@ def _to_bedrock_content_items(content: Any, *, remote: bool = True) -> list[Payl
     return [{"text": part} if isinstance(part, str) else _converse_block(part, remote) for part in content]
 
 
-# The first spelling is the wire key. Later spellings override earlier top-level aliases.
-_INFERENCE = (("temperature",), ("maxTokens", "max_tokens"), ("topP", "top_p"), ("stopSequences", "stop_sequences"))
+# Native nested settings override chat aliases, which override top-level wire keys.
+_ALIASES = {"max_tokens": "maxTokens", "top_p": "topP", "stop_sequences": "stopSequences", "stop": "stopSequences"}
+_INFERENCE = {k: k for k in ("temperature", *_ALIASES.values())} | _ALIASES
 
 
 def _prepare_bedrock_converse_kwargs_internal(call_kwargs: Payload) -> Payload:
@@ -152,12 +154,12 @@ def _prepare_bedrock_converse_kwargs_internal(call_kwargs: Payload) -> Payload:
     options = call_kwargs.copy()
     if "model" in options:
         options.setdefault("modelId", options.pop("model"))
-    config = {keys[0]: options.pop(k) for keys in _INFERENCE for k in keys if k in options}
-    stop = options.pop("stop", None)
-    if isinstance(stop, (str, list)):
-        config["stopSequences"] = [stop] if isinstance(stop, str) else stop
-    elif "stop" in call_kwargs:
-        config.pop("stopSequences", None)
+    config = {wire: options.pop(key) for key, wire in _INFERENCE.items() if key in options}
+    match call_kwargs.get("stop"):
+        case str() as stop:
+            config["stopSequences"] = [stop]
+        case stop if "stop" in call_kwargs and not isinstance(stop, list):
+            del config["stopSequences"]
     if config:
         options["inferenceConfig"] = {**config, **options.get("inferenceConfig", {})}
     if "top_k" in options or "topK" in options:
@@ -180,14 +182,15 @@ def _converse_messages(options: Payload) -> None:
 def _split_messages(turns: list[Any], system: list[Payload]) -> list[Any]:
     messages = []
     for turn in turns:
-        if isinstance(turn, dict) and turn.get("role") == "system":
-            if not isinstance(text := turn.get("content"), str):
+        match turn:
+            case {"role": "system", "content": str(text)}:
+                system.append({"text": text})
+            case {"role": "system"}:
                 raise ValueError("System message content must be a string for Bedrock")
-            system.append({"text": text})
-            continue
-        if isinstance(turn, dict) and "content" in turn:
-            turn = dict(turn, content=_to_bedrock_content_items(turn["content"], remote=False))
-        messages.append(turn)
+            case {"content": content}:
+                messages.append(dict(turn, content=_to_bedrock_content_items(content, remote=False)))
+            case _:
+                messages.append(turn)
     return messages
 
 
@@ -207,9 +210,8 @@ def handle_bedrock_tools(response_model: Model | None, new_kwargs: Payload, *, s
     if response_model is None:
         return None, options
     config = options.get("toolConfig") or {}
-    if "toolChoice" in config:
-        choice = config["toolChoice"]
-    else:
+    choice = config.get("toolChoice")
+    if "toolChoice" not in config:
         thinking = (options.get("additionalModelRequestFields") or {}).get("thinking")
         auto = requires_auto_tool_choice(options.get("modelId"), thinking)
         choice = {"auto": {}} if auto else {"tool": {"name": response_model.__name__}}
@@ -235,11 +237,13 @@ def _blocks(response: Payload) -> list[Payload]:
 
 
 def _extract_bedrock_text(response: Any) -> str:
-    if not isinstance(response, dict):
-        if hasattr(response, "text"):
-            return response.text
-        raise malformed(response, "BEDROCK_JSON", "Unexpected Bedrock response format: no text attribute found.")
-    parts = [b["text"] for b in _blocks(response) if "text" in b]
+    match response:
+        case dict():
+            parts = [b["text"] for b in _blocks(response) if "text" in b]
+        case object(text=text):
+            return text
+        case _:
+            raise malformed(response, "BEDROCK_JSON", "Unexpected Bedrock response format: no text attribute found.")
     if not parts:
         raise malformed(response, "BEDROCK_JSON", "Unexpected Bedrock response format: No text content found.")
     if len(parts) == 1:
@@ -254,9 +258,9 @@ def _extract_bedrock_text(response: Any) -> str:
 def _extract_bedrock_tool_input(response: Any, response_model: Model, name: str | None = None) -> Payload:
     if not isinstance(response, dict):
         raise malformed(response, "BEDROCK_TOOLS", "Unexpected Bedrock response format: expected dict response.")
-    name = name or response_model.__name__
+    name = class_name(response_model, name)
     calls = [block["toolUse"] for block in _blocks(response) if "toolUse" in block]
-    matches = [call for call in calls if call.get("name") == name]
+    matches = named(calls, name, allow_unnamed=False)
     if len(matches) == 1:
         return matches[0].get("input", {})
     reason = "No tool use found in Bedrock response."
@@ -282,15 +286,13 @@ class _Bedrock(CorrectionHandler, CompletionHandler):
 
     @override
     def _decode(
-        self, response: Any, model: type[_Model], validate: Validation, stream: bool | None, *, direct: bool = False
-    ) -> _Model:
+        self, response: Any, model: type[T], validate: Validation, stream: bool | None, *, direct: bool = False
+    ) -> T:
         tools = self.mode in (Mode.TOOLS, Mode.TOOLS_STRICT)
         if stream:
             mode = "TOOLS" if tools else self.mode.name
             raise ConfigurationError(f"Streaming is not supported for Bedrock in {mode} mode.")
-        reason = response.get("stopReason") if isinstance(response, dict) else None
-        if check_stop(response, reason):
-            raise IncompleteOutputException(last_completion=response)
+        require_complete(response, field(response, "stopReason"))
         if tools:
             return validate.decoded(model, _extract_bedrock_tool_input(response, model, validate.tool_name))
         text = _extract_bedrock_text(response)

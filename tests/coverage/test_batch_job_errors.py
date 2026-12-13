@@ -8,22 +8,22 @@ from tests.coverage._openai import batch
 
 @given(
     st.lists(st.tuples(st.text(), st.text()), max_size=10),
-    st.none() | st.integers(0, 500),
+    st.none() | st.integers(0, 500).map(lambda n: dict(total=n, completed=n // 2, failed=0)),
     st.none() | st.dictionaries(st.text(), st.text(), max_size=3),
 )
-def test_sdk_job_preserves_errors_and_nullable_fields(details, total, metadata):
+def test_sdk_job_preserves_errors_and_nullable_fields(details, counts, metadata):
     """2482a16a. A list of file validation errors is distinct from an absent error."""
     rows = [dict(code=code, message=text, line=i, param="messages") for i, (code, text) in enumerate(details, 1)]
-    counts = None if total is None else dict(total=total, completed=total // 2, failed=0)
     payload = batch(
         "failed", request_counts=counts, metadata=metadata, errors={"object": "list", "data": rows}
     ).model_dump()
     job = BatchJobInfo.from_openai(payload)
-    assert job.status is BatchStatus.FAILED and job.raw_data == payload
+    assert job.status is BatchStatus.FAILED
+    assert job.raw_data == payload
     assert job.metadata == (metadata or {})
     assert job.request_counts.model_dump(exclude_none=True) == (counts or {})
     assert payload["errors"]["data"] == rows
-    code, text = details[0] if details else (None, None)
+    code, text = next(iter(details), (None, None))
     assert job.error == BatchErrorInfo(error_code=code, error_message=text)
 
 

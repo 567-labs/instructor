@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import json
-import logging
+import typing
 import weakref
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import is_dataclass
 from functools import wraps
 from importlib import import_module
@@ -11,26 +11,23 @@ from threading import RLock
 from typing import Any, Literal, TypeVar, cast, get_args, get_origin
 
 from pydantic import BaseModel, ConfigDict, TypeAdapter, create_model
-from typing_extensions import NotRequired, ReadOnly, Required, Self
+from typing_extensions import NotRequired, ReadOnly, Required, Self, Unpack
 
 from instructor._deprecations import warn_deprecated
-from instructor.v2.core.errors import IncompleteOutputException, check_stop
+from instructor.v2.core.errors import require_complete
 from instructor.v2.core.messages import message_text
-from instructor.v2.core.protocols import Context, Payload
+from instructor.v2.core.protocols import Context, Payload, _ParseOptions
 from instructor.v2.core.protocols import parse as _parse
 from instructor.v2.core.providers import Mode, Provider, _resolve
 from instructor.v2.core.utils import UNION_ORIGINS, classproperty, is_model
 
 Model = TypeVar("Model", bound=BaseModel)
 
-logger = logging.getLogger("instructor")
-
 
 def _handle_incomplete_output(completion: Any) -> None:
     choices = getattr(completion, "choices", None)
     reason = choices[0].finish_reason if choices else getattr(completion, "stop_reason", None)
-    if check_stop(completion, reason):
-        raise IncompleteOutputException(last_completion=completion)
+    require_complete(completion, reason)
 
 
 def _extract_text_content(completion: Any) -> str:
@@ -51,27 +48,18 @@ def _extract_text_content(completion: Any) -> str:
 def _validate_model_from_json(
     cls: type[Any], json_str: str, validation_context: Context = None, strict: bool | None = None
 ) -> Any:
-    """Validate model from JSON string with appropriate error handling."""
-    stripped = json_str.strip()
-    if stripped.startswith("```"):
-        opening, newline, body = stripped.partition("\n")
-        if newline and opening.strip().lower() in {"```", "```json"} and body.endswith("```"):
-            from instructor.v2.core.json import extract_json_from_codeblock
+    """Keep model overrides and let the retry policy handle validation errors."""
+    text = json_str.strip()
+    if text.endswith("```") and (end := text.find("\n")) >= 0 and text[:end].rstrip().lower() in {"```", "```json"}:
+        from instructor.v2.core.json import extract_json_from_codeblock
 
-            json_str = extract_json_from_codeblock(body[:-3].strip())
-    try:
-        if hasattr(cls, "model_validate_json"):
-            validate = cls.model_validate_json if strict else cls.model_validate
-        else:
-            adapter = TypeAdapter(cls)
-            validate = adapter.validate_json if strict else adapter.validate_python
-        # Permissive parsing allows literal control characters inside strings.
-        value = json_str if strict else json.loads(json_str, strict=False)
-        return validate(value, context=validation_context, strict=bool(strict))
-    except Exception as exc:
-        kind = "JSON decode" if isinstance(exc, json.JSONDecodeError) else "Model validation"
-        logger.debug("%s error (%s)", kind, type(exc).__name__)
-        raise
+        json_str = extract_json_from_codeblock(text[end + 1 : -3].strip())
+    if strict:
+        validate = getattr(cls, "model_validate_json", None) or TypeAdapter(cls).validate_json
+        return validate(json_str, context=validation_context, strict=True)
+    # Permissive parsing allows literal control characters inside strings.
+    validate = cls.model_validate if hasattr(cls, "model_validate_json") else TypeAdapter(cls).validate_python
+    return validate(json.loads(json_str, strict=False), context=validation_context, strict=False)
 
 
 def _legacy_parser(name: str, provider: Provider, mode: Mode, default: bool | None = None):
@@ -129,20 +117,11 @@ class ResponseSchema(BaseModel):
 
     @classmethod
     def _parse_with_registry(
-        cls: type[Self],
-        completion: Any,
-        *,
-        mode: Mode,
-        provider: Provider,
-        validation_context: Context = None,
-        strict: bool | None = None,
-        warning: str | None = None,
+        cls, completion: Any, *, warning: str | None = None, **options: Unpack[_ParseOptions]
     ) -> Self:
         if warning:
             warn_deprecated(warning)
-        return cls.from_response(
-            completion, validation_context=validation_context, strict=strict, mode=mode, provider=provider
-        )
+        return cls.from_response(completion, **options)
 
     parse_genai_structured_outputs = _legacy_parser("parse_genai_structured_outputs", Provider.GENAI, Mode.JSON)
     parse_genai_tools = _legacy_parser("parse_genai_tools", Provider.GENAI, Mode.TOOLS)
@@ -167,26 +146,33 @@ class ResponseSchema(BaseModel):
     parse_vertexai_tools = _legacy_parser("parse_vertexai_tools", Provider.VERTEXAI, Mode.TOOLS, False)
 
 
+_SCALAR_IDS = frozenset(map(id, (str, int, bool, float, bytes, type(None), ...)))
 _ALIAS_CONTAINERS = (dict, list, set, frozenset, tuple, Required, NotRequired, ReadOnly, *UNION_ORIGINS)
 
 
 def _alias_key(hint: Any, revisions: list[object]) -> object:
     """Keep argument order. Unions compare equal even when their wire schemas differ."""
-    if hint is ... or (type(hint) is type and hint in (str, int, bool, float, bytes, type(None))):
+    if id(hint) in _SCALAR_IDS:
         return hint
     if isinstance(hint, type) and (BaseModel in hint.__mro__ or is_dataclass(hint)):
         # Pin the validator on the live result so neither identity can be recycled.
         revisions.append(getattr(hint, "__pydantic_validator__", None))
         return id(hint), id(revisions[-1])
     origin, args = get_origin(hint), get_args(hint)
-    if origin is Literal and all(type(v) in (str, bytes, int, bool, type(None)) for v in args):
-        return Literal, tuple((type(v), v) for v in args)
-    if origin not in _ALIAS_CONTAINERS:
-        if not is_dataclass(origin):
+    match origin:
+        case typing.Literal if all(type(v) in (str, bytes, int, bool, type(None)) for v in args):
+            return Literal, tuple((type(v), v) for v in args)
+        case record if is_dataclass(record):
+            args = (record, *args)  # Pin the generic record's validator as well.
+        case _ if origin not in _ALIAS_CONTAINERS:
             return None  # Forward references and Annotated metadata may change.
-        args = (origin, *args)  # Pin the generic record's validator as well as its arguments.
-    children = tuple(_alias_key(child, revisions) for child in args)
-    return (type(hint), id(origin), children) if None not in children else None
+    return _composite_key((type(hint), id(origin)), args, revisions)
+
+
+def _composite_key(shape: object, fields: Iterable[Any], revisions: list[object]) -> object:
+    """A record or container is cacheable only when every field has a stable key."""
+    children = tuple(_alias_key(child, revisions) for child in fields)
+    return (shape, children) if None not in children else None
 
 
 class _ModelCache(weakref.WeakValueDictionary[object, type[BaseModel]]):

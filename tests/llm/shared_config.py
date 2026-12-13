@@ -46,8 +46,8 @@ def model_for(prefix: str, *, decisions: bool = False) -> str:
     """Accept an optional outer prefix. Keep slashes and case in the model ID."""
     aliases = {"gemini": "google", "vertexai": "google", "azure": "azure_openai"}
     catalog = aliases.get(prefix, prefix)
-    setting = f"{prefix.upper()}_DECISIONS_MODEL" if decisions else MODEL_ENV.get(catalog)
-    model = (os.getenv(setting) if setting else None) or (DECISIONS if decisions else _EXAMPLES)[catalog]
+    models, env = (DECISIONS, f"{prefix.upper()}_DECISIONS_MODEL") if decisions else (_EXAMPLES, MODEL_ENV.get(catalog))
+    model = (env and os.getenv(env)) or models[catalog]
     owner, sep, suffix = model.partition("/")
     outer = aliases.get(owner.lower(), owner.lower())
     return prefix + "/" + (suffix if sep and outer == catalog else model)

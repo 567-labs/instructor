@@ -3,20 +3,20 @@ import inspect
 
 import pytest
 from hypothesis import given, strategies as st
-from openai import AsyncOpenAI, OpenAI
+from openai import AsyncOpenAI
 
 import instructor
 from instructor.utils import is_async
 from tests.coverage._openai import chat_completion
 from tests.coverage._streams import resolve
+from tests.openai_http import connected
 from tests.v2._answers import User
 
 
 @given(mode=st.sampled_from([instructor.Mode.TOOLS, instructor.Mode.JSON, instructor.Mode.MD_JSON]))
 async def test_in_place_patch_uses_create_and_preserves_async_protocol(asynchronous, mode):
     """1ec9114d, 3d2035bb. Both patched SDKs expose chat.completions.create with their original call style."""
-    sdk = (AsyncOpenAI if asynchronous else OpenAI)(api_key="test-key")
-    try:
+    async with connected("https://openai.invalid", asynchronous) as sdk:
         original = sdk.chat.completions.create
         if isinstance(sdk, AsyncOpenAI):
             with pytest.warns(DeprecationWarning, match="apatch is deprecated, use patch instead") as warnings:
@@ -27,8 +27,6 @@ async def test_in_place_patch_uses_create_and_preserves_async_protocol(asynchron
         create = sdk.chat.completions.create
         assert getattr(create, "__wrapped__", None) == original
         assert inspect.iscoroutinefunction(create) == asynchronous
-    finally:
-        await resolve(sdk.close(), asynchronous)
 
 
 def forward(func):
@@ -39,7 +37,7 @@ def forward(func):
     return wrapper
 
 
-@given(st.text(max_size=40), st.booleans(), st.lists(st.booleans(), max_size=10))
+@given(st.text(max_size=40), st.booleans(), st.lists(st.sampled_from((functools.partial, forward)), max_size=10))
 async def test_patch_follows_wrapped_functions_and_instances(asynchronous, name, instance, layers):
     """4de58fd1, 0f1f9bc9, 9aedf730. A partial or wrapper must never send a coroutine to the sync parser."""
     calls = []
@@ -60,9 +58,10 @@ async def test_patch_follows_wrapped_functions_and_instances(asynchronous, name,
             return send(**kwargs)
 
     assert not is_async(Async)
-    func = (Async() if asynchronous else Sync()) if instance else (asend if asynchronous else send)
-    for use_partial in layers:
-        func = functools.partial(func) if use_partial else forward(func)
+    function, cls = (asend, Async) if asynchronous else (send, Sync)
+    func = cls() if instance else function
+    for wrap in layers:
+        func = wrap(func)
     assert is_async(func) is asynchronous
     wrapped = instructor.patch(create=func, mode=instructor.Mode.JSON)
     assert inspect.iscoroutinefunction(wrapped) is asynchronous

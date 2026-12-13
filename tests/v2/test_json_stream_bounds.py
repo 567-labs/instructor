@@ -17,16 +17,18 @@ from instructor.v2.providers.openai.handlers import OpenAIMDJSONHandler
 from tests.coverage._openai import chat_chunk
 from tests.coverage._streams import async_items, collect_chunks, extract_json, partition
 
+CONTAINERS = {"array": ("[", "]"), "object": ('{"a":', "}")}
+
 
 def _partition(text: str, chunk_size: int) -> list[str]:
     return [text[index : index + chunk_size] for index in range(0, len(text), chunk_size)]
 
 
-@pytest.mark.parametrize("root", ["array", "object"])
+@pytest.mark.parametrize("root", CONTAINERS)
 def test_extreme_nesting_raises_a_bounded_error(root: str) -> None:
     # CPython can reject this in its decoder or return the complete tree for our depth check.
     depth = max(10_000, 2 * sys.getrecursionlimit())
-    opener, closer = ("[", "]") if root == "array" else ('{"a":', "}")
+    opener, closer = CONTAINERS[root]
     payload = opener * depth + "0" + closer * depth
     with pytest.raises(ValueError, match="JSON extraction nesting") as failure:
         extract_json_from_codeblock("```json\n" + payload + "\n```")
@@ -40,12 +42,11 @@ def test_extreme_nesting_raises_a_bounded_error(root: str) -> None:
 @pytest.mark.parametrize("framing", ["prose", "plain", "fenced"])
 @pytest.mark.parametrize("extra_char", [False, True], ids=["at-limit", "over-limit"])
 async def test_total_character_boundary(asynchronous: bool, chunk_size: int, framing: str, extra_char: bool) -> None:
-    if framing == "prose":
-        prefix, suffix = "", ""
-    elif framing == "plain":
-        prefix, suffix = 'before {"text":"', '"} after'
-    else:
-        prefix, suffix = '```json\n{"text":"', '"}\n```'
+    prefix, suffix = {
+        "prose": ("", ""),
+        "plain": ('before {"text":"', '"} after'),
+        "fenced": ('```json\n{"text":"', '"}\n```'),
+    }[framing]
     padding = "é" * (MAX_JSON_EXTRACTION_CHARS + int(extra_char) - len(prefix) - len(suffix))
     text = prefix + padding + suffix
     chunks = _partition(text, chunk_size)
@@ -67,15 +68,14 @@ async def test_budget_includes_characters_after_completion_and_fence_recovery(as
 
 @pytest.mark.parametrize("chunk_size", [1, 17, 4096])
 @pytest.mark.parametrize("fenced", [False, True], ids=["plain", "fenced"])
-@pytest.mark.parametrize("root", ["array", "object"])
+@pytest.mark.parametrize("root", CONTAINERS)
 async def test_depth_boundary_and_129th_opener_at_eof(
     asynchronous: bool, chunk_size: int, fenced: bool, root: str
 ) -> None:
-    opener, closer = ("[", "]") if root == "array" else ('{"a":', "}")
-    prefix = "```json\n" if fenced else ""
+    opener, closer = CONTAINERS[root]
+    prefix, suffix = ("```json\n", "\n```") if fenced else ("", "")
     opened = opener * MAX_JSON_DEPTH
     complete = opened + "0" + closer * MAX_JSON_DEPTH
-    suffix = "\n```" if fenced else ""
     assert await extract_json(_partition(prefix + complete + suffix, chunk_size), asynchronous) == complete
     assert await extract_json(_partition(prefix + opened, chunk_size), asynchronous) == opened
     # Reject on the 129th opener even if it is the final character.
@@ -102,45 +102,47 @@ async def test_depth_resets_between_objects_without_dropping_candidates(asynchro
 @pytest.mark.parametrize("fenced", [False, True], ids=["plain", "fenced"])
 async def test_output_is_visible_before_requesting_more_input(asynchronous, fenced):
     first, second = '{"a":1}', '{"b":2}'
+    prefix, suffix = ("```json\n", "\n```") if fenced else ("", "")
     seen = []
 
     def chunks():
-        yield "```json\n" + first if fenced else first
+        yield prefix + first
         assert seen == list(first)
-        yield second + "\n```" if fenced else second
+        yield second + suffix
 
-    if asynchronous:
-        async for part in extract_json_from_stream_async(async_items(chunks()), prefer_fenced=fenced):
-            seen.append(part)
-    else:
-        seen.extend(extract_json_from_stream(chunks(), prefer_fenced=fenced))
+    parts = (
+        extract_json_from_stream_async(async_items(chunks()), prefer_fenced=fenced)
+        if asynchronous
+        else async_items(extract_json_from_stream(chunks(), prefer_fenced=fenced))
+    )
+    async for part in parts:
+        seen.append(part)
     assert seen == list(first + second)
 
 
-@pytest.mark.parametrize("case", ["valid", "size-at-limit", "size", "depth-at-limit", "depth"])
-async def test_bounds_propagate_through_raw_openai_sdk_chunks(asynchronous: bool, case: str) -> None:
-    first = '{"text":"[quoted]"}'
-    second = '{"number":2}'
-    text_chunks = ["```json\n", first, second, "\n```"]
-    expected = first + second
-    if case == "size-at-limit":
-        text_chunks = [" " * (MAX_JSON_EXTRACTION_CHARS - len(first)), first]
-        expected = first
-    elif case == "size":
-        text_chunks = [" " * MAX_JSON_EXTRACTION_CHARS, " "]
-    elif case == "depth-at-limit":
-        expected = "[" * MAX_JSON_DEPTH + "0" + "]" * MAX_JSON_DEPTH
-        text_chunks = _partition(expected, 17)
-    elif case == "depth":
-        text_chunks = ["[" * MAX_JSON_DEPTH, "["]
-    raw = [chat_chunk({"content": text}) for text in text_chunks]
-    handler = OpenAIMDJSONHandler()
-    if case in {"valid", "size-at-limit", "depth-at-limit"}:
-        assert "".join(await collect_chunks(handler, raw, asynchronous)) == expected
+FIRST, SECOND = '{"text":"[quoted]"}', '{"number":2}'
+DEEPEST = "[" * MAX_JSON_DEPTH + "0" + "]" * MAX_JSON_DEPTH
+
+
+@pytest.mark.parametrize(
+    "padding,parts,answer,error",
+    [
+        pytest.param(0, ["```json\n", FIRST, SECOND, "\n```"], FIRST + SECOND, None, id="valid"),
+        pytest.param(MAX_JSON_EXTRACTION_CHARS - len(FIRST), [FIRST], FIRST, None, id="size-at-limit"),
+        pytest.param(MAX_JSON_EXTRACTION_CHARS, [" "], None, "1 MiB character limit", id="size"),
+        pytest.param(0, _partition(DEEPEST, 17), DEEPEST, None, id="depth-at-limit"),
+        pytest.param(0, ["[" * MAX_JSON_DEPTH, "["], None, "128 level limit", id="depth"),
+    ],
+)
+async def test_bounds_propagate_through_raw_openai_sdk_chunks(asynchronous, padding, parts, answer, error):
+    chunks = [" " * padding, *parts] if padding else parts
+    raw = [chat_chunk({"content": text}) for text in chunks]
+    result = collect_chunks(OpenAIMDJSONHandler(), raw, asynchronous)
+    if error:
+        with pytest.raises(ValueError, match=error):
+            await result
     else:
-        message = "1 MiB character limit" if case == "size" else "128 level limit"
-        with pytest.raises(ValueError, match=message):
-            await collect_chunks(handler, raw, asynchronous)
+        assert "".join(await result) == answer
 
 
 @given(

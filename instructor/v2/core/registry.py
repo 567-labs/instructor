@@ -5,8 +5,10 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from types import MethodType
+from typing import Any, cast
 
+from instructor.v2.core.handler import CompletionHandler
 from instructor.v2.core.messages import isolate_retry_kwargs
 from instructor.v2.core.protocols import (
     AsyncStreamExtractor,
@@ -45,6 +47,13 @@ def normalize_mode(provider: Provider, mode: Mode) -> Mode:
     if normalized is not mode:
         Mode.warn_deprecated_mode(mode)
     return normalized
+
+
+def bound_decoder(parser: ResponseParser) -> CompletionHandler | None:
+    """Only bypass the public parser when its owner uses the built-in implementation."""
+    if isinstance(parser, MethodType) and parser.__func__ is CompletionHandler.parse_response:
+        return cast(CompletionHandler, parser.__self__)
+    return None
 
 
 @dataclass
@@ -237,11 +246,13 @@ def _lazy_handler_loader(module_path: str, provider: Provider, mode: Mode) -> Mo
 def _register_default_lazy_handlers() -> None:
     """Seed canonical keys without constructing a closure or importing a module per pair."""
     with mode_registry._registration_lock:
-        for provider, (module, modes) in _DEFAULT_HANDLER_SPECS.items():
-            for mode in modes:
-                key = provider, mode
-                if key not in mode_registry._handlers:
-                    mode_registry._lazy_loaders.setdefault(key, module)
+        registered = mode_registry._handlers.keys() | mode_registry._lazy_loaders.keys()
+        mode_registry._lazy_loaders.update(
+            ((p, m), module)
+            for p, (module, modes) in _DEFAULT_HANDLER_SPECS.items()
+            for m in modes
+            if (p, m) not in registered
+        )
 
 
 _register_default_lazy_handlers()

@@ -12,7 +12,7 @@ import instructor
 from instructor.cache import AutoCache, DiskCache, load_cached_response, make_cache_key, store_cached_response
 from instructor.cache._disk import InlineDisk, UnsafeCacheEntry
 from tests.coverage._openai import chat_completion
-from tests.coverage._streams import resolve
+from tests.coverage._streams import mock_call, resolve
 from tests.v2._answers import User
 
 
@@ -40,13 +40,12 @@ def test_lru_reads_and_writes_update_recency(limit, steps):
         old = history.pop(key, None)
         if value is None:
             assert cache.get(key) == old
-            if old is not None:
-                history[key] = old
+            value = old
         else:
-            history[key] = value
             cache.set(key, value)
-        if len(history) > limit:
-            del history[next(iter(history))]
+        if value is not None:
+            history[key] = value
+        history = dict(list(history.items())[-limit:])
     assert {k: cache.get(k) for k in "abcde"} == {k: history.get(k) for k in "abcde"}
 
 
@@ -62,16 +61,9 @@ def test_disk_round_trip_and_ttl(tmp_path):
 @settings(max_examples=12)
 async def test_retries_preserve_the_initial_lookup_key(name, ttl, failures, asynchronous):
     user = User(name=name)
-    calls = []
-
-    def send(**kwargs):
-        calls.append(kwargs)
-        return chat_completion(content="{}" if len(calls) <= failures else user.model_dump_json())
-
-    async def asend(**kwargs):
-        return send(**kwargs)
-
-    complete = asend if asynchronous else send
+    replies = [chat_completion(content="{}") for _ in range(failures)]
+    replies.append(chat_completion(content=user.model_dump_json()))
+    complete = mock_call(asynchronous, spec_set=[], side_effect=replies)
     cache = AutoCache()
     client = instructor.from_litellm(complete, mode=instructor.Mode.JSON, async_client=asynchronous)
     with patch.object(cache, "set", wraps=cache.set) as save:
@@ -80,8 +72,9 @@ async def test_retries_preserve_the_initial_lookup_key(name, ttl, failures, asyn
                 User, [dict(role="user", content="hello")], model="local", cache=cache, cache_ttl=ttl, max_retries=3
             )
             answer = await resolve(result, asynchronous)
-            assert isinstance(answer, User) and answer.name == name
-        assert len(calls) == failures + 1
+            assert isinstance(answer, User)
+            assert answer.name == name
+        assert complete.call_count == failures + 1
         save.assert_called_once()
         assert save.call_args.kwargs["ttl"] == ttl
 
@@ -95,15 +88,16 @@ def test_model_only_and_native_completions_round_trip(name):
     assert json.loads(cache.get("new") or "")["raw"] is None
     for key in ("old", "new"):
         result = load_cached_response(cache, key, User)
-        assert result == user and not hasattr(result, "_raw_response")
+        assert result == user
+        assert not hasattr(result, "_raw_response")
 
     raw = chat_completion(content=name)
     object.__setattr__(user, "_raw_response", raw)
     store_cached_response(cache, "full", user)
     result = load_cached_response(cache, "full", User)
-    assert isinstance(result, User) and result.name == name
+    assert isinstance(result, User)
     restored = vars(result)["_raw_response"]
-    assert restored.id == raw.id and restored.choices[0].message.content == name
+    assert (result.name, restored.id, restored.choices[0].message.content) == (name, raw.id, name)
 
 
 def test_recursive_raw_response_uses_string_fallback(caplog):

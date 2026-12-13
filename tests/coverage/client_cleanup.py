@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import asyncio
 import warnings
 from inspect import isawaitable
@@ -21,13 +19,14 @@ def close_idle_event_loop() -> None:
         asyncio.set_event_loop(None)
 
 
-def _close(client: Any, asynchronous: bool) -> Any:
-    for name in ("aclose", "close", "__aexit__") if asynchronous else ("close", "__exit__"):
-        if callable(method := getattr(client, name, None)):
-            return method(None, None, None) if name.endswith("exit__") else method()
-    return None
-
-
 def close_provider_client(client: Any, *, async_client: bool = False) -> None:
-    if isawaitable(result := _close(client, async_client)):
-        asyncio.run(resolve(result, True))
+    exit_args = (None, None, None)
+    methods = (
+        {"aclose": (), "close": (), "__aexit__": exit_args} if async_client else {"close": (), "__exit__": exit_args}
+    )
+    for name, args in methods.items():
+        if not callable(close := getattr(client, name, None)):
+            continue
+        if isawaitable(result := close(*args)):
+            asyncio.run(resolve(result, True))
+        return

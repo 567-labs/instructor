@@ -76,8 +76,16 @@ def test_streaming_retry_exhaustion_preserves_validation_error():
     assert "controlled invalid value" in str(caught.value.__cause__)
 
 
-@pytest.mark.parametrize("outcome", ["empty", "close", "complete", "invalid-final"])
-def test_sync_partial_retry_stream_lifecycle(outcome: str) -> None:
+@pytest.mark.parametrize(
+    "parts,outcome",
+    [
+        pytest.param([], [], id="empty"),
+        pytest.param(['{"value":', "7}"], "close", id="close"),
+        pytest.param(['{"value":', "7}"], [Value.model_construct(value=None), Value(value=7)], id="complete"),
+        pytest.param(['{"value":', '"wrong"}'], "invalid", id="invalid-final"),
+    ],
+)
+def test_sync_partial_retry_stream_lifecycle(parts, outcome):
     from instructor.v2.core.retry import retry_sync_v2
     from instructor.v2.dsl.partial import Partial
     from tests.coverage._openai import chat_chunk
@@ -87,10 +95,8 @@ def test_sync_partial_retry_stream_lifecycle(outcome: str) -> None:
     def stream(**_kwargs: object):
         nonlocal closed
         try:
-            if outcome == "empty":
-                return
-            yield chat_chunk({"content": '{"value":'})
-            yield chat_chunk({"content": '"wrong"}' if outcome == "invalid-final" else "7}"})
+            for part in parts:
+                yield chat_chunk({"content": part})
         finally:
             closed = True
 
@@ -101,10 +107,11 @@ def test_sync_partial_retry_stream_lifecycle(outcome: str) -> None:
     assert isinstance(result, Generator)
     if outcome == "close":
         result.close()
-    elif outcome == "invalid-final":
+    elif outcome == "invalid":
         assert next(result).value is None
         with pytest.raises(ValidationError):
             next(result)
     else:
-        assert list(result) == ([] if outcome == "empty" else [Value.model_construct(value=None), Value(value=7)])
-    assert closed and create.call_count == 1
+        assert list(result) == outcome
+    assert closed
+    create.assert_called_once()

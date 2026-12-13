@@ -12,6 +12,7 @@ from rich.text import Text
 
 from instructor import _optional as sdk
 
+_PROCESSED = ("processed", "available")
 client: sdk.openai.OpenAI | None = None
 app = typer.Typer()
 console = Console()
@@ -45,7 +46,7 @@ def get_file_status(file_id: str) -> str:
     return getattr(_get_client().files.retrieve(file_id), "status", None) or "available"
 
 
-def _wait(ref: str, poll: int, *, accept_pending: bool = False) -> None:
+def _wait(ref: str, poll: int, *, ready: tuple[str, ...] = _PROCESSED) -> None:
     with console.status("Monitoring file processing...") as progress:
         while True:
             state = get_file_status(ref)
@@ -53,7 +54,7 @@ def _wait(ref: str, poll: int, *, accept_pending: bool = False) -> None:
             if state == "error":
                 console.log(f"File {ref} failed processing.", style="red")
                 raise typer.Exit(1)
-            if state in ("processed", "available") or (accept_pending and state == "pending"):
+            if state in ready:
                 return
             time.sleep(poll)
 
@@ -96,7 +97,7 @@ def delete(file_id: _ID) -> None:
 
 @app.command(help="Monitor the status of a file.")
 def status(file_id: _ID) -> None:
-    _wait(file_id, 5, accept_pending=True)
+    _wait(file_id, 5, ready=(*_PROCESSED, "pending"))
 
 
 @app.command(help="List the files on OpenAI's servers.")

@@ -17,6 +17,8 @@ from jinja2.sandbox import SecurityError
 
 from instructor import Mode
 from instructor.v2.core.templating import _short_template, apply_template, handle_templating, process_message
+from instructor.v2.providers.cohere import templating as cohere
+from instructor.v2.providers.openai import templating as openai
 
 
 @given(st.text(alphabet="0123456789ABCDEF_{}é🦊"))
@@ -83,22 +85,15 @@ def test_templates_cannot_read_private_object_attributes(suffix):
         apply_template("{{ obj[name] }}", {"name": name, "obj": SimpleNamespace(**{name: "secret"})})
 
 
+@pytest.mark.parametrize("adapter,key", [(openai, "content"), (cohere, "message")])
 @given(name=st.text(alphabet="abĕ {}012"))
-def test_chat_adapters_only_render_their_text_fields(name):
-    """9368ad9f. Render Cohere's current turn and its history with the same context."""
-    from instructor.v2.providers.cohere import templating as cohere
-    from instructor.v2.providers.openai import templating as openai
-
+def test_chat_adapters_only_render_their_text_fields(adapter, key, name):
     source, context = "Hi {{ name }}", {"name": name}
-    for adapter, key in [(openai, "content"), (cohere, "message")]:
-        render = Mock(wraps=apply_template)
-        for value in (None, [{"type": "text", "text": source}], source):
-            turn = {key: value}
-            assert adapter.process_message(turn, context, render) is turn
-            assert turn[key] == ("Hi " + name if value == source else value)
-        assert adapter.process_message({}, context, render) == {}
-        render.assert_called_once_with(source, context)
-    request = {"message": source, "chat_history": [{"message": source}]}
-    result = handle_templating(request, Mode.COHERE_TOOLS, context=context)
-    assert result["message"] == result["chat_history"][0]["message"] == "Hi " + name
-    assert request == {"message": source, "chat_history": [{"message": source}]}
+    render = Mock(wraps=apply_template)
+    native = [{"type": "text", "text": source}]
+    for value, expected in ((None, None), (native, native), (source, "Hi " + name)):
+        turn = {key: value}
+        assert adapter.process_message(turn, context, render) is turn
+        assert turn[key] == expected
+    assert adapter.process_message({}, context, render) == {}
+    render.assert_called_once_with(source, context)

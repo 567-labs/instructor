@@ -7,12 +7,9 @@ import httpx
 import pytest
 from hypothesis import example, given, settings, strategies as st
 
-from instructor import from_provider
+from instructor import AsyncInstructor, Instructor, Mode, Provider, from_provider
 from instructor.models import _EXAMPLES
-from instructor.v2.core.client import AsyncInstructor, Instructor
 from instructor.v2.core.errors import IncompleteOutputException
-from instructor.v2.core.mode import Mode
-from instructor.v2.core.providers import Provider
 from instructor.v2.providers.writer.handlers import (
     WriterToolsHandler,
     handle_writer_tools,
@@ -21,38 +18,40 @@ from instructor.v2.providers.writer.handlers import (
 )
 from tests._models import User, turn
 from tests.coverage._openai import chat_chunk
-from tests.coverage._streams import resolve
+from tests.coverage._streams import collect_items, resolve
 from tests.v2._answers import sdk_response
 
 MESSAGES = turn("Return Ada, age 37")
-PROVIDERS = ("cerebras", "fireworks", "groq", "writer")
+TOOL = {"type": "function", "function": {"name": "User"}}
 
 
-def response_payload(provider: Provider, model, name, age):
-    content = "" if provider is Provider.WRITER else None
-    reply = sdk_response(provider, [("User", {"name": name, "age": age})], text=content)
-    payload = reply.model_dump(mode="json", exclude_none=True)
-    return dict(payload, model=model, system_fingerprint="coverage-fingerprint", time_info={})
-
-
-@pytest.mark.parametrize("provider", PROVIDERS)
+@pytest.mark.parametrize(
+    "provider,path,content,choice",
+    [
+        ("cerebras", "/v1/chat/completions", None, TOOL),
+        ("fireworks", "/v1/chat/completions", None, TOOL),
+        ("groq", "/openai/v1/chat/completions", None, TOOL),
+        ("writer", "/v1/chat", "", "auto"),
+    ],
+)
 @settings(max_examples=6)
 @given(name=st.text(max_size=35), age=st.integers(-1, 105))
 @example(name="Ada", age=37)
-async def test_native_chat_over_http(provider, asynchronous, name, age):
+async def test_native_chat_over_http(provider, path, content, choice, asynchronous, name, age):
     """9b000ee3, efabcf5f. A native SDK client alone determines how its method must be awaited."""
     owner = Provider(provider)
     model = _EXAMPLES[provider].partition("/")[2]
-    paths = {"groq": "/openai/v1/chat/completions", "writer": "/v1/chat"}
+    reply = sdk_response(owner, [("User", dict(name=name, age=age))], text=content)
+    payload = reply.model_dump(mode="json", exclude_none=True)
+    payload.update(model=model, system_fingerprint="coverage-fingerprint", time_info={})
     seen = []
 
     def handle(request):
-        assert request.url.host == f"{provider}.invalid"
-        assert request.url.path == paths.get(provider, "/v1/chat/completions")
+        assert (request.url.host, request.url.path) == (f"{provider}.invalid", path)
         body = json.loads(request.content)
         seen.append(body)
         if not body.get("stream"):
-            return httpx.Response(200, json=response_payload(owner, body["model"], name, age))
+            return httpx.Response(200, json=payload)
         chunk = chat_chunk({"role": "assistant", "content": "streamed"}, finish_reason="stop")
         chunk.model = body["model"]
         return httpx.Response(
@@ -61,7 +60,7 @@ async def test_native_chat_over_http(provider, asynchronous, name, age):
             text=f"data: {chunk.model_dump_json(exclude_none=True)}\n\ndata: [DONE]\n\n",
         )
 
-    http = httpx.AsyncClient if asynchronous else httpx.Client
+    http, wrapper = (httpx.AsyncClient, AsyncInstructor) if asynchronous else (httpx.Client, Instructor)
     transport = http(transport=httpx.MockTransport(handle), trust_env=False)
     client = from_provider(
         f"{provider}/{model}",
@@ -74,19 +73,21 @@ async def test_native_chat_over_http(provider, asynchronous, name, age):
     )
     try:
         assert not seen
-        assert type(client) is (AsyncInstructor if asynchronous else Instructor)
-        assert client.provider is owner and client.mode is Mode.TOOLS
+        assert (type(client), client.provider, client.mode) == (wrapper, owner, Mode.TOOLS)
         parsed = await resolve(client.create(User, MESSAGES, max_retries=0), asynchronous)
-        assert isinstance(parsed, User) and (parsed.name, parsed.age) == (name, age)
+        assert isinstance(parsed, User)
+        assert (parsed.name, parsed.age) == (name, age)
         (body,) = seen
-        assert body["messages"] == MESSAGES and body["model"] == model
-        tool = {"type": "function", "function": {"name": "User"}}
-        assert body["tools"][0]["type"] == "function" and body["tools"][0]["function"]["name"] == "User"
-        assert body["tool_choice"] == ("auto" if owner is Provider.WRITER else tool)
-        if provider == "fireworks" and asynchronous:
-            stream = await client.create(None, MESSAGES, max_retries=0, stream=True)
-            assert [c.choices[0].delta.content async for c in stream] == ["streamed"]
-            assert seen[1]["stream"] is True and seen[1]["model"] == model
+        assert (body["messages"], body["model"]) == (MESSAGES, model)
+        (spec,) = body["tools"]
+        assert (spec["type"], spec["function"]["name"]) == ("function", "User")
+        assert body["tool_choice"] == choice
+        if provider == "fireworks":
+            stream = await resolve(client.create(None, MESSAGES, max_retries=0, stream=True), asynchronous)
+            [chunk] = await collect_items(stream, asynchronous)
+            assert chunk.choices[0].delta.content == "streamed"
+            assert seen[1]["stream"] is True
+            assert seen[1]["model"] == model
     finally:
         await resolve(client.client.close(), asynchronous)
 
@@ -95,13 +96,15 @@ async def test_native_chat_over_http(provider, asynchronous, name, age):
 def test_writer_reask_preserves_the_rejected_answer_and_reason(content, detail):
     turn = SimpleNamespace(role="assistant", content=content, tool_calls=[])
     choices = SimpleNamespace(choices=[SimpleNamespace(message=turn)])
-    for reply in (choices, SimpleNamespace(text=content), SimpleNamespace(content=content)):
-        retry = reask_writer_tools if reply is choices else reask_writer_json
+    for retry, reply, hint in (
+        (reask_writer_tools, choices, "fill tool call arguments/name correctly"),
+        (reask_writer_json, SimpleNamespace(text=content), "Correct your JSON"),
+        (reask_writer_json, SimpleNamespace(content=content), "Correct your JSON"),
+    ):
         turns = retry({"messages": MESSAGES}, reply, ValueError(detail))["messages"]
         assert turns[:2] == [*MESSAGES, {"role": "assistant", "content": content}]
         assert detail in turns[2]["content"]
-        if reply is choices:
-            assert "fill tool call arguments/name correctly" in turns[2]["content"]
+        assert hint in turns[2]["content"]
 
 
 def test_writer_tools_helper_and_length_error_keep_writer_contract() -> None:

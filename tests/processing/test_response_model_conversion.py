@@ -1,15 +1,14 @@
 """Keep descriptions in dynamic model schemas and provider prompts."""
 
-from contextlib import nullcontext
-
 import pytest
 from hypothesis import given, strategies as st
 from pydantic import Field, create_model
 
 from instructor import Mode, openai_schema
 from instructor.processing.response import handle_response_model
-from instructor.v2.core.mode import reset_deprecated_mode_warnings
 from instructor.v2.providers.openai.schema import generate_openai_schema
+from tests._models import turn
+from tests.v2._modes import mode_warning
 
 
 @given(st.text(max_size=20), st.text(max_size=20))
@@ -39,13 +38,8 @@ def test_dynamic_models_preserve_required_fields_and_descriptions(name, age):
 @pytest.mark.parametrize("options", [{}, {"system": "你是一个AI助手"}])
 def test_schema_prompts_retain_unescaped_unicode(mode, options):
     user = create_model("User", name=(str, Field(description="用户的名字")), age=(int, Field(description="用户的年龄")))
-    warn = nullcontext() if mode in (Mode.JSON, Mode.MD_JSON) else pytest.warns(DeprecationWarning, match=mode.name)
-    reset_deprecated_mode_warnings()
-    with warn:
-        _, request = handle_response_model(
-            user, mode=mode, messages=[{"role": "user", "content": "张三 20岁"}], **options
-        )
-    reset_deprecated_mode_warnings()
+    with mode_warning(mode):
+        _, request = handle_response_model(user, mode=mode, messages=turn("张三 20岁"), **options)
     if mode in (Mode.GEMINI_JSON, Mode.VERTEXAI_JSON):
         assert request["contents"][0].parts[0].text == "张三 20岁"
         prompt = str(request["config"].response_schema)

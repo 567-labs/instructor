@@ -12,10 +12,8 @@ import anthropic
 import pytest
 from hypothesis import given, settings, strategies as st
 
-from instructor.v2.core.client import AsyncInstructor, Instructor
-from instructor.v2.core.mode import Mode
+from instructor import AsyncInstructor, Instructor, Mode, Provider
 from instructor.v2.core.multimodal import PDF, Audio, Image, ImageWithCacheControl
-from instructor.v2.core.providers import Provider
 from instructor.v2.providers.anthropic import client as anthropic_client, multimodal, templating
 from tests._models import User, turn
 from tests.coverage._anthropic import message, sdk_httpx, tool
@@ -33,8 +31,11 @@ def test_unusable_local_pdf_sources_return_none(source: Any) -> None:
 async def test_anthropic_factory_binds_the_requested_endpoint(asynchronous, beta, limit):
     """d15209a4, 503904a3. Beta selects the right endpoint and preserves the SDK's async contract."""
 
-    cls = anthropic.AsyncAnthropic if asynchronous else anthropic.Anthropic
-    http = sdk_httpx.AsyncClient if asynchronous else sdk_httpx.Client
+    cls, http, wrapper = (
+        (anthropic.AsyncAnthropic, sdk_httpx.AsyncClient, AsyncInstructor)
+        if asynchronous
+        else (anthropic.Anthropic, sdk_httpx.Client, Instructor)
+    )
     sdk = cls(api_key="unit", base_url="https://anthropic.invalid", http_client=http(trust_env=False))
     select = Mock(side_effect=lambda **kw: kw["func"])
     try:
@@ -43,9 +44,9 @@ async def test_anthropic_factory_binds_the_requested_endpoint(asynchronous, beta
                 sdk, mode=Mode.ANTHROPIC_JSON, beta=beta, model="claude", temperature=0, max_tokens=limit
             )
         target = (sdk.beta if beta else sdk).messages.create
-        assert type(wrapped) is (AsyncInstructor if asynchronous else Instructor)
-        assert wrapped.mode is Mode.JSON and wrapped.provider is Provider.ANTHROPIC
-        assert wrapped.create_fn == target and wrapped.kwargs == {"temperature": 0, "max_tokens": limit}
+        assert (type(wrapped), wrapped.mode, wrapped.provider) == (wrapper, Mode.JSON, Provider.ANTHROPIC)
+        assert wrapped.create_fn == target
+        assert wrapped.kwargs == {"temperature": 0, "max_tokens": limit}
         select.assert_called_once_with(func=target, provider=Provider.ANTHROPIC, mode=Mode.JSON, default_model="claude")
     finally:
         await resolve(sdk.close(), asynchronous)
@@ -58,42 +59,38 @@ async def test_anthropic_wraps_hosted_messages(host, asynchronous, own_sdk, monk
     if signed:
         pytest.importorskip("boto3")
         monkeypatch.delenv("AWS_BEARER_TOKEN_BEDROCK", raising=False)
-
-    def reply(request):
-        assert request.url.path == path
-        auth = request.headers["authorization"]
-        if signed:
-            assert auth.startswith("AWS4-HMAC-SHA256 Credential=unit/") and "/us-east-1/bedrock/aws4_request" in auth
-            assert request.headers["x-amz-security-token"] == "session"
-        else:
-            assert auth == "Bearer unit"
-        assert json.loads(request.content)["tools"][0]["name"] == "User"
-        result = message(tool("User", expected), stop_reason="tool_use")
-        return sdk_httpx.Response(200, json=result.model_dump(exclude_none=True))
-
+    options = {
+        "bedrock": dict(aws_region="us-east-1", api_key="unit"),
+        "bedrock-signed": dict(
+            aws_region="us-east-1", aws_access_key="unit", aws_secret_key="unit", aws_session_token="session"
+        ),
+        "vertex": dict(region="us-east5", project_id="unit", access_token="unit"),
+    }[host]
+    clients = anthropic.AnthropicBedrock, anthropic.AsyncAnthropicBedrock
+    path = "/model/claude-local/invoke"
+    if host == "vertex":
+        clients = anthropic.AnthropicVertex, anthropic.AsyncAnthropicVertex
+        path = "/projects/unit/locations/us-east5/publishers/anthropic/models/claude-local:rawPredict"
+    result = message(tool("User", expected), stop_reason="tool_use")
+    reply = Mock(return_value=sdk_httpx.Response(200, json=result.model_dump(exclude_none=True)))
     http = sdk_httpx.AsyncClient if asynchronous else sdk_httpx.Client
     client = http(transport=sdk_httpx.MockTransport(reply), trust_env=False)
-    url = "https://anthropic.invalid"
-    if host != "vertex":
-        path = "/model/claude-local/invoke"
-        bedrock = anthropic.AsyncAnthropicBedrock if asynchronous else anthropic.AnthropicBedrock
-        key, access, session = (None, "unit", "session") if signed else ("unit", None, None)
-        sdk = bedrock(
-            aws_region="us-east-1",
-            api_key=key,
-            aws_access_key=access,
-            aws_secret_key=access,
-            aws_session_token=session,
-            base_url=url,
-            http_client=client,
-        )
-    else:
-        path = "/projects/unit/locations/us-east5/publishers/anthropic/models/claude-local:rawPredict"
-        vertex = anthropic.AsyncAnthropicVertex if asynchronous else anthropic.AnthropicVertex
-        sdk = vertex(region="us-east5", project_id="unit", access_token="unit", base_url=url, http_client=client)
+    sdk = clients[asynchronous](base_url="https://anthropic.invalid", http_client=client, **options)
     wrapped = anthropic_client.from_anthropic(await own_sdk(sdk), model="claude-local")
     user = await resolve(wrapped.messages.create(User, turn("Jason is 25")), asynchronous)
-    assert isinstance(user, User) and user.model_dump() == expected
+    assert isinstance(user, User)
+    assert user.model_dump() == expected
+    reply.assert_called_once()
+    (request,) = reply.call_args.args
+    assert request.url.path == path
+    assert json.loads(request.content)["tools"][0]["name"] == "User"
+    auth = request.headers["authorization"]
+    if signed:
+        assert auth.startswith("AWS4-HMAC-SHA256 Credential=unit/")
+        assert "/us-east-1/bedrock/aws4_request" in auth
+        assert request.headers["x-amz-security-token"] == "session"
+    else:
+        assert auth == "Bearer unit"
 
 
 def test_anthropic_multimodal_encodes_remote_image(monkeypatch):

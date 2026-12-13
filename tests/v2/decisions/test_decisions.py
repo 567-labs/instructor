@@ -114,19 +114,16 @@ QUESTIONS = {
 
 
 @pytest.mark.parametrize("route", [TYPESAFE, OPENROUTER], ids=lambda r: r.provider)
-@pytest.mark.parametrize("with_completion", [False, True], ids=["typed", "raw"])
-async def test_request_and_typed_response(decision_endpoint, http_client, asynchronous, route, with_completion):
+async def test_request_and_typed_response(decision_endpoint, http_client, asynchronous, route):
     decision_endpoint.response = deepcopy(RAW)
     client = decision_endpoint.connect(route, http_client)
-    call = client.create_with_completion if with_completion else client.create
-    result = await resolve(call(response_model=Decision, context=CONTEXT), asynchronous)
-    if with_completion:
-        result, raw = result
-        assert raw == RAW
-    assert isinstance(result, Decision)
+    result = await resolve(client.create(response_model=Decision, context=CONTEXT), asynchronous)
+    complete = await resolve(client.create_with_completion(response_model=Decision, context=CONTEXT), asynchronous)
+    assert complete == (result, RAW)
+    assert type(result) is type(complete[0]) is Decision
     assert result.category is Category.HARASSMENT
     assert (result.violation, result.severity, result.format, result.target) == (0.9, 7, "text", "person")
-    assert decision_endpoint.calls == [route.request({"state": CONTEXT, "questions": QUESTIONS})]
+    assert decision_endpoint.calls == [route.request({"state": CONTEXT, "questions": QUESTIONS})] * 2
     await resolve(client.close(), asynchronous)
     assert not http_client.is_closed
 

@@ -82,12 +82,12 @@ def test_gemini_hoists_system_text_and_preserves_turns(turns):
     messages: Any = [{"role": role, "content": v} for role, v in turns]
     result = transform_to_gemini_prompt(messages)
     preamble = "\n\n".join(v for role, v in turns if role == "system" and v)
-    dialog = [(role, v) for role, v in turns if role != "system"]
+    speakers = {"user": "user", "assistant": "model"}
+    expected: list[dict[str, Any]] = [{"role": speakers[role], "parts": [v]} for role, v in turns if role != "system"]
     if preamble:
-        assert result[0]["parts"].pop(0) == f"*{preamble}*"
-        if not dialog:
-            assert result.pop() == {"role": "user", "parts": []}
-    assert result == [{"role": "model" if r == "assistant" else r, "parts": [v]} for r, v in dialog]
+        expected = expected or [{"role": "user", "parts": []}]
+        expected[0]["parts"].insert(0, f"*{preamble}*")
+    assert result == expected
     assert [(m["role"], m["content"]) for m in messages] == turns
 
 
@@ -102,21 +102,21 @@ def test_system_message_composition_preserves_cache_control_and_ignores_other_tu
     """da537a6d. Merge explicit and inline instructions without losing a cache marker."""
 
     def blocks(value):
-        return [block(value)] if isinstance(value, str) else value or []
+        return [block(value)] if isinstance(value, str) else value
 
     before = deepcopy((existing, new))
-    parts = blocks(existing) + blocks(new)
-    if existing is None:
-        expected = new
-    elif isinstance(existing, str) and isinstance(new, str):
-        expected = existing + "\n\n" + new
-    else:
-        expected = parts
+    match existing, new:
+        case None, _:
+            expected = new
+        case str(), str():
+            expected = existing + "\n\n" + new
+        case _:
+            expected = blocks(existing) + blocks(new)
     assert combine_system_messages(existing, new) == expected
     unrelated = [{"role": "user", "content": "request"}, {"role": "assistant", "content": "ok"}]
     assert extract_system_messages([]) == extract_system_messages(unrelated) == []
     turns = [{"role": "system", "content": existing}, *unrelated, {"role": "system", "content": new}]
-    assert extract_system_messages(turns) == (blocks(existing) if existing else []) + (blocks(new) if new else [])
+    assert extract_system_messages(turns) == [p for message in (existing, new) if message for p in blocks(message)]
     assert (existing, new) == before
 
 

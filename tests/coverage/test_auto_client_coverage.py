@@ -9,9 +9,9 @@ from collections.abc import Iterator
 from contextlib import AbstractContextManager, aclosing, nullcontext
 from functools import partial
 from importlib.metadata import metadata
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import Mock, call, patch
 
 import pytest
 from hypothesis import given, settings, strategies as st
@@ -21,9 +21,16 @@ from instructor.cache import AutoCache
 from instructor.v2 import auto_client
 from instructor.v2.core.errors import ClientError, ConfigurationError, ModeError
 from instructor.v2.core.provider_specs import ALIAS_TO_PROVIDER, PROVIDER_SPECS
-from tests.coverage._streams import resolve
+from tests._models import turn
+from tests.coverage._streams import mock_call, resolve
 from tests.coverage.client_cleanup import close_idle_event_loop, close_provider_client
 from tests.v2._modes import mode_warning
+
+PREFIXES = {name: PROVIDER_SPECS[p] for name, p in ALIAS_TO_PROVIDER.items()}
+
+
+def sdk_symbol(name: str, asynchronous: bool) -> str:
+    return f"Async{name}" if asynchronous else name
 
 
 def expected_provider_deprecation(provider: str) -> AbstractContextManager[Any]:
@@ -34,9 +41,9 @@ def expected_provider_deprecation(provider: str) -> AbstractContextManager[Any]:
 
 @pytest.fixture(autouse=True)
 def isolated_provider_environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    for name in list(os.environ):
-        if name.endswith("_API_KEY") or name.startswith(("AZURE_OPENAI_", "DATABRICKS_")):
-            monkeypatch.delenv(name)
+    keys = [k for k in os.environ if k.endswith("_API_KEY") or k.startswith(("AZURE_OPENAI_", "DATABRICKS_"))]
+    for key in keys:
+        monkeypatch.delenv(key)
     monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "unit")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "unit")
@@ -49,13 +56,17 @@ def isolated_provider_environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[N
 
 @pytest.fixture
 def connect(request, asynchronous):
+    expected = AsyncInstructor if asynchronous else Instructor
+
     def create(provider: str, model: str = "local", **options: Any):
         wrapped = auto_client.from_provider(f"{provider}/{model}", async_client=asynchronous, **options)
         sdk = wrapped.client
         request.addfinalizer(partial(close_provider_client, sdk, async_client=asynchronous))
-        assert type(wrapped) is (AsyncInstructor if asynchronous else Instructor)
-        assert wrapped.provider is PROVIDER_SPECS[ALIAS_TO_PROVIDER[provider]].client_provider
-        assert sdk is not None and callable(wrapped.create_fn) and wrapped.default_model == model
+        assert type(wrapped) is expected
+        assert wrapped.provider is PREFIXES[provider].client_provider
+        assert sdk is not None
+        assert callable(wrapped.create_fn)
+        assert wrapped.default_model == model
         assert not {"default_headers", "base_url", "api_key", "credentials"}.intersection(wrapped.kwargs)
         return sdk, wrapped
 
@@ -69,7 +80,7 @@ def connect(request, asynchronous):
 )
 def test_provider_dispatch_splits_only_once(provider: str, model: str, asynchronous: bool) -> None:
     """da354242, ddc099e9, b2237221, ee3fa1cf. Slashes inside model names are significant."""
-    spec = PROVIDER_SPECS[ALIAS_TO_PROVIDER[provider]]
+    spec = PREFIXES[provider]
     build, wrap, cache = Mock(), Mock(), AutoCache()
     with (
         patch.dict(auto_client._CONSTRUCTORS, {spec.sdk_module or provider: build}),
@@ -78,7 +89,9 @@ def test_provider_dispatch_splits_only_once(provider: str, model: str, asynchron
         result = auto_client.from_provider(f"{provider}/{model}", asynchronous, cache, api_key="secret", timeout=30)
         assert result is wrap.return_value
         config = build.call_args.args[0]
-        assert config.spec is spec and config.async_client is asynchronous and config.api_key == "secret"
+        assert config.spec is spec
+        assert config.async_client is asynchronous
+        assert config.api_key == "secret"
         wrap.assert_called_once_with(
             build.return_value, model=model, mode=spec.default_mode(model), timeout=30, cache=cache
         )
@@ -106,7 +119,7 @@ NATIVE = {
 @given(invalid=st.one_of(st.just(object()), st.none(), st.integers(), st.text(), st.lists(st.integers())))
 def test_factory_names_the_rejected_client_type(provider, invalid):
     """1fffc127, 712f3bb9. Unsupported clients get a diagnostic."""
-    factory = PROVIDER_SPECS[ALIAS_TO_PROVIDER[provider]].from_function
+    factory = PREFIXES[provider].from_function
     assert factory
     expected = {
         "openai": "OpenAI, AsyncOpenAI",
@@ -121,57 +134,66 @@ def test_factory_names_the_rejected_client_type(provider, invalid):
 @pytest.mark.parametrize("provider", NATIVE)
 async def test_native_clients_and_registered_modes(connect, provider, asynchronous, monkeypatch, own_sdk):
     invalid, aliases = NATIVE[provider]
-    opts: dict[str, Any] = {} if provider == "bedrock" else {"api_key": "test"}
-    if provider == "cohere":
-        opts.update(client_name="test", log_warning_experimental_features=True)
-    spec = PROVIDER_SPECS[ALIAS_TO_PROVIDER[provider]]
-    assert spec.from_function and spec.sdk_module
+    spec = PREFIXES[provider]
+    assert spec.from_function
+    assert spec.sdk_module
     factory = getattr(v2, spec.from_function)
-    if provider == "xai":
-        # xAI 1.0 exposes no close method. Own the channel directly.
-        import grpc
+    expected = Mode.TOOLS
+    match provider:
+        case "bedrock":
+            sdk, wrapped = connect(provider)
+            expected = Mode.MD_JSON
+        case "cohere":
+            sdk, wrapped = connect(provider, api_key="test", client_name="test", log_warning_experimental_features=True)
+            assert {"client_name", "log_warning_experimental_features"}.isdisjoint(wrapped.kwargs)
+        case "xai":
+            # xAI 1.0 exposes no close method. Own the channel directly.
+            import grpc
+            import xai_sdk
 
-        transport, module = (grpc.aio, "xai_sdk.aio.client") if asynchronous else (grpc, "xai_sdk.sync.client")
-        channel = await own_sdk(transport.secure_channel("localhost:9", grpc.local_channel_credentials()))
-        create = Mock(return_value=channel)
-        wrap = Mock(wraps=factory)
-        monkeypatch.setattr(transport, "secure_channel", create)
-        monkeypatch.setattr("instructor.v2.providers.xai.client.from_xai", wrap)
-        sdk, wrapped = connect(provider, mode=Mode.JSON_SCHEMA, max_tokens=53, **opts)
-        create.assert_called_once()
-        wrap.assert_called_once_with(sdk, model="local", mode=Mode.JSON_SCHEMA, max_tokens=53)
-        assert isinstance(sdk, importlib.import_module(module).Client)
-    else:
-        sdk, wrapped = connect(provider, **opts)
-        assert wrapped.mode is (Mode.MD_JSON if provider == "bedrock" else Mode.TOOLS)
-    assert opts.keys().isdisjoint(wrapped.kwargs)
+            transport, client = (grpc.aio, xai_sdk.AsyncClient) if asynchronous else (grpc, xai_sdk.Client)
+            channel = await own_sdk(transport.secure_channel("localhost:9", grpc.local_channel_credentials()))
+            create = Mock(return_value=channel)
+            wrap = Mock(wraps=factory)
+            monkeypatch.setattr(transport, "secure_channel", create)
+            monkeypatch.setattr("instructor.v2.providers.xai.client.from_xai", wrap)
+            sdk, wrapped = connect(provider, api_key="test", mode=Mode.JSON_SCHEMA, max_tokens=53)
+            create.assert_called_once()
+            wrap.assert_called_once_with(sdk, model="local", mode=Mode.JSON_SCHEMA, max_tokens=53)
+            assert isinstance(sdk, client)
+            expected = Mode.JSON_SCHEMA
+        case _:
+            sdk, wrapped = connect(provider, api_key="test")
+    assert wrapped.mode is expected
     assert type(sdk).__module__.startswith(spec.sdk_module)
-    with pytest.raises(
-        ModeError, match=f"Invalid mode '{invalid.value}' for provider '{spec.provider.value}'"
-    ) as error:
+    name = spec.provider.value
+    with pytest.raises(ModeError, match=f"Invalid mode '{invalid.value}' for provider '{name}'") as error:
         factory(sdk, mode=invalid)
-    assert error.value.provider == spec.provider.value and error.value.mode == invalid.value
-    assert Mode.TOOLS in spec.supported_modes and aliases.items() <= spec.legacy_modes.items()
-    for mode in spec.supported_modes:
-        assert mode.value in error.value.valid_modes and mode.value in str(error.value)
+    assert (error.value.provider, error.value.mode) == (name, invalid.value)
+    assert Mode.TOOLS in spec.supported_modes
+    assert aliases.items() <= spec.legacy_modes.items()
+    supported = {m.value for m in spec.supported_modes}
+    assert supported <= set(error.value.valid_modes)
+    assert all(m in str(error.value) for m in supported)
     cls = Instructor if provider in ("google", "mistral", "bedrock") else type(wrapped)
     for alias, replacement in spec.legacy_modes.items():
         with mode_warning(alias):
             direct = factory(sdk, mode=alias)
-        assert direct.client is sdk and direct.provider is spec.client_provider and direct.mode is replacement
-        assert type(direct) is cls
+        assert direct.client is sdk
+        assert (type(direct), direct.provider, direct.mode) == (cls, spec.client_provider, replacement)
 
 
 @pytest.mark.parametrize("provider", ["groq", "writer", "mistral", "cerebras", "fireworks"])
 def test_native_mode_override(connect, provider, asynchronous):
     mode = Mode.MD_JSON if provider == "groq" else Mode.JSON_SCHEMA
     sdk, wrapped = connect(provider, mode=mode, max_tokens=17, api_key="test")
-    assert wrapped.mode is mode and wrapped.kwargs["max_tokens"] == 17
-    if provider in ("cerebras", "fireworks"):
-        symbol = ("Async" if asynchronous else "") + provider.capitalize()
-        module = PROVIDER_SPECS[ALIAS_TO_PROVIDER[provider]].sdk_module
+    assert (wrapped.mode, wrapped.kwargs["max_tokens"]) == (mode, 17)
+    if provider != "mistral":  # Mistral exposes both protocols on the same client.
+        symbol = sdk_symbol(provider.capitalize(), asynchronous)
+        module = PREFIXES[provider].sdk_module
         assert module
-        assert isinstance(sdk, getattr(importlib.import_module(module), symbol)) and sdk.api_key == "test"
+        assert isinstance(sdk, getattr(importlib.import_module(module), symbol))
+        assert sdk.api_key == "test"
 
 
 @pytest.mark.parametrize(
@@ -181,7 +203,7 @@ def test_native_mode_override(connect, provider, asynchronous):
 )
 def test_unsupported_mode_fails_before_client_construction(prefix, wrong, monkeypatch):
     """A provider-specific mode must never change which provider receives the request."""
-    spec = PROVIDER_SPECS[ALIAS_TO_PROVIDER[prefix]]
+    spec = PREFIXES[prefix]
     factories = [partial(auto_client.from_provider, f"{prefix}/other/Model")]
     if prefix == "litellm":
         factories.append(partial(v2.from_litellm, Mock()))
@@ -189,35 +211,29 @@ def test_unsupported_mode_fails_before_client_construction(prefix, wrong, monkey
     for create in factories:
         with pytest.raises(ModeError) as error:
             create(mode=wrong)
-        assert error.value.provider == spec.provider.value and error.value.mode == wrong.value
-        assert error.value.valid_modes and wrong.value not in error.value.valid_modes
+        assert (error.value.provider, error.value.mode) == (spec.provider.value, wrong.value)
+        assert error.value.valid_modes
+        assert wrong.value not in error.value.valid_modes
 
 
 @pytest.mark.parametrize("provider", ["anthropic", "deepseek", "azure"])
 async def test_transport_and_validation_retries_are_independent(connect, provider, asynchronous):
     extra = {"azure_endpoint": "https://azure.invalid"} if provider == "azure" else {}
     sdk, client = connect(provider, api_key="test", max_retries=4, **extra)
-    assert sdk.max_retries == 4 and "max_retries" not in client.kwargs
-    client.create_fn = AsyncMock() if asynchronous else Mock()
+    assert sdk.max_retries == 4
+    assert "max_retries" not in client.kwargs
+    client.create_fn = mock_call(asynchronous)
     await resolve(client.create(str, [], max_retries=1), asynchronous)
     assert client.create_fn.call_args.kwargs["max_retries"] == 1
 
 
 def test_openai_settings_and_invalid_retries(connect, caplog):
-    transport = {"timeout": 12, "default_headers": {"X-Test": "yes"}, "default_query": {"trace": "on"}}
-    sdk, wrapped = connect(
-        "openai",
-        api_key="key",
-        base_url="https://example.invalid/v1",
-        organization="org-test",
-        max_retries="4",
-        **transport,
-        _strict_response_validation=True,
-        mode=Mode.JSON,
-    )
-    assert wrapped.mode is Mode.JSON and str(sdk.base_url) == "https://example.invalid/v1/"
+    transport: dict[str, Any] = {"timeout": 12, "default_headers": {"X-Test": "yes"}, "default_query": {"trace": "on"}}
+    transport.update(base_url="https://example.invalid/v1", organization="org-test", max_retries="4")
+    sdk, wrapped = connect("openai", api_key="key", _strict_response_validation=True, mode=Mode.JSON, **transport)
+    assert (wrapped.mode, str(sdk.base_url)) == (Mode.JSON, "https://example.invalid/v1/")
     assert (sdk.organization, sdk.max_retries, sdk.timeout) == ("org-test", 4, 12)
-    assert sdk.default_headers["X-Test"] == "yes" and sdk.default_query == {"trace": "on"}
+    assert (sdk.default_headers["X-Test"], sdk.default_query) == ("yes", {"trace": "on"})
     with pytest.raises(ValueError, match="invalid literal"):
         connect("openai", api_key="key", max_retries="invalid")
     assert "Error initializing openai client" in caplog.text
@@ -230,7 +246,7 @@ def test_openai_settings_and_invalid_retries(connect, caplog):
 def test_sdk_options_and_request_options_are_disjoint(host, timeout, sample, asynchronous):
     """09023376, 793055c3, 36248975. Keep constructor options private."""
     transport: dict[str, Any] = dict(api_key="private", base_url=f"https://{host}.invalid/v1", timeout=timeout)
-    target = "openai.AsyncOpenAI" if asynchronous else "openai.OpenAI"
+    target = "openai." + sdk_symbol("OpenAI", asynchronous)
     with patch(target) as sdk, patch("instructor.v2.providers.openai.client.from_openai") as wrap:
         auto_client.from_provider("openai/model", async_client=asynchronous, temperature=sample / 100, **transport)
         sdk.assert_called_once_with(**transport)
@@ -247,9 +263,9 @@ def test_azure_requires_credentials_and_an_endpoint(monkeypatch, connect):
     monkeypatch.setenv("OPENAI_API_VERSION", "unit-env-version")
     sdk, _ = connect("azure_openai", api_version="2025-01-01")
     assert type(sdk).__module__.startswith("openai.lib.azure")
-    assert sdk.api_key == "secret" and sdk._api_version == "2025-01-01"
+    assert (sdk.api_key, sdk._api_version) == ("secret", "2025-01-01")
     other, _ = connect("azure", api_key="override", azure_endpoint="https://explicit.invalid")
-    assert other.api_key == "override" and other._api_version == "unit-env-version"
+    assert (other.api_key, other._api_version) == ("override", "unit-env-version")
 
 
 @pytest.mark.parametrize(
@@ -267,26 +283,34 @@ def test_gateway_settings(monkeypatch, connect, provider, url, asynchronous):
     import openai
 
     env = f"{provider.upper()}_API_KEY"
+    key = "ollama"
     if provider != "ollama":
         with pytest.raises(ConfigurationError, match=env):
             connect(provider)
-        monkeypatch.setenv(env, "env")
-    custom = {"api_key": "explicit", "base_url": "https://custom.invalid/v1", "mode": Mode.MD_JSON}
+        key = "env"
+        monkeypatch.setenv(env, key)
     monkeypatch.setenv("OPENAI_BASE_URL", "https://unrelated.invalid")
-    default = {"ollama": Mode.JSON, "sarvam": Mode.MD_JSON, "perplexity": Mode.MD_JSON}
-    for options in ({}, {"base_url": None}, {"base_url": ""}, {"api_key": "test", "base_url": None}, custom):
+    cls = getattr(openai, sdk_symbol("OpenAI", asynchronous))
+    mode = {"ollama": Mode.JSON, "sarvam": Mode.MD_JSON, "perplexity": Mode.MD_JSON}.get(provider, Mode.TOOLS)
+    custom = "https://custom.invalid/v1"
+    for options, credentials, endpoint, expected in (
+        ({}, key, url, mode),
+        ({"base_url": None}, key, url, mode),
+        ({"base_url": ""}, key, url, mode),
+        ({"base_url": None, "api_key": "test"}, "test", url, mode),
+        ({"base_url": custom, "api_key": "explicit", "mode": Mode.MD_JSON}, "explicit", custom, Mode.MD_JSON),
+    ):
         sdk, client = connect(provider, max_tokens=41, default_headers={"X-Private": "private"}, **options)
+        assert isinstance(sdk, cls)
+        assert (sdk.api_key, str(sdk.base_url).rstrip("/")) == (credentials, endpoint)
         assert sdk.default_headers["X-Private"] == "private"
-        assert isinstance(sdk, openai.AsyncOpenAI if asynchronous else openai.OpenAI)
-        assert sdk.api_key == options.get("api_key", "ollama" if provider == "ollama" else "env")
-        assert str(sdk.base_url).rstrip("/") == (options.get("base_url") or url)
-        assert client.mode is options.get("mode", default.get(provider, Mode.TOOLS))
-        assert client.kwargs["max_tokens"] == 41
+        assert (client.mode, client.kwargs["max_tokens"]) == (expected, 41)
     if provider in ("openrouter", "perplexity"):
-        factory = getattr(v2, f"from_{provider}")
-        direct = factory(sdk, model=provider, **({"mode": Mode.JSON_SCHEMA} if provider == "openrouter" else {}))
-        assert direct.client is sdk and direct.provider is Provider(provider) and type(direct) is type(client)
-        assert direct.mode is (Mode.JSON_SCHEMA if provider == "openrouter" else Mode.MD_JSON)
+        options = {"openrouter": {"mode": Mode.JSON_SCHEMA}, "perplexity": {}}[provider]
+        direct = getattr(v2, f"from_{provider}")(sdk, model=provider, **options)
+        assert direct.client is sdk
+        assert type(direct) is type(client)
+        assert (direct.provider, direct.mode) == (Provider(provider), options.get("mode", mode))
 
 
 def test_anyscale_requires_an_explicit_deployment_url(connect, monkeypatch):
@@ -310,14 +334,17 @@ def test_databricks_config(monkeypatch, connect, variable):
     with pytest.raises(ConfigurationError, match="DATABRICKS_HOST"):
         auto_client.from_provider(name)
     url = "https://workspace.invalid"
-    explicit = variable == "base_url"
-    monkeypatch.setenv("DATABRICKS_HOST" if explicit else variable, "https://ignored.invalid" if explicit else url)
-    settings = {"base_url": url + "/serving-endpoints/"} if explicit else {}
+    settings = {}
+    if variable == "base_url":
+        monkeypatch.setenv("DATABRICKS_HOST", "https://ignored.invalid")
+        settings["base_url"] = url + "/serving-endpoints/"
+    else:
+        monkeypatch.setenv(variable, url)
     sdk, wrapped = connect("databricks", timeout=10, max_retries=4, custom="value", **settings)
     assert wrapped.provider is Provider.DATABRICKS
     assert str(sdk.base_url) == url + "/serving-endpoints/"
     assert (sdk.api_key, sdk.timeout, sdk.max_retries) == ("test-value", 10, 4)
-    assert wrapped.mode is Mode.TOOLS and wrapped.kwargs["custom"] == "value"
+    assert (wrapped.mode, wrapped.kwargs["custom"]) == (Mode.TOOLS, "value")
     assert not {"max_retries", "timeout"}.intersection(wrapped.kwargs)
 
 
@@ -330,31 +357,27 @@ def test_databricks_workspace_normalization_is_idempotent(workspace, trailing, s
     assert auto_client._workspace_url(url) == auto_client._workspace_url(expected) == expected
 
 
-_TOOL_FAMILIES = (
-    "llama3.1",
-    "llama3.2",
-    "llama4",
-    "mistral-nemo",
-    "firefunction-v2",
-    "command-a",
-    "command-r",
-    "qwen2.5",
-    "qwen3",
-    "devstral",
-)
+OLLAMA_MODES = {
+    **dict.fromkeys(
+        "llama3.1 llama3.2 llama4 mistral-nemo firefunction-v2 command-a command-r qwen2.5 qwen3 devstral".split(),
+        Mode.TOOLS,
+    ),
+    **dict.fromkeys(("phi4-mini", "llama3x1", "qwen2-5"), Mode.JSON),
+}
 
 
-@pytest.mark.parametrize("family", (*_TOOL_FAMILIES, "phi4-mini", "llama3x1", "qwen2-5"))
-@pytest.mark.parametrize("key", [None, "sec"])
-def test_ollama_keys_and_tagged_model_families(family, key, connect, caplog):
+@pytest.mark.parametrize("family", OLLAMA_MODES)
+@pytest.mark.parametrize("key,expected", [(None, "ollama"), ("sec", "sec")])
+def test_ollama_keys_and_tagged_model_families(family, key, expected, connect, caplog):
     from instructor.auto_client import from_provider
 
     assert from_provider is auto_client.from_provider
     with caplog.at_level(logging.INFO, logger="instructor.auto_client"):
         sdk, client = connect("ollama", f"namespace/{family.upper()}:8b", api_key=key)
-    assert client.mode is (Mode.TOOLS if family in _TOOL_FAMILIES else Mode.JSON)
-    assert sdk.api_key == (key or "ollama") and sdk.base_url.host == "localhost"
-    assert "Initializing ollama provider" in caplog.text and "Client initialized" in caplog.text
+    assert client.mode is OLLAMA_MODES[family]
+    assert (sdk.api_key, sdk.base_url.host) == (expected, "localhost")
+    assert "Initializing ollama provider" in caplog.text
+    assert "Client initialized" in caplog.text
 
 
 async def test_anthropic_agent_and_default_token_limit(connect, asynchronous):
@@ -370,27 +393,22 @@ async def test_anthropic_agent_and_default_token_limit(connect, asynchronous):
 
     sdk, default = connect("anthropic", api_key="key", mode=Mode.TOOLS)
     direct = from_anthropic(sdk)
-    assert direct.client is sdk and type(direct) is type(default)
-    assert direct.mode is default.mode is Mode.TOOLS and direct.provider is default.provider
+    assert direct.client is sdk
+    assert type(direct) is type(default)
+    assert direct.mode is default.mode is Mode.TOOLS
+    assert direct.provider is default.provider
     assert direct.kwargs["max_tokens"] == default.kwargs["max_tokens"] == 4096
     assert sdk.default_headers["User-Agent"].startswith("instructor/")
     custom = {"X-Private": "test-only"}
     url = "https://example.invalid/v1"
     http = sdk_httpx.AsyncClient if asynchronous else sdk_httpx.Client
-    sdk, limited = connect(
-        "anthropic",
-        api_key="key",
-        max_tokens=32,
-        mode=Mode.JSON,
-        default_headers=custom,
-        base_url=url,
-        http_client=http(transport=sdk_httpx.MockTransport(capped)),
-    )
+    transport = dict(default_headers=custom, base_url=url, http_client=http(transport=sdk_httpx.MockTransport(capped)))
+    sdk, limited = connect("anthropic", api_key="key", max_tokens=32, mode=Mode.JSON, **transport)
     assert custom.items() <= sdk.default_headers.items()
     assert sdk.default_headers["User-Agent"].startswith("instructor/")
-    assert str(sdk.base_url).rstrip("/") == url and limited.mode is Mode.JSON
+    assert (str(sdk.base_url).rstrip("/"), limited.mode) == (url, Mode.JSON)
     with pytest.raises(IncompleteOutputException):
-        await resolve(limited.create(str, [{"role": "user", "content": "Summarize Paris"}]), asynchronous)
+        await resolve(limited.create(str, turn("Summarize Paris")), asynchronous)
 
 
 def test_vertex_prefix_requires_vertex_and_a_project(monkeypatch):
@@ -416,10 +434,11 @@ def test_google_credentials_defaults_and_model_override(monkeypatch, connect, pr
     kwargs: dict[str, Any] = {"credentials": AnonymousCredentials()} if vertex else {}
     with expected_provider_deprecation(provider):
         sdk, client = connect(provider, "model", max_tokens=23, **kwargs)
-    assert isinstance(sdk, genai.Client) and sdk.vertexai == vertex
+    assert isinstance(sdk, genai.Client)
+    assert sdk.vertexai == vertex
     assert sdk._api_client.api_key == (None if vertex else "developer-key")
     if vertex:
-        assert sdk._api_client.project == "project" and sdk._api_client.location == "europe-west1"
+        assert (sdk._api_client.project, sdk._api_client.location) == ("project", "europe-west1")
     assert client.kwargs["max_tokens"] == 23
     assert client.mode is (Mode.JSON if provider == "gemini" else Mode.TOOLS)
     monkeypatch.setattr(genai, "Client", Mock(side_effect=ImportError("socksio")))
@@ -456,11 +475,12 @@ async def test_google_wire_is_scoped_and_preserves_caller_options(monkeypatch, b
     seen = []
     context: dict[str, list[int]] = {"validated": []}
 
+    call = {"name": "Answer", "args": {"value": 7}, "id": "test-call"}
+    part = {"text": '{"value":7}'} if backend == "gemini" else {"functionCall": call}
+
     class Service(QuietHandler):
         def do_POST(self):
             seen.append((self.path, self.headers, self.read_json()))
-            call = {"name": "Answer", "args": {"value": 7}, "id": "test-call"}
-            part = {"text": '{"value":7}'} if backend == "gemini" else {"functionCall": call}
             content = {"role": "model", "parts": [part]}
             self.send_json({"candidates": [{"content": content, "finishReason": "STOP"}]})
 
@@ -468,10 +488,10 @@ async def test_google_wire_is_scoped_and_preserves_caller_options(monkeypatch, b
     credentials = AnonymousCredentials()
     credentials.token = "local-token"
     vertex = backend in ("vertexai", "enterprise")
-    kwargs: dict[str, Any] = {"credentials": credentials, "project": "demo", "location": "global"} if vertex else {}
-    prefix = "google" if backend == "enterprise" else backend
-    if backend == "enterprise":
-        kwargs["enterprise"] = True
+    project = dict(credentials=credentials, project="demo", location="global")
+    prefix, kwargs = {"vertexai": ("vertexai", project), "enterprise": ("google", dict(project, enterprise=True))}.get(
+        backend, (backend, {})
+    )
     config = types.GenerateContentConfig.model_validate({"tool_config": {"function_calling_config": {"mode": "AUTO"}}})
     previous = types.Part(text="before")
     turns = [{"role": "assistant", "content": [previous]}, {"role": "user", "content": [{"type": "text", "text": "7"}]}]
@@ -482,12 +502,14 @@ async def test_google_wire_is_scoped_and_preserves_caller_options(monkeypatch, b
         with client.client as sdk:
             async with aclosing(sdk.aio):
                 result = await resolve(client.create(Answer, turns, config=config, context=context), asynchronous)
-    assert result.value == 7 and config.tools is None and turns[0]["content"][0] is previous
+    assert result.value == 7
+    assert config.tools is None
+    assert turns[0]["content"][0] is previous
     [(path, headers, body)] = seen
     assert path.endswith("/models/model:generateContent")
     assert ("/projects/demo/locations/global/" in path) == vertex
-    assert headers.get("x-goog-api-key") == (None if vertex else "developer-key")
-    assert headers.get("authorization") == ("Bearer local-token" if vertex else None)
+    auth = (None, "Bearer local-token") if vertex else ("developer-key", None)
+    assert (headers.get("x-goog-api-key"), headers.get("authorization")) == auth
     assert context["validated"] == [7]
     schema = (
         body["generationConfig"]["responseSchema"]
@@ -511,21 +533,23 @@ def test_mistral_requires_explicit_or_environment_key(connect, monkeypatch):
     connect("mistral")
 
 
-@given(modern=st.booleans(), asynchronous=st.booleans(), name=st.text(min_size=1, max_size=24))
+class MistralV2(SimpleNamespace):
+    pass
+
+
+@pytest.mark.parametrize(
+    "modern,imports", [(MistralV2, [call("mistralai.client")]), (None, [call("mistralai.client"), call("mistralai")])]
+)
+@given(asynchronous=st.booleans(), name=st.text(min_size=1, max_size=24))
 @settings(max_examples=20)
-def test_both_mistral_layouts_preserve_model_and_options(modern, asynchronous, name):
+def test_both_mistral_layouts_preserve_model_and_options(modern, imports, asynchronous, name):
     """36301bbb, 29119abb, a2b108a0. Chat and Batch prefer the same SDK v2 class over the v1 root."""
-    from types import SimpleNamespace
-
     from instructor.batch.providers.mistral import _load_mistral_client_type
-
-    class Current(SimpleNamespace):
-        pass
 
     capture = Mock()
     with pytest.MonkeyPatch.context() as ctx:
         ctx.setattr("instructor.v2.providers.mistral.client.from_mistral", capture)
-        ctx.setitem(sys.modules, "mistralai.client", SimpleNamespace(Mistral=Current if modern else None))
+        ctx.setitem(sys.modules, "mistralai.client", SimpleNamespace(Mistral=modern))
         ctx.setitem(sys.modules, "mistralai", SimpleNamespace(Mistral=SimpleNamespace))
         auto_client.from_provider(
             f"mistral/{name}", api_key="unit", mode=Mode.JSON_SCHEMA, async_client=asynchronous, temperature=0.2
@@ -533,9 +557,8 @@ def test_both_mistral_layouts_preserve_model_and_options(modern, asynchronous, n
         (sdk,) = capture.call_args.args
         load = Mock(wraps=importlib.import_module)
         ctx.setattr(importlib, "import_module", load)
-        assert type(sdk) is _load_mistral_client_type() is (Current if modern else SimpleNamespace)
-        expected = ["mistralai.client"] if modern else ["mistralai.client", "mistralai"]
-        assert [c.args for c in load.call_args_list] == [(module,) for module in expected]
+        assert type(sdk) is _load_mistral_client_type() is (modern or SimpleNamespace)
+        assert load.call_args_list == imports
         assert sdk.api_key == "unit"
         capture.assert_called_once_with(sdk, use_async=asynchronous, model=name, temperature=0.2, mode=Mode.JSON_SCHEMA)
 
@@ -555,16 +578,20 @@ def test_bedrock_credentials_and_region(monkeypatch, connect, model, override, d
     from instructor import from_bedrock
 
     keys = ("aws_access_key_id", "aws_secret_access_key", "aws_session_token")
-    for key in keys:
-        monkeypatch.setenv(key.upper(), "ambient-" + key)
-    region = "ap-south-1" if override else "us-east-1"
-    credentials = {key: ("explicit-" if override else "ambient-") + key for key in keys}
-    options = dict(credentials, region=region, mode=override) if override else {}
+    credentials = {key: "ambient-" + key for key in keys}
+    for key, value in credentials.items():
+        monkeypatch.setenv(key.upper(), value)
+    region, options = "us-east-1", {}
+    if override:
+        region = "ap-south-1"
+        credentials = {key: "explicit-" + key for key in keys}
+        options = dict(credentials, region=region, mode=override)
     with patch.object(boto3, "client", wraps=boto3.client) as constructor:
         sdk, client = connect("bedrock", model, max_tokens=19, **options)
     constructor.assert_called_once_with("bedrock-runtime", region_name=region, **credentials)
-    assert isinstance(sdk, BaseClient) and sdk.meta.service_model.service_name == "bedrock-runtime"
-    assert sdk.meta.region_name == region and client.mode is default and client.kwargs == {"max_tokens": 19}
+    assert isinstance(sdk, BaseClient)
+    assert (sdk.meta.service_model.service_name, sdk.meta.region_name) == ("bedrock-runtime", region)
+    assert (client.mode, client.kwargs) == (default, {"max_tokens": 19})
     signer = sdk._request_signer._credentials
     assert (signer.access_key, signer.secret_key, signer.token) == tuple(credentials.values())
     assert from_bedrock(sdk).mode is Mode.TOOLS
@@ -581,14 +608,14 @@ async def test_litellm_chooses_the_correct_function(monkeypatch, asynchronous):
     from tests.coverage._openai import value_reply
     from tests.v2._answers import Value
 
-    name = "acompletion" if asynchronous else "completion"
+    name, wrapper = ("acompletion", AsyncInstructor) if asynchronous else ("completion", Instructor)
     original = getattr(litellm, name)
-    assert type(from_litellm(original)) is (AsyncInstructor if asynchronous else Instructor)
+    assert type(from_litellm(original)) is wrapper
     with patch("instructor.v2.providers.litellm.client.from_litellm") as wrap:
         auto_client.from_provider("litellm/local", mode=Mode.JSON, async_client=asynchronous, max_tokens=59)
         wrap.assert_called_once_with(original, model="local", mode=Mode.JSON, max_tokens=59)
 
-    send = (AsyncMock if asynchronous else Mock)(spec_set=[], return_value=value_reply(7))
+    send = mock_call(asynchronous, spec_set=[], return_value=value_reply(7))
     monkeypatch.setattr(litellm, name, send)
     client = auto_client.from_provider(
         "litellm/openai/local", mode=Mode.JSON, async_client=asynchronous, api_key="secret"
@@ -596,7 +623,7 @@ async def test_litellm_chooses_the_correct_function(monkeypatch, asynchronous):
     assert "api_key" not in client.kwargs
     for override in ({}, {"model": "other"}):
         result = await resolve(client.create(response_model=Value, messages=[], **override), asynchronous)
-        assert result.value == 7 and send.call_args.kwargs["api_key"] == "secret"
+        assert (result.value, send.call_args.kwargs["api_key"]) == (7, "secret")
         assert send.call_args.kwargs["model"] == override.get("model", "openai/local")
 
 
@@ -605,48 +632,42 @@ EXTRAS = {name.replace("_", "-") for name in metadata("instructor").get_all("Pro
 
 @pytest.mark.parametrize("provider", ALIAS_TO_PROVIDER)
 def test_import_failures_report_valid_installs_and_keep_private_payloads_out_of_logs(provider, monkeypatch, caplog):
-    spec = PROVIDER_SPECS[ALIAS_TO_PROVIDER[provider]]
+    spec = PREFIXES[provider]
     module = {"bedrock": "boto3", "generative-ai": "google", "xai": "xai_sdk.sync.client"}.get(
         provider, spec.sdk_module or provider
     )
     failure: Exception = ModuleNotFoundError(name=module)
 
-    def guard(load):
-        def checked(name, *args, **kwargs):
-            if name == module or name.startswith(module + "."):
-                raise failure
-            return load(name, *args, **kwargs)
+    def checked(load, name, *args, **kwargs):
+        if name == module or name.startswith(module + "."):
+            raise failure
+        return load(name, *args, **kwargs)
 
-        return checked
-
-    monkeypatch.setattr(builtins, "__import__", guard(builtins.__import__))
-    monkeypatch.setattr(importlib, "import_module", guard(importlib.import_module))
+    monkeypatch.setattr(builtins, "__import__", partial(checked, builtins.__import__))
+    monkeypatch.setattr(importlib, "import_module", partial(checked, importlib.import_module))
     with expected_provider_deprecation(provider), pytest.raises(ConfigurationError) as err:
         auto_client.from_provider(provider + "/model", api_key="key")
     message = str(err.value).lower()
-    label = {
-        "azure": "azure openai",
-        "azure_openai": "azure openai",
-        "generative-ai": "google genai",
-        "bedrock": "aws bedrock",
-    }.get(provider, provider)
-    assert f"{label} provider" in message and "pip install" in message
-    assert spec.extra in EXTRAS and f"instructor[{spec.extra}]" in message
+    labels = {"azure_openai": "azure openai", "generative-ai": "google genai", "bedrock": "aws bedrock"}
+    label = labels.get(spec.provider.value, provider)
+    assert spec.extra in EXTRAS
+    assert all(part in message for part in (f"{label} provider", "pip install", f"instructor[{spec.extra}]"))
 
     caplog.clear()
     failure = RuntimeError("private payload")
     with expected_provider_deprecation(provider), pytest.raises(RuntimeError) as raised:
         auto_client.from_provider(provider + "/model", api_key="key")
-    assert raised.value is failure and "private payload" not in caplog.text
-    (record,) = [r for r in caplog.records if r.name == "instructor.auto_client" and r.levelno == logging.ERROR]
+    assert raised.value is failure
+    assert "private payload" not in caplog.text
+    (record,) = [r for r in caplog.records if (r.name, r.levelno) == ("instructor.auto_client", logging.ERROR)]
     assert f"Error initializing {provider} client" in record.message
-    assert record.exc_info is None and record.__dict__["status"] == "error"
+    assert (record.exc_info, record.__dict__["status"]) == (None, "error")
 
 
-@pytest.mark.parametrize("provider", ["cohere", "fireworks"])
-def test_obsolete_sdk_reports_missing_client_type(monkeypatch, provider, asynchronous):
+@pytest.mark.parametrize("provider,name", [("cohere", "ClientV2"), ("fireworks", "Fireworks")])
+def test_obsolete_sdk_reports_missing_client_type(monkeypatch, provider, name, asynchronous):
     monkeypatch.setitem(sys.modules, provider, ModuleType(provider))
-    symbol = ("Async" if asynchronous else "") + ("ClientV2" if provider == "cohere" else "Fireworks")
+    symbol = sdk_symbol(name, asynchronous)
     with pytest.raises(ConfigurationError, match=rf"Upgrade the {provider} SDK.*{symbol}"):
         auto_client.from_provider(f"{provider}/model", async_client=asynchronous)
 
@@ -663,10 +684,10 @@ def test_unavailable_factory(monkeypatch, provider, label):
 @settings(max_examples=32)
 def test_unrelated_transport_imports_propagate(provider, asynchronous, name):
     """069699b9. A broken transport is not a missing SDK, even with a SOCKS proxy."""
-    endpoint = "openai.AsyncOpenAI" if asynchronous else "openai.OpenAI"
+    target = "boto3.client" if provider == "bedrock" else "openai." + sdk_symbol("OpenAI", asynchronous)
     for missing in (ModuleNotFoundError(name="transport." + name), ImportError("socksio")):
         with (
-            patch("boto3.client" if provider == "bedrock" else endpoint, side_effect=missing),
+            patch(target, side_effect=missing),
             patch("builtins.__import__", wraps=builtins.__import__) as imports,
             pytest.raises(ImportError) as err,
         ):

@@ -44,18 +44,17 @@ async def test_nested_models_validate_as_their_collection_closes(schema, asynchr
         'one"}',
     ]
     first, opened, filled, closed, final = [m async for m in stream(schema, chunks, asynchronous, context=context)]
-    assert first.items[0].age == 30 and first.note is None
-    item = opened.items[1]
-    assert isinstance(item, Item) and item.name == prefix and item.age is None
-    assert filled.items[1].age == age and filled.note is None
-    assert closed.note == "d" and closed.items == final.items
+    assert (first.items[0].age, first.note) == (30, None)
+    assert opened.items[1] == Item.model_construct(name=prefix, age=None)
+    assert (filled.items[1].age, filled.note) == (age, None)
+    assert (closed.note, closed.items) == ("d", final.items)
     assert [v.name for v in closed.items] == [s.upper() if uppercase else s for s in ("Alice", prefix + "b")]
     assert final == schema.model_validate_json("".join(chunks), context=context)
 
 
 @pytest.mark.parametrize("schema", [*NULLABLE, envelope(list[Item] | None, Field(default_factory=list))])
 async def test_null_empty_and_missing_remain_distinct(schema, asynchronous):
-    default = [] if schema.model_fields["items"].default_factory else None
+    default = schema.model_fields["items"].get_default(call_default_factory=True)
     for start, expected in [('{"items":null,', None), ('{"items":[],', []), ("{", default)]:
         assert [m.items async for m in stream(schema, [start, '"note":"done"}'], asynchronous)] == [expected] * 2
 

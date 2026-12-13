@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import base64
 import json
+from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any, ClassVar
 from unittest.mock import Mock, call, patch
@@ -23,6 +23,7 @@ from instructor.v2.dsl.partial import Partial, PartialBase
 from instructor.v2.dsl.simple_type import ModelAdapter
 from instructor.v2.providers.genai import handlers, multimodal, utils
 from tests.coverage._streams import collect_chunks, parse_stream
+from tests.v2._answers import genai_response
 
 
 class Answer(BaseModel):
@@ -35,24 +36,24 @@ class Answer(BaseModel):
 def test_correction_prefers_the_candidate_with_a_call(reask, tools, feedback):
     prose = types.Content(role="model", parts=[types.Part(text="thinking")])
     tool = types.Content(role="model", parts=[types.Part.from_function_call(name="Answer", args={"answer": "bad"})])
-    previous = (types.Content(role="user", parts=[types.Part(text="How many?")]),) if tools else ()
-    candidates = [None, prose, tool] if tools else [None, prose]
+    question = types.Content(role="user", parts=[types.Part(text="How many?")])
+    candidates, previous = ([None, prose, tool], (question,)) if tools else ([None, prose], None)
     response = SimpleNamespace(candidates=[SimpleNamespace(content=c) for c in candidates])
-    options = {"contents": previous or None}
+    options = {"contents": previous}
     *history, model, correction = reask(options, response, ValueError(feedback))["contents"]
-    assert history == list(previous) and options["contents"] is (previous or None)
-    assert model is (tool if tools else prose) and correction.role == "user"
+    assert options["contents"] is previous
+    assert model is candidates[-1]
+    assert correction.role == "user"
     [part] = correction.parts
-    if previous:
-        assert history[0] is previous[0] and part.function_response.name == "Answer"
+    if tools:
+        (original,) = history
+        assert original is question
+        assert part.function_response.name == "Answer"
         assert feedback in part.function_response.response["error"]
-    else:
-        assert feedback in part.text and "Recall the function correctly" in part.text
-
-
-def completion_for(*parts: types.Part) -> types.GenerateContentResponse:
-    turn = types.Content(role="model", parts=list(parts))
-    return types.GenerateContentResponse(candidates=[types.Candidate(content=turn)])
+        return
+    assert not history
+    assert feedback in part.text
+    assert "Recall the function correctly" in part.text
 
 
 @given(st.text(min_size=1, max_size=30), st.text(max_size=20))
@@ -60,7 +61,7 @@ async def test_google_text_fallback_excludes_thoughts_and_propagates_sdk_errors(
     """11ed2eae. Metadata-only end events cannot hide truncation or unrelated SDK errors."""
 
     class Chunk:
-        candidates = completion_for(types.Part(text=thought, thought=True), types.Part(text=value)).candidates
+        candidates = genai_response(types.Part(text=thought, thought=True), types.Part(text=value)).candidates
         failure: type[Exception] = ValueError
 
         @property
@@ -79,7 +80,7 @@ async def test_google_text_fallback_excludes_thoughts_and_propagates_sdk_errors(
     with pytest.raises(RuntimeError, match="cannot read text"):
         await collect_chunks(handler, [chunk], asynchronous)
     chunk.failure = ValueError
-    chunk.candidates = completion_for(types.Part(thought=True, text=thought)).candidates
+    chunk.candidates = genai_response(types.Part(thought=True, text=thought)).candidates
     with pytest.raises(ValueError, match="cannot read text"):
         await collect_chunks(handler, [chunk], asynchronous)
 
@@ -91,7 +92,7 @@ async def test_genai_call_keeps_signature_and_ignores_thoughts(asynchronous, val
     call = types.Part.from_function_call(name="Answer", args={"answer": value})
     call.thought_signature = signature
     parts = [types.Part(text=str(i), thought=True) for i in range(count)]
-    response = completion_for(*parts, call)
+    response = genai_response(*parts, call)
     handler = handlers.GenAIToolsHandler()
     parsed = handler.parse_response(response, Answer, strict=True)
     assert parsed == Answer(answer=value)
@@ -106,7 +107,7 @@ async def test_genai_call_keeps_signature_and_ignores_thoughts(asynchronous, val
 
 @pytest.mark.parametrize("names", [[], ["Wrong"], ["Answer", "Answer"]])
 def test_genai_invalid_calls_remain_retryable(names):
-    response = completion_for(*(types.Part.from_function_call(name=n, args={"answer": 1}) for n in names))
+    response = genai_response(*(types.Part.from_function_call(name=n, args={"answer": 1}) for n in names))
     for bad in (response, types.GenerateContentResponse(), object()):
         with pytest.raises(ResponseParsingError) as err:
             handlers.parse_genai_tools(Answer, bad)
@@ -121,12 +122,15 @@ def test_genai_stream_selects_one_declared_call():
     correct = types.Part.from_function_call(name=model.__name__, args={"answer": 2})
     foreign = types.Part.from_function_call(name="Other", args={"answer": 1})
     google = handlers.GenAIToolsHandler()
-    assert google.parse_response(completion_for(foreign, correct), model).answer == 2
+    assert google.parse_response(genai_response(foreign, correct), model).answer == 2
     _, request = google.prepare_request(model, {"stream": True})
     assert submitted_tool(request) == model.__name__
-    assert list(google.parse_response([completion_for(foreign, correct)], model, stream=True))[-1].answer == 2
+    for alias in (False, True):
+        config = request["config"].model_dump(by_alias=alias, exclude_none=True)
+        assert submitted_tool({"config": config}) == model.__name__
+    assert list(google.parse_response([genai_response(foreign, correct)], model, stream=True))[-1].answer == 2
     with pytest.raises(ResponseParsingError):
-        list(google.parse_response([completion_for(correct, correct)], model, stream=True))
+        list(google.parse_response([genai_response(correct, correct)], model, stream=True))
 
 
 class StreamIterable(BaseModel, IterableBase):
@@ -144,7 +148,8 @@ def test_handler_base_request_and_response_paths() -> None:
     assert wrapped_model is not None
     assert issubclass(wrapped_model, PartialBase)
     retry = base.handle_reask(kwargs, None, ValueError("bad"))
-    assert retry == kwargs and retry is not kwargs
+    assert retry == kwargs
+    assert retry is not kwargs
     assert base.parse_response("raw", None) == "raw"
     with pytest.raises(NotImplementedError):
         base.prepare_request(Answer, {})
@@ -152,8 +157,8 @@ def test_handler_base_request_and_response_paths() -> None:
     partial = base.parse_response(
         [SimpleNamespace(text='{"answer":'), SimpleNamespace(text=" 3}")], Partial[Answer], stream=True
     )
-    assert isinstance(partial, list) and partial[-1] == Answer(answer=3)
-
+    assert isinstance(partial, list)
+    assert partial[-1] == Answer(answer=3)
     assert base._finalize_parsed_result(ParallelBase(Answer), None, partial) is partial
 
 
@@ -165,7 +170,7 @@ def test_handler_base_request_and_response_paths() -> None:
     ],
 )
 def test_genai_json_unwraps_envelopes(model, payload, expected):
-    reply = completion_for(types.Part(text=json.dumps(payload)))
+    reply = genai_response(types.Part(text=json.dumps(payload)))
     assert handlers.GenAIStructuredOutputsHandler().parse_response(reply, model) == expected
 
 
@@ -178,18 +183,10 @@ async def test_json_arrays_are_streamed(asynchronous):
 
 @pytest.mark.parametrize("image_type", [Image, SimpleNamespace])
 def test_multimodal_encodes_gcs_image_and_audio(image_type):
-    image = image_type(
-        source="gs://bucket/image.png", media_type="image/png", data=base64.b64encode(b"png-bytes").decode()
-    )
+    image = image_type(source="gs://bucket/image.png", media_type="image/png", data="cG5nLWJ5dGVz")
     audio = Audio(source="recording.wav", media_type="audio/wav", data="d2F2LWJ5dGVz")
-
-    image_part = multimodal.image_to_genai(image)
-    audio_part = multimodal.audio_to_genai(audio)
-
-    assert image_part.inline_data.data == b"png-bytes"
-    assert image_part.inline_data.mime_type == "image/png"
-    assert audio_part.inline_data.data == b"wav-bytes"
-    assert audio_part.inline_data.mime_type == "audio/wav"
+    assert multimodal.image_to_genai(image) == types.Part.from_bytes(data=b"png-bytes", mime_type="image/png")
+    assert multimodal.audio_to_genai(audio) == types.Part.from_bytes(data=b"wav-bytes", mime_type="audio/wav")
     audio.data = None
     with pytest.raises(TypeError, match="Audio data is missing"):
         audio.to_genai()
@@ -198,28 +195,21 @@ def test_multimodal_encodes_gcs_image_and_audio(image_type):
 @given(st.integers(0, 6), st.integers(0, 6), st.sampled_from(["active", "failed", "unnamed"]))
 def test_pdf_polling_releases_its_client_at_the_first_terminal_state(polls, limit, final):
     pending = types.File(name="files/1", state=types.FileState.PROCESSING)
-    terminal = {
-        "active": types.File(
-            state=types.FileState.ACTIVE, name="files/1", uri="gs://ready", mime_type="application/pdf"
-        ),
-        "failed": types.File(state=types.FileState.FAILED, name="files/1"),
-        "unnamed": types.File(state=types.FileState.PROCESSING),
+    ready = types.File(state=types.FileState.ACTIVE, name="files/1", uri="gs://ready", mime_type="application/pdf")
+    failed = types.File(state=types.FileState.FAILED, name="files/1")
+    unnamed = types.File(state=types.FileState.PROCESSING)
+    terminal, expected = {
+        "active": (ready, nullcontext()),
+        "failed": (failed, pytest.raises(ValueError, match="processing failed")),
+        "unnamed": (unnamed, pytest.raises(ValueError, match="without a file name")),
     }[final]
-    files = [pending] * polls + [terminal]
+    if polls > limit:
+        expected = pytest.raises(Exception, match="Max retries reached")
+
     client = Mock()
-    client.files.upload.return_value, *queue = files
-    client.files.get.side_effect = queue
-    with patch("google.genai.Client", return_value=client), patch("time.sleep") as sleep:
-        upload = PDFWithGenaiFile.from_new_genai_file
-        if polls > limit:
-            with pytest.raises(Exception, match="Max retries reached"):
-                upload("input.pdf", 3, limit)
-        elif final == "active":
-            assert upload("input.pdf", 3, limit) == PDFWithGenaiFile(source="gs://ready")
-        else:
-            message = "processing failed" if final == "failed" else "without a file name"
-            with pytest.raises(ValueError, match=message):
-                upload("input.pdf", 3, limit)
+    client.files.upload.return_value, *client.files.get.side_effect = [pending] * polls + [terminal]
+    with patch("google.genai.Client", return_value=client), patch("time.sleep") as sleep, expected:
+        assert PDFWithGenaiFile.from_new_genai_file("input.pdf", 3, limit) == PDFWithGenaiFile(source="gs://ready")
     steps = min(polls, limit)
     assert sleep.call_args_list == [call(3)] * steps
     assert client.mock_calls == [
@@ -233,6 +223,5 @@ def test_extract_multimodal_content_preserves_uploaded_files() -> None:
     uploaded = types.File(name="files/ready", uri="gs://bucket/ready.pdf", mime_type="application/pdf")
 
     result = multimodal.extract_multimodal_content([uploaded])
-
     assert result == [uploaded]
     assert result[0] is uploaded

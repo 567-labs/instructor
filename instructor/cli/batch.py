@@ -8,18 +8,16 @@ import time
 from collections.abc import Callable
 from datetime import datetime
 from importlib import import_module
-from typing import TYPE_CHECKING, Annotated
+from typing import Annotated
 
 import typer
 from rich.console import Console
-from rich.table import Table
+from rich.table import Column, Table
 
+from instructor import batch
 from instructor._deprecations import warn_deprecated
 from instructor._factory import split_model
 from instructor.models import _EXAMPLES
-
-if TYPE_CHECKING:
-    from instructor.batch import BatchJobInfo
 
 app = typer.Typer()
 console = Console()
@@ -42,12 +40,12 @@ _COLORS = {"pending": "yellow", "processing": "blue", "completed": "green"}
 def _select(value: str, legacy: bool | None) -> str:
     if legacy is not None:
         warn_deprecated("--use-anthropic is deprecated. Specify the provider directly.")
-    if legacy:
-        return PROVIDER_MODEL_MAP["anthropic"] if "/" in value else "anthropic"
-    return value
+    if not legacy:
+        return value
+    return PROVIDER_MODEL_MAP["anthropic"] if "/" in value else "anthropic"
 
 
-def _duration(job: BatchJobInfo) -> str:
+def _duration(job: batch.BatchJobInfo) -> str:
     start, end = job.timestamps.started_at, job.timestamps.completed_at
     if start and not end and job.status == "processing":
         end = datetime.now(start.tzinfo)
@@ -57,37 +55,35 @@ def _duration(job: BatchJobInfo) -> str:
     return f"{int(minutes)}m" if minutes < 60 else f"{minutes / 60:.1f}h"
 
 
-def generate_table(batch_jobs: list[BatchJobInfo], provider: str, full_id: bool = False) -> Table:
-    table = Table(title=f"{provider.title()} Batch Jobs")
-    table.add_column("Batch ID", style="dim", max_width=None if full_id else 20, no_wrap=not full_id, overflow="fold")
-    table.add_column("Status", min_width=10)
-    for name in ("Created", "Started", "Duration"):
-        table.add_column(name, style="dim")
+def _job_row(job: batch.BatchJobInfo, counts: tuple[str, ...], full_id: bool) -> tuple[str, ...]:
+    status = job.status.value
+    job_id = job.id if full_id or len(job.id) <= 18 else job.id[:15] + "..."
+    times = job.timestamps
+    stamps = [t.strftime("%m/%d %H:%M") if t else "N/A" for t in (times.created_at, times.started_at)]
+    label = f"[{_COLORS.get(status, 'red')}]{status}[/]"
+    values = (str(getattr(job.request_counts, key) or 0) for key in counts)
+    return job_id, label, *stamps, _duration(job), *values
+
+
+def generate_table(batch_jobs: list[batch.BatchJobInfo], provider: str, full_id: bool = False) -> Table:
     counts = _COUNTS.get(provider, ())
-    for key in counts:
-        table.add_column(key.title(), justify="right")
+    table = Table(
+        Column("Batch ID", style="dim", max_width=None if full_id else 20, no_wrap=not full_id, overflow="fold"),
+        Column("Status", min_width=10),
+        *(Column(name, style="dim") for name in ("Created", "Started", "Duration")),
+        *(Column(key.title(), justify="right") for key in counts),
+        title=f"{provider.title()} Batch Jobs",
+    )
     for job in batch_jobs:
-        status = job.status.value
-        job_id = job.id if full_id or len(job.id) <= 18 else job.id[:15] + "..."
-        times = job.timestamps
-        stamps = [t.strftime("%m/%d %H:%M") if t else "N/A" for t in (times.created_at, times.started_at)]
-        table.add_row(
-            job_id,
-            f"[{_COLORS.get(status, 'red')}]{status}[/]",
-            *stamps,
-            _duration(job),
-            *(str(getattr(job.request_counts, key) or 0) for key in counts),
-        )
+        table.add_row(*_job_row(job, counts, full_id))
     return table
 
 
-def get_jobs(limit: int = 10, provider: str = "openai") -> list[BatchJobInfo]:
-    from instructor.batch.providers import get_provider
-
+def get_jobs(limit: int = 10, provider: str = "openai") -> list[batch.BatchJobInfo]:
     if provider not in PROVIDER_MODEL_MAP:
         raise ValueError(f"Unsupported provider: {provider}")
     try:
-        return get_provider(provider).list_batches(limit)
+        return batch.providers.get_provider(provider).list_batches(limit)
     except Exception as exc:
         console.print(f"Error listing {provider} batch jobs: {exc}", style="red")
         return []
@@ -136,11 +132,9 @@ def create_from_file(
 ) -> None:
     from pydantic import BaseModel
 
-    from instructor.batch import BatchProcessor
-
     model = _select(model, use_anthropic)
     try:
-        processor = BatchProcessor(model, BaseModel)
+        processor = batch.BatchProcessor(model, BaseModel)
         with console.status("Submitting batch job..."):
             job = processor.submit_batch(file_path, {"description": description}, completion_window=completion_window)
         console.print(f"Batch job created with ID: {job}", style="green")
@@ -150,17 +144,14 @@ def create_from_file(
 
 
 def _change_job(provider: str, ref: str, *, cancel: bool) -> None:
-    from instructor.batch.providers import get_provider
-
-    action = "Cancelling" if cancel else "Deleting"
+    action, state = ("Cancelling", "cancelled") if cancel else ("Deleting", "deleted")
     try:
-        backend = get_provider(provider)
+        backend = batch.providers.get_provider(provider)
         with console.status(f"{action} {provider} batch job..."):
             result = backend.cancel_batch(ref) if cancel else backend.delete_batch(ref)
         if "message" in result:
             console.print(result["message"])
             return
-        state = "cancelled" if cancel else "deleted"
         console.print(f"Batch {ref} {state} successfully!", style="green")
         watch(limit=5, provider=provider)
     except NotImplementedError as exc:
@@ -185,10 +176,8 @@ def download_file(
     download_file_path: Annotated[str, typer.Option(help="Destination for the result file")],
     provider: _Provider = "openai",
 ) -> None:
-    from instructor.batch.providers import get_provider
-
     try:
-        get_provider(provider).download_results(batch_id, download_file_path)
+        batch.providers.get_provider(provider).download_results(batch_id, download_file_path)
         console.print(f"Results saved to: {download_file_path}", style="green")
     except Exception as exc:
         console.log(f"Error downloading file for {batch_id}: {exc}", style="red")
@@ -210,11 +199,9 @@ def create(
     max_tokens: int = 1000,
     temperature: float = 0.1,
 ) -> None:
-    from instructor.batch import BatchProcessor
-
     try:
         module, name = response_model.rsplit(".", 1)
-        processor = BatchProcessor(model, getattr(import_module(module), name))
+        processor = batch.BatchProcessor(model, getattr(import_module(module), name))
         with open(messages_file, encoding="utf-8") as source:
             rows = (json.loads(line) for line in source if line.strip())
             processor.create_batch_from_messages(rows, output_file, max_tokens, temperature)

@@ -8,9 +8,11 @@ import hashlib
 import json
 from abc import ABC, abstractmethod
 from collections import OrderedDict
+from contextlib import suppress
 from datetime import date, datetime
 from enum import Enum
 from functools import partial
+from stat import S_ISREG
 from threading import Lock
 from types import FunctionType
 from typing import Any, Literal
@@ -26,6 +28,8 @@ from instructor.v2.core.wire_schema import _derived_schema, wire_schema
 
 __all__ = ["BaseCache", "AutoCache", "DiskCache", "make_cache_key"]
 _SCALARS = (str, int, float, bool)
+_JSON_SCALARS = (*_SCALARS, type(None))
+_CONTAINERS = (dict, list, tuple)
 _Scope = Literal["request", "client", "context"]
 
 
@@ -81,9 +85,9 @@ class DiskCache(BaseCache):
         root = Path(directory).expanduser()
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         for name in ("cache.db", "cache.db-wal", "cache.db-shm", "cache.db-journal"):
-            path = root / name
-            if path.is_symlink() or (path.exists() and not path.is_file()):
-                raise ValueError("DiskCache database files must be local regular files")
+            with suppress(FileNotFoundError):
+                if not S_ISREG((root / name).lstat().st_mode):
+                    raise ValueError("DiskCache database files must be local regular files")
         self._cache = diskcache.Cache(str(root), disk=InlineDisk, **kwargs)
 
     def close(self) -> None:
@@ -122,19 +126,21 @@ def _canonical_cache_value(value: Any) -> list[Any]:
         return _canonical_cache_value(value.model_dump(exclude_none=True))
     if is_model(value):
         return _canonical_cache_value(wire_schema(value))
-    return ["null"] if value is None else _encode_scalar(value)
+    return _encode_scalar(value)
 
 
 def _encode_scalar(value: object) -> list[Any]:
-    if isinstance(value, Enum):
-        return _canonical_cache_value(value.value)
-    for scalar in (str, int, float):
-        if isinstance(value, scalar):
-            return [scalar.__name__, value]
-    if isinstance(value, bytes):
-        return ["bytes", value.hex()]
-    if isinstance(value, date):
-        return ["datetime" if isinstance(value, datetime) else "date", value.isoformat()]
+    match value:
+        case None:
+            return ["null"]
+        case Enum():
+            return _canonical_cache_value(value.value)
+        case bytes():
+            return ["bytes", value.hex()]
+        case date():
+            return ["datetime" if isinstance(value, datetime) else "date", value.isoformat()]
+    if scalar := next((t for t in _SCALARS if isinstance(value, t)), None):
+        return [scalar.__name__, value]
     raise TypeError(
         f"Cannot build a cache key for {type(value).__name__}; "
         "use serializable request settings or disable caching for this call"
@@ -206,8 +212,9 @@ def _sdk_settings(obj: Any) -> Payload:
     from anthropic import Anthropic, AsyncAnthropic
 
     # Hosted credentials and per-request authentication can change outside this snapshot.
+    resource = {Anthropic: "Organization", AsyncAnthropic: "AsyncOrganization"}.get(type(obj))
     if (
-        type(obj) not in (Anthropic, AsyncAnthropic)
+        resource is None
         or not (settings.get("api_key") or settings.get("auth_token"))
         or obj.credentials is not None
         or obj.custom_auth is not None
@@ -220,7 +227,6 @@ def _sdk_settings(obj: Any) -> Payload:
     settings["_credential_headers"] = obj._credential_headers
     # Only the client's own admin API can be omitted. Organization IDs still partition entries.
     org = settings.get("organization")
-    resource = "Organization" if type(obj) is Anthropic else "AsyncOrganization"
     if type(org) is loaded_type("anthropic.resources.organization", resource) and getattr(org, "_client", None) is obj:
         del settings["organization"]
     return settings
@@ -230,42 +236,47 @@ def _sdk_identity(obj: Any, seen: dict[int, Any]) -> Payload:
     if (owner := getattr(obj, "__self__", None)) is not None:
         return {"bound": _snapshot(owner, seen)}
     result = _sdk_settings(obj)
-    for key in ("base_url", "_base_url"):
-        if result.get(key) is not None:
-            result[key] = str(result[key])
-    if callable(items := getattr(result.get("_headers"), "multi_items", None)):
-        result["_headers"] = items()
-    if "_http_options" in result and isinstance(options := result["_http_options"], BaseModel):
-        result["_http_options"] = dict(options)  # Keep secret field values opaque.
+    for key, value in result.items():
+        match key:
+            case "base_url" | "_base_url" if value is not None:
+                result[key] = str(value)
+            case "_headers" if callable(items := getattr(value, "multi_items", None)):
+                result[key] = items()
+            case "_http_options" if isinstance(value, BaseModel):
+                result[key] = dict(value)  # Keep secret field values opaque.
     result.update({k: _snapshot(v, seen) for k in _CHILDREN if (v := getattr(obj, k, None)) is not None})
     return result
 
 
 def _snapshot(obj: Any, seen: dict[int, Any]) -> Payload:
-    if obj is None or id(obj) in seen:
+    if seen.get(id(obj)) is obj:  # Skip missing handles (None) and cycles.
         return {}
     if len(seen) == 128:
         raise ValueError("SDK identity graph too large")
     seen[id(obj)] = obj  # Keep temporary bound methods alive until traversal ends.
     if isinstance(obj, partial):
-        kwargs = obj.keywords.copy()
-        bound = {"partial": _snapshot(obj.func, seen), "args": obj.args, "kwargs": kwargs}
-        # Keep captured SDK settings separate so JSON cannot impersonate a client.
-        if settings := _snapshot(kwargs.get("client"), seen):
-            del kwargs["client"]
-            bound["client"] = settings
-        return bound
-    if isinstance(obj, FunctionType):
-        cells = obj.__closure__
-        return {"captured": {str(i): _snapshot(c.cell_contents, seen) for i, c in enumerate(cells)}} if cells else {}
-    return _sdk_identity(obj, seen)
+        return _partial_identity(obj, seen)
+    if not isinstance(obj, FunctionType):
+        return _sdk_identity(obj, seen)
+    cells = obj.__closure__
+    return {"captured": {str(i): _snapshot(c.cell_contents, seen) for i, c in enumerate(cells)}} if cells else {}
+
+
+def _partial_identity(obj: partial[Any], seen: dict[int, Any]) -> Payload:
+    kwargs = obj.keywords.copy()
+    bound = {"partial": _snapshot(obj.func, seen), "args": obj.args, "kwargs": kwargs}
+    # Keep captured SDK settings separate so JSON cannot impersonate a client.
+    if settings := _snapshot(kwargs.get("client"), seen):
+        del kwargs["client"]
+        bound["client"] = settings
+    return bound
 
 
 def client_cache_identity(func: Any) -> Payload:
     """Snapshot mutable SDK endpoint and authentication settings on each call."""
     try:
         return {"bound": {}, **_snapshot(func, {})}
-    except (AttributeError, ValueError, RecursionError):
+    except (AttributeError, TypeError, ValueError, RecursionError):
         # Incomplete SDK settings, empty cells and unbounded graphs cannot identify an account.
         return {"opaque": _ABSENT}
 
@@ -280,18 +291,22 @@ def _request_mapping(data: dict[Any, Any], scope: _Scope) -> Payload:
 
 
 def _request_value(value: Any, scope: _Scope = "request") -> Any:
-    # Validation sees Python objects; the provider sees serialized JSON.
     kind = type(value)
-    if value is None or kind in _SCALARS:
+    if kind in _JSON_SCALARS:
         return value
-    if scope != "request" and kind not in (dict, list, tuple):
+    if scope != "request" and kind not in _CONTAINERS:
         raise TypeError(f"Opaque {scope} identity")
     if isinstance(value, dict):
         return _request_mapping(value, scope)
+    return _request_extra(value, scope)
+
+
+def _request_extra(value: Any, scope: _Scope) -> Any:
+    # Validation sees Python objects. The provider sees serialized JSON.
     if isinstance(value, (list, tuple)):
         items = [_request_value(v, scope) for v in value]
-        return [kind.__name__, items] if scope == "context" else items
-    if BaseModel in kind.__mro__:
+        return [type(value).__name__, items] if scope == "context" else items
+    if BaseModel in type(value).__mro__:
         return _request_value(value.model_dump(mode="json"))
     return _derived_schema(value, _key_schema) if is_model(value) else value
 

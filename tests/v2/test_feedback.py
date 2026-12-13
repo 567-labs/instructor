@@ -1,7 +1,6 @@
 """Retry feedback, raw completions and hooks must stay local to each call."""
 
-from typing import Any, Literal
-from unittest.mock import AsyncMock
+from typing import Any
 
 import pytest
 from hypothesis import given, strategies as st
@@ -13,39 +12,36 @@ from instructor import AsyncInstructor, Instructor, patch
 from instructor.v2.core.feedback import _summary
 from instructor.v2.core.hooks import Hooks
 from tests.coverage._openai import chat_completion, tool_call
-from tests.coverage._streams import resolve
+from tests.coverage._streams import mock_call, resolve
 
 
-@pytest.mark.parametrize("feedback", ["full", "compact"])
-async def test_retry_captures_latest_scalar_completion(
-    asynchronous: bool, feedback: Literal["full", "compact"]
-) -> None:
-    calls = []
+@pytest.mark.parametrize("feedback,detail", [("full", "bad-value"), ("compact", "content (int_type)")])
+async def test_retry_captures_latest_scalar_completion(asynchronous, feedback, detail):
+    replies = iter(["bad-value", 42])
     errors: list[Exception] = []
     hooks = Hooks()
     hooks.on("parse:error", errors.append)
 
     def create(**kwargs: Any) -> ChatCompletion:
         assert "validation_feedback" not in kwargs
-        calls.append(kwargs)
         name = kwargs["tools"][0]["function"]["name"]
-        value = 42 if len(calls) > 1 else "bad-value"
-        raw = chat_completion(tool_calls=[tool_call(name, {"content": value}, "a")])
-        raw.id = str(len(calls))
+        raw = chat_completion(tool_calls=[tool_call(name, {"content": next(replies)}, "a")])
+        raw.id = str(send.call_count)
         return raw
 
-    send = AsyncMock(side_effect=create) if asynchronous else create
+    send = mock_call(asynchronous, spec_set=[], side_effect=create)
     client = (AsyncInstructor if asynchronous else Instructor)(None, patch(create=send))
     call = client.create_with_completion([], int, hooks=hooks, validation_feedback=feedback)
     result, raw = await resolve(call, asynchronous)
-    assert result == 42 and raw.id == "2"
-    assert isinstance(errors[0], ValidationError) and "bad-value" in str(errors[0])
+    assert (result, raw.id) == (42, "2")
+    [error] = errors
+    assert isinstance(error, ValidationError)
+    assert "bad-value" in str(error)
     assert len(hooks._handlers) == 1
-    correction = calls[1]["messages"][-1]
+    correction = send.call_args.kwargs["messages"][-1]
     assert correction["tool_call_id"] == "a"
     assert ("bad-value" in correction["content"]) == (feedback == "full")
-    if feedback == "compact":
-        assert "content (int_type)" in correction["content"]
+    assert detail in correction["content"]
 
 
 class Private(BaseModel):

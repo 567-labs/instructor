@@ -48,8 +48,9 @@ class SchemaAnalysis:
     num_optional: int = 0
     estimated_token_overhead: int = 0
 
-    def _report(self, code: str, message: str, suggestion: str, path: str = "") -> None:
-        level = Severity.ERROR if code in {"DEPTH_EXCESSIVE", "TOO_MANY_FIELDS", "ENUM_TOO_LARGE"} else Severity.WARNING
+    def _report(self, code: str, message: str, path: str = "", *, error: bool = False) -> None:
+        suggestion, severe = _FINDINGS[code]
+        level, code = (Severity.ERROR, severe) if error else (Severity.WARNING, code)
         self.findings.append(SchemaFinding(level, code, message, path, suggestion))
 
     @property
@@ -91,6 +92,15 @@ MAX_REQUIRED_FIELDS_WARNING = 12
 MAX_PROPERTIES_PER_OBJECT_WARNING = 10
 ESTIMATED_TOKENS_PER_FIELD = 15
 
+_FINDINGS = {
+    "DEPTH_HIGH": ("Flatten nested objects or extract sub-models separately.", "DEPTH_EXCESSIVE"),
+    "MANY_FIELDS": ("Split the extraction into smaller calls.", "TOO_MANY_FIELDS"),
+    "MANY_REQUIRED": ("Supply defaults when possible.", ""),
+    "ENUM_LARGE": ("Review the size of the enumerated choice set.", "ENUM_TOO_LARGE"),
+    "WIDE_OBJECT": ("Consider grouping related properties.", ""),
+    "RECURSIVE_REF": ("Check support for recursion.", ""),
+}
+
 
 def _analysis_for(model: TypeForm[Any]) -> SchemaAnalysis:
     if model is None:
@@ -118,54 +128,47 @@ def _analyze(response_model: type[BaseModel]) -> SchemaAnalysis:
     analysis.max_depth = _schema_depth(response_model.model_json_schema(), analysis)
     analysis.estimated_token_overhead = analysis.total_fields * ESTIMATED_TOKENS_PER_FIELD
     depth, count, required = analysis.max_depth, analysis.total_fields, analysis.num_required
-    report = analysis._report
     if depth > MAX_DEPTH_WARNING:
-        code = "DEPTH_EXCESSIVE" if depth > MAX_DEPTH_ERROR else "DEPTH_HIGH"
-        report(code, f"Schema depth is {depth}.", "Flatten nested objects or extract sub-models separately.")
+        analysis._report("DEPTH_HIGH", f"Schema depth is {depth}.", error=depth > MAX_DEPTH_ERROR)
     if count > MAX_FIELDS_WARNING:
-        code = "TOO_MANY_FIELDS" if count > MAX_FIELDS_ERROR else "MANY_FIELDS"
-        report(code, f"Schema has {count} fields.", "Split the extraction into smaller calls.")
+        analysis._report("MANY_FIELDS", f"Schema has {count} fields.", error=count > MAX_FIELDS_ERROR)
     if required > MAX_REQUIRED_FIELDS_WARNING:
-        report("MANY_REQUIRED", f"Schema requires {required} fields.", "Supply defaults when possible.")
+        analysis._report("MANY_REQUIRED", f"Schema requires {required} fields.")
     return analysis
 
 
-def _children(schema: Schema, analysis: SchemaAnalysis, node: Schema, path: str) -> Iterator[tuple[int, Any, str, str]]:
+def _children(
+    schema: Schema, analysis: SchemaAnalysis, node: Any, path: str, via: str
+) -> Iterator[tuple[int, Any, str, str]]:
     """Only fields and collection elements increase depth. Constraints apply at the same level."""
+    if not isinstance(node, dict):
+        return
+    path = f"{path}.${via}" if via else path
     if isinstance(ref := node.get("$ref"), str):
         name = ref.removeprefix("#/$defs/").replace("~1", "/").replace("~0", "~")
         with suppress(LookupError, TypeError, ValueError):  # Analysis is advisory.
             yield 0, _local_ref(schema, ref), path, name
-        if len(node) == 1:
-            return
     for key in ("anyOf", "oneOf", "allOf"):
         for index, child in enumerate(node.get(key, ())):
             yield 0, child, f"{path}.{key}[{index}]", ""
-    for suffix, child in _members(node, analysis, path):
-        yield 1, child, path + suffix, ""
+    yield from ((1, child, path + suffix, "") for suffix, child in _members(node, analysis, path))
 
 
 def _schema_depth(schema: Schema, analysis: SchemaAnalysis) -> int:
     """Count declared fields once per definition and measure the deepest use."""
-    report = analysis._report
     heights: dict[int, int | None] = {}  # None marks an active schema, regardless of the pointer spelling.
 
     def walk(node: Any, path: str, via: str = "") -> int:
-        if not isinstance(node, dict):
-            return 0
         key = id(node)
+        if (height := heights.get(key)) is not None:
+            return height
         if key in heights:
-            height = heights[key]
-            if height is None:
-                analysis.has_recursion = True
-                report("RECURSIVE_REF", f"Recursive reference to {via or path}.", "Check support for recursion.", path)
-            return height or 0
+            analysis.has_recursion = True
+            analysis._report("RECURSIVE_REF", f"Recursive reference to {via or path}.", path)
+            return 0
         heights[key] = None
-        path = f"{path}.${via}" if via else path
-        depth = 0
-        for step, child, location, ref in _children(schema, analysis, node, path):
-            depth = max(depth, step + walk(child, location, ref))
-        heights[key] = depth
+        children = _children(schema, analysis, node, path, via)
+        depth = heights[key] = max((step + walk(child, loc, ref) for step, child, loc, ref in children), default=0)
         return depth
 
     return walk(schema, "$")
@@ -173,11 +176,11 @@ def _schema_depth(schema: Schema, analysis: SchemaAnalysis) -> int:
 
 def _members(node: Schema, analysis: SchemaAnalysis, path: str) -> Iterator[tuple[str, Any]]:
     """Report the current shape and visit children that add a level of nesting."""
-    report = analysis._report
     choices = len(node.get("enum", ()))
     if choices > MAX_ENUM_VALUES_WARNING:
-        code = "ENUM_TOO_LARGE" if choices > MAX_ENUM_VALUES_ERROR else "ENUM_LARGE"
-        report(code, f"Enum at {path} has {choices} values.", "Review the size of the enumerated choice set.", path)
+        analysis._report(
+            "ENUM_LARGE", f"Enum at {path} has {choices} values.", path, error=choices > MAX_ENUM_VALUES_ERROR
+        )
     if properties := node.get("properties"):
         count = len(properties)
         required = len(properties.keys() & set(node.get("required", ())))
@@ -185,8 +188,7 @@ def _members(node: Schema, analysis: SchemaAnalysis, path: str) -> Iterator[tupl
         analysis.num_required += required
         analysis.num_optional += count - required
         if count > MAX_PROPERTIES_PER_OBJECT_WARNING:
-            message = f"Object at {path} has {count} properties."
-            report("WIDE_OBJECT", message, "Consider grouping related properties.", path)
+            analysis._report("WIDE_OBJECT", f"Object at {path} has {count} properties.", path)
         yield from ((f".{key}", value) for key, value in properties.items())
     if isinstance(node.get("additionalProperties"), dict):
         yield ".*", node["additionalProperties"]

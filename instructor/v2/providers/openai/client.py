@@ -54,14 +54,14 @@ def _from_openai_compat(
 
 def _structured_responses(owner: api.Instructor[Any]) -> Any:
     """Bind the existing Responses methods lazily, without replacing the caller's Chat endpoint."""
-    from instructor.v2.core.client import AsyncInstructor, AsyncResponse, Response
+    from instructor.v2.core.client import AsyncInstructor
     from instructor.v2.core.patch import _create_wrapper
     from instructor.v2.providers.openai.handlers import _native_handler
 
     mapper = (
         async_map_chat_completion_to_response if isinstance(owner, AsyncInstructor) else map_chat_completion_to_response
     )
-    endpoint = AsyncResponse(owner) if isinstance(owner, AsyncInstructor) else Response(owner)
+    endpoint = owner._response_type(owner)
     endpoint._native = _create_wrapper(
         partial(mapper, client=owner.client), owner.provider, Mode.RESPONSES_TOOLS, owner.default_model, _native_handler
     )

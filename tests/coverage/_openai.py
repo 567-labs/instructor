@@ -1,7 +1,5 @@
 """Small, SDK-validated OpenAI response builders for offline coverage tests."""
 
-from __future__ import annotations
-
 import json
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal
@@ -31,14 +29,12 @@ def chat_completion(
     finish_reason: FinishReason | None = None,
     usage: bool | CompletionUsage = False,
 ) -> ChatCompletion:
+    optional = {"refusal": refusal, "tool_calls": tool_calls}
     message: dict[str, Any] = {"role": "assistant", "content": content}
-    if tool_calls is not None:
-        message["tool_calls"] = list(tool_calls)
+    message.update({key: value for key, value in optional.items() if value is not None})
     if function_call is not None:
         name, arguments = function_call
         message["function_call"] = {"name": name, "arguments": arguments}
-    if refusal is not None:
-        message["refusal"] = refusal
 
     reason = finish_reason or ("tool_calls" if tool_calls else "stop")
     completion: dict[str, Any] = {
@@ -48,10 +44,10 @@ def chat_completion(
         "model": "gpt-test",
         "choices": [dict(index=0, finish_reason=reason, message=message)],
     }
-    if usage:
-        completion["usage"] = (
-            {"prompt_tokens": 8, "completion_tokens": 4, "total_tokens": 12} if usage is True else usage
-        )
+    if usage is True:
+        completion["usage"] = {"prompt_tokens": 8, "completion_tokens": 4, "total_tokens": 12}
+    elif usage:
+        completion["usage"] = usage
     return ChatCompletion.model_validate(completion)
 
 

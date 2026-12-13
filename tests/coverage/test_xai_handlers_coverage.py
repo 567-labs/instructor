@@ -64,16 +64,19 @@ def test_legacy_and_parallel_reasks_preserve_the_failed_response(answer, reason)
     error = ValueError(reason)
     original = {"messages": []}
     retry = handlers.reask_xai_json(original, response, error)
-    assert retry is not original and retry["messages"] is original["messages"]
+    assert retry is not original
+    assert retry["messages"] is original["messages"]
     (user,) = retry["messages"]
-    assert user["role"] == "user" and str(response) in user["content"]
+    assert user["role"] == "user"
+    assert str(response) in user["content"]
     assert f"Validation Errors found:\n{reason}" in user["content"]
     for reask in (handlers.reask_xai_tools, handlers.XAIParallelToolsHandler().handle_reask):
         retry = reask(original, response, error)
         assert retry is not original
         assistant, user = retry["messages"][-2:]
         assert assistant == {"role": "assistant", "content": str(response)}
-        assert user["role"] == "user" and f"Validation Error found:\n{reason}" in user["content"]
+        assert user["role"] == "user"
+        assert f"Validation Error found:\n{reason}" in user["content"]
 
 
 @pytest.mark.parametrize("ref", [None, "call-1"])
@@ -110,25 +113,33 @@ def test_schema_rejects_refusals_and_unparsed_pairs():
         )
 
 
+@pytest.mark.parametrize("kind", ["missing", "empty", "image"])
 @given(text=st.text())
-def test_markdown_instructions_preserve_native_system_blocks(text):
-    handler = handlers.XAIMDJSONHandler()
+def test_markdown_instructions_preserve_native_system_blocks(kind, text):
     url = "https://example.org/input.png"
     image = {"type": "image_url", "image_url": {"url": url, "detail": "high"}}
     blocks = [{"type": "text", "text": text}, image]
-    for messages in ([], [{"role": "system", "content": []}], [{"role": "system", "content": blocks}]):
-        _, request = handler.prepare_request(Answer, {"messages": messages})
-        first, last = request["messages"]
-        assert first["role"] == "system" and last["role"] == "user"
-        assert "```json codeblock" in last["content"]
-        content = first["content"]
-        assert "json_schema" in (content[0]["text"] if isinstance(content, list) else content)
-        if messages and messages[0]["content"] is blocks:
-            assert content[0]["text"].startswith(text)
-            assert content[1] == image and blocks[0]["text"] == text
-            sent = handlers._convert_messages(request["messages"])[0]
-            assert sent.content[0].text.startswith(text) and "Return your answer as JSON" in sent.content[0].text
-            assert sent.content[1] == chat.image(url, detail="high") and blocks[0]["text"] == text
+    messages = {
+        "missing": [],
+        "empty": [dict(role="system", content=[])],
+        "image": [dict(role="system", content=blocks)],
+    }
+    _, request = handlers.XAIMDJSONHandler().prepare_request(Answer, {"messages": messages[kind]})
+    first, last = request["messages"]
+    assert (first["role"], last["role"]) == ("system", "user")
+    assert "```json codeblock" in last["content"]
+    content = first["content"]
+    instruction = content[0]["text"] if isinstance(content, list) else content
+    assert "json_schema" in instruction
+    assert blocks[0]["text"] == text
+    sent = handlers._convert_messages(request["messages"])[0]
+    assert sent.content[0].text == instruction
+    assert "Return your answer as JSON" in instruction
+    if kind == "image":
+        assert instruction.startswith(text)
+        assert content[1] == image
+        assert sent.content[1] == chat.image(url, detail="high")
+        assert blocks[0]["text"] == text
 
 
 @pytest.mark.parametrize("field", ["choices", "outputs"])

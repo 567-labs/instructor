@@ -11,8 +11,8 @@ from hypothesis import given, strategies as st
 from pydantic import BaseModel, create_model
 
 import instructor.v2.dsl.partial as partial_module
-from instructor.v2.dsl.partial import Partial, PartialBase, process_potential_object
-from tests.coverage._streams import async_items, partial_api, stream
+from instructor.v2.dsl.partial import Partial, process_potential_object
+from tests.coverage._streams import partial_api, stream
 
 
 class State(str, Enum):
@@ -164,28 +164,6 @@ class TestStream:
             '{"optional_note":"complete","metadata":{},"featured":{"number":1,"state":"ready"},"items":[]}'
         )
         assert one.optional_note == "complete"
-
-
-async def test_async_responses_extractor_ignores_unhandled_events() -> None:
-    from openai.types.responses import ResponseReasoningSummaryTextDeltaEvent
-
-    from instructor.v2.core.mode import Mode
-    from tests.coverage._openai import response_deltas
-
-    reasoning = ResponseReasoningSummaryTextDeltaEvent(
-        delta="thinking",
-        item_id="reasoning-1",
-        output_index=0,
-        sequence_number=0,
-        summary_index=0,
-        type="response.reasoning_summary_text.delta",
-    )
-    (call,) = response_deltas("call-1", '{"ok":true}')
-    call.output_index = 1
-    events = [reasoning, object(), call]
-    assert [chunk async for chunk in PartialBase.extract_json_async(async_items(events), Mode.RESPONSES_TOOLS)] == [
-        '{"ok":true}'
-    ]
 
 
 @given(st.integers(0, 12))

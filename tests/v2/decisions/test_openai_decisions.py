@@ -93,10 +93,17 @@ async def test_jev_rejects_openai_input_before_sending(decision_endpoint, route,
     assert decision_endpoint.calls == []
 
 
+CONTEXT = {"policy": "moderation", "text": "A disputed comment"}
 PARTS = [
     {"type": "input_json", "data": {"ticket": "duplicate charge"}},
     {"type": "input_image", "image_url": "https://example.test/policy.png"},
 ]
+NATIVE = [{"role": "user", "content": PARTS}]
+OPTIONS = {
+    "prompt_cache_key": "test",
+    "prompt_cache_options": {"mode": "explicit", "ttl": "30m"},
+    "safety_identifier": "test-id",
+}
 
 
 @pytest.fixture(params=["provider", "sdk"])
@@ -112,44 +119,27 @@ async def client(request, decision_endpoint, http_client, asynchronous):
         assert not (sdk.is_closed() if request.param == "sdk" else http_client.is_closed)
 
 
-@pytest.mark.parametrize("native_input", [None, [{"role": "user", "content": PARTS}]], ids=["context", "parts"])
-async def test_openai_decisions_round_trip(decision_endpoint, asynchronous, client, native_input):
-    raw = completion()
-    decision_endpoint.response = raw
-    context = {"policy": "moderation", "text": "A disputed comment"}
-    original = deepcopy(context)
-    options = {}
-    if native_input:
-        options = {
-            "prompt_cache_key": "test",
-            "prompt_cache_options": {"mode": "explicit", "ttl": "30m"},
-            "safety_identifier": "test-id",
-        }
-    reply = client.create_with_completion(response_model=Decision, context=context, input=native_input, **options)
+@pytest.mark.parametrize(
+    "native_input,options,evidence",
+    [(None, {}, json.dumps(CONTEXT)), (NATIVE, OPTIONS, NATIVE)],
+    ids=["context", "parts"],
+)
+async def test_openai_decisions_round_trip(decision_endpoint, asynchronous, client, native_input, options, evidence):
+    raw = decision_endpoint.response = completion()
+    context, native, extra = deepcopy((CONTEXT, native_input, options))
+    reply = client.create_with_completion(response_model=Decision, context=context, input=native, **extra)
     result, returned = await resolve(reply, asynchronous)
     assert result.model_dump() == {"action": "review", "probability": 0.8, "severity": 7.0}
     assert returned == raw
-    assert context == original
+    assert (context, native, extra) == (CONTEXT, native_input, options)
+    choices = [{"value": "allow"}, {"value": "review"}]
+    levels = [{"label": str(i), "description": value} for i, value in enumerate(["Low", "Medium", "High"])]
+    predicate = 'Is this unsafe?\nCriteria: {"true": "Unsafe", "false": "Safe"}'
     questions = [
-        {
-            "name": "action",
-            "type": "choice",
-            "instructions": "Apply moderation",
-            "choices": [{"value": "allow"}, {"value": "review"}],
-        },
-        {
-            "name": "probability",
-            "type": "predicate",
-            "instructions": 'Is this unsafe?\nCriteria: {"true": "Unsafe", "false": "Safe"}',
-        },
-        {
-            "name": "severity",
-            "type": "score",
-            "instructions": "How severe?",
-            "levels": [{"label": str(i), "description": value} for i, value in enumerate(["Low", "Medium", "High"])],
-        },
+        {"name": "action", "type": "choice", "instructions": "Apply moderation", "choices": choices},
+        {"name": "probability", "type": "predicate", "instructions": predicate},
+        {"name": "severity", "type": "score", "instructions": "How severe?", "levels": levels},
     ]
-    evidence = json.dumps(context, ensure_ascii=False) if native_input is None else native_input
     assert decision_endpoint.calls == [OPENAI.request({**options, "input": evidence, "questions": questions})]
 
 

@@ -22,20 +22,21 @@ class DefaultDocument(Document):
     root: str = "untitled"
 
 
-def record(provider: str, payload: Any, *, truncated: bool = False) -> dict[str, Any]:
+def record(provider: str, payload: Any, ref: str = "doc", *, truncated: bool = False) -> dict[str, Any]:
+    chat_end, message_end = ("length", "max_tokens") if truncated else ("stop", "tool_use")
     if provider != "anthropic":
         row = chat(content=json.dumps(payload))
-        row["response"]["body"]["choices"][0]["finish_reason"] = "length" if truncated else "stop"
-    else:
-        item = (
-            {"type": "tool_use", "input": payload}
-            if isinstance(payload, dict)
-            else {"type": "text", "text": json.dumps(payload)}
-        )
-        row = blocks(item)
-        row["result"]["type"] = "succeeded"
-        row["result"]["message"]["stop_reason"] = "max_tokens" if truncated else "tool_use"
-    return dict(custom_id="doc", **row)
+        row["response"]["body"]["choices"][0]["finish_reason"] = chat_end
+        return dict(custom_id=ref, **row)
+    item = (
+        {"type": "tool_use", "input": payload}
+        if isinstance(payload, dict)
+        else {"type": "text", "text": json.dumps(payload)}
+    )
+    return {
+        "custom_id": ref,
+        "result": {"type": "succeeded", "message": {"content": [item], "stop_reason": message_end}},
+    }
 
 
 @pytest.mark.parametrize("provider", ["openai", "anthropic", "mistral"])
@@ -53,16 +54,16 @@ def record(provider: str, payload: Any, *, truncated: bool = False) -> dict[str,
 def test_both_apis_validate_whole_objects_and_preserve_failures(provider, model, ref, valid, invalid):
     """128cf447, 3ce4086c, 7962b7ae. A 'root' key is data. Token limits override valid data."""
     good = {} if model in (DefaultDocument, RootModel[DefaultDocument]) else valid
-    rows = [record(provider, invalid), record(provider, good, truncated=True), record(provider, good)]
-    for row in rows:
-        row["custom_id"] = ref
+    rows = [record(provider, invalid, ref), record(provider, good, ref, truncated=True), record(provider, good, ref)]
     content = "\n".join(map(json.dumps, rows))
     expected = model.model_validate(good)
     bad, short, ok = BatchProcessor(f"{provider}/model", model).parse_results(content)
-    assert isinstance(bad, BatchError) and bad.custom_id == ref and bad.error_type == "parsing_error"
+    assert isinstance(bad, BatchError)
+    assert (bad.custom_id, bad.error_type) == (ref, "parsing_error")
     assert bad.raw_data == (invalid if isinstance(invalid, dict) else rows[0])
-    assert isinstance(short, BatchError) and short.error_type == "incomplete_output" and short.raw_data == rows[1]
-    assert short.custom_id == ref and "max_tokens" in short.error_message
+    assert isinstance(short, BatchError)
+    assert (short.custom_id, short.error_type, short.raw_data) == (ref, "incomplete_output", rows[1])
+    assert "max_tokens" in short.error_message
     assert ok == BatchSuccess(custom_id=ref, result=expected)
     assert parse_legacy(content, model) == ([expected], rows[:2])
 
@@ -84,8 +85,9 @@ def test_absent_tool_data_never_validates_as_an_empty_object(missing):
 def test_nullable_root_distinguishes_a_json_value_from_missing_content(provider, value):
     """#3217. An explicit JSON null reaches validation even when missing content fails."""
     model = RootModel[int | None]
-    missing = blocks({"type": "text"}) if provider == "anthropic" else chat()
+    missing = chat()
     if provider == "anthropic":
+        missing = blocks({"type": "text"})
         missing["result"]["type"] = "succeeded"
     content = "\n".join(map(json.dumps, [record(provider, value), missing]))
     expected = model(value)

@@ -17,12 +17,13 @@ requires_data_factory = pytest.mark.skipif(
 @requires_data_factory
 @settings(max_examples=30)
 @given(
-    quantity=st.none() | st.integers(-999, 999), explicit=st.booleans(), cuts=st.lists(st.integers(0, 35), max_size=6)
+    data=st.fixed_dictionaries({}, optional={"quantity": st.integers(-999, 999).map(str), "total": st.just(42)}),
+    cuts=st.lists(st.integers(0, 35), max_size=6),
 )
-@example(quantity=21, explicit=False, cuts=[1, 14, 16])
-@example(quantity=None, explicit=False, cuts=[1])
-@example(quantity=None, explicit=False, cuts=[])
-async def test_dependent_defaults_run_once_after_validation(asynchronous, quantity, explicit, cuts):
+@example(data={"quantity": "21"}, cuts=[1, 14, 16])
+@example(data={}, cuts=[1])
+@example(data={}, cuts=[])
+async def test_dependent_defaults_run_once_after_validation(asynchronous, data, cuts):
     """704d0de3. A factory receives validated inputs once or an explicit answer bypasses it."""
     calls = []
 
@@ -39,9 +40,7 @@ async def test_dependent_defaults_run_once_after_validation(asynchronous, quanti
         def add_one(cls, value: int) -> int:
             return value + 1
 
-    data: dict[str, Any] = {} if quantity is None else {"quantity": str(quantity)}
-    if explicit:
-        data["total"] = 42
+    explicit = "total" in data
     document = json.dumps(data)
     chunks = partition(document, [i % len(document) for i in cuts])
     if cuts and not data:
@@ -52,9 +51,7 @@ async def test_dependent_defaults_run_once_after_validation(asynchronous, quanti
         assert not calls
         assert explicit or snapshot.total is None
     [final] = [row async for row in pending]
-    expected = 7 if quantity is None else quantity + 1
-    assert calls == ([] if explicit else [expected])
-    assert final.quantity == expected and final.total == (42 if explicit else expected * 2)
+    assert calls == ([] if explicit else [final.quantity])
     assert final == Order.model_validate(data)
 
 

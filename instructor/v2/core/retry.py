@@ -8,8 +8,8 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Generator
 from contextlib import suppress
 from functools import cached_property
 from time import monotonic
-from types import MethodType, TracebackType
-from typing import Any, Generic, NoReturn, TypeVar, cast
+from types import TracebackType
+from typing import Any, Generic, NoReturn, TypeGuard, TypeVar
 
 from pydantic import BaseModel, ValidationError
 from typing_extensions import Self
@@ -26,16 +26,17 @@ from instructor.v2.core.errors import (
     TokenBudgetError,
 )
 from instructor.v2.core.exceptions import RegistryValidationMixin
-from instructor.v2.core.handler import CompletionHandler, _finish
+from instructor.v2.core.handler import _finish
 from instructor.v2.core.hooks import HookName, Hooks
 from instructor.v2.core.messages import extract_messages, isolate_retry_kwargs
 from instructor.v2.core.protocols import AsyncRetry, Context, Payload, SyncRetry, Validation, parse
 from instructor.v2.core.providers import Mode, Provider
-from instructor.v2.core.registry import ModeHandlers, mode_registry
-from instructor.v2.core.tools import submitted_tool
+from instructor.v2.core.registry import ModeHandlers, bound_decoder, mode_registry
+from instructor.v2.core.tools import _declaration, tool_selection
 from instructor.v2.core.usage import _EMPTY_CHAT, _first_usage, has_compatible_usage, update_total_usage
 from instructor.v2.core.usage import _usage_snapshot as _usage_snapshot
 from instructor.v2.core.usage import _usage_total_tokens as _usage_total_tokens
+from instructor.v2.core.utils import reject_async_validators
 from instructor.v2.dsl._stream import owned
 from instructor.v2.dsl.partial import PartialBase
 
@@ -89,6 +90,7 @@ class _RetryState(Generic[Policy]):
     failure: Exception | None = None
     attempt = 0
     usage_complete = True
+    declaration: object = None
 
     def __init__(
         self,
@@ -102,17 +104,13 @@ class _RetryState(Generic[Policy]):
     ) -> None:
         self.provider = provider
         self.standalone = handlers is None
-        self.kwargs = isolate_retry_kwargs(kwargs) if self.standalone else kwargs
         if handlers is None:
+            kwargs = isolate_retry_kwargs(kwargs)
             RegistryValidationMixin.validate_mode_registration(provider, mode)
             handlers = mode_registry.get_handlers(provider, mode)
+        self.kwargs = kwargs
         self.handlers = handlers
-        parser = handlers.response_parser
-        self.decoder: CompletionHandler | None = (
-            cast(CompletionHandler, parser.__self__)
-            if isinstance(parser, MethodType) and parser.__func__ is CompletionHandler.parse_response
-            else None
-        )
+        self.decoder = bound_decoder(handlers.response_parser)
         self.hooks = hooks
         self.budget = budget
         self.policy: Policy | range = range(1, max(retries, 0) + 2) if isinstance(retries, int) else retries
@@ -143,13 +141,14 @@ class _RetryState(Generic[Policy]):
 
     def _listeners(self, event: HookName) -> Hooks | None:
         hooks = self.hooks
-        return hooks if hooks and (type(hooks) is not Hooks or hooks._handlers and hooks._handlers.get(event)) else None
+        return None if type(hooks) is Hooks and not hooks._handlers.get(event) else hooks
 
     def __enter__(self) -> None:
         if hooks := self._listeners(HookName.COMPLETION_KWARGS):
+            self.declaration, _ = _declaration(self.kwargs, self.declaration)
             hooks.emit_completion_arguments(**self.kwargs)
         if self.decoder is not None:
-            self.tool_name = submitted_tool(self.kwargs)
+            self.selection = tool_selection(self.kwargs, previous=self.declaration)
 
     def __exit__(self, kind: type[BaseException] | None, error: BaseException | None, tb: TracebackType | None) -> bool:
         # Tenacity records and suppresses *every* exception. Honor its cleanup,
@@ -162,18 +161,19 @@ class _RetryState(Generic[Policy]):
         if not isinstance(error, Exception) or isinstance(error, _TERMINAL):
             return False
         self.failure = error  # A custom policy can stop without re-raising.
-        if not self.received:
-            logger.error("API call failed on attempt %d (%s)", self.attempt, type(error).__name__)
-            if hooks := self._listeners(HookName.COMPLETION_ERROR):
-                hooks.emit_completion_error(error, **self.metadata(not suppressed))
+        if self.received:
+            return bool(suppressed)
+        logger.error("API call failed on attempt %d (%s)", self.attempt, type(error).__name__)
+        if hooks := self._listeners(HookName.COMPLETION_ERROR):
+            hooks.emit_completion_error(error, **self.metadata(not suppressed))
         return bool(suppressed)
 
     def _record(self, response: Any) -> None:
         self.received = True
         raw_usage = getattr(response, "usage", None)
         budgeted = self.budget is not None
-        charge = _usage_total_tokens(raw_usage, verify=True) if budgeted else None
-        valid_charge = not budgeted or charge is not None
+        charge = _usage_total_tokens(raw_usage, verify=True) if budgeted else 0
+        valid_charge = charge is not None
         if hooks := self._listeners(HookName.COMPLETION_RESPONSE):
             hooks.emit_completion_response(response)
             raw_usage = getattr(response, "usage", None)
@@ -181,21 +181,25 @@ class _RetryState(Generic[Policy]):
         if not valid_charge or (raw_usage is None and not self.standalone):
             self.usage_complete = False
             return
+        self._accumulate(response, raw_usage)
+
+    def _accumulate(self, response: Any, raw_usage: Any) -> None:
         if self.attempt == 1 and (initial := _first_usage(raw_usage, self.provider is Provider.ANTHROPIC)) is not None:
             self.usage = initial
         else:
             self.usage_complete &= has_compatible_usage(response, self.usage)
             update_total_usage(response=response, total_usage=self.usage)
-        if self.usage_complete and (hooks := self._listeners(HookName.COMPLETION_USAGE)):
-            usage = self.usage if type(hooks) is Hooks else _usage_snapshot(self.usage)
-            hooks.emit_completion_usage(usage, attempt_number=self.attempt)
+        if not self.usage_complete or not (hooks := self._listeners(HookName.COMPLETION_USAGE)):
+            return
+        usage = self.usage if type(hooks) is Hooks else _usage_snapshot(self.usage)
+        hooks.emit_completion_usage(usage, attempt_number=self.attempt)
 
     def parse(self, response: Any, model: type[T_Model], context: Context, strict: bool, *, is_async: bool) -> T_Model:
         self._record(response)
         try:
             stream = self.kwargs.get("stream", False)
             parsed = (
-                self.decoder._decode(response, model, Validation(context, strict, self.tool_name), stream)
+                self.decoder._decode(response, model, Validation(context, strict, *self.selection), stream)
                 if self.decoder is not None
                 else parse(self.handlers.response_parser, response, model, context, strict, stream, is_async)
             )
@@ -248,11 +252,13 @@ class _RetryState(Generic[Policy]):
         ) from cause
 
 
-def _check_request(model: Any, budget: int | None, kwargs: Payload) -> None:
-    from instructor.v2.core.utils import reject_async_validators
-
-    reject_async_validators(model)
-    _validate_token_budget(budget, response_model=model, kwargs=kwargs)
+def _structured(
+    model: type[T_Model] | None, budget: int | None, kwargs: Payload, handlers: ModeHandlers | None
+) -> TypeGuard[type[T_Model]]:
+    if handlers is None or budget is not None:
+        reject_async_validators(model)
+        _validate_token_budget(budget, response_model=model, kwargs=kwargs)
+    return model is not None
 
 
 def retry_sync_v2(
@@ -271,9 +277,7 @@ def retry_sync_v2(
     _handlers: ModeHandlers | None = None,
 ) -> T_Model:
     """Sync retry logic using v2 registry handlers."""
-    if _handlers is None or token_budget is not None:
-        _check_request(response_model, token_budget, kwargs)
-    if response_model is None:
+    if not _structured(response_model, token_budget, kwargs, _handlers):
         return func(*args, **kwargs)
 
     state = _RetryState(provider, mode, kwargs, max_retries, hooks, token_budget, _handlers)
@@ -343,9 +347,7 @@ async def retry_async_v2(
     _handlers: ModeHandlers | None = None,
 ) -> T_Model:
     """Async retry logic using v2 registry handlers."""
-    if _handlers is None or token_budget is not None:
-        _check_request(response_model, token_budget, kwargs)
-    if response_model is None:
+    if not _structured(response_model, token_budget, kwargs, _handlers):
         return await func(*args, **kwargs)
 
     state = _RetryState(provider, mode, kwargs, max_retries, hooks, token_budget, _handlers)

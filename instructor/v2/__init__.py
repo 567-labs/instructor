@@ -18,12 +18,8 @@ def __getattr__(name: str):
     if name == "providers":
         return _export(globals(), name, ".providers", module=True)
     if name == "__all__" or name.startswith("from_"):
-        from instructor.v2.core.provider_specs import PUBLIC_FACTORY_ATTRS
+        from .core.provider_specs import _factory_export
 
-        if name == "__all__":
-            globals()[name] = exports = [*_CORE, "providers", *PUBLIC_FACTORY_ATTRS]
-            return exports
-        target = PUBLIC_FACTORY_ATTRS.get(name)
-        return _export(globals(), name, target[0] if target else None)
+        return _factory_export(globals(), name, (*_CORE, "providers"))
     path = _CORE.get(name)
     return _export(globals(), name, ".core" + path if path else None)

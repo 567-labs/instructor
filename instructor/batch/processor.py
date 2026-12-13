@@ -16,7 +16,7 @@ from instructor._factory import split_model
 from instructor.v2.core.errors import IncompleteOutputException
 from instructor.v2.core.protocols import Payload
 
-from ._results import _NO_RESULT, M, _decode, _error, _extract, _lines, _row_usage
+from ._results import M, _decode, _extract, _lines, _missing_error, _row_usage
 from .models import BatchError, BatchJobInfo, BatchSuccess, T
 from .providers import _NAMES, BatchProvider, get_provider
 from .providers.base import _atomic_result_file
@@ -75,13 +75,8 @@ class BatchProcessor(Generic[T]):
         strict: bool = True,
     ) -> str | io.BytesIO:
         """Write rows in order. A file becomes visible only after every row succeeds."""
+        rows = self._rows(messages_list, custom_ids)
         count = 0
-        if custom_ids is None:
-            rows = ((f"request-{i}", row) for i, row in enumerate(messages_list))
-        else:
-            ids = tuple(custom_ids)
-            self._validate_custom_ids(ids, len(messages_list) if isinstance(messages_list, Sized) else None)
-            rows = zip(ids, messages_list, strict=True)
         buffer = io.BytesIO()
         target = nullcontext(buffer) if file_path is None else _atomic_result_file(file_path, preserve_mode=True)
         encode = None
@@ -102,21 +97,25 @@ class BatchProcessor(Generic[T]):
                     row = _Row(custom_id=custom_id, messages=messages)
                 output.write(encode(row))
                 count += 1
-        label = "buffer" if file_path is None else f"file {file_path}"
+        label, result = ("buffer", buffer) if file_path is None else (f"file {file_path}", file_path)
         print(f"Created batch {label} with {count} requests")
         buffer.seek(0)
-        return buffer if file_path is None else file_path
+        return result
 
-    def _validate_custom_ids(self, custom_ids: Sequence[str], expected: int | None) -> None:
-        """Fail before writing requests if the provider would reject the IDs"""
-        if expected is not None and len(custom_ids) != expected:
-            raise ValueError(f"custom_ids has {len(custom_ids)} items but messages_list has {expected}")
-        if len(set(custom_ids)) != len(custom_ids):
+    def _rows(
+        self, messages: Iterable[list[Payload]], custom_ids: Sequence[str] | None
+    ) -> Iterator[tuple[str, list[Payload]]]:
+        """Validate and freeze supplied IDs before consuming a one-pass message source."""
+        if custom_ids is None:
+            return ((f"request-{i}", row) for i, row in enumerate(messages))
+        ids = tuple(custom_ids)
+        if isinstance(messages, Sized) and len(ids) != (expected := len(messages)):
+            raise ValueError(f"custom_ids has {len(ids)} items but messages_list has {expected}")
+        if len(set(ids)) != len(ids):
             raise ValueError("custom_ids must be unique")
-        if self.provider_name == "anthropic":
-            invalid = [c for c in custom_ids if not _ANTHROPIC_CUSTOM_ID.fullmatch(c)]
-            if invalid:
-                raise ValueError(f"Anthropic custom_ids must match {_ANTHROPIC_CUSTOM_ID.pattern}: {invalid}")
+        if self.provider_name == "anthropic" and (invalid := [c for c in ids if not _ANTHROPIC_CUSTOM_ID.fullmatch(c)]):
+            raise ValueError(f"Anthropic custom_ids must match {_ANTHROPIC_CUSTOM_ID.pattern}: {invalid}")
+        return zip(ids, messages, strict=True)
 
     def submit_batch(
         self, file_path_or_buffer: str | io.BytesIO, metadata: Payload | None = None, **kwargs: Any
@@ -179,20 +178,20 @@ class BatchProcessor(Generic[T]):
                 raw_data={"raw_line": line},
             )
 
+        value = None
         try:
             value = self._extract_from_response(data, missing=PydanticUndefined)
             if value is not PydanticUndefined:
-                usage = _row_usage(data, self.provider_name)
-                data = value if isinstance(value, dict) else data
                 row = BatchSuccess(custom_id=ref, result=self.response_model.model_validate(value))
-                object.__setattr__(row, "_usage", usage)
+                object.__setattr__(row, "_usage", _row_usage(data, self.provider_name))
                 return row
-            kind, message = _error(self.provider_name, data) or _NO_RESULT
+            kind, message = _missing_error(self.provider_name, data)
         except IncompleteOutputException as exc:
             kind, message = "incomplete_output", str(exc)
         except Exception as exc:
             kind, message = "parsing_error", f"Failed to parse into {self.response_model.__name__}: {exc}"
-        return BatchError(custom_id=ref, error_type=kind, error_message=message, raw_data=data)
+        raw = value if isinstance(value, dict) else data
+        return BatchError(custom_id=ref, error_type=kind, error_message=message, raw_data=raw)
 
     def _extract_from_response(self, data: Payload, missing: M | None = None) -> JsonValue | M:
         return _extract(data, self.provider_name, self.response_model.__name__, missing)

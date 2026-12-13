@@ -85,9 +85,10 @@ class PartialUser(TypedDict, total=False):
 
 
 def _record_model(hint: Any, as_list: bool) -> Any:
-    annotation: Any = GenericAlias(list, hint) if as_list else hint
-    wrapped = cast(Any, prepare_response_model(annotation))
-    return wrapped.task_type if as_list else wrapped
+    if as_list:
+        annotation: Any = GenericAlias(list, hint)
+        return cast(Any, prepare_response_model(annotation)).task_type
+    return prepare_response_model(hint)
 
 
 @pytest.mark.parametrize("as_list", [False, True])
@@ -137,27 +138,23 @@ class Qualifiers(TypedDict):
 def test_readonly_fields_preserve_requiredness_and_bounds(role, annotation, total, as_list, key):
     hint = cast(Any, TypedDict)("Record", {key: annotation}, total=total)
     model = _record_model(hint, as_list)
-    required = role.startswith("required") or (total and not role.startswith("optional"))
+    required = {"required": True, "optional": False}.get(role.partition("_")[0], total)
     schema = model.model_json_schema()
     field = schema["properties"][key]
     assert field["type"] == "integer"
     assert (key in schema.get("required", [])) is required
     assert next(iter(model.model_fields.values())).is_required() is required
     valid = model.model_validate({key: 3})
-    assert valid[key] == 3 and valid.model_dump(by_alias=True) == {key: 3}
+    assert (valid[key], valid.model_dump(by_alias=True)) == (3, {key: 3})
     assert model.model_validate_json(valid.model_dump_json(round_trip=True)) == valid
 
-    invalid: list[dict] = [{key: "invalid"}]
+    bounds = {"positive": (0, None, "Inner count"), "bounded": (0, 10, "A count")}.get(role, (None, None, None))
+    assert (field.get("exclusiveMinimum"), field.get("exclusiveMaximum"), field.get("description")) == bounds
+    invalid = [{key: n} for n in ("invalid", *bounds[:2]) if n is not None]
     if required:
         invalid.append({})
     else:
         assert model.model_validate({}).model_dump(round_trip=True) == {}
-    if role in ("positive", "bounded"):
-        assert field["exclusiveMinimum"] == 0
-        invalid.append({key: 0})
-    if role == "bounded":
-        assert (field["exclusiveMaximum"], field["description"]) == (10, "A count")
-        invalid.append({key: 10})
     for payload in invalid:
         with pytest.raises(ValidationError):
             model.model_validate(payload)

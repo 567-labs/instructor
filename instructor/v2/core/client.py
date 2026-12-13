@@ -45,33 +45,6 @@ _Retries = SyncRetry | AsyncRetry
 _Strict = bool | PydanticUndefinedType
 
 
-def _capture(model: TypeForm[Any] | None, hooks: Hooks | None) -> tuple[Hooks | None, deque[Any] | None]:
-    # Primitive values and parallel iterators cannot carry _raw_response.
-    # Keep just the latest attempt on a request-local hook.
-    if model is None or is_model(model):
-        return hooks, None
-    return _capture_raw(hooks)
-
-
-def _response_options(options: Payload, context: Context, strict: _Strict, budget: int | None) -> None:
-    options["context"] = context
-    if isinstance(strict, bool):
-        options["strict"] = strict
-    if budget is not None:
-        options["token_budget"] = budget
-
-
-def _stream_model(model: Any, stream: Any, interval: int) -> Any:
-    if stream is not Partial:
-        return stream[model]
-    if _snapshot_interval(interval) == 1:
-        return _partials.resolve(model)
-    # Custom cadence belongs to this invocation, never the shared class.
-    target = stream[model]
-    target.__instructor_snapshot_interval__ = interval
-    return target
-
-
 class _ResponseBase:
     _native: Callable[..., Any] | None = None
 
@@ -87,14 +60,14 @@ class _ResponseBase:
 
     @staticmethod
     def _normalize_messages(messages: _Input, kwargs: Payload) -> _Messages:
-        if messages is not None and "input" in kwargs:
+        has_input = "input" in kwargs
+        if messages is not None and has_input:
             raise TypeError("Pass only one of 'messages' or 'input'")
-        if messages is not None or "input" in kwargs:
-            turns = kwargs.pop("input", messages)
-            return [{"role": "user", "content": turns}] if isinstance(turns, str) else turns
-        if any(kwargs.get(key) for key in ("prompt", "previous_response_id", "conversation")):
-            return []
-        raise TypeError("Either 'messages' or 'input' must be provided")
+        continuations = ("prompt", "previous_response_id", "conversation")
+        if messages is None and not has_input and not any(map(kwargs.get, continuations)):
+            raise TypeError("Either 'messages' or 'input' must be provided")
+        turns = kwargs.pop("input", messages if messages is not None else [])
+        return [{"role": "user", "content": turns}] if isinstance(turns, str) else turns
 
 
 class Response(_ResponseBase):
@@ -113,7 +86,7 @@ class Response(_ResponseBase):
         token_budget: int | None = None,
         **kwargs: Unpack[_ResponseInput],
     ) -> T:
-        _response_options(kwargs, context, strict, token_budget)
+        kwargs.update(context=context, strict=strict, token_budget=token_budget)
         return self._forward(self.client.create, messages, response_model, max_retries, kwargs)
 
     def create_with_completion(
@@ -158,7 +131,7 @@ class AsyncResponse(_ResponseBase):
         token_budget: int | None = None,
         **kwargs: Unpack[_ResponseInput],
     ) -> T:
-        _response_options(kwargs, context, strict, token_budget)
+        kwargs.update(context=context, strict=strict, token_budget=token_budget)
         return await self._forward(self.client.create, messages, response_model, max_retries, kwargs)
 
     async def create_with_completion(
@@ -202,6 +175,7 @@ class Instructor(Generic[_ResponseT]):
 
     default_model: str | None = None
     _openai = False
+    _response_type: Callable[..., _ResponseBase] = Response
 
     def __init__(
         self,
@@ -232,9 +206,7 @@ class Instructor(Generic[_ResponseT]):
             import openai
 
             assert isinstance(client, (openai.OpenAI, openai.AsyncOpenAI))
-            self.responses: _ResponseT = cast(
-                _ResponseT, AsyncResponse(client=self) if isinstance(self, AsyncInstructor) else Response(client=self)
-            )
+            self.responses: _ResponseT = cast(_ResponseT, self._response_type(self))
 
     @classmethod
     def _from_sdk(
@@ -325,10 +297,37 @@ class Instructor(Generic[_ResponseT]):
         hooks: Hooks | None = None,
         **kwargs: Unpack[_BudgetOptions],
     ) -> tuple[T, Any]:
-        hooks, latest = _capture(response_model, hooks)
-        response = self._request(response_model, messages, max_retries, context, strict, hooks, kwargs, latest=latest)
+        hooks, latest = self._capture(response_model, hooks, kwargs)
+        response = self._request(response_model, messages, max_retries, context, strict, hooks, kwargs)
         raw = response if response_model is None else getattr(response, "_raw_response", None)
         return response, latest[0] if latest else raw
+
+    def _capture(self, model: Any, hooks: Hooks | None, kwargs: Payload) -> tuple[Hooks | None, deque[Any] | None]:
+        # Primitive values and parallel iterators cannot carry _raw_response.
+        if model is None or is_model(model):
+            return hooks, None
+        hooks, latest = _capture_raw(hooks)
+        if getattr(self.create_fn, "_instructor_patched_create", False) is True:
+            kwargs["_raw_completion"] = latest  # Include cache hits, which do not emit response hooks.
+        return hooks, latest
+
+    def _request_model(
+        self, model: Any, kwargs: Payload, strict: _Strict, stream: Any, interval: int
+    ) -> tuple[Any, _Strict]:
+        if getattr(self.create_fn, "_instructor_patched_create", False) is not True:
+            reject_async_validators(model)
+            strict = strict is not False
+        if not stream:
+            return model, strict
+        kwargs["stream"] = True
+        if stream is not Partial:
+            return stream[model], strict
+        if _snapshot_interval(interval) == 1:
+            return _partials.resolve(model), strict
+        # Custom cadence belongs to this invocation, never the shared class.
+        target = stream[model]
+        target.__instructor_snapshot_interval__ = interval
+        return target, strict
 
     def _request(
         self,
@@ -341,20 +340,11 @@ class Instructor(Generic[_ResponseT]):
         kwargs: Payload,
         stream: Any = None,
         snapshot_interval: int = 1,
-        *,
-        latest: deque[Any] | None = None,
     ) -> Any:
-        patched = getattr(self.create_fn, "_instructor_patched_create", False) is True
-        if latest is not None and patched:
-            kwargs["_raw_completion"] = latest
-        if stream or not patched:
-            reject_async_validators(model)
-        if stream:
-            kwargs["stream"] = True
-            model = _stream_model(model, stream, snapshot_interval)
+        model, strict = self._request_model(model, kwargs, strict, stream, snapshot_interval)
         kwargs = self.handle_kwargs(kwargs)
-        if isinstance(strict, bool) or not patched:
-            kwargs["strict"] = strict is not False
+        if isinstance(strict, bool):
+            kwargs["strict"] = strict
         kwargs["messages"] = messages if isinstance(messages, list) else list(messages)
         kwargs["hooks"] = self.hooks if hooks is None else self.hooks + hooks
         if context is None and kwargs.get("validation_context") is None:
@@ -384,11 +374,9 @@ class Instructor(Generic[_ResponseT]):
     def __copy__(self) -> Self:
         copied = object.__new__(type(self))
         copied.__dict__.update(self.__dict__)
-        for cls in type(self).__mro__:
-            fields = vars(cls)
-            if not fields.get("__slots__"):
-                continue
-            for slot in (d for d in fields.values() if isinstance(d, MemberDescriptorType)):
+        slotted = (cls for cls in type(self).__mro__ if vars(cls).get("__slots__"))
+        for cls in slotted:
+            for slot in (d for d in vars(cls).values() if isinstance(d, MemberDescriptorType)):
                 with suppress(AttributeError):  # Leave unassigned slots untouched.
                     slot.__set__(copied, slot.__get__(self, type(self)))
         # Do not invoke __getattr__ and accidentally load an SDK endpoint.
@@ -414,6 +402,8 @@ class Instructor(Generic[_ResponseT]):
 
 class AsyncInstructor(Instructor[AsyncResponse]):
     """Async client wrapper that adds structured output support."""
+
+    _response_type = AsyncResponse
 
     async def create(  # type: ignore[override]  # ty: ignore[invalid-method-override]
         self,
@@ -482,9 +472,7 @@ class AsyncInstructor(Instructor[AsyncResponse]):
         hooks: Hooks | None = None,
         **kwargs: Unpack[_BudgetOptions],
     ) -> tuple[T, Any]:
-        hooks, latest = _capture(response_model, hooks)
-        response = await self._request(
-            response_model, messages, max_retries, context, strict, hooks, kwargs, latest=latest
-        )
+        hooks, latest = self._capture(response_model, hooks, kwargs)
+        response = await self._request(response_model, messages, max_retries, context, strict, hooks, kwargs)
         raw = response if response_model is None else getattr(response, "_raw_response", None)
         return response, latest[0] if latest else raw

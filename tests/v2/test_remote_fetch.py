@@ -40,16 +40,14 @@ def respond(*responses: requests.Response) -> Generator[Mock, None, None]:
     session = Mock(spec=requests.Session)
     session.request.side_effect = responses
     with patch.object(remote, "_new_session", return_value=session):
-        try:
-            yield session.request
-        finally:
-            session.close.assert_called_once_with()
-            for call, response in zip(session.request.call_args_list, responses, strict=True):
-                assert call.kwargs["stream"] and not call.kwargs["allow_redirects"]
-                raw = cast(Mock, response.raw)
-                raw.release_conn.assert_called_once_with()
-                if call.args[0] == "HEAD" or response.status_code != 200:
-                    raw.stream.assert_not_called()
+        yield session.request
+    session.close.assert_called_once_with()
+    for call, response in zip(session.request.call_args_list, responses, strict=True):
+        assert (call.kwargs["stream"], call.kwargs["allow_redirects"]) == (True, False)
+        raw = cast(Mock, response.raw)
+        raw.release_conn.assert_called_once_with()
+        if (call.args[0], response.status_code) != ("GET", 200):
+            raw.stream.assert_not_called()
 
 
 @pytest.fixture(autouse=True)
@@ -161,13 +159,11 @@ def test_redirect_chain_is_bounded(statuses: list[int], mime: str, parameters: s
     if len(hops) > remote.MAX_REDIRECTS:
         with respond(*hops), pytest.raises(remote.RemoteFetchError, match="exceeded.*redirects"):
             remote.fetch_remote_content(URL, max_bytes=7)
-    else:
-        ok = reply(headers={"Content-Type": f" {mime} ;{parameters}"}, chunks=[b"png", b"data"])
-        final = f"https://media.example/{len(hops) - 1}" if hops else URL
-        with respond(*hops, ok):
-            assert remote.fetch_remote_content(URL, max_bytes=7) == remote.RemoteContent(
-                b"pngdata", mime.lower(), final
-            )
+        return
+    ok = reply(headers={"Content-Type": f" {mime} ;{parameters}"}, chunks=[b"png", b"data"])
+    final = f"https://media.example/{len(hops) - 1}" if hops else URL
+    with respond(*hops, ok):
+        assert remote.fetch_remote_content(URL, max_bytes=7) == remote.RemoteContent(b"pngdata", mime.lower(), final)
 
 
 @pytest.mark.parametrize("status", [200, 405, 501, 404])
@@ -205,6 +201,7 @@ def test_anthropic_uppercase_url_downloads_pdf_through_public_transport() -> Non
         ("file:///tmp/image.png", "http or https"),
         ("https:///image.png", "hostname"),
         ("https://user:secret@example.com/image.png", "credentials"),
+        ("https://:password@example.com/image.png", "credentials"),
         ("https://example.com:invalid/image.png", "invalid port"),
     ],
 )

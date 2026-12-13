@@ -5,14 +5,15 @@ from __future__ import annotations
 import inspect
 import logging
 import os
+from functools import partial
 from typing import Any
 
-from typing_extensions import TypedDict, Unpack
+from typing_extensions import Unpack
 
 from instructor.v2.core.errors import InstructorError
 from instructor.v2.core.handler import _finish
 from instructor.v2.core.messages import isolate_retry_kwargs
-from instructor.v2.core.protocols import Context, Model, Payload, Request, TypeForm, parse
+from instructor.v2.core.protocols import Context, Model, Payload, Request, TypeForm, _ParseOptions, parse
 from instructor.v2.core.providers import Mode, Provider, _resolve
 from instructor.v2.core.registry import mode_registry
 from instructor.v2.core.response_model import is_typed_dict as is_typed_dict
@@ -25,19 +26,17 @@ from instructor.v2.dsl.partial import PartialBase
 logger = logging.getLogger("instructor")
 
 
-def _provider_kwarg(from_response: Any, provider: Any) -> Payload:
-    """Pass ``provider`` only to ``from_response`` overrides that accept it."""
-    parameters = inspect.signature(from_response).parameters.values()
+def _legacy_parser(response: Any, model: Any, stream: bool, provider: Provider) -> Any:
+    """Honor non-Chat iterable overrides, including those that predate the provider keyword."""
+    if stream or IterableBase not in getattr(model, "__mro__", ()) or hasattr(response, "choices"):
+        return None
+    parser = getattr(model, "from_response", None)
+    if parser is None:
+        return None
+    parameters = inspect.signature(parser).parameters.values()
     if any(p.name == "provider" or p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters):
-        return {"provider": provider}
-    return {}
-
-
-class _ParseOptions(TypedDict, total=False):
-    validation_context: Context
-    strict: bool | None
-    mode: Mode
-    provider: Provider
+        return partial(parser, provider=provider)
+    return parser
 
 
 async def process_response_async(
@@ -68,17 +67,13 @@ def process_response(
 
     provider, mode = _resolve(mode, provider)
 
-    mro = getattr(response_model, "__mro__", ())
-    if not stream and IterableBase in mro and not hasattr(response, "choices"):
-        legacy = getattr(response_model, "from_response", None)
-        if legacy is not None:
-            options = _provider_kwarg(legacy, provider)
-            result = legacy(response, validation_context=validation_context, strict=strict, mode=mode, **options)
-            return _finish(result, response)
+    if (legacy := _legacy_parser(response, response_model, stream, provider)) is not None:
+        result = legacy(response, validation_context=validation_context, strict=strict, mode=mode)
+        return _finish(result, response)
 
     handler = mode_registry.get_handlers(provider, mode)
     result = parse(handler.response_parser, response, response_model, validation_context, strict, stream, is_async)
-    if stream and PartialBase in mro:
+    if stream and PartialBase in getattr(response_model, "__mro__", ()):
         return result
     return _finish(result, response, parallel=isinstance(response_model, ParallelBase))
 

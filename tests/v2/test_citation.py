@@ -27,13 +27,11 @@ def test_exact_quote_is_first_literal_span(quote: str, before: str, after: str) 
 @example("abc.defghi", "zzabc.defgZZ", 3)
 def test_fuzzy_span_matches_original_search(quote: str, context: str, budget: int) -> None:
     """0e885f2b. Preserve the smallest edit budget and regex tie breaking."""
-    expected = []
-    if quote and context:
-        for k in range(1 + max(0, min(budget, len(quote) // 3))):
-            match = regex.search(f"({regex.escape(quote)}){{e<={k}}}", context)
-            if match:
-                expected = [match.span()]
-                break
+    limits = range(1 + max(0, min(budget, len(quote) // 3)))
+    pattern = regex.escape(quote)
+    matches = (regex.search(f"({pattern}){{e<={k}}}", context) for k in limits)
+    first = next(filter(None, matches), None) if quote and context else None
+    expected = [first.span()] if first else []
     assert list(CitationMixin(substring_quotes=[])._get_span(quote, context, budget)) == expected
 
 

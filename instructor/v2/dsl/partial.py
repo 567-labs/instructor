@@ -1,10 +1,5 @@
-# --------------------------------------------------------------------------------
-# The following code is adapted from a comment on GitHub in the pydantic/pydantic repository by silviumarcu.
-# Source: https://github.com/pydantic/pydantic/issues/6381#issuecomment-1831607091
-#
-# This code is used in accordance with the repository's license, and this reference
-# serves as an acknowledgment of the original author's contribution to this project.
-# --------------------------------------------------------------------------------
+# Adapted from silviumarcu's example under the Pydantic repository license.
+# https://github.com/pydantic/pydantic/issues/6381#issuecomment-1831607091
 
 from __future__ import annotations
 
@@ -42,13 +37,6 @@ T_Model = TypeVar("T_Model", bound=BaseModel)
 UNION_TYPE = types.UnionType
 
 
-def _non_null(annotation: Any) -> Any:
-    if get_origin(annotation) not in UNION_ORIGINS:
-        return annotation
-    members = [x for x in get_args(annotation) if x is not type(None)]
-    return members[0] if len(members) == 1 else annotation
-
-
 class MakeFieldsOptional:
     pass
 
@@ -81,8 +69,7 @@ class _JsonControlCharSanitizer(_Delimiters):
 
     def __call__(self, chunk: str) -> str:
         if chunk and "\\" not in chunk and chunk.isprintable():
-            if chunk.count('"', self.escaped) % 2:
-                self.quoted = not self.quoted
+            self.quoted ^= chunk.count('"', self.escaped) % 2 == 1
             self.escaped = False
             return chunk
 
@@ -98,6 +85,7 @@ class _JsonControlCharSanitizer(_Delimiters):
 
 # A partial snapshot must never reuse the completed model's validator (Pydantic Core 2.50+).
 _SNAPSHOT: Payload = {"_use_prebuilt": False} if "_use_prebuilt" in signature(SchemaValidator).parameters else {}
+_SCALARS = (str, int, float, bool, bytes)
 _VALIDATION_OPTIONS = {"context", "strict", "extra", "from_attributes", "by_alias", "by_name"}
 
 
@@ -115,10 +103,7 @@ def _scalar_constructor(model: type[T_Model]) -> Callable[[Payload], T_Model] | 
         or model.model_post_init is not BaseModel.model_post_init
         or getattr(model.model_construct, "__func__", None) is not BaseModel.model_construct.__func__
         or any(
-            f.annotation not in (str, int, float, bool, bytes)
-            or not f.is_required()
-            or f.validation_alias is not None
-            or f.alias is not None
+            f.annotation not in _SCALARS or not f.is_required() or f.validation_alias is not None or f.alias is not None
             for f in model.model_fields.values()
         )
     ):
@@ -137,36 +122,48 @@ def _streamed_field(
 ) -> tuple[Any, str, bool | None] | None:
     """Resolve aliases in declared order. Only the last child of an open container can be open."""
     alias = info.validation_alias
-    if alias is None:
-        return (data[name], name, name != last) if name in data else None
-    choices = alias.choices if isinstance(alias, AliasChoices) else [alias]
-    for key in (*choices, name):
-        if isinstance(key, str) and key in data:
-            return data[key], key, key != last
-        if isinstance(key, AliasPath) and (found := _location(data, key.path, last is None)):
-            value, path, closed = found
-            # A completed literal key can share this spelling with an open alias.
-            complete = path in paths
-            return value, str(key.path[0]), None if complete and not closed else complete
-
+    aliases = alias.choices if isinstance(alias, AliasChoices) else (alias,)
+    for key in (*aliases, name):
+        match key:
+            case str() if key in data:
+                return data[key], key, key != last
+            case AliasPath(path=parts) if found := _location(data, parts, last is None):
+                value, path, closed = found
+                # A closed literal key can share an open path's spelling (ambiguous = None).
+                complete = path in paths and (closed or None)
+                return value, str(parts[0]), complete
     return None
 
 
 def _get_partial_default(field: FieldInfo, options: Payload, parents: tuple[type, ...]) -> Any:
-    if field.is_required():
-        if is_model(child := field.annotation) and child not in parents:
-            return _construct({}, child, options, False, parents)
-        return None
     factory = field.default_factory
-    if factory is None:
-        return field.get_default()
-    if factory not in (list, dict, tuple, set):
-        # Defer factories requiring validated data, including on Pydantic 2.10.
-        with suppress(TypeError, ValueError):
-            (arg,) = signature(factory).parameters.values()
-            if arg.default is Parameter.empty and arg.kind in (arg.POSITIONAL_ONLY, arg.POSITIONAL_OR_KEYWORD):
-                return None
+    match factory:
+        case None if not field.is_required():
+            return field.get_default()
+        case None if is_model(child := field.annotation) and child not in parents:
+            return _construct({}, child, options, False, parents)
+        case None:
+            return None
+        case _ if factory in (list, dict, tuple, set):
+            return cast(Callable[[], Any], factory)()
+    # Defer factories requiring validated data, including on Pydantic 2.10.
+    with suppress(TypeError, ValueError):
+        (arg,) = signature(factory).parameters.values()
+        if arg.default is Parameter.empty and arg.kind in (arg.POSITIONAL_ONLY, arg.POSITIONAL_OR_KEYWORD):
+            return None
     return cast(Callable[[], Any], factory)()
+
+
+def _closed_paths(data: Payload, fields: dict[str, FieldInfo], complete: bool) -> set[str]:
+    """Freeze alias completeness before child validators can mutate their input."""
+    if any(
+        f.annotation not in _SCALARS and isinstance(f.validation_alias, (AliasPath, AliasChoices))
+        for f in fields.values()
+    ):
+        tracker = JsonCompleteness()
+        tracker._walk(data, "", complete)
+        return tracker.get_complete_paths()
+    return set()
 
 
 def _construct(data: Any, model: Model, options: Payload, complete: bool, parents: tuple[type, ...] = ()) -> Any:
@@ -175,57 +172,59 @@ def _construct(data: Any, model: Model, options: Payload, complete: bool, parent
     result: Payload = {}
     consumed = set()
     fields = model.model_fields
-    paths: set[str] = set()
-    if any(isinstance(f.validation_alias, (AliasPath, AliasChoices)) for f in fields.values()):
-        # A nested validator can add a value targeted by another field's AliasPath.
-        # Freeze completeness before any callbacks modify the parsed input.
-        tracker = JsonCompleteness()
-        tracker._walk(data, "", complete)
-        paths = tracker.get_complete_paths()
+    paths = _closed_paths(data, fields, complete)
     last = _open_key(data, complete)
     missing = []
     for name, field in fields.items():
-        match = _streamed_field(data, name, field, last, paths)
-        if match is not None:
-            value, key, closed = match
-            consumed.add(key)
-            result[name] = _value(value, field.annotation, options, closed)
-        else:
+        if not (match := _streamed_field(data, name, field, last, paths)):
             missing.append((name, field))
+            continue
+        value, key, closed = match
+        consumed.add(key)
+        result[name] = _value(value, field.annotation, options, closed)
     # Resolve defaults only after processing all streamed fields.
     result.update((name, _get_partial_default(field, options, (*parents, model))) for name, field in missing)
     instance = model.model_construct(**result)
     # model_construct reinterprets aliases. Restore overlapping field names.
     instance.__dict__.update(result)
-    if instance.__pydantic_extra__ is not None:
-        extras = instance.__pydantic_extra__
+    if (extras := instance.__pydantic_extra__) is not None:
         extras.clear()
         extras.update((key, value) for key, value in data.items() if key not in consumed)
     return instance
 
 
 def _value(value: Any, annotation: Any, options: Payload, complete: bool | None) -> Any:
+    if value is None or annotation in _SCALARS or annotation is Any:
+        return value
     if complete is None:
         # Ambiguous AliasPath values may already validate. Defer failures until closure.
         with suppress(ValidationError):
             return _value(value, annotation, options, True)
         complete = False
-    if value is None or annotation in (str, int, float, bool, bytes, Any):
-        return value
-    annotation = _non_null(annotation)
-    if is_model(annotation):
-        return (
-            annotation.model_validate(value, **options) if complete else _construct(value, annotation, options, False)
-        )
+    if not is_model(annotation):
+        return _collection(value, annotation, options, complete)
+    if complete:
+        return annotation.model_validate(value, **options)
+    return _construct(value, annotation, options, False)
+
+
+def _collection(value: Any, annotation: Any, options: Payload, complete: bool) -> Any:
+    """Only the trailing item of a collection might still be open."""
     origin, args = get_origin(annotation), get_args(annotation)
-    if args and origin in (list, tuple) and isinstance(value, (list, origin)):
-        hints = repeat(args[0]) if origin is list or args[-1] is Ellipsis else iter(args)
-        last = len(value) - 1
-        return origin(_value(v, next(hints, Any), options, complete or i < last) for i, v in enumerate(value))
-    if len(args) == 2 and isinstance(value, dict) and isinstance(origin, type) and issubclass(origin, Mapping):
-        last = _open_key(value, complete)
-        return {k: _value(v, args[1], options, k != last) for k, v in value.items()}
-    return value
+    match value, args:
+        case _, ((types.NoneType, child) | (child, types.NoneType)) if origin in UNION_ORIGINS:
+            return _value(value, child, options, complete)
+        case dict(), (_, item) if isinstance(origin, type) and issubclass(origin, Mapping):
+            key = _open_key(value, complete)
+            return {k: _value(v, item, options, k != key) for k, v in value.items()}
+        case list(), (item, *_) if origin is list:
+            hints = repeat(item)
+        case list() | tuple(), (item, *_) if origin is tuple:
+            hints = repeat(item) if args[-1] is Ellipsis else iter(args)
+        case _:
+            return value
+    last = None if complete else len(value) - 1
+    return origin(_value(v, next(hints, Any), options, i != last) for i, v in enumerate(value))
 
 
 class _PartialFields:
@@ -236,18 +235,17 @@ class _PartialFields:
         self.models: dict[Model, Model] = {}
 
     def wrap(self, hint: Any) -> Any:
-        if (origin := get_origin(hint)) is not None:
-            children = get_args(hint)
-            wrapped = tuple(map(self.wrap, children))
-            if all(a is b for a, b in zip(children, wrapped, strict=True)):
-                return hint
-            return reduce(or_, wrapped) if origin is UNION_TYPE else origin[wrapped]
-        if not is_model(hint):
+        if is_model(hint):
+            if hint not in self.models:
+                self.models[hint] = hint
+                self.models[hint] = self.build(hint)
+            return self.models[hint]
+        children = get_args(hint)
+        wrapped = tuple(map(self.wrap, children))
+        if all(a is b for a, b in zip(children, wrapped, strict=True)):
             return hint
-        if hint not in self.models:
-            self.models[hint] = hint
-            self.models[hint] = self.build(hint)
-        return self.models[hint]
+        origin = get_origin(hint)
+        return reduce(or_, wrapped) if origin is UNION_TYPE else origin[wrapped]
 
     def build(self, annotation: type[T_Model]) -> type[T_Model]:
         fields: Payload = {key: self.field(info) for key, info in annotation.model_fields.items()}
@@ -282,12 +280,13 @@ def _snapshot_interval(value: int) -> int:
     return value
 
 
-def _escape(fragment: str, *, closed: bool = False) -> str | None:
+def _escape(fragment: str, closed: bool) -> tuple[str, str] | None:
     """Allow an unfinished escape for one-character deltas. Validate longer suffixes in full."""
     try:
         if closed:
-            return from_json(f'"{fragment}"'.encode())
-        return from_json(('"' + fragment).encode(), partial_mode="trailing-strings")
+            return from_json(f'"{fragment}"'.encode()), ""
+        suffix = from_json(('"' + fragment).encode(), partial_mode="trailing-strings")
+        return suffix, "" if suffix else fragment
     except ValueError:
         return None  # Report failures against the full document.
 
@@ -301,58 +300,63 @@ class _PartialStream(Generic[T_Model]):
         self.build = _scalar_constructor(self.model)
         self.escape = lru_cache(64)(_escape)  # Bound split escapes to this response only.
         self.empty = dict.fromkeys(self.model.model_fields)
-        self.tail: tuple[str, Payload, str] | None = None
-        self.interval = _snapshot_interval(
-            kwargs.pop("snapshot_interval", getattr(model, "__instructor_snapshot_interval__", 1))
-        )
-        self.pending: list[str] = []
-        self.size = self.next_size = 0
+        interval = getattr(model, "__instructor_snapshot_interval__", 1)
+        self.interval = _snapshot_interval(kwargs.pop("snapshot_interval", interval))
         self.kwargs = {k: v for k, v in kwargs.items() if k in _VALIDATION_OPTIONS}
+        self.pending: list[str] = []
+        self.size = 0  # The limit applies across all tool calls.
+        self._start_document()
+
+    def _start_document(self) -> None:
+        self.tail: tuple[str, Payload, str] | None = None
+        self.next_size = 0
         self.buffer = StringIO()
         self.sanitize = _JsonControlCharSanitizer()
 
-    def _prepare_chunk(self, chunk: object) -> Generator[T_Model, None, str]:
-        if not isinstance(chunk, str):
-            try:
-                chunk = str(chunk) if chunk is not None else ""
-            except Exception:
-                return ""
-        if isinstance(chunk, _ToolCallStart):
-            yield from self.flush()
-            self.buffer = StringIO()
-            self.tail = None
-            self.sanitize = _JsonControlCharSanitizer()
-            self.next_size = 0
-        return chunk
-
-    def _sample(self, chunk: object) -> Generator[T_Model]:
-        if type(chunk) is not str:
-            chunk = yield from self._prepare_chunk(chunk)
-        if not chunk:
+    def _prepare_chunk(self, chunk: object) -> Generator[T_Model]:
+        if chunk is None:
             return
+        if isinstance(chunk, _ToolCallStart):
+            yield from self.finish()
+            self._start_document()
+        try:
+            text = str.__str__(chunk) if isinstance(chunk, str) else str(chunk)
+        except Exception:
+            return
+        yield from self.feed(text)
+
+    def feed(self, chunk: object) -> Iterable[T_Model]:
+        if type(chunk) is not str:
+            return self._prepare_chunk(chunk)
+        if not chunk:
+            return ()
         self.size = _checked_size(self.size + len(chunk))
         if self.next_size and (self.size < self.next_size or len(self.pending) + 1 < self.interval):
             self.pending.append(chunk)
-            return
-        # Geometric growth bounds repeated parsing of long prefixes, even with one-character chunks.
-        self.next_size = self.size + (self.size // 64 if self.size >= 8192 else 0)
+            return ()
+        return self.finish(chunk)
+
+    def finish(self, chunk: str = "") -> tuple[T_Model, ...]:
         if self.pending:
             self.pending.append(chunk)
-            yield from self.flush()
-        else:
-            yield self._snapshot(chunk)
+            chunk = "".join(self.pending)
+            self.pending.clear()
+        if not chunk:
+            return ()
+        # Geometric growth bounds repeated parsing of long prefixes, even with one-character chunks.
+        self.next_size = self.size + (self.size // 64 if self.size >= 8192 else 0)
+        return (self._snapshot(chunk),)
 
     def _snapshot(self, chunk: str) -> T_Model:
         if not self.tail or not self.build or not chunk.isprintable():
             return self._append(chunk)
         key, fields, pending = self.tail
         suffix = chunk
-        if pending or "\\" in chunk:
-            fragment = pending + chunk
-            suffix = self.escape(fragment) if len(chunk) == 1 else _escape(fragment, closed=True)
-            if suffix is None:
+        if "\\" in (fragment := pending + chunk):
+            if (decoded := self.escape(fragment, len(chunk) > 1)) is None:
                 return self._append(chunk)
-            self.tail = key, fields, "" if suffix else fragment
+            suffix, pending = decoded
+            self.tail = key, fields, pending
         elif '"' in chunk:
             return self._append(chunk)
         self.buffer.write(chunk)
@@ -365,18 +369,19 @@ class _PartialStream(Generic[T_Model]):
             self.tail = None
         self.buffer.write(self.sanitize(chunk))
         text = self.buffer.getvalue()
-        if self.build and self.sanitize.quoted and '"' in chunk:
-            # Only a top-level string value can end an object this way. Reject
-            # duplicates so key order identifies it, and never share mutable values.
-            try:
-                values = from_json((text + '"}').encode(), catch_duplicate_keys=True)
-            except ValueError:
-                return self.parse(text)
-            if all(not isinstance(value, (dict, list)) for value in values.values()):
-                key = next(reversed(values))
-                fields = self.empty | values
-                self.tail = key, fields, ""
-                return self.build(fields)
+        if not self.build or not self.sanitize.quoted or '"' not in chunk:
+            return self.parse(text)
+        # Only a top-level string value can end an object this way. Reject
+        # duplicates so key order identifies it, and never share mutable values.
+        try:
+            values = from_json((text + '"}').encode(), catch_duplicate_keys=True)
+        except ValueError:
+            return self.parse(text)
+        if all(not isinstance(value, (dict, list)) for value in values.values()):
+            key = next(reversed(values))
+            fields = self.empty | values
+            self.tail = key, fields, ""
+            return self.build(fields)
         return self.parse(text)
 
     def parse(self, text: str, mode: Any = "trailing-strings") -> T_Model:
@@ -386,12 +391,6 @@ class _PartialStream(Generic[T_Model]):
         if self.build and isinstance(data, dict):
             return self.build(self.empty | data)
         return _construct(data, self.model, self.kwargs, complete)
-
-    def flush(self) -> Generator[T_Model]:
-        if self.pending:
-            chunk = "".join(self.pending)
-            self.pending.clear()
-            yield self._snapshot(chunk)
 
 
 def _start(cls: type[PartialBase[T_Model]], options: Payload) -> _PartialStream[T_Model]:
@@ -413,12 +412,10 @@ class PartialBase(_stream.Extract[T_Model]):
     def model_from_chunks(cls, json_chunks: Iterable[object], **kwargs: Any) -> Generator[T_Model]:
         stream = _start(cls, kwargs)
         try:
-            for chunk in json_chunks:
-                yield from stream._sample(chunk)
+            yield from _stream.decode(json_chunks, stream)
         except IncompleteOutputException:
-            yield from stream.flush()
+            yield from stream.finish()
             raise
-        yield from stream.flush()
 
     @classmethod
     async def model_from_chunks_async(
@@ -426,15 +423,12 @@ class PartialBase(_stream.Extract[T_Model]):
     ) -> AsyncGenerator[T_Model]:
         stream = _start(cls, kwargs)
         try:
-            async for chunk in json_chunks:
-                for snapshot in stream._sample(chunk):
-                    yield snapshot
+            async for snapshot in _stream.decode_async(json_chunks, stream):
+                yield snapshot
         except IncompleteOutputException:
-            for snapshot in stream.flush():
+            for snapshot in stream.finish():
                 yield snapshot
             raise
-        for snapshot in stream.flush():
-            yield snapshot
 
 
 class _PartialFactory(type):

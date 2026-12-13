@@ -50,21 +50,16 @@ def test_validate_is_subclass_distinguishes_models_from_generic_annotations(cont
     assert not validateIsSubClass(typing.List[User])  # noqa: UP006
 
 
-def test_is_simple_type_handles_legacy_iterable_origins(monkeypatch: pytest.MonkeyPatch) -> None:
-    original_get_origin = typing.get_origin
-    union_iterable = typing.Iterable[typing.Union[int, str]]
-    simple_iterable = typing.Iterable[int]
-    literal_iterable = typing.Iterable[typing.Literal["one"]]
-    bare_iterable = typing.Iterable
-
-    def legacy_get_origin(value: object) -> object:
-        if value in {union_iterable, simple_iterable, literal_iterable, bare_iterable}:
-            return typing.Iterable
-        return original_get_origin(value)
-
-    monkeypatch.setattr(typing, "get_origin", legacy_get_origin)
-    assert is_simple_type(union_iterable)
-    assert is_simple_type(simple_iterable)
-
-    assert not is_simple_type(literal_iterable)
-    assert not is_simple_type(bare_iterable)
+@pytest.mark.parametrize(
+    "hint,simple",
+    [
+        (typing.Iterable[typing.Union[int, str]], True),
+        (typing.Iterable[int], True),
+        (typing.Iterable[typing.Literal["one"]], False),
+        (typing.Iterable, False),
+    ],
+)
+def test_is_simple_type_handles_legacy_iterable_origins(hint, simple, monkeypatch):
+    get_origin = typing.get_origin
+    monkeypatch.setattr(typing, "get_origin", lambda value: typing.Iterable if value == hint else get_origin(value))
+    assert is_simple_type(hint) is simple

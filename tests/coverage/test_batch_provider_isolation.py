@@ -3,6 +3,7 @@
 import importlib.util
 import runpy
 from itertools import combinations
+from types import SimpleNamespace
 
 import pytest
 
@@ -12,28 +13,26 @@ pytestmark = pytest.mark.unit
 names = {"openai": "OpenAI", "mistralai": "Mistral", "anthropic": "Anthropic"}
 
 
-@pytest.mark.parametrize("standalone", [False, True])
+@pytest.mark.parametrize("target", [registry, importlib.util], ids=["imported", "standalone"])
+@pytest.mark.parametrize("sdk,name", names.items())
 @pytest.mark.parametrize("missing", [set(group) for n in range(len(names) + 1) for group in combinations(names, n)])
-def test_disable_only_missing_sdks(monkeypatch, standalone: bool, missing: set[str]) -> None:
+def test_disable_only_missing_sdks(monkeypatch, target, sdk, name, missing: set[str]) -> None:
     """ee7e1260. Check every subset in standalone and imported namespaces."""
     real = importlib.util.find_spec
-    target = importlib.util if standalone else registry
-    monkeypatch.setattr(target, "find_spec", lambda name: None if name in missing else real(name))
-    if standalone:
-        lookup = runpy.run_path(registry.__file__, run_name=registry.__name__ + ".isolated").__getitem__
-    else:
-        lookup = lambda name: getattr(registry, name)
-    for sdk, name in names.items():
-        attribute = name + "Provider"
-        assert attribute in lookup("__all__")
-        cls = lookup(attribute)
-        if sdk in missing:
-            assert cls is None
-            with pytest.raises(ValueError, match=f"{name} is not installed"):
-                lookup("get_provider")(name.lower())
-        else:
-            assert issubclass(cls, registry.BatchProvider)
-            assert isinstance(lookup("get_provider")(name.lower()), cls)
+    monkeypatch.setattr(target, "find_spec", lambda package: None if package in missing else real(package))
+    module = registry
+    if target is importlib.util:
+        module = SimpleNamespace(**runpy.run_path(registry.__file__, run_name=registry.__name__ + ".isolated"))
+    attribute = name + "Provider"
+    assert attribute in module.__all__
+    cls = getattr(module, attribute)
+    if sdk in missing:
+        assert cls is None
+        with pytest.raises(ValueError, match=f"{name} is not installed"):
+            module.get_provider(name.lower())
+        return
+    assert issubclass(cls, registry.BatchProvider)
+    assert isinstance(module.get_provider(name.lower()), cls)
 
 
 @pytest.mark.parametrize("name", names.values())

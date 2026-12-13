@@ -7,7 +7,7 @@ uv sync --locked --group live-tests --extra google-genai
 uv run --no-sync pytest --collect-only -q -m "llm(provider='google')" tests/llm
 ```
 
-Collection sends no requests. To run the selected cases, remove `--collect-only` and supply the matching API key. Live tests may incur charges.
+Collection sends no requests. Remove `--collect-only` to run the selected cases. Local tests skip if the matching credentials or SDK are missing. Provider calls may incur charges.
 
 | Route | Selection |
 | --- | --- |
@@ -17,6 +17,6 @@ Collection sends no requests. To run the selected cases, remove `--collect-only`
 | Azure, Bedrock and Vertex | Local runs require [account settings](shared_config.py). Set `GOOGLE_CLOUD_LOCATION=global` for Vertex models that require the global endpoint. |
 | [Decisions](test_decisions/test_live_decisions.py) | Set the matching API key and pass `--run-decisions-live` to `pytest tests/llm/test_decisions`. Model overrides use `OPENAI_DECISIONS_MODEL`, `OPENROUTER_DECISIONS_MODEL` or `TYPESAFE_DECISIONS_MODEL`. |
 
-[CI](../../.github/workflows/test.yml) starts one job per configured route. Only the test step receives that route’s key. Repository model variables take precedence over secrets. Paid Decisions jobs require `INSTRUCTOR_RUN_DECISIONS_LIVE=true`.
+[CI](../../.github/workflows/test.yml) runs each selected route with a configured key in its own job. Only the test step receives that route’s key. Repository model variables take precedence over secrets. Paid Decisions jobs require `INSTRUCTOR_RUN_DECISIONS_LIVE=true`.
 
-A full job requires the documented case and both sync and async factory calls to pass. Decisions requires both calls. CI rejects missing contracts before setup and stops the affected provider on its first failure. Instructor and SDK request retries still apply.
+A full job requires the documented case and both sync and async factory calls to pass. Decisions requires both calls. CI checks the required cases before setup, treats missing SDKs as errors and stops the job on its first failure. Instructor and SDK request retries still apply.

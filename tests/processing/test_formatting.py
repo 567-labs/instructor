@@ -24,12 +24,14 @@ def turns(text):
     ]
 
 
-@given(st.text(alphabet="雪😀abc123{}", max_size=18))
-def test_rendering_never_reinterprets_values_or_changes_messages(name):
+@pytest.mark.parametrize("mode", [Mode.TOOLS, Mode.COHERE_TOOLS])
+@given(name=st.text(alphabet="雪😀ĕ abc0123{}", max_size=18))
+def test_rendering_never_reinterprets_values_or_changes_messages(mode, name):
+    """9368ad9f. Render each current turn and its history with the same context."""
     for request, rendered in zip(turns("Hello {{ name }}!"), turns(f"Hello {name}!"), strict=True):
         before = deepcopy(request)
-        assert handle_templating(request, Mode.TOOLS) == before
-        assert handle_templating(request, Mode.TOOLS, {"name": name}) == rendered
+        assert handle_templating(request, mode) == before
+        assert handle_templating(request, mode, {"name": name}) == rendered
         assert request == before
 
 

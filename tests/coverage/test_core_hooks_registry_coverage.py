@@ -23,18 +23,12 @@ def _request(response_model, kwargs):
     return response_model, kwargs
 
 
-def _reask(kwargs, response, exception):
-    del response, exception
-    return kwargs
+def _unused(*_args, **_kwargs):
+    pytest.fail("Registry lookup must not parse or reask")
 
 
-def _response(response, response_model, validation_context=None, strict=None, stream=False, is_async=False):
-    del stream, is_async
-    return response_model.model_validate(response, context=validation_context, strict=strict)
-
-
-def _handlers() -> ModeHandlers:
-    return ModeHandlers(_request, _reask, _response)
+_callbacks = (_request, _unused, _unused)
+_handlers = partial(ModeHandlers, *_callbacks)
 
 
 def test_invalid_names_and_operands():
@@ -53,10 +47,11 @@ def test_mutation_affects_only_the_next_emission(actions):
     def register(index, action):
         def handler(first):
             seen.append(index)
-            if first and action == "remove":
-                hooks.off("completion:response", handler)
-            if first and action == "add":
-                hooks.on("completion:response", lambda _: seen.append(-index - 1))
+            match first, action:
+                case True, "remove":
+                    hooks.off("completion:response", handler)
+                case True, "add":
+                    hooks.on("completion:response", lambda _: seen.append(-index - 1))
 
         hooks.on(HookName.COMPLETION_RESPONSE, handler)
 
@@ -187,29 +182,30 @@ def test_registry_transitions_and_queries(operations):
 
     for key, op in operations:
         provider, mode = key
-        expected = [key] if op == "read" and state.get(key) == "lazy" else []
+        previous = state.get(key)
         loaded.clear()
-        if op == "lazy" and key in state:
-            with pytest.raises(ConfigurationError, match="already registered"):
-                registry.register_lazy(*key, _handlers)
-        elif op == "lazy":
-            registry.register_lazy(*key, partial(_load, registry, key, loaded))
-            state[key] = "lazy"
-        elif op == "publish":
-            registry.register(provider, mode, _request, _reask, _response)
-            state[key] = "ready"
-        elif key in state:
-            assert registry.get_handlers(*key) is registry.get_handlers(*key)
-            assert registry.get_handler(*key) is _request
-            state[key] = "ready"
-        else:
-            with pytest.raises(KeyError, match="not registered"):
-                registry.get_handlers(*key)
+        match op, previous:
+            case "lazy", None:
+                registry.register_lazy(*key, partial(_load, registry, key, loaded))
+                state[key] = "lazy"
+            case "lazy", _:
+                with pytest.raises(ConfigurationError, match="already registered"):
+                    registry.register_lazy(*key, _handlers)
+            case "publish", _:
+                registry.register(provider, mode, *_callbacks)
+                state[key] = "ready"
+            case "read", None:
+                with pytest.raises(KeyError, match="not registered"):
+                    registry.get_handlers(*key)
+            case _:
+                assert registry.get_handlers(*key) is registry.get_handlers(*key)
+                assert registry.get_handler(*key) is _request
+                state[key] = "ready"
         ordered = sorted(state, key=lambda k: (k[0].value, k[1].value))
         assert registry.list_modes() == ordered
         assert registry.get_providers_for_mode(mode) == [p for p, m in ordered if m == mode]
         assert registry.get_modes_for_provider(provider) == [m for p, m in ordered if p == provider]
-        assert loaded == expected
+        assert loaded == ([key] if (op, previous) == ("read", "lazy") else [])
 
 
 def test_registry_distinguishes_unknown_and_absent_callbacks():
@@ -223,7 +219,7 @@ def test_registry_distinguishes_unknown_and_absent_callbacks():
 
 def test_registry_normalizes_legacy_mode_before_handler_lookup() -> None:
     registry = ModeRegistry()
-    registry.register(Provider.ANTHROPIC, Mode.TOOLS, _request, _reask, _response)
+    registry.register(Provider.ANTHROPIC, Mode.TOOLS, *_callbacks)
 
     with mode_warning(Mode.ANTHROPIC_TOOLS):
         handlers = registry.get_handlers(Provider.ANTHROPIC, Mode.ANTHROPIC_TOOLS)
@@ -241,8 +237,8 @@ def test_registry_finds_bound_handler_class_and_handles_unbound_or_missing_modes
     assert registry.get_handler_class(Provider.OPENAI, Mode.JSON) is None
 
     handler = Handler()
-    registry.register(Provider.OPENAI, Mode.JSON, handler.request, _reask, _response)
-    registry.register(Provider.ANTHROPIC, Mode.JSON, _request, _reask, _response)
+    registry.register(Provider.OPENAI, Mode.JSON, handler.request, _unused, _unused)
+    registry.register(Provider.ANTHROPIC, Mode.JSON, *_callbacks)
 
     assert registry.get_handler_class(Provider.OPENAI, Mode.JSON) is Handler
     assert registry.get_handler_class(Provider.ANTHROPIC, Mode.JSON) is None
@@ -253,7 +249,7 @@ def test_default_modes_never_override_eager_or_lazy_extensions(modes):
     eager, lazy, load, other = modes
     registry = ModeRegistry()
     provider = Provider.OPENAI
-    registry.register(provider, eager, _request, _reask, _response)
+    registry.register(provider, eager, *_callbacks)
     registry.register_lazy(provider, lazy, _handlers)
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(registry_module, "mode_registry", registry)
@@ -274,7 +270,7 @@ def test_extension_can_register_during_import(monkeypatch):
 
     def load(module, **_):
         assert module == name
-        registry.register(*key, _request, _reask, _response)
+        registry.register(*key, *_callbacks)
 
     monkeypatch.setattr(registry_module, "__import__", load, raising=False)
     assert registry_module._lazy_handler_loader(name, *key).request_handler is _request

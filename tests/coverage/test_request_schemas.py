@@ -1,6 +1,8 @@
 """Schemas can be edited by SDKs and hooks without affecting later requests."""
 
 from copy import deepcopy
+from functools import reduce
+from operator import getitem
 from typing import Annotated, Any
 
 import pytest
@@ -14,14 +16,11 @@ from instructor.v2.providers.anthropic.handlers import AnthropicToolsHandler
 from instructor.v2.providers.mistral.handlers import MistralToolsHandler
 from instructor.v2.providers.openai.handlers import OpenAIResponsesToolsHandler, OpenAIToolsHandler
 from tests.coverage._streams import partial_api
-
-
-class Row(BaseModel):
-    value: int
+from tests.v2._answers import Value
 
 
 class Rows(BaseModel):
-    rows: list[Row]
+    rows: list[Value]
 
 
 @pytest.mark.parametrize(
@@ -35,7 +34,7 @@ def test_nested_mutation_is_local_to_one_call(handler: Any, injected: str) -> No
     original = deepcopy(tool)
     spec = tool.get("function", tool)
     schema = spec.get("parameters", spec.get("input_schema"))
-    schema["$defs"]["Row"]["properties"]["value"]["description"] = injected
+    schema["$defs"]["Value"]["properties"]["value"]["description"] = injected
     _, second = prepare(Rows, {"messages": []})
     assert second["tools"][0] == original
 
@@ -52,7 +51,7 @@ def test_rebuild_invalidates_schema_and_snapshot_without_changing_a_subclass(n, 
     for cls in (Editable, Child):
         assert "count" in wire_schema(cls)["required"]
         (item,) = partial_api(cls).model_from_chunks(["{"])
-        assert item.count is None and type(item) is cls
+        assert (item.count, type(item)) == (None, cls)
     prompt = schema_instruction(Editable)
     Editable.model_fields["count"].default = n
     Editable.model_rebuild(force=True)
@@ -155,13 +154,12 @@ def test_nested_schema_callbacks_can_read_live_state(location, before):
 
         Envelope = create_model("Envelope", nested=(list[Nested], ...))
 
+    path = {"alias": ("Alias",), "model": ("Nested",)}.get(location, ("Nested", "properties", "value"))
     for current in (before, before + "!"):
         schema = wire_schema(Envelope)
         assert schema == Envelope.model_json_schema()
-        target = schema["$defs"]["Alias" if location == "alias" else "Nested"]
-        if location in ("field", "metadata"):
-            target = target["properties"]["value"]
-        assert target["description"] == current and current in schema_instruction(Envelope)
+        assert reduce(getitem, path, schema["$defs"])["description"] == current
+        assert current in schema_instruction(Envelope)
 
 
 @given(st.integers(), st.lists(st.integers(), max_size=5), st.sampled_from((list, set)))
@@ -172,7 +170,8 @@ def test_extension_keys_and_values_survive_the_schema_cache(key, values, contain
         return {"extra": {key: (values,)}, "metadata": container([model.__name__])}
 
     result = wire_schema(Rows, metadata)
-    assert result["extra"] == {key: (values,)} and result["extra"][key][0] is not values
+    assert result["extra"] == {key: (values,)}
+    assert result["extra"][key][0] is not values
     result["metadata"].clear()
     result["extra"][key][0].append(7)
     assert wire_schema(Rows, metadata) == metadata(Rows)

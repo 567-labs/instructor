@@ -30,19 +30,18 @@ def _read_local_pdf(source: Any) -> bytes | None:
 
 
 def pdf_to_anthropic(pdf: api.PDF) -> Payload:
-    if pdf.data:
-        return _block(pdf, "document")
-    source = pdf.source
-    if isinstance(source, str) and source.startswith(("http://", "https://")):
-        return {"type": "document", "source": {"type": "url", "url": source}}
-    if is_http_url(source):
-        pdf.data = _encode(fetch_remote_content(source, max_bytes=MAX_PDF_BYTES).content)
-    elif isinstance(source, str) and pdf.is_base64(source):
-        pdf.data = inline_data(pdf)
-    elif (content := _read_local_pdf(source)) is not None:
-        pdf.data = _encode(content)
-    else:
-        raise ValueError("PDF data is missing for base64 encoding.")
+    if not pdf.data:
+        match pdf.source:
+            case str() as url if url.startswith(("http://", "https://")):
+                return {"type": "document", "source": {"type": "url", "url": url}}
+            case url if is_http_url(url):
+                pdf.data = _encode(fetch_remote_content(url, max_bytes=MAX_PDF_BYTES).content)
+            case str() as uri if pdf.is_base64(uri):
+                pdf.data = uri.partition(",")[2]
+            case path if (content := _read_local_pdf(path)) is not None:
+                pdf.data = _encode(content)
+            case _:
+                raise ValueError("PDF data is missing for base64 encoding.")
     return _block(pdf, "document")
 
 

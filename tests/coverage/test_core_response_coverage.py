@@ -11,18 +11,21 @@ from pydantic import BaseModel, ValidationError
 from typing_extensions import TypedDict
 
 import instructor.v2.core.response as response_module
-from instructor.v2.core.mode import Mode
+from instructor.dsl.iterable import IterableBase
+from instructor.dsl.response_list import ListResponse
+from instructor.mode import Mode
+from instructor.processing.response import process_response, process_response_async
+from instructor.utils.core import prepare_response_model
 from instructor.v2.core.providers import Provider
 from instructor.v2.core.registry import ModeRegistry
-from instructor.v2.core.response import handle_response_model, is_typed_dict, process_response, process_response_async
-from instructor.v2.dsl.iterable import IterableBase, IterableModel
+from instructor.v2.core.response import handle_response_model, is_typed_dict
+from instructor.v2.dsl.iterable import IterableModel
 from instructor.v2.dsl.parallel import ParallelBase
 from instructor.v2.dsl.partial import Partial
-from instructor.v2.dsl.response_list import ListResponse
 from instructor.v2.dsl.simple_type import AdapterBase
 from tests._models import User, turn
 from tests.coverage._openai import chat_completion, tool_call, tool_chunks
-from tests.coverage._streams import async_items, collect_items, resolve
+from tests.coverage._streams import async_items, collect_items, resolve, stream_source
 
 
 class UsersEnvelope(BaseModel, IterableBase):
@@ -77,7 +80,9 @@ async def test_raw_valid_and_invalid_tool_results(parse):
 @pytest.mark.parametrize("choices", [True, False])
 async def test_wrapped_tasks_keep_order_and_raw_input(parse, choices):
     if choices:
-        model = IterableModel(User)
+        model = prepare_response_model(list[User])
+        assert model is not None
+        assert issubclass(model, IterableBase)
         raw = chat_completion(tool_calls=[tool_call(model.__name__, TASKS)])
         result = await parse(raw, model)
     else:
@@ -93,8 +98,7 @@ async def test_stream_protocol_follows_the_input(parse, asynchronous):
     items = await parse(chunks, partial, stream=True)
     assert list(items) == [User.model_construct(name="Ad", age=None), USERS[0]]
     chunks = tool_chunks(json.dumps(TASKS), name=iterable.__name__)
-    events = async_items(chunks) if asynchronous else chunks
-    result = await parse(events, iterable, stream=True)
+    result = await parse(stream_source(chunks, asynchronous), iterable, stream=True)
     assert await collect_items(result, asynchronous) == USERS
 
 
@@ -113,28 +117,22 @@ async def test_keyword_only_extensions_preserve_their_result_shape(monkeypatch, 
         content=json.dumps(TASKS), tool_calls=[tool_call("User", user.model_dump(), user.name) for user in USERS]
     )
 
+    parsed = reply
+    if model is UsersEnvelope:
+        parsed = model.model_validate_json(raw.choices[0].message.content)
+    elif isinstance(model, ParallelBase):
+        parsed = ListResponse.from_list(list(model.from_response(raw, mode=Mode.JSON)), raw_response=None)
+
     def parser(*, response, response_model, validation_context, strict, stream, is_async):
-        assert response is raw and response_model is model
-        assert validation_context == {"id": 2} and strict is True
-        assert stream == (reply is USERS) and is_async == asynchronous
-        if model is UsersEnvelope:
-            return response_model.model_validate_json(response.choices[0].message.content)
-        if isinstance(model, ParallelBase):
-            return ListResponse.from_list(
-                list(response_model.from_response(response, mode=Mode.JSON)), raw_response=None
-            )
-        return reply
+        assert response is raw
+        assert response_model is model
+        assert strict is True
+        assert (validation_context, stream, is_async) == ({"id": 2}, reply is USERS, asynchronous)
+        return parsed
 
     _install_parser(monkeypatch, parser)
-    result = await parse(
-        raw,
-        model,
-        mode=Mode.JSON,
-        provider=Provider.UNKNOWN,
-        validation_context={"id": 2},
-        strict=True,
-        stream=reply is USERS,
-    )
+    options = dict(mode=Mode.JSON, provider=Provider.UNKNOWN, validation_context={"id": 2})
+    result = await parse(raw, model, strict=True, stream=reply is USERS, **options)
     if reply is None:
         assert isinstance(result, ListResponse) and result == USERS
         assert result.get_raw_response() is raw
@@ -164,10 +162,36 @@ def test_is_typed_dict_distinguishes_typed_dicts_from_other_inputs() -> None:
     assert not is_typed_dict({"name": "Ada", "age": 36})
 
 
-def test_iterable_without_custom_from_response_uses_registry(monkeypatch):
-    class Numbers(BaseModel, IterableBase):
-        tasks: list[int]
+class Numbers(BaseModel, IterableBase[int]):
+    tasks: list[int]
 
+
+async def test_custom_model_returns_lazy_stream_or_list_with_raw_response(parse, asynchronous):
+    class Custom(Numbers):
+        @classmethod
+        def from_response(cls, _completion, **kwargs):
+            assert kwargs["provider"] is Provider.OPENAI
+            return cls(tasks=[1, 2])
+
+        @classmethod
+        def from_streaming_response(cls, *_args, mode=None, **_kwargs):
+            assert mode is Mode.TOOLS
+            yield from [1, 2]
+
+        @classmethod
+        def from_streaming_response_async(cls, *args, mode=None, **kwargs):
+            return async_items(cls.from_streaming_response(*args, mode=mode, **kwargs))
+
+    raw = object()
+    result = await parse(raw, Custom)
+    assert isinstance(result, ListResponse)
+    assert result._raw_response is raw
+    source = async_items([raw]) if asynchronous else raw
+    stream = await parse(source, Custom, stream=True)
+    assert await collect_items(stream, asynchronous) == result == [1, 2]
+
+
+def test_iterable_without_custom_from_response_uses_registry(monkeypatch):
     def parse(response, **_kwargs):
         return Numbers.model_validate(response)
 

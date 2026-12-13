@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import asyncio
-import importlib
-import importlib.metadata
-import importlib.util
 import inspect
 import json
 import sys
+from collections.abc import Callable
+from functools import partial
+from importlib import import_module, metadata, util
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Literal, get_type_hints
 from unittest import TestCase
 
@@ -28,9 +29,8 @@ def missing_providers() -> None:
     from instructor.v2.core.errors import ClientError
     from instructor.v2.core.provider_specs import FACTORIES
 
-    for name, spec in FACTORIES.items():
-        if spec.sdk_module is None:
-            continue  # LiteLLM accepts a plain callable.
+    sdk_factories = ((name, spec) for name, spec in FACTORIES.items() if spec.sdk_module)
+    for name, spec in sdk_factories:
         factory = getattr(instructor.v2, name)
         with TestCase().assertRaises((ImportError, ClientError), msg=name) as error:
             factory(object())
@@ -45,8 +45,8 @@ def _installation(extras: list[str]) -> None:
     package = Path(instructor.__file__).resolve().parent
     assert package.is_relative_to(Path(sys.prefix).resolve()), package
     assert (package / "py.typed").is_file()
-    assert instructor.__version__ == importlib.metadata.version("instructor")
-    assert importlib.metadata.metadata("instructor")["License-Expression"] == "MIT"
+    assert instructor.__version__ == metadata.version("instructor")
+    assert metadata.metadata("instructor")["License-Expression"] == "MIT"
 
     if not any(extras):
         missing_providers()
@@ -59,7 +59,7 @@ def _installation(extras: list[str]) -> None:
         "legacy": {"openai", "typer", "jinja2", "requests", "aiohttp", "regex"},
     }
     checked = {"vertexai", "jsonref"}.union(*profiles.values())
-    installed = {name for name in checked if importlib.util.find_spec(name) is not None}
+    installed = {name for name in checked if util.find_spec(name) is not None}
     expected = {name for extra in extras for name in profiles.get(extra, ())}
     assert installed == expected, (installed, expected)
     providers = {"openai", "anthropic"}
@@ -71,20 +71,17 @@ def _installation(extras: list[str]) -> None:
 
 
 def check_exports() -> None:
-    assert instructor.v2.analyze_schema is instructor.analyze_schema
-    assert instructor.v2.select_mode is instructor.select_mode
-    for name in instructor.__all__:
-        getattr(instructor, name)
-    for module, name in (
-        ("instructor.core.client", "Instructor"),
-        ("instructor.core.client", "AsyncInstructor"),
-        ("instructor.function_calls", "OpenAISchema"),
-        ("instructor.function_calls", "openai_schema"),
-        ("instructor.dsl.partial", "Partial"),
+    exports = {name: getattr(instructor, name) for name in instructor.__all__}
+    for path, names in (
+        ("v2", ("analyze_schema", "select_mode")),
+        ("core.client", ("Instructor", "AsyncInstructor")),
+        ("function_calls", ("OpenAISchema", "openai_schema")),
+        ("dsl.partial", ("Partial",)),
     ):
-        assert getattr(importlib.import_module(module), name) is getattr(instructor, name)
-    assert not {"Instructions", "FinetuneFormat"} & set(instructor.__all__)
-    assert importlib.util.find_spec("instructor.distil") is None
+        module = import_module(f"instructor.{path}")
+        assert all(getattr(module, name) is exports[name] for name in names), path
+    assert not {"Instructions", "FinetuneFormat"} & exports.keys()
+    assert util.find_spec("instructor.distil") is None
 
 
 def core(extras: list[str]) -> None:
@@ -100,6 +97,13 @@ def core(extras: list[str]) -> None:
 
     local = instructor.Instructor(None, lambda **kw: kw["response_model"](value=7))
     assert local.create(Result, []).value == 7
+    structured = instructor.patch(
+        create=lambda **_kw: {"output": [{"type": "function_call", "name": "Result", "arguments": '{"value":7}'}]},
+        mode=instructor.Mode.RESPONSES_TOOLS,
+    )
+    assert structured(response_model=Result).value == 7
+    event = SimpleNamespace(type="response.function_call_arguments.delta", delta='{"value":7}')
+    assert list(partial.extract_json([event], instructor.Mode.RESPONSES_TOOLS)) == [event.delta]
     assert "openai" not in sys.modules
     schema = instructor.generate_openai_schema(Result)
     assert schema["parameters"]["required"] == ["value"]
@@ -116,7 +120,7 @@ def core(extras: list[str]) -> None:
         "type": "ephemeral"
     }
     assert media_adapters.intersection(sys.modules) == {"instructor.v2.providers.anthropic.multimodal"}
-    assert "google.genai" not in sys.modules and "openai" not in sys.modules
+    assert {"google.genai", "openai"}.isdisjoint(sys.modules)
 
     factories = (getattr(instructor, name) for name in instructor.__all__ if name.startswith("from_"))
     for factory in factories:
@@ -124,7 +128,7 @@ def core(extras: list[str]) -> None:
     if "from_genai" in instructor.__all__:
         from google.genai.types import FunctionDeclaration
 
-        assert importlib.util.find_spec("google.generativeai") is None
+        assert util.find_spec("google.generativeai") is None
         assert isinstance(instructor.generate_gemini_schema(Result), FunctionDeclaration)
     assert not make_strict_schema(schema["parameters"])["additionalProperties"]
     assert apply_template(" hello", {"k": 1}) == "hello"
@@ -135,56 +139,62 @@ def core(extras: list[str]) -> None:
             apply_template("{{ k }}", {"k": 7})
 
 
-def check_openai() -> None:
+def mock_transports(sdk: Any, reply: Callable[[str, dict[str, Any]], dict[str, Any]]) -> tuple[partial, partial]:
+    # The installed SDK determines whether httpx or httpx2 owns the transport.
+    http = import_module(sdk.DefaultHttpxClient.__base__.__module__.split(".")[0])
+
+    def send(request):
+        return http.Response(200, json=reply(request.url.path, json.loads(request.content)))
+
+    options = dict(transport=http.MockTransport(send), trust_env=False)
+    return partial(http.Client, **options), partial(http.AsyncClient, **options)
+
+
+async def check_openai() -> None:
     import openai
 
     class Route(BaseModel):
         team: Literal["billing", "support"] = Field(description="Which team handles this request?")
 
-    sdk_major = int(importlib.metadata.version("openai").split(".", 1)[0])
-    http = importlib.import_module("httpx2" if sdk_major >= 3 else "httpx")
     endpoint = "https://package-contract.invalid/v1"
     model, prompt = "offline-model", "Return seven."
+    ticket = "Refund the duplicate charge."
     messages: list[instructor.Message] = [{"role": "user", "content": prompt}]
 
-    def completion(request: Any) -> Any:
-        body = json.loads(request.content)
-        if request.url.path == "/v1/decisions":
-            assert body["model"] == "gpt-6-luna" and body["input"] == "Refund the duplicate charge."
-            assert body["questions"][0]["name"] == "team"
-            return http.Response(
-                200,
-                json={
+    def completion(path: str, body: dict[str, Any]) -> dict[str, Any]:
+        match path:
+            case "/v1/decisions":
+                assert (body["model"], body["input"]) == ("gpt-6-luna", ticket)
+                assert body["questions"][0]["name"] == "team"
+                return {
                     "model": "gpt-6-luna",
                     "answers": [{"name": "team", "type": "choice", "choice": "billing"}],
                     "usage": {"input_tokens": 8, "output_tokens": 0, "total_tokens": 8},
-                },
-            )
-        if request.url.path == "/v1/responses":
-            assert body["text"]["format"]["name"] == "Result" and "tools" not in body
-            assert body["text"]["format"]["strict"] is False
-            content = [{"type": "output_text", "text": '{"value":"7"}', "annotations": []}]
-            return http.Response(
-                200,
-                json={"status": "completed", "output": [{"type": "message", "role": "assistant", "content": content}]},
-            )
-        assert request.url.path == "/v1/chat/completions"
-        assert body["tools"][0]["function"]["name"] == "Result"
-        tool = {"id": "offline-tool", "type": "function", "function": {"name": "Result", "arguments": '{"value":7}'}}
-        message = {"role": "assistant", "tool_calls": [tool]}
-        return http.Response(
-            200,
-            json={
-                "id": "offline-completion",
-                "object": "chat.completion",
-                "created": 1,
-                "usage": {"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5},
-                "model": model,
-                "choices": [{"index": 0, "finish_reason": "tool_calls", "message": message}],
-            },
-        )
+                }
+            case "/v1/responses":
+                assert "tools" not in body
+                assert body["text"]["format"]["name"] == "Result"
+                assert body["text"]["format"]["strict"] is False
+                content = [{"type": "output_text", "text": '{"value":"7"}', "annotations": []}]
+                message = {"role": "assistant", "content": content, "type": "message"}
+                return {"status": "completed", "output": [message]}
+            case "/v1/chat/completions":
+                assert body["tools"][0]["function"]["name"] == "Result"
+                function = {"name": "Result", "arguments": '{"value":7}'}
+                tool = {"id": "offline-tool", "type": "function", "function": function}
+                message = {"role": "assistant", "tool_calls": [tool]}
+                return {
+                    "id": "offline-completion",
+                    "object": "chat.completion",
+                    "created": 1,
+                    "model": model,
+                    "usage": {"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5},
+                    "choices": [{"index": 0, "finish_reason": "tool_calls", "message": message}],
+                }
+        raise AssertionError(path)
 
-    with http.Client(transport=http.MockTransport(completion), trust_env=False) as transport:
+    sync_http, async_http = mock_transports(openai, completion)
+    with sync_http() as transport:
         with instructor.from_provider(
             "openai/gpt-6-luna",
             mode=instructor.Mode.DECISIONS,
@@ -192,70 +202,51 @@ def check_openai() -> None:
             endpoint=endpoint + "/decisions",
             http_client=transport,
         ) as decisions:
-            assert decisions.create(response_model=Route, input="Refund the duplicate charge.").team == "billing"
+            assert decisions.create(response_model=Route, input=ticket).team == "billing"
         assert not transport.is_closed
 
-    with openai.OpenAI(
-        api_key="package-contract",
-        base_url=endpoint,
-        http_client=http.Client(transport=http.MockTransport(completion), trust_env=False),
-    ) as client:
+    with openai.OpenAI(api_key="offline", base_url=endpoint, http_client=sync_http()) as client:
         wrapped = instructor.from_openai(client)
         assert isinstance(wrapped, instructor.Instructor)
         result = wrapped.chat.completions.create(model=model, response_model=Result, messages=messages, max_retries=0)
         answer = wrapped.responses.create(model=model, input=prompt, response_model=Result, strict=False)
-        assert isinstance(result, Result) and result.value == answer.value == 7
+        assert isinstance(result, Result)
+        assert result.value == answer.value == 7
         with instructor.from_openai(client, mode=instructor.Mode.DECISIONS) as decisions:
-            assert decisions.create(response_model=Route, input="Refund the duplicate charge.").team == "billing"
+            assert decisions.create(response_model=Route, input=ticket).team == "billing"
 
-    async def check_async() -> None:
-        async with openai.AsyncOpenAI(
-            api_key="package-contract",
-            base_url=endpoint,
-            http_client=http.AsyncClient(transport=http.MockTransport(completion), trust_env=False),
-        ) as client:
-            wrapped = instructor.from_openai(client)
-            assert isinstance(wrapped, instructor.AsyncInstructor)
-            result = await wrapped.chat.completions.create(
-                model=model, response_model=Result, messages=messages, max_retries=0
-            )
-            answer = await wrapped.responses.create(model=model, input=prompt, response_model=Result, strict=False)
-            assert isinstance(result, Result) and result.value == answer.value == 7
-            async with instructor.from_openai(client, mode=instructor.Mode.DECISIONS) as decisions:
-                decision = await decisions.create(response_model=Route, input="Refund the duplicate charge.")
-                assert decision.team == "billing"
-
-    asyncio.run(check_async())
+    async with openai.AsyncOpenAI(api_key="offline", base_url=endpoint, http_client=async_http()) as client:
+        wrapped = instructor.from_openai(client)
+        assert isinstance(wrapped, instructor.AsyncInstructor)
+        result = await wrapped.chat.completions.create(
+            model=model, response_model=Result, messages=messages, max_retries=0
+        )
+        answer = await wrapped.responses.create(model=model, input=prompt, response_model=Result, strict=False)
+        assert isinstance(result, Result)
+        assert result.value == answer.value == 7
+        async with instructor.from_openai(client, mode=instructor.Mode.DECISIONS) as decisions:
+            decision = await decisions.create(response_model=Route, input=ticket)
+            assert decision.team == "billing"
 
     assert "anthropic" not in sys.modules
 
 
-def check_anthropic() -> None:
+async def check_anthropic() -> None:
     import anthropic
 
-    http = importlib.import_module("httpx2")
-    attempts = 0
+    replies = iter(["bad", 7] * 2)  # One failed validation and one correction on each client.
 
-    def completion(request: Any) -> Any:
-        nonlocal attempts
-        attempts += 1
-        assert request.url.path == "/v1/messages"
-        body = json.loads(request.content)
-        assert body["tools"][0]["name"] == "Result"
-        # Exercise validation, correction and cumulative usage with no network.
-        value = "bad" if attempts % 2 else 7
-        return http.Response(
-            200,
-            json={
-                "id": "offline",
-                "type": "message",
-                "role": "assistant",
-                "model": "offline",
-                "stop_reason": "tool_use",
-                "content": [{"type": "tool_use", "id": "1", "name": "Result", "input": {"value": value}}],
-                "usage": {"input_tokens": 3, "output_tokens": 2},
-            },
-        )
+    def completion(path: str, body: dict[str, Any]) -> dict[str, Any]:
+        assert (path, body["tools"][0]["name"]) == ("/v1/messages", "Result")
+        return {
+            "id": "offline",
+            "type": "message",
+            "role": "assistant",
+            "model": "offline",
+            "stop_reason": "tool_use",
+            "content": [{"type": "tool_use", "id": "1", "name": "Result", "input": {"value": next(replies)}}],
+            "usage": {"input_tokens": 3, "output_tokens": 2},
+        }
 
     kwargs: dict[str, Any] = dict(
         model="offline",
@@ -265,22 +256,15 @@ def check_anthropic() -> None:
         context={"trace_id": 1},
         max_retries=1,
     )
-    transport = http.MockTransport(completion)
-    with anthropic.Anthropic(
-        api_key="offline", http_client=http.Client(transport=transport, trust_env=False)
-    ) as client:
+    sync_http, async_http = mock_transports(anthropic, completion)
+    with anthropic.Anthropic(api_key="offline", http_client=sync_http()) as client:
         result = instructor.from_anthropic(client).create(**kwargs)
-        assert result.value == 7 and result._total_usage.input_tokens == 6
+        assert (result.value, result._total_usage.input_tokens, result._total_usage.output_tokens) == (7, 6, 4)
 
-    async def check_async() -> None:
-        async with anthropic.AsyncAnthropic(
-            api_key="offline", http_client=http.AsyncClient(transport=transport, trust_env=False)
-        ) as client:
-            result = await instructor.from_anthropic(client).create(**kwargs)
-            assert result.value == 7 and result._total_usage.output_tokens == 4
-
-    asyncio.run(check_async())
-    assert attempts == 4
+    async with anthropic.AsyncAnthropic(api_key="offline", http_client=async_http()) as client:
+        result = await instructor.from_anthropic(client).create(**kwargs)
+        assert (result.value, result._total_usage.input_tokens, result._total_usage.output_tokens) == (7, 6, 4)
+    assert next(replies, None) is None
     assert "openai" not in sys.modules
 
 
@@ -290,14 +274,15 @@ async def check_native(provider: str) -> None:
     endpoint: instructor.RequestOptions = (
         {"api_host": "127.0.0.1:0"} if provider == "xai" else {"base_url": "https://offline.invalid"}
     )
-    for asynchronous in (False, True):
+    for asynchronous, wrapper in ((False, instructor.Instructor), (True, instructor.AsyncInstructor)):
         client = instructor.from_provider(
             f"{provider}/offline", api_key="test-key", async_client=asynchronous, **endpoint
         )
-        assert isinstance(client, instructor.AsyncInstructor if asynchronous else instructor.Instructor)
+        assert isinstance(client, wrapper)
         handlers = mode_registry.get_handlers(client.provider, client.mode)
         model, request = handlers.prepare(Result, {"messages": [{"role": "user", "content": "test"}]}, False)
-        assert model and request
+        assert model
+        assert request
         close = getattr(client.client, "close", None) or getattr(client.client, "aclose", None)
         if close and inspect.isawaitable(closing := close()):
             await closing
@@ -312,9 +297,9 @@ if __name__ == "__main__":
         case ["native", provider]:
             asyncio.run(check_native(provider))
         case ["openai"]:
-            check_openai()
+            asyncio.run(check_openai())
         case ["anthropic"]:
-            check_anthropic()
+            asyncio.run(check_anthropic())
         case _:
             raise ValueError(sys.argv[1:])
     assert "instructor.v2.validation.async_validators" not in sys.modules

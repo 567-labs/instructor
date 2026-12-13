@@ -1,11 +1,10 @@
 from typing import Annotated
 
-import typer
-from typer import Typer, launch
+from typer import Argument, Typer, launch
 
 from instructor.cli import batch, files, usage
 
-app: Typer = typer.Typer()
+app = Typer()
 
 app.add_typer(files.app, name="files", help="Manage files on OpenAI's servers")
 app.add_typer(usage.app, name="usage", help="Check OpenAI API usage data")
@@ -13,7 +12,7 @@ app.add_typer(batch.app, name="batch", help="Manage OpenAI, Anthropic and Mistra
 
 
 @app.command()
-def docs(query: Annotated[str | None, typer.Argument(help="Search the documentation")] = None) -> None:
+def docs(query: Annotated[str | None, Argument(help="Search the documentation")] = None) -> None:
     """Open the Instructor documentation."""
     from urllib.parse import urlencode
 

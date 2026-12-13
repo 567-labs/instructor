@@ -15,22 +15,13 @@ from instructor.v2.providers._clients import Options, check_type, client_exports
 
 if TYPE_CHECKING:
     from instructor.v2.core.hooks import Hooks
-    from instructor.v2.core.protocols import Context, Model, Payload
+    from instructor.v2.core.protocols import Context, Model, Payload, Validation
     from instructor.v2.core.registry import ModeHandlers
 
 
 _SDK = {"SyncClient": "xai_sdk.sync.client:Client", "AsyncClient": "xai_sdk.aio.client:Client", "xchat": "xai_sdk:chat"}
 
-
-def _sdk() -> tuple[Any, ...]:
-    namespace = globals()
-    sdk = tuple(namespace[name] if name in namespace else optional.sdk_attribute(path) for name, path in _SDK.items())
-    return sdk if all(sdk) else (None, None, None)
-
-
-__getattr__ = client_exports(
-    globals(), SyncClient=lambda: _sdk()[0], AsyncClient=lambda: _sdk()[1], xchat=lambda: _sdk()[2]
-)
+__getattr__ = client_exports(globals(), **_SDK)
 
 
 @overload
@@ -50,20 +41,14 @@ def from_xai(
     from instructor.v2.providers.xai import handlers
 
     mode = require_mode(Provider.XAI, mode)
-    SyncClient, AsyncClient, xchat = _sdk()
-    SyncClient = require_sdk(SyncClient, Provider.XAI)
+    SyncClient, AsyncClient, xchat = (require_sdk(__getattr__(name), Provider.XAI) for name in _SDK)
     check_type(client, (SyncClient, AsyncClient), "xai_sdk.sync.client.Client or xai_sdk.aio.client.Client")
 
     def sample(messages: list[Payload], stream: bool = False, **options: Any) -> Any:
-        if specs := options.pop("_xai_tools", None):
-            options["tools"] = [xchat.tool(**spec["function"]) for spec in specs]
-        tool = options.pop("_xai_tool", None)
-        schema = options.pop("_xai_json_schema", None)
-        shape = options.pop("_xai_shape", None)
-        chat = client.chat.create(messages=handlers._convert_messages_with_chat(messages, xchat), **options)
+        shape = _configure_chat(xchat, options)
+        chat = client.chat.create(messages=handlers._convert_messages(messages, xchat), **options)
         if shape is not None:
             return chat.parse(shape)
-        _set_output(chat, xchat, tool, schema)
         return chat.stream() if stream else chat.sample()
 
     model = kwargs.get("model")
@@ -74,14 +59,45 @@ def from_xai(
     )
 
 
-def _set_output(chat: Any, sdk: Any, tool: Payload | None, schema: Payload | None) -> None:
-    if tool:
-        chat.proto.tools.append(sdk.tool(**tool))
-        if not chat.proto.HasField("tool_choice"):
-            chat.proto.tool_choice.CopyFrom(sdk.required_tool(tool["name"]))
-    if schema:
-        fmt = sdk.chat_pb2.ResponseFormat(format_type="FORMAT_TYPE_JSON_SCHEMA", schema=json.dumps(schema["schema"]))
-        chat.proto.response_format.CopyFrom(fmt)
+def _configure_chat(sdk: Any, options: Payload) -> Model | None:
+    if specs := options.pop("_xai_tools", None):
+        options["tools"] = [sdk.tool(**spec["function"]) for spec in specs]
+    if tool := options.pop("_xai_tool", None):
+        options["tools"] = [*(options.get("tools") or ()), sdk.tool(**tool)]
+        if options.get("tool_choice") is None:
+            options["tool_choice"] = sdk.required_tool(tool["name"])
+    shape = options.pop("_xai_shape", None)
+    match shape, options.pop("_xai_json_schema", None):
+        case None, {"schema": schema}:
+            options["response_format"] = sdk.chat_pb2.ResponseFormat(
+                format_type="FORMAT_TYPE_JSON_SCHEMA", schema=json.dumps(schema)
+            )
+    return shape
+
+
+def _sample_options(
+    model: Model, mode: Mode, request: Payload, context: Context, strict: bool | None, hooks: Hooks | None
+) -> tuple[bool, Validation]:
+    from instructor.v2.core.protocols import Validation
+    from instructor.v2.core.streaming import supports_stream
+
+    stream = bool(request.pop("stream", False))
+    match mode, stream:
+        case Mode.JSON_SCHEMA, False:
+            strict = None
+        case Mode.MD_JSON, True:
+            stream = supports_stream(model)
+        case _, True if not supports_stream(model):
+            raise ValueError(f"Unsupported response model type for streaming: {model.__name__}")
+    # SDK parse() cannot forward Pydantic context or override strictness.
+    policy = request.pop("strict", strict)
+    if policy is None and context is None:
+        request["_xai_shape"] = vars(model).get("__wrapped__", model)
+    if hooks:
+        hooks.emit_completion_arguments(stream=stream, **request)
+    # Native chat appends the result declaration to any caller-supplied tools.
+    name = request.get("_xai_tool", {}).get("name")
+    return stream, Validation(context, policy, name, mode is Mode.TOOLS and bool(request.get("tools")))
 
 
 def _submit(
@@ -101,24 +117,21 @@ def _submit(
 ) -> Any:
     """Keep the native single-sample contract and direct validation errors."""
     from instructor.v2.core.protocols import parse
-    from instructor.v2.core.streaming import supports_stream
+    from instructor.v2.core.registry import bound_decoder
     from instructor.v2.core.utils import _map_result, is_async
+    from instructor.v2.providers.xai.handlers import _raw
 
-    requested = request.pop("stream", False)
     if prepared is None:
+        request.pop("stream", None)
         return send(**request)
-    stream = requested and supports_stream(prepared)
-    if requested and not stream and mode is not Mode.MD_JSON:
-        raise ValueError(f"Unsupported response model type for streaming: {prepared.__name__}")
-
-    # SDK parse() cannot forward Pydantic context or override strictness.
-    policy = request.pop("strict", None if mode is Mode.JSON_SCHEMA and not stream else strict)
-    if policy is None and context is None:
-        request["_xai_shape"] = vars(prepared).get("__wrapped__", prepared)
+    stream, validate = _sample_options(prepared, mode, request, context, strict, hooks)
+    decoder = bound_decoder(_handlers.response_parser)
 
     def decode(response: Any) -> Any:
         if hooks and not stream:
-            hooks.emit_completion_response(response[0] if isinstance(response, tuple) else response)
-        return parse(_handlers.response_parser, response, prepared, context, policy, stream, is_async(send))
+            hooks.emit_completion_response(_raw(response))
+        if decoder is not None:
+            return decoder._decode(response, prepared, validate, stream, direct=True)
+        return parse(_handlers.response_parser, response, prepared, context, validate.strict, stream, is_async(send))
 
     return _map_result(send(stream=stream, **request), decode)

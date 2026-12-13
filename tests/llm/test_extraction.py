@@ -36,7 +36,7 @@ async def test_current_documented_model(provider, make_client) -> None:
     model, spec = cases.DOCUMENTED[provider], cases.SPECS[provider]
     client = await make_client(model=model)
     assert f"{provider}/{client.default_model}" == model
-    assert client.provider is spec.client_provider and client.mode is spec.default_mode(client.default_model)
+    assert (client.provider, client.mode) == (spec.client_provider, spec.default_mode(client.default_model))
     limit = cases.COMPLETION_LIMIT.get(provider, "max_tokens")
     result = client.create(ReceiptRevision, turn(prompt), max_retries=1, **{limit: 2048})
     assert result.model_dump() == dict(reference="RF-042", amount_cents=4250, currency="CAD", purchase_order=None)
@@ -66,6 +66,8 @@ class Team(BaseModel):
     lead: str | None
 
 
+Color = Enum("Color", {"RED": "red", "BLUE": "blue"})
+ALICE = "Extract Alice, who is 25."
 PEOPLE = [User(name="Alice", age=25), User(name="Bob", age=30)]
 TEAM = "Alice is 25. Bob is 30. Include both, in order. The team has no lead."
 
@@ -78,26 +80,22 @@ async def test_sdk_wrapper(provider, mode, make_client, asynchronous):
     extra = {flag: asynchronous} if (flag := cases.ASYNC_FLAG.get(provider)) else {}
     wrapped = getattr(instructor, name)(client.client, mode=mode, model=client.default_model, **extra)
     assert wrapped.client is client.client
-    assert wrapped.provider is client.provider and wrapped.mode is client.mode
+    assert (wrapped.provider, wrapped.mode) == (client.provider, client.mode)
     if mode is Mode.RESPONSES_TOOLS:
         call = wrapped.responses.create_with_completion(input=TEAM, response_model=Team)
     else:
         call = wrapped.create_with_completion(turn(TEAM), Team)
     team, raw = await resolve(call, asynchronous)
-    assert isinstance(team, Team) and team.members == PEOPLE and team.lead is None
-    assert raw is not None and team._raw_response is raw
+    assert isinstance(team, Team)
+    assert (team.members, team.lead) == (PEOPLE, None)
+    assert team._raw_response is raw is not None
 
 
 @pytest.mark.parametrize("provider", cases.RAW)
 async def test_raw(make_client):
     client = await make_client(True)
     result, raw = await client.create_with_completion(turn("Say hello!"), None)
-    assert raw is not None and result is raw
-
-
-class Color(Enum):
-    RED = "red"
-    BLUE = "blue"
+    assert result is raw is not None
 
 
 @pytest.mark.parametrize(
@@ -127,12 +125,10 @@ async def test_schema(make_client, provider, schema, prompt, expected):
 @pytest.mark.parametrize("partial", [False, True], ids=["items", "partial"])
 async def test_stream(make_client, mode, asynchronous, partial):
     client = await make_client(asynchronous, mode=mode)
-    messages = turn("Extract Alice, who is 25." if partial else TEAM)
     endpoint = client.responses if mode is Mode.RESPONSES_TOOLS else client
-    create = endpoint.create_partial if partial else endpoint.create_iterable
-    stream = create(messages=messages, response_model=User)
-    if mode is Mode.RESPONSES_TOOLS and not partial:
-        stream = await resolve(stream, asynchronous)
+    create, prompt = (endpoint.create_partial, ALICE) if partial else (endpoint.create_iterable, TEAM)
+    stream = create(messages=turn(prompt), response_model=User)
+    stream = await resolve(stream, asynchronous and mode is Mode.RESPONSES_TOOLS and not partial)
     items = await collect_items(stream, asynchronous)
     assert items and all(isinstance(item, User) for item in items)
     assert items[-1].model_dump() == PEOPLE[0].model_dump() if partial else items == PEOPLE
@@ -195,14 +191,14 @@ async def test_templated_native_parts(make_client, sdk_types, mode):
     client = await make_client(mode=mode)
     parts = [sdk_types.Part.from_text(text="Item {{ code }}"), "costs $999.99."]
     item = client.create(Product, turn(parts), context={"code": 12345})
-    assert str(item.code) == "12345" and item.price == Decimal("999.99")
+    assert (str(item.code), item.price) == ("12345", Decimal("999.99"))
 
 
 @pytest.mark.parametrize("provider", cases.SIGNED_CONTENT)
 def test_retry_preserves_model_content(client):
     with pytest.raises(InstructorRetryException) as error:
         # Omitting the context makes both replies fail validation.
-        client.create(Person, turn("Extract Alice, who is 25."), max_retries=1)
+        client.create(Person, turn(ALICE), max_retries=1)
     failure = error.value
     assert failure.failed_attempts and len(failure.failed_attempts) == failure.n_attempts == 2
     for attempt in failure.failed_attempts:

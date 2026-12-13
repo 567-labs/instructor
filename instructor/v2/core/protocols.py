@@ -7,6 +7,7 @@ from typing import Any, NamedTuple, Protocol, TypeVar
 
 from pydantic import BaseModel
 from pydantic_core import to_json
+from typing_extensions import TypedDict
 
 from instructor._types import AsyncRetry as AsyncRetry
 from instructor._types import Context as Context
@@ -14,6 +15,7 @@ from instructor._types import Payload as Payload
 from instructor._types import RequestOptions as RequestOptions
 from instructor._types import SyncRetry as SyncRetry
 from instructor._types import TypeForm as TypeForm
+from instructor.v2.core.providers import Mode, Provider
 
 Model = type[BaseModel]
 Request = tuple[Model | None, Payload]
@@ -22,12 +24,24 @@ T = TypeVar("T", bound=BaseModel)
 RequestModel = TypeVar("RequestModel")
 
 
+class _ParseOptions(TypedDict, total=False):
+    validation_context: Context
+    strict: bool | None
+    mode: Mode
+    provider: Provider
+
+
 class Validation(NamedTuple):
     """Apply the same JSON validation rules to text and SDK-decoded values."""
 
     context: Context
     strict: bool | None
     tool_name: str | None = None
+    require_name: bool = False
+
+    def tool_options(self) -> Payload:
+        # Keep older single-tool callbacks callable without new keywords.
+        return {"require_name": True} if self.require_name else {}
 
     def json(self, model: type[T], value: str | bytes) -> T:
         return model.model_validate_json(value, context=self.context, strict=self.strict)

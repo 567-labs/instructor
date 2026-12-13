@@ -5,8 +5,8 @@ from __future__ import annotations
 import asyncio
 import threading
 from collections.abc import Iterator
+from contextlib import suppress
 from dataclasses import dataclass
-from importlib import import_module
 from typing import Any
 
 import openai
@@ -28,12 +28,12 @@ class Reply:
     status: int = 200
     content: str = '{"value":7}'
     stall: bool = False
-    retry_after: float = 0.001
 
 
 class Endpoint:
     def __init__(self, provider: str) -> None:
         self.provider = provider
+        self.sdk = pytest.importorskip(provider)
         self.replies: list[Reply] = []
         self.requests: list[dict[str, Any]] = []
         self.events: dict[str, list[Any]] = {hook.value: [] for hook in HookName}
@@ -43,8 +43,6 @@ class Endpoint:
 
 @pytest.fixture(params=["openai", "anthropic"])
 def endpoint(request: pytest.FixtureRequest) -> Iterator[Endpoint]:
-    if request.param == "anthropic":
-        pytest.importorskip("anthropic")
     endpoint = Endpoint(request.param)
     release = threading.Event()
 
@@ -62,10 +60,8 @@ def endpoint(request: pytest.FixtureRequest) -> Iterator[Endpoint]:
                 payload = {"error": {"message": "local failure", "type": "api_error"}}
             else:
                 payload = sdk_response(instructor.Provider(endpoint.provider), [], text=reply.content, wire=True)
-            try:
-                self.send_json(payload, reply.status, **{"Retry-After": str(reply.retry_after)})
-            except (BrokenPipeError, ConnectionResetError):
-                pass  # Expected when the client times out or is cancelled.
+            with suppress(BrokenPipeError, ConnectionResetError):  # The client may have cancelled.
+                self.send_json(payload, reply.status, **{"Retry-After": "0.001"})
 
     with serve(Handler) as url:
         endpoint.url = url + "/v1"
@@ -75,33 +71,27 @@ def endpoint(request: pytest.FixtureRequest) -> Iterator[Endpoint]:
             release.set()
 
 
-def make_client(endpoint: Endpoint, asynchronous: bool, sdk_retries: int) -> tuple[Any, Any]:
-    if endpoint.provider == "anthropic":
-        import anthropic
-
-        sdk_type = anthropic.AsyncAnthropic if asynchronous else anthropic.Anthropic
-        sdk = sdk_type(api_key="local-only", base_url=endpoint.url, max_retries=sdk_retries)
-        return sdk, instructor.from_anthropic(sdk, mode=instructor.Mode.JSON)
-    sdk_type = openai.AsyncOpenAI if asynchronous else openai.OpenAI
-    sdk = sdk_type(api_key="local-only", base_url=endpoint.url, max_retries=sdk_retries)
-    return sdk, instructor.from_openai(sdk, mode=instructor.Mode.JSON)
-
-
 async def extract(
     endpoint: Endpoint, asynchronous: bool, sdk_retries: int, retries: Any, timeout: Any = None
 ) -> tuple[Any, dict[str, list[Any]]]:
-    sdk, client = make_client(endpoint, asynchronous, sdk_retries)
+    client = instructor.from_provider(
+        f"{endpoint.provider}/local",
+        async_client=asynchronous,
+        mode=instructor.Mode.JSON,
+        api_key="local-only",
+        base_url=endpoint.url,
+        max_retries=sdk_retries,
+    )
     for name, calls in endpoint.events.items():
-        client.on(name, lambda *_, calls=calls, **kwargs: calls.append(kwargs))
+        client.on(HookName(name), lambda *_, calls=calls, **kwargs: calls.append(kwargs))
     try:
         request = client.create(
-            model="local",
             max_tokens=32,
             response_model=Answer,
             messages=turn("Extract seven"),
             max_retries=retries,
             # Bound socket waits. A numeric timeout also limits the time available for retries.
-            timeout=import_module(endpoint.provider).Timeout(10.0) if timeout is None else timeout,
+            timeout=endpoint.sdk.Timeout(10.0) if timeout is None else timeout,
         )
         result = await resolve(request, asynchronous)
         assert result.model_dump() == {"value": 7} and not endpoint.events["completion:last_attempt"]
@@ -112,7 +102,7 @@ async def extract(
         assert last["is_last_attempt"] is True
         return exc, endpoint.events
     finally:
-        await resolve(sdk.close(), asynchronous)
+        await resolve(client.close(), asynchronous)
 
 
 @pytest.mark.parametrize(
@@ -144,7 +134,7 @@ async def test_http_attempts(
     assert len(events["completion:kwargs"]) == attempts
     assert isinstance(result, InstructorRetryException) is (error_type is not None)
     if error_type:
-        assert isinstance(result.__cause__, getattr(import_module(endpoint.provider), error_type.__name__, error_type))
+        assert isinstance(result.__cause__, getattr(endpoint.sdk, error_type.__name__, error_type))
     successful_http = sum(replies[min(i, len(replies) - 1)].status == 200 for i in range(http_calls))
     assert len(events["completion:error"]) == attempts - successful_http
     assert len(events["completion:response"]) == successful_http
@@ -155,15 +145,15 @@ async def test_http_attempts(
         assert len(endpoint.requests[-1]["messages"]) > len(endpoint.requests[0]["messages"])
 
 
-@pytest.mark.parametrize("exhausted", [False, True], ids=["recovers", "exhausted"])
-async def test_custom_policy_can_retry_sdk_exhaustion(endpoint: Endpoint, asynchronous: bool, exhausted: bool) -> None:
-    endpoint.replies = [Reply(500), Reply(500), Reply(500) if exhausted else Reply()]
+@pytest.mark.parametrize("status,http_calls,errors", [(200, 3, 1), (500, 4, 2)], ids=["recovers", "exhausted"])
+async def test_custom_policy_can_retry_sdk_exhaustion(endpoint, asynchronous, status, http_calls, errors):
+    endpoint.replies = [Reply(500), Reply(500), Reply(status)]
     policy = (AsyncRetrying if asynchronous else Retrying)(stop=stop_after_attempt(2))
     result, events = await extract(endpoint, asynchronous, 1, policy)
     assert len(events["completion:kwargs"]) == 2
-    assert isinstance(result, InstructorRetryException) is exhausted
-    assert len(endpoint.requests) == (4 if exhausted else 3)
-    assert len(events["completion:error"]) == (2 if exhausted else 1)
+    assert isinstance(result, InstructorRetryException) is (status == 500)
+    assert len(endpoint.requests) == http_calls
+    assert len(events["completion:error"]) == errors
     assert all(event["is_last_attempt"] is False for event in events["completion:error"])
     assert all(event["max_attempts"] is None for event in events["completion:error"])
 
@@ -185,7 +175,7 @@ async def test_numeric_timeout_is_not_a_deadline(
 async def test_transport_read_timeout(endpoint: Endpoint, asynchronous: bool, sdk_retries: int) -> None:
     endpoint.replies = [Reply(stall=True)]
     # Only the response is delayed. A busy runner may need longer to connect.
-    timeout = import_module(endpoint.provider).Timeout(10.0, read=0.75)
+    timeout = endpoint.sdk.Timeout(10.0, read=0.75)
     result, events = await extract(endpoint, asynchronous, sdk_retries, 3, timeout=timeout)
     assert type(result.__cause__).__name__ == "APITimeoutError"
     assert result.n_attempts == 1

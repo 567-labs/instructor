@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from functools import partial
 from typing import Any, TypeGuard
 
 from instructor.v2.core.decorators import _publish
@@ -28,37 +29,27 @@ def _detect_client_version(kwargs: Payload) -> str:
     return "v1" if legacy else "v2"
 
 
-def _clean(kwargs: Payload) -> Payload:
+def _convert_messages(kwargs: Payload, *, version: str | None = None) -> Payload:
+    version = version or _detect_client_version(kwargs)
     kwargs = kwargs.copy()
     kwargs.pop("_cohere_client_version", None)
     kwargs.pop("strict", None)
     if "model_name" in kwargs and "model" not in kwargs:
         kwargs["model"] = kwargs.pop("model_name")
+    match version:
+        case "v1":
+            messages = kwargs.pop("messages", ())
+            history = kwargs["chat_history"] = list(kwargs.get("chat_history", ()))
+            if messages:
+                history.extend({"role": item["role"], "message": item["content"]} for item in messages[:-1])
+                kwargs["message"] = messages[-1]["content"]
+        case _ if "messages" in kwargs:
+            kwargs["messages"] = copy_messages_for_mutation(kwargs["messages"])
     return kwargs
 
 
-def _convert_messages_to_cohere_v1(kwargs: Payload) -> Payload:
-    kwargs = _clean(kwargs)
-    messages = kwargs.pop("messages", ())
-    history = list(kwargs.get("chat_history", ()))
-    if messages:
-        history.extend({"role": item["role"], "message": item["content"]} for item in messages[:-1])
-        kwargs["message"] = messages[-1]["content"]
-    kwargs["chat_history"] = history
-    return kwargs
-
-
-def _convert_messages_to_cohere_v2(kwargs: Payload) -> Payload:
-    kwargs = _clean(kwargs)
-    if "messages" in kwargs:
-        kwargs["messages"] = copy_messages_for_mutation(kwargs["messages"])
-    return kwargs
-
-
-def _convert_messages(kwargs: Payload) -> Payload:
-    if _detect_client_version(kwargs) == "v1":
-        return _convert_messages_to_cohere_v1(kwargs)
-    return _convert_messages_to_cohere_v2(kwargs)
+_convert_messages_to_cohere_v1 = partial(_convert_messages, version="v1")
+_convert_messages_to_cohere_v2 = partial(_convert_messages, version="v2")
 
 
 def _extract_text_from_response(response: Any) -> str:
@@ -111,19 +102,20 @@ class CohereHandlerBase(TextStream):
         if model is None:
             return None, kwargs
         schema = wire_schema(model)
-        if self.mode == Mode.JSON_SCHEMA:
-            kwargs["response_format"] = {"type": "json_object", "schema": schema}
-        elif self.mode == Mode.TOOLS:
-            declaration = json.dumps(schema, ensure_ascii=False)
-            hint = f"Extract a valid {model.__name__} from the chat history. Respond with JSON only.\n{declaration}"
-            history, field = ("messages", "content") if "messages" in kwargs else ("chat_history", "message")
-            kwargs.setdefault(history, []).insert(0, {"role": "user", field: hint})
-        else:
-            hint = f"Return your answer as JSON in a markdown code block.\nSchema: {json.dumps(schema, indent=2, ensure_ascii=False)}"
-            if "messages" not in kwargs:
-                kwargs["message"] = f"{kwargs.get('message', '')}\n\n{hint}"
-            elif kwargs["messages"]:
-                append_system_instruction(kwargs["messages"][-1], hint)
+        history, field = ("messages", "content") if "messages" in kwargs else ("chat_history", "message")
+        match self.mode:
+            case Mode.JSON_SCHEMA:
+                kwargs["response_format"] = {"type": "json_object", "schema": schema}
+            case Mode.TOOLS:
+                declaration = json.dumps(schema, ensure_ascii=False)
+                hint = f"Extract a valid {model.__name__} from the chat history. Respond with JSON only.\n{declaration}"
+                kwargs.setdefault(history, []).insert(0, {"role": "user", field: hint})
+            case _:
+                hint = f"Return your answer as JSON in a markdown code block.\nSchema: {json.dumps(schema, indent=2, ensure_ascii=False)}"
+                if history == "chat_history":
+                    kwargs["message"] = f"{kwargs.get('message', '')}\n\n{hint}"
+                elif kwargs["messages"]:
+                    append_system_instruction(kwargs["messages"][-1], hint)
         return model, kwargs
 
     def _should_parse_streaming(self, response_model: object, stream: bool | None) -> TypeGuard[Model]:
@@ -140,12 +132,9 @@ class CohereHandlerBase(TextStream):
     def _parse_completion(self, response: Any, model: Model, validate: Validation) -> Any:
         calls = getattr(response, "tool_calls", None)
         if self.mode == Mode.TOOLS and calls and hasattr(calls[0], "parameters"):
-            text = json.dumps(calls[0].parameters)
-        else:
-            text = _extract_text_from_response(response)
-            if self.mode != Mode.JSON_SCHEMA:
-                text = extract_json_from_codeblock(text)
-        return validate.json(model, text)
+            return validate.decoded(model, calls[0].parameters)
+        text = _extract_text_from_response(response)
+        return validate.json(model, text if self.mode == Mode.JSON_SCHEMA else extract_json_from_codeblock(text))
 
 
 class CohereToolsHandler(CohereHandlerBase):

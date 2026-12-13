@@ -4,7 +4,8 @@ import ast
 import json
 import re
 import shlex
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
+from inspect import signature
 from itertools import groupby
 from pathlib import Path
 from runpy import run_path
@@ -49,24 +50,27 @@ def resolve_snippet(block: CodeExample) -> CodeExample:
         return block
     _, name = shlex.split(block.source)
     path = Path(name)
-    assert path.suffix == ".py" and path.resolve().is_relative_to(Path("examples").resolve()), path
+    assert path.suffix == ".py", path
+    assert path.resolve().is_relative_to(Path("examples").resolve()), path
     return CodeExample.create(path.read_text(encoding="utf-8"), path=block.path)
 
 
-def example_sources(*, blog: bool = False) -> Iterator[tuple[Path, str]]:
+def example_sources(*, blog: bool = False, scripts: Iterable[Path] = SCRIPTS) -> Iterator[tuple[Path, str]]:
     yield from ((b.path, resolve_snippet(b).source) for b in EXAMPLES if blog or "blog" not in b.path.parts)
-    yield from ((p, p.read_text(encoding="utf-8")) for p in SCRIPTS)
-    for path in Path("docs/tutorials").glob("*.ipynb"):
-        for cell in json.loads(path.read_text(encoding="utf-8"))["cells"]:
-            text = "".join(cell["source"])
-            if cell["cell_type"] == "code":
+    yield from ((p, p.read_text(encoding="utf-8")) for p in scripts)
+    notebooks = Path("docs/tutorials").glob("*.ipynb")
+    cells = ((path, cell) for path in notebooks for cell in json.loads(path.read_bytes())["cells"])
+    for path, cell in cells:
+        text = "".join(cell["source"])
+        match cell["cell_type"]:
+            case "code":
                 yield path, "\n".join(line for line in text.splitlines() if not line.startswith(("!", "%")))
-            elif cell["cell_type"] == "markdown":
+            case "markdown":
                 yield from ((path, dedent(code)) for code in PYTHON_BLOCK.findall(text))
 
 
-def current_nodes() -> Iterator[tuple[Path, ast.AST]]:
-    for path, source in example_sources():
+def current_nodes(*, scripts: Iterable[Path] = SCRIPTS) -> Iterator[tuple[Path, ast.AST]]:
+    for path, source in example_sources(scripts=scripts):
         tree = ast.parse(source, filename=str(path), feature_version=(3, 10))
         yield from ((path, node) for node in ast.walk(tree))
 
@@ -77,9 +81,7 @@ def test_guide_imports() -> None:
         "List Set Tuple Dict Optional Union Sequence Literal Annotated Type TypedDict Field BaseModel "
         "OpenAI AsyncOpenAI Anthropic AsyncAnthropic Instructor instructor".split()
     )
-    for path, page in groupby(current_nodes(), key=lambda entry: entry[0]):
-        if path in SCRIPTS:
-            continue
+    for path, page in groupby(current_nodes(scripts=()), key=lambda entry: entry[0]):
         nodes = [node for _, node in page]
         imports = {node.asname or node.name.partition(".")[0] for node in nodes if isinstance(node, ast.alias)}
         names = {node.id for node in nodes if isinstance(node, ast.Name)} & common
@@ -88,48 +90,53 @@ def test_guide_imports() -> None:
 
 def named_calls(nodes: Iterable[ast.AST], names: set[str]) -> Iterator[tuple[ast.Call, str]]:
     for node in nodes:
-        if isinstance(node, ast.Call) and (name := ast.unparse(node.func).rsplit(".", 1)[-1]) in names:
-            yield node, name
+        match node:
+            case ast.Call(func=ast.Name(id=name) | ast.Attribute(attr=name)) if name in names:
+                yield node, name
 
 
 def check_validators(node: ast.FunctionDef, path: Path) -> None:
     for call, name in named_calls(node.decorator_list, {"field_validator", "model_validator"}):
         assert node.name != "model_validate", (path, node.name)
-        mode = next((kw.value for kw in call.keywords if kw.arg == "mode"), None)
-        if name == "model_validator" and isinstance(mode, ast.Constant) and mode.value == "after":
+        options = {kw.arg: kw.value for kw in call.keywords}
+        if (name, getattr(options.get("mode"), "value", None)) == ("model_validator", "after"):
             assert node.args.args[0].arg != "cls", (path, node.name)
 
 
-def example_route(factory: str, argument: ast.expr | None) -> tuple[str, str] | None:
+def example_route(call: ast.Call, factory: str) -> tuple[str, str, Mapping[str, object]] | None:
+    """Bind the example to the public signature and resolve any visible provider prefix."""
+    target = signature(instructor.from_provider if factory == "from_provider" else getattr(instructor.v2, factory))
+    options = {k.arg: k.value for k in call.keywords if k.arg is not None}
+    # An unnamed keyword (**kwargs) may supply required arguments at runtime.
+    bind = target.bind if len(options) == len(call.keywords) else target.bind_partial
+    options.update(bind(*call.args, **options).arguments)
     if factory in FACTORIES:
-        return FACTORIES[factory].aliases[0], ""
-    match argument:
+        return FACTORIES[factory].aliases[0], "", options
+    match options.get("model"):
         case ast.Constant(value=str(model)) | ast.JoinedStr(values=[ast.Constant(value=str(model))]):
-            return split_model(model)
+            return *split_model(model), options
         case (
             ast.JoinedStr(values=[ast.Constant(value=str(start)), *_])
             | ast.BinOp(left=ast.Constant(value=str(start)), op=ast.Add())
         ) if "/" in start:
-            return split_model(start + "<dynamic>")
+            return *split_model(start + "<dynamic>"), options
     return None
 
 
 def check_provider(call: ast.Call, factory: str, path: Path) -> None:
-    assert factory != "from_openai" or call.args or call.keywords, f"{path} must pass an SDK client"
-    options = {k.arg: k.value for k in call.keywords}
-    route = example_route(factory, call.args[0] if call.args else options.get("model"))
-    if route is None:
+    if (route := example_route(call, factory)) is None:
         return
-    prefix, name = route
-    if prefix == "openai" and "base_url" in options:
-        assert "api_key" in options, f"{path} could send OPENAI_API_KEY to a custom host"
-    mode = call.args[3] if len(call.args) > 3 else options.get("mode")
-    assert not isinstance(mode, ast.Constant) or mode.value is None, f"{path} must pass a Mode member"
+    prefix, name, options = route
+    assert prefix != "openai" or "base_url" not in options or "api_key" in options, f"{path} may expose OPENAI_API_KEY"
     selected = None
-    if isinstance(mode, ast.Attribute) and ast.unparse(mode.value).split(".")[-1] == "Mode":
-        selected = Mode[mode.attr]
+    match options.get("mode"):
+        case ast.Attribute(value=ast.Name(id="Mode") | ast.Attribute(attr="Mode"), attr=member):
+            selected = Mode[member]
+        case ast.Constant(value=value):
+            assert value is None, f"{path} must pass a Mode member"
     if selected is Mode.DECISIONS:
-        assert prefix in _ENDPOINTS and factory in ("from_provider", "from_openai"), (path, prefix, selected)
+        assert prefix in _ENDPOINTS, (path, prefix)
+        assert factory in ("from_provider", "from_openai"), (path, factory)
         return
     assert prefix in ALIAS_TO_PROVIDER, (path, prefix)
     spec = PROVIDER_SPECS[ALIAS_TO_PROVIDER[prefix]]
@@ -145,7 +152,8 @@ def test_documented_providers_and_modes(capsys):
         if path == Path("docs/concepts/error_handling.md") and "invalid-format" in source:
             exec(compile(source, str(path), "exec"), {})
             errors = capsys.readouterr().out
-            assert "provider/model-name" in errors and "perplexity" in errors
+            assert "provider/model-name" in errors
+            assert "perplexity" in errors
             continue
         for call, name in named_calls(ast.walk(ast.parse(source, filename=str(path))), FACTORY_NAMES):
             check_provider(call, name, path)
@@ -168,7 +176,7 @@ def check_syntax(node: ast.AST, path: Path) -> None:
 
 
 def test_current_examples_avoid_retired_apis():
-    retired = set(
+    retired = RETIRED_APIS.union(
         "asyncio.iscoroutinefunction google.generativeai vertexai.generative_models "
         "instructor.distil instructor.Instructions instructor.FinetuneFormat instructor.exceptions "
         "instructor.hooks instructor.cli.jobs openai.ChatCompletion openai.Completion openai.Embedding "
@@ -176,8 +184,8 @@ def test_current_examples_avoid_retired_apis():
         "pydantic.parse_obj_as pydantic.parse_file_as pydantic.parse_raw_as "
         "YouTubeTranscriptApi.get_transcript YouTubeTranscriptApi.list_transcripts".split()
     )
-    for mode in DEPRECATED_TO_CORE.keys() - {Mode.TOOLS_STRICT}:  # Still native on Bedrock.
-        retired.update((f"Mode.{mode.name}", f"instructor.Mode.{mode.name}"))
+    legacy = DEPRECATED_TO_CORE.keys() - {Mode.TOOLS_STRICT}  # Still native on Bedrock.
+    retired.update(f"{api}.{mode.name}" for mode in legacy for api in ("Mode", "instructor.Mode"))
     attributes = {"applymap", "parse_obj", "parse_raw", "schema_json", "__fields__", "utcnow", "utcfromtimestamp"}
     public = {
         "instructor": {*instructor.__all__, *FACTORIES, "__version__", *(p.stem for p in Path("instructor").iterdir())}
@@ -189,13 +197,14 @@ def test_current_examples_avoid_retired_apis():
         match node:
             case ast.Attribute(value=value, attr=name):
                 owner = ast.unparse(value)
-                assert name not in attributes and f"{owner}.{name}" not in retired, (path, owner, name)
+                assert name not in attributes, (path, name)
+                assert f"{owner}.{name}" not in retired, (path, owner, name)
                 assert owner not in public or name in public[owner], (path, owner, name)
             case ast.ImportFrom(module=str(module), names=names):
                 banned = retired & {module, *(f"{module}.{n.name}" for n in names)}
                 assert not banned, (path, banned)
             case ast.alias(name=name):
-                assert name not in retired and name not in RETIRED_APIS, (path, name)
+                assert name not in retired, (path, name)
             case _:
                 check_syntax(node, path)
 
@@ -214,18 +223,17 @@ def test_generated_endpoint_matches_the_checked_example():
 def test_documented_python(example: CodeExample, eval_example: EvalExample, pytestconfig: pytest.Config) -> None:
     expanded = resolve_snippet(example)
     # Fragments can share imports across a page. An included script must stand alone.
-    eval_example.set_config(
-        target_version="py38" if "blog" in example.path.parts else "py310",
-        ruff_ignore=["F821"] if expanded is example else [],
-    )
+    target = "py38" if "blog" in example.path.parts else "py310"
+    eval_example.set_config(target_version=target, ruff_ignore=["F821"] if expanded is example else [])
     ast.parse(expanded.source, filename=str(example), feature_version=(3, 10))
     # Snippet directives are read-only and never run, even on a live concepts page.
     if expanded is not example:
         return eval_example.lint(expanded)
-    check = eval_example.format if eval_example.update_examples else eval_example.lint
+    check, run = eval_example.lint, eval_example.run
+    if eval_example.update_examples:
+        check, run = eval_example.format, eval_example.run_print_update
     check(example)
     if example.path in LIVE_CONCEPTS and pytestconfig.getoption("run_doc_examples"):
-        run = eval_example.run_print_update if eval_example.update_examples else eval_example.run
         run(example)
 
 

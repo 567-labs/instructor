@@ -191,16 +191,14 @@ def test_exact_locations_distinguish_root_and_empty_keys_and_normalize_indices(s
     tracker = JsonCompleteness()
     array = key + "x"
     document = json.dumps({"": True, key: value, array: list(range(size))})
-    for complete in (False, True):
-        tracker.analyze(document if complete else document[:-2])
+    for fragment, complete in [(document[:-2], False), (document, True)]:
+        tracker.analyze(fragment)
         tracker.get_complete_paths()
         assert tracker.document_complete is complete
         assert tracker.is_path_complete(("",))
         assert tracker.is_path_complete(()) is complete
-        for index in range(size):
-            expected = complete or index < size - 1
-            assert tracker.is_path_complete((array, index)) is expected
-            assert tracker.is_path_complete((array, index - size)) is expected
+        expected = [True] * (size - 1) + [complete]
+        assert all(tracker.is_path_complete((array, i)) is expected[i] for i in range(-size, size))
         assert not tracker.is_path_complete((array, size))
         assert not tracker.is_path_complete((array, "0"))
     for unfinished in (document[:-1], ""):

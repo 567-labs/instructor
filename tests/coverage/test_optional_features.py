@@ -6,10 +6,11 @@ from importlib import import_module
 from importlib.util import find_spec
 from runpy import run_path
 from typing import get_type_hints
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 from hypothesis import example, given, strategies as st
+from tenacity import AsyncRetrying, Retrying
 
 import instructor
 from instructor._optional import _available, require, sdk_attribute
@@ -23,14 +24,13 @@ from instructor.v2.providers.openai.schema import make_strict_schema
 
 
 def test_optional_sdk_exports(monkeypatch):
-    for spec in PROVIDER_SPECS.values():
-        if spec.handler_module:
-            assert find_spec(spec.handler_module)
-            name = spec.from_function or PROVIDER_SPECS[spec.canonical_provider].from_function
-            assert name and callable(getattr(instructor.v2, name))
+    specs = [s for s in PROVIDER_SPECS.values() if s.handler_module]
+    assert all(find_spec(module) for module in {s.handler_module for s in specs} if module)
+    assert {s.from_function or PROVIDER_SPECS[s.canonical_provider].from_function for s in specs} <= FACTORIES.keys()
     for name, spec in FACTORIES.items():
         assert spec.client_module
         factory = getattr(import_module(spec.client_module), name)
+        assert callable(factory)
         assert getattr(instructor, name) is getattr(instructor.v2, name) is factory
     for package in (openai, anthropic, genai):
         name = "from_" + package.__name__.rsplit(".", 1)[-1]
@@ -42,24 +42,26 @@ def test_optional_sdk_exports(monkeypatch):
     assert _initialize_usage(instructor.Provider.GENAI) is None
 
 
-def test_install_hint_does_not_mask_a_broken_dependency(monkeypatch):
+@pytest.mark.parametrize("name", [None, "backend"])
+def test_install_hint_does_not_mask_a_broken_dependency(monkeypatch, name):
     with pytest.raises(ImportError, match="Client unavailable"):
         sdk_attribute("collections:MissingClient", required="Client unavailable")
     monkeypatch.setitem(sys.modules, "requests", None)
     with pytest.raises(ImportError, match=r"instructor\[media\]"):
         media_http.probe_remote_content_type("https://example.org")
 
-    monkeypatch.setattr("instructor._optional.import_module", Mock(side_effect=ModuleNotFoundError(name="backend")))
+    failure = ModuleNotFoundError(name=name)
+    monkeypatch.setattr("instructor._optional.import_module", Mock(side_effect=failure))
     with pytest.raises(ModuleNotFoundError) as info:
         require("requests", "media")
-    assert info.value.name == "backend"
+    assert info.value is failure
+    assert info.value.name == name
 
 
-def test_lazy_media_uses_the_protected_transport(monkeypatch):
-    seen = []
-    monkeypatch.setattr(remote, "probe_remote_content_type", lambda url, **kw: seen.append((url, kw)))
-    media_http.probe_remote_content_type("https://example.org", timeout=9)
-    assert seen == [("https://example.org", {"timeout": 9})]
+def test_lazy_media_uses_the_protected_transport():
+    with patch.object(remote, "probe_remote_content_type") as fetch:
+        assert media_http.probe_remote_content_type("https://example.org", timeout=9) is fetch.return_value
+        fetch.assert_called_once_with("https://example.org", timeout=9)
 
 
 def test_strict_schema_resolves_escaped_local_refs_only():
@@ -149,28 +151,27 @@ def test_exports_probe_only_the_required_sdk_and_each_sdk_once(monkeypatch):
     assert calls == ["anthropic"]
     calls.clear()
     exports = instructor.__all__
-    assert "from_anthropic" in exports and "from_openai" not in exports
+    assert set(exports) & {"from_anthropic", "from_openai"} == {"from_anthropic"}
     assert len(calls) == len(set(calls))
     assert set(calls) == {spec.sdk_module for spec in FACTORIES.values()}
 
 
+@pytest.mark.parametrize(
+    "policy,client,facade,callback,retry",
+    [
+        (Retrying, instructor.Instructor, Response, InstructorChatCompletionCreate, retry_sync_v2),
+        (AsyncRetrying, instructor.AsyncInstructor, AsyncResponse, AsyncInstructorChatCompletionCreate, retry_async_v2),
+    ],
+)
 @given(method=st.sampled_from(["create", "create_with_completion", "create_iterable", "create_partial"]))
-def test_retry_annotations_are_resolvable_without_a_provider(method):
+def test_retry_annotations_are_resolvable_without_a_provider(method, policy, client, facade, callback, retry):
     """Every client operation accepts the matching Tenacity policy (4327e14a)."""
-
-    from tenacity import AsyncRetrying, Retrying
-
     from instructor.v2.core import retry as module
 
     assert not hasattr(module, "unknown_policy")
-    for policy, client, callback, retry in (
-        (Retrying, instructor.Instructor, InstructorChatCompletionCreate, retry_sync_v2),
-        (AsyncRetrying, instructor.AsyncInstructor, AsyncInstructorChatCompletionCreate, retry_async_v2),
-    ):
-        assert getattr(module, policy.__name__) is policy
-        facade = Response if policy is Retrying else AsyncResponse
-        for call in (getattr(client, method), getattr(facade, method), callback.__call__, retry):
-            assert get_type_hints(call)["max_retries"] == int | policy
+    assert getattr(module, policy.__name__) is policy
+    for call in (getattr(client, method), getattr(facade, method), callback.__call__, retry):
+        assert get_type_hints(call)["max_retries"] == int | policy
 
 
 @pytest.mark.parametrize(
@@ -193,12 +194,13 @@ def test_client_namespace_without_its_sdk(monkeypatch, provider, bindings, messa
 
     factory = f"from_{provider}"
     spec = FACTORIES[factory]
-    assert spec.client_module and spec.sdk_module
+    assert spec.client_module
+    assert spec.sdk_module
     client = import_module(spec.client_module)
     original = {key: getattr(client, key) for key in bindings}
+    modules = [name for name in sys.modules if name.startswith(spec.sdk_module + ".")]
     with monkeypatch.context() as ctx:
-        submodules = [name for name in sys.modules if name.startswith(spec.sdk_module + ".")]
-        for module in (spec.sdk_module, *submodules):
+        for module in (*modules, spec.sdk_module):
             ctx.setitem(sys.modules, module, None)
         assert all(getattr(client, name) is None for name in bindings)
         for binding in bindings:
@@ -206,19 +208,20 @@ def test_client_namespace_without_its_sdk(monkeypatch, provider, bindings, messa
         with pytest.raises(ClientError, match=message) as error:
             getattr(client, factory)(object())
         assert f"instructor[{spec.extra}]" in str(error.value)
-        if provider == "xai":
-            for asynchronous in (False, True):
-                with pytest.raises(ConfigurationError, match=r"uv pip install .*instructor\[xai\]"):
-                    instructor.from_provider("xai/local", api_key="local", async_client=asynchronous)
-            from instructor.v2.providers.xai import handlers
+        match provider:
+            case "xai":
+                for asynchronous in (False, True):
+                    with pytest.raises(ConfigurationError, match=r"uv pip install .*instructor\[xai\]"):
+                        instructor.from_provider("xai/local", api_key="local", async_client=asynchronous)
+                from instructor.v2.providers.xai import handlers
 
-            with pytest.raises(ImportError, match="xai_sdk is required"):
-                handlers._convert_messages([{"role": "user", "content": "hello"}])
-        if provider == "genai":
-            from instructor.v2.providers.genai import multimodal
+                with pytest.raises(ImportError, match="xai_sdk is required"):
+                    handlers._convert_messages([{"role": "user", "content": "hello"}])
+            case "genai":
+                from instructor.v2.providers.genai import multimodal
 
-            with pytest.raises(ImportError, match="google-genai package is required"):
-                multimodal._types()
+                with pytest.raises(ImportError, match="google-genai package is required"):
+                    multimodal._types()
     assert all(getattr(client, key) is value for key, value in original.items())
 
 
@@ -231,6 +234,7 @@ def test_missing_namespace_is_optional_but_a_broken_dependency_is_visible(child)
     with pytest.MonkeyPatch.context() as patch:
         patch.delitem(sys.modules, name, raising=False)
         patch.setitem(sys.modules, "google", None)
+        assert not _available("google")
         assert not _available(name)
 
         patch.setattr("importlib.util.find_spec", Mock(side_effect=ModuleNotFoundError(name="sdk_transport")))

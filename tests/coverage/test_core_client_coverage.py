@@ -17,7 +17,7 @@ from instructor.v2.core.hooks import HookName, Hooks
 from instructor.v2.core.mode import Mode
 from tests import openai_http as httpx
 from tests._models import turn
-from tests.coverage._streams import async_items, collect_items, resolve
+from tests.coverage._streams import async_items, collect_items, mock_call, resolve, stream_source
 
 
 class User(BaseModel):
@@ -26,17 +26,17 @@ class User(BaseModel):
 
 
 MESSAGES = turn("Return a user")
+CLIENTS = {False: (Instructor, Response, openai.OpenAI), True: (AsyncInstructor, AsyncResponse, openai.AsyncOpenAI)}
 
 
 @given(st.text(max_size=35), st.booleans())
 async def test_responses_endpoint_and_input_alias_match_the_client(asynchronous, text, alias):
     """b7b919fd. Each access path uses the right sync or async endpoint and returns its raw reply."""
-    send = AsyncMock() if asynchronous else Mock()
-    sdk: Any = Mock(
-        spec=openai.AsyncOpenAI if asynchronous else openai.OpenAI, chat=Mock(), responses=Mock(create=send)
-    )
+    send = mock_call(asynchronous)
+    _, facade, sdk_type = CLIENTS[asynchronous]
+    sdk: Any = Mock(spec=sdk_type, chat=Mock(), responses=Mock(create=send))
     endpoint = core_client.from_openai(sdk, Mode.RESPONSES_TOOLS).responses
-    assert type(endpoint) is (AsyncResponse if asynchronous else Response)
+    assert type(endpoint) is facade
     inputs: dict[str, Any] = {"input": text} if alias else {"messages": turn(text)}
     result = await resolve(endpoint.create(response_model=None, temperature=0, **inputs), asynchronous)
     assert result is send.return_value
@@ -85,22 +85,21 @@ def test_shallow_copy_preserves_inherited_and_private_slots(client_class: type[I
 @pytest.mark.parametrize("mode", [Mode.RESPONSES_TOOLS, Mode.RESPONSES_TOOLS_WITH_INBUILT_TOOLS])
 @pytest.mark.parametrize("slotted", [False, True])
 async def test_shallow_copy_rebinds_responses(mode, slotted, asynchronous):
-    cls = AsyncInstructor if asynchronous else Instructor
+    cls, facade, _ = CLIENTS[asynchronous]
     if slotted:
         cls = type("Slotted", (cls,), {"__slots__": ("responses",)})
     async with httpx.connected(
         "https://openai.invalid", asynchronous, lambda _: pytest.fail("unexpected I/O")
     ) as native:
-        mock = AsyncMock if asynchronous else Mock
-        client = cls(native, mock(return_value=User(name="Original")), mode=mode, model="Original")
+        client = cls(native, mock_call(asynchronous, return_value=User(name="Original")), mode=mode, model="Original")
         copied = copy(client)
-        copied.create_fn = mock(return_value=User(name="Copied"))
+        copied.create_fn = mock_call(asynchronous, return_value=User(name="Copied"))
         copied.kwargs = {"model": "Copied"}
         copied.hooks = Hooks()
         assert copied.responses is not client.responses
         for owner, name in ((copied, "Copied"), (client, "Original")):
             assert owner.client is native
-            assert isinstance(owner.responses, AsyncResponse if asynchronous else Response)
+            assert isinstance(owner.responses, facade)
             assert owner.responses.client is owner
             result = await resolve(owner.responses.create(input="Return a user", response_model=User), asynchronous)
             assert result == User(name=name)
@@ -110,6 +109,19 @@ async def test_shallow_copy_rebinds_responses(mode, slotted, asynchronous):
         # An explicitly borrowed frontend must stay attached to its actual owner.
         cast(Any, copied).responses = client.responses
         assert copy(copied).responses is client.responses
+
+
+async def test_unpatched_create_captures_primitives_without_private_options(asynchronous):
+    raw = object()
+
+    def send(**options):
+        assert "_raw_completion" not in options
+        options["hooks"].emit_completion_response(raw)
+        return 7
+
+    cls, _, _ = CLIENTS[asynchronous]
+    client = cls(None, mock_call(asynchronous, side_effect=send))
+    assert await resolve(client.create_with_completion(MESSAGES, int), asynchronous) == (7, raw)
 
 
 @pytest.mark.parametrize("responses", [False, True])
@@ -123,9 +135,9 @@ async def test_client_methods_preserve_defaults_hooks_and_stream_protocol(monkey
     tasks = [complete, User(name="Grace")]
     snapshots = [User.model_construct(name=None), complete]
 
-    stream = async_items if asynchronous else iter
-    create = (AsyncMock if asynchronous else Mock)(side_effect=[complete, complete, stream(tasks), stream(snapshots)])
-    cls = AsyncInstructor if asynchronous else Instructor
+    replies = [complete, complete, stream_source(tasks, asynchronous), stream_source(snapshots, asynchronous)]
+    create = mock_call(asynchronous, side_effect=replies)
+    cls, facade, _ = CLIENTS[asynchronous]
     warnings = Mock()
     monkeypatch.setattr(Mode, "warn_mode_functions_deprecation", warnings)
     sdk = Mock(account="local")
@@ -134,11 +146,10 @@ async def test_client_methods_preserve_defaults_hooks_and_stream_protocol(monkey
         sdk, create, Mode.FUNCTIONS, hooks=hooks, model="default", temperature=0.1, max_retries=9, context=default
     )
     assert warnings.call_count == int(not asynchronous)
-    assert client.chat.completions.messages is client and client.account == "local"
+    assert client.chat.completions.messages is client
+    assert client.account == "local"
     assert client.__getattr__("create").__self__ is client
-    target: Any = client
-    if responses:
-        target = AsyncResponse(client) if isinstance(client, AsyncInstructor) else Response(client)
+    target: Any = facade(client) if responses else client
     context = {"request": 1}
 
     def options(text, attempts):
@@ -148,7 +159,8 @@ async def test_client_methods_preserve_defaults_hooks_and_stream_protocol(monkey
     request = target.create(**options("one", 1), strict=False, context=context, temperature=0, model="override")
     assert await resolve(request, asynchronous) is complete
     parsed, raw = await resolve(target.create_with_completion(**options("raw", 2)), asynchronous)
-    assert parsed is complete and raw is complete._raw_response
+    assert parsed is complete
+    assert raw is complete._raw_response
     # Only the async Responses facade requires awaiting create_iterable first.
     rows = await resolve(target.create_iterable(**options("list", 3), context={}), responses and asynchronous)
     assert await collect_items(rows, asynchronous) == tasks
@@ -158,10 +170,11 @@ async def test_client_methods_preserve_defaults_hooks_and_stream_protocol(monkey
     calls = [call.kwargs for call in create.call_args_list]
     assert [c["max_retries"] for c in calls] == [1, 2, 3, 4]
     assert calls[0]["strict"] is calls[3]["strict"] is False
-    assert calls[0]["response_model"] is User and calls[0]["context"] is context
+    assert calls[0]["response_model"] is User
+    assert calls[0]["context"] is context
     assert calls[1]["context"] is calls[3]["context"] is default
     assert calls[2]["context"] == {}
-    assert not calls[0].get("stream") and not calls[1].get("stream")
+    assert not any(c.get("stream") for c in calls[:2])
     assert calls[2]["stream"] is calls[3]["stream"] is True
     assert calls[3]["response_model"]._original_model is User
     assert calls[2]["response_model"] == Iterable[User]
@@ -194,8 +207,7 @@ async def test_async_iterable_annotation_implies_a_stream(hint, names):
 @given(
     st.lists(
         st.tuples(
-            st.sampled_from(HookName),
-            st.booleans(),
+            st.sampled_from([*HookName, *(event.value for event in HookName)]),
             st.sampled_from(["on", "off", "clear", "reset"]),
             st.integers(0, 2),
         )
@@ -207,25 +219,26 @@ def test_client_hooks_follow_an_ordered_multiset(steps):
     expected = {event: [] for event in HookName}
     seen = []
     callbacks = [lambda i=i: seen.append(i) for i in range(3)]
-    for event, as_text, action, i in steps:
-        key = event.value if as_text else event
-        if action == "on":
-            client.on(key, callbacks[i])
-            expected[event].append(i)
-        elif action == "off":
-            client.off(key, callbacks[i])
-            with suppress(ValueError):
-                expected[event].remove(i)
-        elif action == "clear":
-            client.clear(key)
-            expected[event].clear()
-        else:
-            client.clear()
-            expected = {event: [] for event in HookName}
-        for key, indices in expected.items():
-            assert (key in client.hooks._handlers) == bool(indices)
+    for key, action, i in steps:
+        event = HookName(key)
+        match action:
+            case "on":
+                client.on(key, callbacks[i])
+                expected[event].append(i)
+            case "off":
+                client.off(key, callbacks[i])
+                with suppress(ValueError):
+                    expected[event].remove(i)
+            case "clear":
+                client.clear(key)
+                expected[event].clear()
+            case _:
+                client.clear()
+                expected = {event: [] for event in HookName}
+        for name, indices in expected.items():
+            assert (name in client.hooks._handlers) == bool(indices)
             seen.clear()
-            client.hooks.emit(key)
+            client.hooks.emit(name)
             assert seen == indices
 
 

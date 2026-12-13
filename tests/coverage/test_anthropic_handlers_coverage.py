@@ -3,7 +3,6 @@ from __future__ import annotations
 from copy import deepcopy
 from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import AsyncMock, Mock
 
 import anthropic
 import pytest
@@ -11,11 +10,10 @@ from anthropic.types import TextBlock, ThinkingBlock
 from hypothesis import given, settings, strategies as st
 from pydantic import BaseModel, PrivateAttr, ValidationError
 
+from instructor import Mode, Provider
 from instructor.v2.core.errors import ConfigurationError, IncompleteOutputException, ResponseParsingError
-from instructor.v2.core.mode import Mode
 from instructor.v2.core.multimodal import PDF, Audio, Image
 from instructor.v2.core.patch import patch_v2
-from instructor.v2.core.providers import Provider
 from instructor.v2.providers.anthropic import handlers
 from instructor.v2.providers.anthropic.handlers import (
     AnthropicJSONHandler,
@@ -30,7 +28,7 @@ from instructor.v2.providers.anthropic.handlers import (
 )
 from tests.coverage._anthropic import message, tool
 from tests.coverage._openai import chat_completion
-from tests.coverage._streams import resolve
+from tests.coverage._streams import mock_call, resolve
 
 
 class User(BaseModel):
@@ -74,7 +72,8 @@ def test_serialization_keeps_native_blocks_and_encodes_local_media():
     for encoded, kind, media in zip(result[:3], ("image", "document", "audio"), (image, pdf, audio), strict=True):
         assert encoded == dict(type=kind, source=dict(type="base64", media_type=media.media_type, data=media.data))
     assert result[3] == dict(type="audio", source=dict(type="url", url=url))
-    assert result[4:] == [block("hello"), native, {"user": {"name": "Ada"}}, 3] and result[5] is native
+    assert result[4:] == [block("hello"), native, {"user": {"name": "Ada"}}, 3]
+    assert result[5] is native
 
     plain = [dict(role="user", content="plain"), dict(role="assistant")]
     first = dict(role="user", content=["hello", user])
@@ -96,7 +95,12 @@ def test_message_converter_selects_the_anthropic_dialect(monkeypatch):
     assert AnthropicToolsHandler().convert_messages(turns, True) == echo(turns, Mode.ANTHROPIC_TOOLS, True)
 
 
-@pytest.mark.parametrize("kind", [AnthropicToolsHandler, AnthropicJSONHandler, AnthropicStructuredOutputsHandler])
+single_handler = pytest.mark.parametrize(
+    "kind", [AnthropicToolsHandler, AnthropicJSONHandler, AnthropicStructuredOutputsHandler]
+)
+
+
+@single_handler
 def test_all_modes_hoist_system_and_serialize_model_blocks_without_mutation(kind):
     handler = kind()
     source = dict(
@@ -105,17 +109,20 @@ def test_all_modes_hoist_system_and_serialize_model_blocks_without_mutation(kind
     )
     before = deepcopy(source)
     model, row = handler.prepare_request(User, source)
-    assert source == before and issubclass(model, User)
+    assert source == before
+    assert issubclass(model, User)
     assert model.model_fields.keys() == User.model_fields.keys()
     assert row["system"][:2] == [block("existing"), block("extract")]
     assert row["messages"] == [dict(role="user", content=[block("hello"), {"name": "input"}])]
-    if kind is AnthropicToolsHandler:
-        assert row["tools"][0]["name"] == "User"
-        assert row["tool_choice"] == dict(type="tool", name="User", disable_parallel_tool_use=True)
-    if kind is AnthropicJSONHandler:
-        assert "json_schema" in row["system"][-1]["text"] and '"name"' in row["system"][-1]["text"]
-    if kind is AnthropicStructuredOutputsHandler:
-        assert row["output_config"]["format"]["type"] == "json_schema"
+    match handler:
+        case AnthropicToolsHandler():
+            assert row["tools"][0]["name"] == "User"
+            assert row["tool_choice"] == dict(type="tool", name="User", disable_parallel_tool_use=True)
+        case AnthropicJSONHandler():
+            assert "json_schema" in row["system"][-1]["text"]
+            assert '"name"' in row["system"][-1]["text"]
+        case AnthropicStructuredOutputsHandler():
+            assert row["output_config"]["format"]["type"] == "json_schema"
 
 
 def test_raw_requests_primitives_and_explicit_tool_choice():
@@ -123,7 +130,8 @@ def test_raw_requests_primitives_and_explicit_tool_choice():
     for h in (AnthropicJSONHandler(), AnthropicToolsHandler(), AnthropicParallelToolsHandler()):
         assert h.prepare_request(None, options) == (None, options)
     model, row = AnthropicToolsHandler().prepare_request(cast(Any, str), options)
-    assert model and model.__name__ == row["tools"][0]["name"] == "Response"
+    assert model is not None
+    assert model.__name__ == row["tools"][0]["name"] == "Response"
     assert row["tool_choice"] == options["tool_choice"]
     _, row = AnthropicToolsHandler().prepare_request(User, dict(thinking=dict(type="enabled", budget_tokens=1024)))
     assert row["tool_choice"] == {"type": "auto"}
@@ -131,45 +139,42 @@ def test_raw_requests_primitives_and_explicit_tool_choice():
 
 
 @pytest.mark.parametrize(
-    ("model", "thinking", "choice"),
+    "model,options,choice,temperature",
     [
-        ("claude-sonnet-4-6", {"type": "adaptive"}, "auto"),
-        ("claude-opus-5-5", None, "auto"),
-        ("anthropic.claude-sonnet-5-5-20261001-v1:0", None, "auto"),
-        ("claude-fable-5.1", None, "auto"),
-        ("claude-mythos-5-1", None, "auto"),
-        ("claude-fable-5-2", None, "auto"),
-        ("claude-mythos-5.2", None, "auto"),
-        ("claude-opus-5", None, "tool"),
-        ("claude-haiku-5-5", None, "tool"),
-        ("claude-opus-5-50", None, "tool"),
+        ("claude-sonnet-4-6", {"thinking": {"type": "adaptive"}}, "auto", True),
+        ("claude-opus-5-5", {}, "auto", False),
+        ("anthropic.claude-sonnet-5-5-20261001-v1:0", {}, "auto", False),
+        ("claude-fable-5.1", {}, "auto", False),
+        ("claude-mythos-5-1", {}, "auto", False),
+        ("claude-fable-5-2", {}, "auto", False),
+        ("claude-mythos-5.2", {}, "auto", False),
+        ("claude-opus-5", {}, "tool", True),
+        ("claude-haiku-5-5", {}, "tool", False),
+        ("claude-opus-5-50", {}, "tool", True),
     ],
 )
 @given(namespace=st.sampled_from(["", "eu.", "models/", "arn:"]))
-def test_tool_choice_for_thinking_and_model_versions(model, thinking, choice, namespace) -> None:
+def test_tool_choice_for_thinking_and_model_versions(model, options, choice, temperature, namespace) -> None:
     from instructor.batch import BatchRequest
 
     model = namespace + model
-    if thinking is None:
-        batch = BatchRequest(custom_id="local", messages=[], model=model, response_model=User)
-        params = batch.to_anthropic_format()["params"]
-        assert params["tool_choice"]["type"] == choice
-        assert ("temperature" in params) == (choice == "tool" and "haiku" not in model)
-        if choice == "tool":
-            assert params["tool_choice"]["name"] == params["tools"][0]["name"]
-    kwargs: dict[str, Any] = {"model": model, "messages": [], "system": "Keep this instruction."}
-    if thinking:
-        kwargs["thinking"] = thinking
     handler = AnthropicToolsHandler()
+    kwargs = dict(model=model, messages=[], system="Keep this instruction.", **options)
     _, request = handler.prepare_request(User, kwargs)
-    assert request["tool_choice"]["type"] == choice
-    if choice == "auto":
-        assert "Keep this instruction." in str(request["system"])
-        assert "Return only the tool call" in str(request["system"])
-    else:
-        assert request["tool_choice"]["name"] == "User"
+    forced = {"type": "tool", "name": "User", "disable_parallel_tool_use": True}
+    assert request["tool_choice"] == (forced if choice == "tool" else {"type": "auto"})
+    assert "Keep this instruction." in str(request["system"])
+    assert ("Return only the tool call" in str(request["system"])) == (choice == "auto")
     _, explicit = handler.prepare_request(User, {**kwargs, "tool_choice": {"type": "none"}})
     assert explicit["tool_choice"] == {"type": "none"}
+
+    batch = BatchRequest(custom_id="local", messages=[], model=model, response_model=User)
+    params = batch.to_anthropic_format()["params"]
+    assert ("temperature" in params) == temperature
+    # Batch has no explicit thinking override.
+    batch_choice = "tool" if options else choice
+    forced = {"type": "tool", "name": params["tools"][0]["name"]}
+    assert params["tool_choice"] == (forced if batch_choice == "tool" else {"type": "auto"})
 
 
 def test_tools_reask_handles_text_only_and_old_sdk_blocks() -> None:
@@ -185,47 +190,52 @@ def test_tools_reask_handles_text_only_and_old_sdk_blocks() -> None:
     assistant, user = handler.handle_reask({}, cast(Any, SimpleNamespace(content=[older])), exception)["messages"]
     assert assistant["content"] == [payload]
     (result,) = user["content"]
-    assert result["tool_use_id"] == "old" and result["is_error"] and str(exception) in result["content"]
+    assert (result["tool_use_id"], result["is_error"]) == ("old", True)
+    assert str(exception) in result["content"]
 
 
-@given(st.text(max_size=30), st.booleans())
-def test_single_model_keeps_raw_response_and_validates_last_text(name, strict):
+@single_handler
+@given(name=st.text(max_size=30), strict=st.booleans())
+def test_single_model_keeps_raw_response_and_validates_last_text(kind, name, strict):
     """f782b80d, af04d306, 1f7926d5, c7746f4e. Skip thinking and keep citation metadata on the raw reply."""
     value = User(name=name)
     wire = value.model_dump_json()
+    part = {
+        AnthropicToolsHandler: tool("User", {"name": name}),
+        AnthropicJSONHandler: TextBlock(type="text", text=f"result: ```json\n{wire}\n```"),
+        AnthropicStructuredOutputsHandler: TextBlock(type="text", text=wire),
+    }[kind]
+    handler = kind()
     preamble = TextBlock(type="text", text="analysis")
-    for handler, part in (
-        (AnthropicToolsHandler(), tool("User", {"name": name})),
-        (AnthropicJSONHandler(), TextBlock(type="text", text=f"result: ```json\n{wire}\n```")),
-        (AnthropicStructuredOutputsHandler(), TextBlock(type="text", text=wire)),
-    ):
-        reply = message(ThinkingBlock(type="thinking", thinking="private", signature="sig"), preamble, part)
-        parsed = handler.parse_response(reply, User, validation_context={"source": "test"}, strict=strict)
-        assert parsed == value and parsed._raw_response is reply
-        assert not hasattr(parsed, "citations")
-        assert (reply.usage.input_tokens, reply.usage.output_tokens) == (11, 7)
-        if isinstance(part, TextBlock):
-            turns = handler.handle_reask({"messages": []}, reply, ValueError("bad name"))["messages"]
-            assert "Recall the function correctly" in turns[-1]["content"]
-            assert "bad name" in turns[-1]["content"] and turns[-1]["content"].endswith(part.text)
+    reply = message(ThinkingBlock(type="thinking", thinking="private", signature="sig"), preamble, part)
+    parsed = handler.parse_response(reply, User, validation_context={"source": "test"}, strict=strict)
+    assert parsed == value
+    assert parsed._raw_response is reply
+    assert not hasattr(parsed, "citations")
+    assert (reply.usage.input_tokens, reply.usage.output_tokens) == (11, 7)
+    if isinstance(part, TextBlock):
+        hint = handler.handle_reask({"messages": []}, reply, ValueError("bad name"))["messages"][-1]["content"]
+        assert "Recall the function correctly" in hint
+        assert "bad name" in hint
+        assert hint.endswith(part.text)
 
 
 @pytest.mark.parametrize("handler", [AnthropicJSONHandler(), AnthropicStructuredOutputsHandler()])
-def test_textless_reply_and_unexpected_shape_produce_usable_feedback(handler):
-    for response, reason in [
-        (object(), "must be an Anthropic Message"),
-        (message(tool("User", {})), "No text content"),
-    ]:
-        with pytest.raises(ResponseParsingError, match=reason) as error:
-            handler.parse_response(response, User)
-        assert error.value.raw_response is response
-        hint = handler.handle_reask({"messages": []}, response, error.value)["messages"][-1]["content"]
-        assert hint.endswith("No text content found in response")
+@pytest.mark.parametrize(
+    "response,reason", [(object(), "must be an Anthropic Message"), (message(tool("User", {})), "No text content")]
+)
+def test_textless_reply_and_unexpected_shape_produce_usable_feedback(handler, response, reason):
+    with pytest.raises(ResponseParsingError, match=reason) as error:
+        handler.parse_response(response, User)
+    assert error.value.raw_response is response
+    hint = handler.handle_reask({"messages": []}, response, error.value)["messages"][-1]["content"]
+    assert hint.endswith("No text content found in response")
 
 
-@given(name=st.text(max_size=20), count=st.sampled_from([None, 0, 2, 3]))
+@pytest.mark.parametrize("count,reason", [(None, "too_short"), (0, "too_short"), (2, "too_long"), (3, "too_long")])
+@given(name=st.text(max_size=20))
 @settings(max_examples=16)
-async def test_missing_or_duplicate_tool_calls_retry_once_with_valid_history(name, count, asynchronous):
+async def test_missing_or_duplicate_tool_calls_retry_once_with_valid_history(name, count, reason, asynchronous):
     """No tool is a validation error, even if an SDK supplies null content."""
     invalid = (
         SimpleNamespace(content=None) if count is None else message(*(tool("User", {}, str(i)) for i in range(count)))
@@ -233,15 +243,17 @@ async def test_missing_or_duplicate_tool_calls_retry_once_with_valid_history(nam
     first, last = {"role": "user", "content": "extract"}, message(tool("User", {"name": name}))
     with pytest.raises(ValidationError) as error:
         AnthropicToolsHandler().parse_response(invalid, User)
-    assert error.value.errors()[0]["type"] == ("too_long" if count else "too_short")
+    assert error.value.errors()[0]["type"] == reason
 
-    send = (AsyncMock if asynchronous else Mock)(spec_set=[], side_effect=[invalid, last])
+    send = mock_call(asynchronous, spec_set=[], side_effect=[invalid, last])
     run = patch_v2(send, Provider.ANTHROPIC, Mode.TOOLS)
     parsed = await resolve(run(messages=[first], response_model=User, max_retries=2), asynchronous)
-    assert parsed.name == name and parsed._raw_response is last
+    assert parsed.name == name
+    assert parsed._raw_response is last
     initial, corrected = (call.kwargs["messages"] for call in send.call_args_list)
-    assert initial == [first] and corrected[0] == first
-    assert all(m["content"] for m in corrected) and corrected[-1]["role"] == "user"
+    assert initial == corrected[:1] == [first]
+    assert all(m["content"] for m in corrected)
+    assert corrected[-1]["role"] == "user"
     if count:
         assert [b["tool_use_id"] for b in corrected[-1]["content"]] == [str(i) for i in range(count)]
     else:
@@ -275,7 +287,7 @@ def test_native_schema_replaces_legacy_keyword_without_mutating_options():
     with pytest.warns(DeprecationWarning, match=r"output_config\.format") as seen:
         _, row = AnthropicStructuredOutputsHandler().prepare_request(User, options)
     assert seen[0].filename == __file__
-    assert options == before and row["betas"] == ["other"]
+    assert (options, row["betas"]) == (before, ["other"])
     assert "output_format" not in row
     assert row["output_config"] == {
         "effort": "low",

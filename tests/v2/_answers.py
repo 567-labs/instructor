@@ -1,12 +1,13 @@
 """Shared records and SDK replies for provider contracts."""
 
 import json
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from pydantic import BaseModel, ValidationInfo, field_validator
 
-from instructor import Provider
+from instructor import Mode, Provider
 from tests.coverage._xai import xai_event
 
 
@@ -38,33 +39,79 @@ class User(BaseModel):
     name: str
 
 
+PARALLEL_CASES = [(p, Mode.TOOLS) for p in (Provider.OPENAI, Provider.ANTHROPIC, Provider.MISTRAL)] + [
+    (p, Mode.PARALLEL_TOOLS) for p in (Provider.OPENAI, Provider.ANTHROPIC, Provider.XAI)
+]
+
+
+def wire_schema(mode, request):
+    assert "strict" not in request
+    if mode == Mode.TOOLS:
+        (tool,) = request["tools"]
+        assert tool["type"] == "function"
+        spec = tool["function"]
+        return spec, spec["parameters"]
+    assert request["response_format"]["type"] == "json_schema"
+    spec = request["response_format"]["json_schema"]
+    return spec, spec["schema"]
+
+
+def genai_response(*parts, text=None, finish_reason=None):
+    types = pytest.importorskip("google.genai.types")
+    content = types.Content(role="model", parts=list(parts) if text is None else [types.Part(text=text)])
+    return types.GenerateContentResponse(candidates=[types.Candidate(content=content, finish_reason=finish_reason)])
+
+
 def sdk_response(provider: Provider, calls: list[tuple[str, Any]], *, text=None, wire=False, limited=False) -> Any:
     """Build a provider reply. HTTP and gRPC loopback services use the wire form."""
-    calls = [(name, args if isinstance(args, dict) else {"value": args}) for name, args in calls]
-    if provider is Provider.BEDROCK:
-        from tests.coverage._bedrock import response
+    tools = [
+        (name, args if isinstance(args, dict) else {"value": args}, f"call_{i}") for i, (name, args) in enumerate(calls)
+    ]
+    done, limit = {
+        Provider.ANTHROPIC: ("tool_use" if calls else "end_turn", "max_tokens"),
+        Provider.BEDROCK: ("end_turn", "max_tokens"),
+        Provider.COHERE: (None, "MAX_TOKENS"),
+        Provider.GENAI: ("STOP", "MAX_TOKENS"),
+        Provider.VERTEXAI: ("STOP", "MAX_TOKENS"),
+        Provider.XAI: ("REASON_STOP", "REASON_MAX_LEN"),
+    }.get(provider, (None, "length"))
+    reason = limit if limited else done
+    match provider:
+        case Provider.COHERE:
+            return SimpleNamespace(
+                text=text, tool_calls=[SimpleNamespace(parameters=d) for _, d, _ in tools], finish_reason=reason
+            )
+        case Provider.BEDROCK:
+            from tests.coverage._bedrock import response
 
-        blocks = [
-            {"toolUse": {"name": name, "input": args, "toolUseId": f"t{i}"}} for i, (name, args) in enumerate(calls)
-        ]
-        raw = response(*blocks) if calls else response({"text": text})
-        return dict(raw, stopReason="max_tokens" if limited else "end_turn")
-    if provider in (Provider.GENAI, Provider.VERTEXAI):
-        gm = pytest.importorskip("google.genai.types")
-        parts = [gm.Part.from_function_call(name=name, args=args) for name, args in calls]
-        content = gm.Content(role="model", parts=parts if text is None else [gm.Part(text=text)])
-        return gm.GenerateContentResponse(
-            candidates=[gm.Candidate(content=content, finish_reason="MAX_TOKENS" if limited else "STOP")]
-        )
-    if provider is Provider.XAI:
-        tools = [
-            {"id": f"call_{i}", "function": {"name": name, "arguments": json.dumps(args)}}
-            for i, (name, args) in enumerate(calls)
-        ]
-        return xai_event(
-            wire=wire, tool_calls=tools, content=text or "", finish="REASON_MAX_LEN" if limited else "REASON_STOP"
-        )
-    reply = _completion(provider, calls, text, limited)
+            blocks = [dict(toolUse=dict(name=name, input=args, toolUseId=ref)) for name, args, ref in tools]
+            return dict(response(*(blocks or [{"text": text}])), stopReason=reason)
+        case Provider.GENAI | Provider.VERTEXAI:
+            gm = pytest.importorskip("google.genai.types")
+            parts = [gm.Part.from_function_call(name=name, args=args) for name, args, _ in tools]
+            return genai_response(*parts, text=text, finish_reason=reason)
+        case Provider.XAI:
+            assert reason is not None
+            items = [dict(id=ref, function=dict(name=name, arguments=json.dumps(args))) for name, args, ref in tools]
+            return xai_event(wire=wire, tool_calls=items, content=text, finish=reason)
+    return _completion(provider, tools, text, reason, wire)
+
+
+def _completion(provider, calls, text, reason, wire):
+    match provider:
+        case Provider.ANTHROPIC:
+            types = pytest.importorskip("anthropic.types")
+            from tests.coverage._anthropic import message, tool
+
+            parts = [tool(*args) for args in calls]
+            if text is not None:
+                parts.append(types.TextBlock(type="text", text=text))
+            reply = message(*parts, stop_reason=reason)
+        case _:
+            from tests.coverage._openai import chat_completion, tool_call
+
+            tools = [tool_call(*args) for args in calls]
+            reply = chat_completion(content=text, tool_calls=tools, usage=True, finish_reason=reason)
     if wire:
         return reply.model_dump(mode="json")
     if provider is Provider.MISTRAL:
@@ -72,19 +119,3 @@ def sdk_response(provider: Provider, calls: list[tuple[str, Any]], *, text=None,
 
         return models.ChatCompletionResponse.model_validate(reply.model_dump())
     return reply
-
-
-def _completion(provider, calls, text, limited):
-    if provider is Provider.ANTHROPIC:
-        types = pytest.importorskip("anthropic.types")
-        from tests.coverage._anthropic import message, tool
-
-        parts = [tool(name, args, f"call_{i}") for i, (name, args) in enumerate(calls)]
-        if text is not None:
-            parts.append(types.TextBlock(type="text", text=text))
-        reason = "tool_use" if calls else "end_turn"
-        return message(*parts, stop_reason="max_tokens" if limited else reason)
-    from tests.coverage._openai import chat_completion, tool_call
-
-    tools = [tool_call(name, args, f"call_{i}") for i, (name, args) in enumerate(calls)]
-    return chat_completion(content=text, tool_calls=tools, usage=True, finish_reason="length" if limited else None)

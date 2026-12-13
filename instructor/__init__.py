@@ -64,13 +64,7 @@ def __getattr__(name: str):
     path = _CORE.get(name)
     if path is None and (name == "__all__" or name.startswith("from_")):
         from ._optional import _available
-        from .v2.core.provider_specs import FACTORIES
+        from .v2.core.provider_specs import _factory_export
 
-        if name == "__all__":
-            sdks = {spec.sdk_module for spec in FACTORIES.values()}
-            installed = {sdk for sdk in sdks if _available(sdk)}
-            globals()[name] = exports = [*_CORE, *(n for n, s in FACTORIES.items() if s.sdk_module in installed)]
-            return exports
-        if (spec := FACTORIES.get(name)) and _available(spec.sdk_module):
-            path = spec.client_module
+        return _factory_export(globals(), name, _CORE, _available)
     return _export(globals(), name, path, module=name in ("hooks", "v2"))

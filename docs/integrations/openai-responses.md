@@ -40,6 +40,10 @@ On the default client, `client.responses.create()` asks for a JSON schema
 in `text.format`. The model returns structured text. Instructor validates
 the final answer and skips commentary. On models that only support
 function calling for extraction, Instructor requests a named function.
+Parsing and retries use the submitted name, including changes made by request
+hooks. A saved reply may omit the name only if it has one call and no competing
+declaration. With multiple tools, a stream must identify the requested
+function before Instructor accepts its argument fragments.
 
 Existing clients configured with `Mode.RESPONSES_TOOLS` keep the function
 protocol, including when called through `client.create()`.
@@ -65,9 +69,10 @@ user = client.responses.create(
 )
 ```
 
-Use named fields for a strict schema. If the model supports flexible
-schemas, pass `strict=False` for a field such as `dict[str, int]`.
-Validation still runs locally. A refusal or an incomplete response raises
+Strict schemas require named fields. For a field such as `dict[str, int]`,
+pass `strict=False` if the model accepts flexible schemas. This applies to
+both the function and `text.format` when Instructor sends both.
+Pydantic still validates the reply locally. A refusal or an incomplete response raises
 `instructor.core.IncompleteOutputException`. Instructor can retry
 validation failures with feedback from Pydantic.
 

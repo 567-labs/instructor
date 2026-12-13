@@ -272,12 +272,13 @@ class Node(BaseModel):
 
     @model_validator(mode="after")
     def check_kind(self):
-        if self.kind is Kind.FILE and self.children:
-            raise ValueError("File with children")
-        if self.kind is Kind.FOLDER and self.size is not None:
-            raise ValueError("Folder with size")
-        if self.kind is Kind.LINK and not self.target:
-            raise ValueError("Link without target")
+        match self.kind:
+            case Kind.FILE if self.children:
+                raise ValueError("File with children")
+            case Kind.FOLDER if self.size is not None:
+                raise ValueError("Folder with size")
+            case Kind.LINK if not self.target:
+                raise ValueError("Link without target")
         return self
 
 
@@ -294,15 +295,8 @@ def test_recursive_optional_schema_matches_original(parents: list[str], size: in
         data = {"name": parent, "kind": parent, **children}
     data["permissions"] = [{"level": "admin"}]
     result = node.model_validate(data)
-    assert result.model_dump() == Node.model_validate(data).model_dump()
-    for parent in reversed(parents):
-        if parent == "link":
-            assert result.target
-            result = result.target
-        else:
-            assert result.children
-            result = result.children[-1]
-    assert result.kind is Kind.FILE and result.size == size and result.children is None
+    assert result.model_dump(warnings="error") == Node.model_validate(data).model_dump()
+    assert result.model_dump(mode="json", exclude_unset=True) == data
 
 
 def test_recursive_and_mutually_recursive_types():

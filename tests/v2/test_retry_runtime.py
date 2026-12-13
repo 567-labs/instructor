@@ -19,7 +19,7 @@ from instructor.v2.core import retry
 from instructor.v2.core.errors import IncompleteOutputException, InstructorRetryException, ResponseParsingError
 from instructor.v2.core.hooks import HookName, Hooks
 from instructor.v2.dsl.response_list import ListResponse
-from tests.coverage._streams import resolve
+from tests.coverage._streams import mock_call, resolve
 from tests.v2._answers import Value as Answer
 
 
@@ -42,8 +42,10 @@ class Trial:
 
     def __init__(self, asynchronous: bool):
         self.asynchronous = asynchronous
-        self.policy = AsyncRetrying if asynchronous else Retrying
-        self.send = (AsyncMock if asynchronous else Mock)(return_value=object())
+        self.policy, self.entry = (
+            (AsyncRetrying, retry.retry_async_v2) if asynchronous else (Retrying, retry.retry_sync_v2)
+        )
+        self.send = mock_call(asynchronous, return_value=object())
         self.parse = Mock(return_value=Answer(value=42))
         self.reask = Mock(side_effect=self.correct)
         self.update = Mock()
@@ -66,8 +68,7 @@ class Trial:
             patch.object(retry, "_initialize_usage", return_value=self.usage),
             patch.object(retry, "update_total_usage", self.update),
         ):
-            run = retry.retry_async_v2 if self.asynchronous else retry.retry_sync_v2
-            return await resolve(run(self.send, *args), self.asynchronous)
+            return await resolve(self.entry(self.send, *args), self.asynchronous)
 
 
 @pytest.fixture
@@ -80,11 +81,13 @@ def test_initialization_and_list_result() -> None:
     from openai.types import CompletionUsage
 
     usage = retry._initialize_usage(Provider.OPENAI)
-    assert isinstance(usage, CompletionUsage) and retry._initialize_usage(Mode.TOOLS) == usage
+    assert isinstance(usage, CompletionUsage)
+    assert retry._initialize_usage(Mode.TOOLS) == usage
     assert usage.prompt_tokens == usage.completion_tokens == usage.total_tokens == 0
     raw = object()
     result = retry._finalize_parsed_response([1, 2], raw)
-    assert isinstance(result, ListResponse) and result == [1, 2]
+    assert isinstance(result, ListResponse)
+    assert result == [1, 2]
     assert result._raw_response is raw
 
 
@@ -94,11 +97,13 @@ async def test_only_a_sync_partial_stream_prefetches_and_owns_the_iterator(trial
     trial.parse.return_value = source
     result = await trial.run(model=Partial[Answer] if partial else Answer, stream=stream)
     if stream and partial and not trial.asynchronous:
-        assert result is not source and next(result) == 0
+        assert result is not source
+        assert next(result) == 0
         result.close()
         assert list(source) == []
     else:
-        assert result is source and list(source) == [0, 1, 2]
+        assert result is source
+        assert list(source) == [0, 1, 2]
 
 
 async def test_unstructured_calls_skip_the_parser(trial: Trial) -> None:
@@ -108,13 +113,12 @@ async def test_unstructured_calls_skip_the_parser(trial: Trial) -> None:
     trial.parse.assert_not_called()
 
 
-@pytest.mark.parametrize("stream", [None, False, True])
-async def test_parser_receives_context_flags_and_original_response(
-    trial: Trial, stream: bool | None, caplog: pytest.LogCaptureFixture
-) -> None:
+@pytest.mark.parametrize("options", [{}, {"stream": False}, {"stream": True}], ids=["None", "False", "True"])
+async def test_parser_receives_context_flags_and_original_response(trial: Trial, options, caplog):
     raw = trial.send.return_value
-    result = await trial.run() if stream is None else await trial.run(stream=stream)
-    assert result.value == 42 and result._raw_response is raw
+    result = await trial.run(**options)
+    assert result.value == 42
+    assert result._raw_response is raw
     assert trial.send.call_args.kwargs["messages"][0] is not trial.messages[0]
     assert getattr(result, "_total_usage", None) is None
     trial.parse.assert_called_once_with(
@@ -122,7 +126,7 @@ async def test_parser_receives_context_flags_and_original_response(
         response_model=Answer,
         validation_context={"language": "en"},
         strict=False,
-        stream=bool(stream),
+        stream=options.get("stream", False),
         is_async=trial.asynchronous,
     )
     trial.events[HookName.COMPLETION_RESPONSE].assert_called_once_with(raw)
@@ -160,18 +164,21 @@ async def test_transport_exhaustion_keeps_the_cause_and_emits_one_final_hook(asy
         reraise=policy == "reraise",
         retry_error_callback=(lambda _: None) if policy == "callback" else None,
     )
-    limit = n + 2 if policy == "plain" else None
+    retries, limit = (n + 1, n + 2) if policy == "plain" else (custom, None)
     with pytest.raises(InstructorRetryException) as caught:
-        await trial.run(n + 1 if limit else custom)
+        await trial.run(retries)
     error = caught.value
     assert trial.send.call_count == error.n_attempts == n
-    assert error.last_completion is (raw[-1] if raw else None)
-    assert len(error.failed_attempts or ()) == previous
+    assert error.last_completion is next(reversed(raw), None)
+    assert error.failed_attempts is not None
+    assert len(error.failed_attempts) == previous
     cause = error.__cause__
+    assert error.args[0] == str(cause)
     if policy == "wrap":
-        assert isinstance(cause, RetryError) and cause.last_attempt.exception() is failure
+        assert isinstance(cause, RetryError)
+        assert cause.last_attempt.exception() is failure
     else:
-        assert cause is failure and error.args[0] == str(failure)
+        assert cause is failure
     trial.events[HookName.COMPLETION_ERROR].assert_called_once_with(failure, **metadata(n, limit, bool(limit)))
     trial.events[HookName.COMPLETION_LAST_ATTEMPT].assert_called_once_with(cause, **metadata(n, limit, True))
 
@@ -181,7 +188,7 @@ async def test_sdk_validation_failures_have_no_completion(trial: Trial, caplog: 
     trial.send.side_effect = errors
     with pytest.raises(InstructorRetryException) as caught:
         await trial.run()
-    assert caught.value.n_attempts == 2 and caught.value.failed_attempts == []
+    assert (caught.value.n_attempts, caught.value.failed_attempts) == (2, [])
     hooks = trial.events
     calls = [call(exc, **metadata(i, 2, i == 2)) for i, exc in enumerate(errors, 1)]
     assert hooks[HookName.COMPLETION_ERROR].call_args_list == calls
@@ -200,9 +207,11 @@ async def test_exhaustion_retains_every_attempt(asynchronous: bool, retries: int
     """71765b13, 9eebba28, 3c01abce, e8731bc6, 9c0c867c, dc786a9c. Retain attempts and log failures safely."""
     trial = Trial(asynchronous)
     max_calls = max(0, retries) + 1
-    n = 1 if stop == "deadline" else max_calls
-    limit = None if stop == "callback" else max_calls
-    options = {"timeout": 0} if stop == "deadline" else {}
+    n, limit, options = {
+        "count": (max_calls, max_calls, {}),
+        "deadline": (1, max_calls, {"timeout": 0}),
+        "callback": (max_calls, None, {}),
+    }[stop]
     responses = [object() for _ in range(n)]
     errors = [invalid(i) for i in range(n)]
     trial.send.side_effect = responses
@@ -220,11 +229,13 @@ async def test_exhaustion_retains_every_attempt(asynchronous: bool, retries: int
     error = caught.value
     assert error.args[0] == str(errors[-1])
     assert error.n_attempts == trial.parse.call_count == trial.send.call_count == n
-    assert error.last_completion is responses[-1] and error.total_usage is trial.usage
+    assert error.last_completion is responses[-1]
+    assert error.total_usage is trial.usage
     assert error.messages == [turn("first"), *(turn(f"retry-{i}") for i in range(1, n + 1))]
     assert error.create_kwargs == {"messages": error.messages, **options}
     attempts = error.failed_attempts
-    assert attempts is not None and len(attempts) == n
+    assert attempts is not None
+    assert len(attempts) == n
     assert trial.update.call_args_list == [call(response=r, total_usage=trial.usage) for r in responses]
     assert trial.events[HookName.COMPLETION_RESPONSE].call_args_list == [call(r) for r in responses]
     calls = []
@@ -255,17 +266,15 @@ async def test_truncation_and_cancellation_are_terminal(trial: Trial, stage: str
 
 
 async def test_empty_policy_preserves_request(trial: Trial, caplog: pytest.LogCaptureFixture) -> None:
-    policy = MagicMock(spec=trial.policy)
-    iterator = policy.__aiter__ if trial.asynchronous else policy.__iter__
-    iterator.return_value = []
     with pytest.raises(InstructorRetryException) as caught:
-        await trial.run(policy)
+        await trial.run(MagicMock(spec=trial.policy))  # Empty sync or async iterator.
     error = caught.value
-    assert error.args[0] == "Unknown error" and error.n_attempts == 0 and error.last_completion is None
-    assert error.failed_attempts == [] and error.total_usage is trial.usage
-    assert error.messages == trial.messages and error.create_kwargs == {"messages": trial.messages}
-    entry = "async" if trial.asynchronous else "sync"
-    assert f"Unexpected code path in retry_{entry}_v2" in caplog.messages
+    assert (error.args[0], error.n_attempts, error.failed_attempts) == ("Unknown error", 0, [])
+    assert error.last_completion is None
+    assert error.total_usage is trial.usage
+    assert error.messages == trial.messages
+    assert error.create_kwargs == {"messages": trial.messages}
+    assert f"Unexpected code path in {trial.entry.__name__}" in caplog.messages
     trial.send.assert_not_called()
 
 
@@ -274,8 +283,7 @@ async def test_default_attempts_stop_at_success_limit_or_deadline(retries, failu
     trial = Trial(asynchronous)
     trial.parse.side_effect = [invalid()] * failures + [Answer(value=42)]
     limit = max(retries, 0) + 1
-    attempts = min(failures + 1, 1 if expired else limit)
-    timeout = 0 if expired else None
+    attempts, timeout = (1, 0) if expired else (min(failures + 1, limit), None)
     if attempts > failures:
         assert (await trial.run(retries, timeout=timeout)).value == 42
     else:

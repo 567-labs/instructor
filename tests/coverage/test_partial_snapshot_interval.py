@@ -3,7 +3,7 @@
 import json
 from collections.abc import AsyncGenerator, Generator
 from typing import Any
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import Mock
 
 import pytest
 from hypothesis import given, strategies as st
@@ -14,7 +14,7 @@ from instructor.v2.core.errors import IncompleteOutputException
 from instructor.v2.core.patch import patch_v2
 from instructor.v2.dsl.iterable import _ToolCallStart
 from tests.coverage._openai import chat_chunk, value_reply
-from tests.coverage._streams import async_items, collect_items, partial_api, stream
+from tests.coverage._streams import close_items, collect_items, mock_call, next_item, partial_api, stream, stream_source
 
 
 class Result(BaseModel):
@@ -66,25 +66,24 @@ async def test_long_stream_bounds_work_and_counts_pending_input(asynchronous, mo
 
 async def test_cadence_is_local_to_the_request(asynchronous):
     chunks = [chat_chunk({"content": value}) for value in ('{"value":"a', "b", "c", 'd"}')]
-    sources = [async_items(chunks) if asynchronous else (c for c in chunks) for _ in range(3)]
-    send = (AsyncMock if asynchronous else Mock)(side_effect=sources)
+    sources = [stream_source(chunks, asynchronous) for _ in range(3)]
+    send = mock_call(asynchronous, side_effect=sources)
     create = patch_v2(func=send, mode=Mode.JSON, provider=Provider.OPENAI)
     client = (AsyncInstructor if asynchronous else Instructor)(None, create, Mode.JSON)
     slow = client.create_partial(Result, [], snapshot_interval=2)
     short = client.create_partial(Result, [], snapshot_interval=32)
     for result in (slow, short):
         assert isinstance(result, AsyncGenerator) == asynchronous
-        first = await anext(result) if isinstance(result, AsyncGenerator) else next(result)
-        assert first.value == "a"
+        assert (await next_item(result, asynchronous)).value == "a"
     fast = await collect_items(client.create_partial(Result, []), asynchronous)
     assert [item.value for item in fast] == ["a", "ab", "abc", "abcd"]
     assert [item.value for item in await collect_items(slow, asynchronous)] == ["abc", "abcd"]
-    if isinstance(short, AsyncGenerator):
-        await short.aclose()
-    else:
-        short.close()
-    assert all(getattr(s, "ag_frame" if asynchronous else "gi_frame") is None for s in sources)
-    assert all(call.kwargs["stream"] and "snapshot_interval" not in call.kwargs for call in send.call_args_list)
+    await close_items(short, asynchronous)
+    frame = "ag_frame" if asynchronous else "gi_frame"
+    assert all(getattr(s, frame) is None for s in sources)
+    for call in send.call_args_list:
+        assert call.kwargs["stream"]
+        assert "snapshot_interval" not in call.kwargs
     assert not hasattr(Result, "__instructor_snapshot_interval__")
 
 

@@ -3,7 +3,6 @@
 import io
 import json
 from contextlib import nullcontext
-from datetime import datetime, timedelta, timezone
 from functools import partial
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -11,40 +10,15 @@ from unittest.mock import Mock, patch
 import anthropic
 import pytest
 from anthropic.types import TextBlock
-from anthropic.types.messages import (
-    MessageBatch,
-    MessageBatchIndividualResponse,
-    MessageBatchRequestCounts,
-    MessageBatchSucceededResult,
-)
+from anthropic.types.messages import MessageBatchIndividualResponse, MessageBatchSucceededResult
 from hypothesis import given, strategies as st
 
 from instructor.batch.models import BatchJobInfo, BatchStatus
 from instructor.batch.providers.anthropic import AnthropicProvider
 from tests.coverage._anthropic import message
-from tests.coverage._batch import read
+from tests.coverage._batch import CREATED_AT, anthropic_batch as make_batch, read
 
 pytestmark = pytest.mark.unit
-
-
-CREATED_AT = datetime(2025, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
-
-
-def make_batch(batch_id="batch_123", status="ended", succeeded=2, errored=0, processing=0, canceled=0):
-    return MessageBatch(
-        id=batch_id,
-        archived_at=None,
-        cancel_initiated_at=CREATED_AT if status == "canceling" or canceled else None,
-        created_at=CREATED_AT,
-        ended_at=CREATED_AT + timedelta(minutes=1) if status == "ended" else None,
-        expires_at=CREATED_AT + timedelta(days=1),
-        processing_status=status,
-        request_counts=MessageBatchRequestCounts(
-            canceled=canceled, errored=errored, expired=0, processing=processing, succeeded=succeeded
-        ),
-        results_url="https://api.anthropic.com/v1/messages/batches/batch_123/results",
-        type="message_batch",
-    )
 
 
 def make_result(custom_id, text):
@@ -136,8 +110,7 @@ def test_results(api, tmp_path, monkeypatch, download, shape):
     ref = api.retrieve.return_value.id
     text = read(provider, tmp_path, download, ref)
     assert text == "\n".join(item.model_dump_json() for item in items) + ("\n" if download else "")
-    if shape != "errored":
-        assert "Café ☕ 東京" in text
+    assert ("Café ☕ 東京" in text) == (shape != "errored")
     api.retrieve.assert_called_once_with(ref)
     api.results.assert_called_once_with(ref)
 
@@ -157,28 +130,28 @@ def test_refuse_unfinished_results(api, tmp_path, download, status):
 def test_publish_after_final_result(api, tmp_path, command, fails):
     from instructor.cli import batch as cli
 
-    def stream(job):
-        assert job == "batch_123"
-        yield make_result("one", "first")
+    first, second = make_result("one", "first"), make_result("two", "second")
+
+    def stream():
+        yield first
         if fails:
             raise ConnectionError("stream interrupted")
-        yield make_result("two", "second")
+        yield second
 
-    api.results.side_effect = stream
+    api.results.return_value = stream()
     path = tmp_path / "results.jsonl"
-    path.write_text("previous\n")
-    if command == "download_file":
-        cli.download_file(batch_id="batch_123", download_file_path=str(path), provider="anthropic")
-    elif command == "results":
-        cli.results(batch_id="batch_123", output_file=str(path), model="anthropic/claude-sonnet-4-5")
-    else:
-        with pytest.raises(Exception, match="stream interrupted") if fails else nullcontext():
-            read(AnthropicProvider(), tmp_path, True)
+    path.write_bytes(b"previous\n")
+    download = {
+        "provider": AnthropicProvider().download_results,
+        "download_file": partial(cli.download_file, provider="anthropic"),
+        "results": partial(cli.results, model="anthropic/claude-sonnet-4-5"),
+    }[command]
+    with pytest.raises(Exception, match="stream interrupted") if fails and command == "provider" else nullcontext():
+        assert download("batch_123", str(path)) is None
+    api.results.assert_called_once_with("batch_123")
     assert list(tmp_path.iterdir()) == [path]
-    if fails:
-        assert path.read_bytes() == b"previous\n"
-    else:
-        assert [json.loads(row)["custom_id"] for row in path.read_text().splitlines()] == ["one", "two"]
+    data = f"{first.model_dump_json()}\n{second.model_dump_json()}\n".encode()
+    assert path.read_bytes() == (b"previous\n" if fails else data)
 
 
 @given(st.integers(0, 6), st.booleans())
@@ -186,30 +159,28 @@ def test_result_stream_keeps_its_sdk_client_alive(n, fails):
     """ff198b6c. Close the client once, after the last read, even on failure."""
     import weakref
 
+    def results(owner, ref):
+        assert ref == "batch_123"
+        for i in range(n):
+            assert owner() is not None
+            OwnedClient.close.assert_not_called()
+            yield make_result(str(i), "streamed")
+        assert owner() is not None
+        OwnedClient.close.assert_not_called()
+        if fails:
+            raise ConnectionError("interrupted")
+
     class OwnedClient:
         close = Mock()
 
         def __init__(self):
-            owner = weakref.ref(self)
+            api = SimpleNamespace(retrieve=make_batch, results=partial(results, weakref.ref(self)))
+            self.messages = SimpleNamespace(batches=api)
 
-            def results(ref):
-                for i in range(n):
-                    assert owner() and not OwnedClient.close.called
-                    yield make_result(str(i), "streamed")
-                assert ref == "batch_123" and owner() and not OwnedClient.close.called
-                if fails:
-                    raise ConnectionError("interrupted")
-
-            self.messages = SimpleNamespace(batches=SimpleNamespace(retrieve=make_batch, results=results))
-
-    with patch.object(anthropic, "Anthropic", OwnedClient):
-        retrieve = AnthropicProvider().retrieve_results
-        if fails:
-            with pytest.raises(Exception, match="interrupted"):
-                retrieve("batch_123")
-        else:
-            rows = retrieve("batch_123").splitlines()
-            assert [int(json.loads(row)["custom_id"]) for row in rows] == list(range(n))
+    outcome = pytest.raises(Exception, match="interrupted") if fails else nullcontext()
+    with patch.object(anthropic, "Anthropic", OwnedClient), outcome:
+        rows = AnthropicProvider().retrieve_results("batch_123").splitlines()
+        assert [int(json.loads(row)["custom_id"]) for row in rows] == list(range(n))
     OwnedClient.close.assert_called_once_with()
 
 
@@ -220,7 +191,8 @@ def test_anthropic_jobs_accept_native_sdk_statuses(n, status):
     canceled = n if status == "ended" else 0
     batch = make_batch(status=status, processing=n - canceled, canceled=canceled)
     job = BatchJobInfo.from_anthropic(batch.model_dump())
-    assert job.status is states[status] and job.raw_status == status
+    assert job.status is states[status]
+    assert job.raw_status == status
     assert job.timestamps.cancelled_at == batch.cancel_initiated_at
     assert job.timestamps.completed_at == batch.ended_at
     assert job.request_counts.total == n + 2

@@ -71,8 +71,7 @@ def _metadata(handler: HandlerType, positional: int, kwargs: dict[str, Any]) -> 
     if isinstance(handler, FunctionType) and not handler.__dict__:
         # Plain functions need no Signature objects or annotation evaluation.
         code = handler.__code__
-        bound = min(positional, code.co_argcount)
-        used = code.co_varnames[code.co_posonlyargcount : bound]
+        used = code.co_varnames[code.co_posonlyargcount : min(positional, code.co_argcount)]
         accepts_any = bool(code.co_flags & CO_VARKEYWORDS)
         names = code.co_varnames[code.co_posonlyargcount : code.co_argcount + code.co_kwonlyargcount]
     else:
@@ -83,9 +82,10 @@ def _metadata(handler: HandlerType, positional: int, kwargs: dict[str, Any]) -> 
         used = tuple(p.name for p in params[:positional] if p.kind == Parameter.POSITIONAL_OR_KEYWORD)
         accepts_any = any(p.kind == Parameter.VAR_KEYWORD for p in params)
         names = tuple(p.name for p in params if p.kind in (Parameter.POSITIONAL_OR_KEYWORD, Parameter.KEYWORD_ONLY))
-    if accepts_any and not used:
-        return kwargs
-    return {k: v for k, v in kwargs.items() if (accepts_any or k in names) and k not in used}
+    if accepts_any:
+        return {k: v for k, v in kwargs.items() if k not in used}
+    names = names[len(used) :]
+    return {k: v for k, v in kwargs.items() if k in names}
 
 
 class Hooks:
@@ -107,16 +107,15 @@ class Hooks:
 
     def emit(self, hook_name: HookName, *args: Any, **kwargs: Any) -> None:
         """Call a snapshot of the registered handlers and warn on callback failures."""
+        copy_args = deepcopy if hook_name is HookName.COMPLETION_USAGE else tuple
         for handler in tuple(self._handlers.get(hook_name, ())):
             try:
-                values = deepcopy(args) if hook_name is HookName.COMPLETION_USAGE else args
-                handler(*values, **(_metadata(handler, len(args), kwargs) if kwargs else kwargs))
+                handler(*copy_args(args), **(_metadata(handler, len(args), kwargs) if kwargs else kwargs))
             except Exception as error:
-                try:
-                    warnings.warn(f"Error in {hook_name.value} handler ({type(error).__name__})", stacklevel=1)
-                except UserWarning as warning:
-                    # Warning-as-error must not expose the provider or handler traceback.
-                    raise warning from None
+                warning = UserWarning(f"Error in {hook_name.value} handler ({type(error).__name__})")
+                # Keep private provider details out of warnings-as-errors.
+                warning.__suppress_context__ = True
+                warnings.warn(warning, stacklevel=1)
 
     def emit_completion_arguments(self, *args: Any, **kwargs: Any) -> None:
         self.emit(HookName.COMPLETION_KWARGS, *args, **kwargs)
@@ -140,11 +139,12 @@ class Hooks:
     def off(self, hook_name: HookNameType, handler: HandlerType) -> None:
         """Unregister one occurrence of a handler."""
         key = self.get_hook_name(hook_name)
-        handlers = self._handlers.get(key)
-        if handlers and handler in handlers:
-            handlers.remove(handler)
-            if not handlers:
-                del self._handlers[key]
+        handlers = self._handlers.get(key, [])
+        if handler not in handlers:
+            return
+        handlers.remove(handler)
+        if not handlers:
+            del self._handlers[key]
 
     def clear(self, hook_name: HookNameType | None = None) -> None:
         """Clear handlers for a specific event or all events."""

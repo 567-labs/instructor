@@ -126,7 +126,10 @@ case is missing, a request fails or a test skips unexpectedly.
 ## Code Style Guidelines
 
 <!-- --8<-- [start:style] -->
-Ruff limits McCabe complexity to 6 per function in `instructor/` and `tests/`.
+CI limits both McCabe and cognitive complexity to 6 per function in `instructor/`
+and `tests/`. Ruff counts decision paths. Complexipy gives extra weight to nested
+control flow. Prefer a shared rule, an early return or a parameterized test to
+another special case.
 Use Ruff for formatting and ty to check the return type inferred from `response_model`.
 
 ### Conventional Comments
@@ -149,6 +152,7 @@ groups as CI. These commands run from the repository root on a POSIX shell.
 ```bash
 uv sync --locked --python 3.11 --group sdk-tests --group lint
 uv run --no-sync ruff check .
+uvx --no-build complexipy@9.0.0 --isolated --no-ignore --failed --max-complexity-allowed 6 --cache-dir .cache/complexipy instructor tests
 uv run --no-sync ruff format --check .
 scripts/check_types.sh
 for group in focused core v2; do

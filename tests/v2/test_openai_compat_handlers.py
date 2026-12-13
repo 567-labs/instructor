@@ -11,7 +11,7 @@ from instructor.v2.providers.openrouter.handlers import (
     handle_openrouter_structured_outputs,
 )
 from tests.coverage._openai import chat_completion
-from tests.v2._answers import Answer
+from tests.v2._answers import Answer, wire_schema
 
 CHOICES = {
     Provider.OPENAI: {"type": "function", "function": {"name": "Answer"}},
@@ -25,7 +25,8 @@ def test_openrouter_schema_retries_ask_for_json():
     handlers = mode_registry.get_handlers(Provider.OPENROUTER, Mode.JSON_SCHEMA)
     request = handlers.reask_handler({"messages": []}, chat_completion(content="{}"), ValueError("Missing amount"))
     feedback = request["messages"][-1]["content"]
-    assert "JSON" in feedback and "Missing amount" in feedback
+    assert "JSON" in feedback
+    assert "Missing amount" in feedback
 
 
 class Address(BaseModel):
@@ -52,20 +53,16 @@ def test_tools_requests_own_their_function_schema(provider, suffix):
 
 
 def _request_schema(path):
-    mode = Mode.TOOLS if path in ("tools", "plain") else Mode.JSON_SCHEMA
-    prepare = (
-        handle_openrouter_structured_outputs
-        if path == "router"
-        else mode_registry.get_handlers(Provider.OPENAI, mode).request_handler
-    )
-    _, request = prepare(User, {"strict": path == "tools"} if path in ("tools", "relaxed") else {})
-    assert "strict" not in request
-    if mode == Mode.TOOLS:
-        spec = request["tools"][0]["function"]
-        return spec, spec["parameters"]
-    assert request["response_format"]["type"] == "json_schema"
-    spec = request["response_format"]["json_schema"]
-    return spec, spec["schema"]
+    mode, options = {
+        "tools": (Mode.TOOLS, {"strict": True}),
+        "plain": (Mode.TOOLS, {}),
+        "relaxed": (Mode.JSON_SCHEMA, {"strict": False}),
+    }.get(path, (Mode.JSON_SCHEMA, {}))
+    prepare = mode_registry.get_handlers(Provider.OPENAI, mode).request_handler
+    if path == "router":
+        prepare = handle_openrouter_structured_outputs
+    _, request = prepare(User, options)
+    return wire_schema(mode, request)
 
 
 @given(paths=st.lists(st.sampled_from(["tools", "schema", "router", "plain", "relaxed"]), min_size=1, max_size=12))
@@ -73,12 +70,14 @@ def test_strict_schemas_are_recursive_and_isolated_across_calls(paths):
     for path in paths:
         spec, schema = _request_schema(path)
         assert spec["name"] == "User"
-        strict = path not in ("plain", "relaxed")
-        assert spec.get("strict") is (True if strict else None)
+        relaxed = path in ("plain", "relaxed")
+        assert ("strict" in spec) != relaxed
+        assert spec.get("strict", True) is True
         for node, optional in ((schema, "tags"), (schema["$defs"]["Address"], "city")):
             assert node["type"] == "object"
-            assert node.get("additionalProperties") is (False if strict else None)
-            keys = set(node["properties"])
-            assert set(node["required"]) == (keys if strict else keys - {optional})
-            assert ("default" in node["properties"][optional]) != strict
+            assert ("additionalProperties" in node) != relaxed
+            assert node.get("additionalProperties", False) is False
+            assert set(node["required"]) | {optional} == node["properties"].keys()
+            assert (optional not in node["required"]) == relaxed
+            assert ("default" in node["properties"][optional]) == relaxed
             node["properties"].clear()  # A caller must never poison the next request.

@@ -82,14 +82,15 @@ def get_provider(base_url: str) -> Provider:
     try:
         parts = urlsplit(url if "://" in url or url.startswith("/") else "//" + url)
         host = parts.hostname or ""
-        if host == "localhost" and parts.port == 11434:
-            return Provider.OLLAMA
+        match host:
+            case "localhost" if parts.port == 11434:
+                return Provider.OLLAMA
+            case _ if host in ENDPOINT_HOSTS:
+                return ENDPOINT_HOSTS[host]
+            case _ if host.endswith(".x.ai"):
+                return Provider.XAI
     except ValueError:
         return Provider.UNKNOWN
-    if gateway := ENDPOINT_HOSTS.get(host):
-        return gateway
-    if host == "x.ai" or host.endswith(".x.ai"):
-        return Provider.XAI
     return next(
         (p for part in (host, parts.path) for name, p in LEGACY_HOST_NAMES.items() if name in part), Provider.UNKNOWN
     )

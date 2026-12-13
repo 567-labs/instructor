@@ -5,7 +5,6 @@ from copy import deepcopy
 from json import JSONDecodeError
 from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import AsyncMock, Mock
 
 import pytest
 from hypothesis import given, settings, strategies as st
@@ -13,7 +12,7 @@ from hypothesis import given, settings, strategies as st
 import instructor
 import instructor.core.exceptions as public
 from instructor.v2.core import errors
-from tests.coverage._streams import resolve
+from tests.coverage._streams import mock_call, resolve
 from tests.v2._answers import Value
 
 ATTEMPTS = [public.FailedAttempt(1, ValueError("bad"), "partial")]
@@ -124,9 +123,12 @@ def test_cyclic_attempts_keep_their_identity_after_copy_and_pickle(protocol, cou
     for i, node in enumerate(nodes):
         node.failed_attempts = [public.FailedAttempt(1, nodes[(i + 1) % count])]
     root = nodes[0]
+    text = str(root)
+    assert "..." in text
+    assert "root" in text
     for copy in (deepcopy(root), pickle.loads(pickle.dumps(root, protocol))):
-        assert copy is not root and str(copy) == str(root)
-        assert "..." in str(copy) and "root" in str(copy)
+        assert copy is not root
+        assert str(copy) == text
         link = copy
         for _ in nodes:
             assert isinstance(link, public.InstructorError) and link.failed_attempts
@@ -145,7 +147,7 @@ def test_legacy_pickle_constructor_still_accepts_inline_state():
 async def test_patching_a_client_preserves_truncation_errors(asynchronous, retries):
     """5e8e2d57, #2273. Never wrap or retry an exception raised by the client."""
     error = public.IncompleteOutputException(last_completion=object())
-    send = (AsyncMock if asynchronous else Mock)(side_effect=error)
+    send = mock_call(asynchronous, side_effect=error)
     client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=send)))
     assert instructor.patch(cast(Any, client)) is client
     with pytest.raises(public.IncompleteOutputException) as caught:

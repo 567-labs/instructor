@@ -5,43 +5,35 @@ from unittest.mock import Mock
 
 import pytest
 from hypothesis import given, strategies as st
-from pydantic import BaseModel
 
 from instructor.v2.core.providers import Mode, Provider
 from instructor.v2.core.registry import mode_registry
 from instructor.v2.core.retry import retry_sync_v2
+from tests._models import User, turn
 from tests.coverage._openai import chat_completion, tool_call
-
-
-class Answer(BaseModel):
-    name: str
-    age: int
-
-
-def reply(**fields):
-    return chat_completion(content="stub", tool_calls=[tool_call("Answer", fields)], usage=True)
 
 
 @given(st.text(max_size=32), st.integers(0, 130))
 def test_retry_preserves_caller_and_repairs_missing_field(name, age):
     """47fdb2ca (#2417). A reask must replay the failed call without changing the original history."""
-    original = [{"role": "user", "content": f"{name} is {age} years old"}]
+    original = turn(f"{name} is {age} years old")
     turns = deepcopy(original)
-    expected = Answer(name=name, age=age)
-    send = Mock(side_effect=[reply(name=name), reply(**expected.model_dump())])
+    expected = User(name=name, age=age)
+    calls = [tool_call("User", fields) for fields in ({"name": name}, expected.model_dump())]
+    send = Mock(side_effect=[chat_completion(content="stub", tool_calls=[call], usage=True) for call in calls])
     handlers = mode_registry.get_handlers(Provider.OPENAI, Mode.TOOLS)
-    model, options = handlers.request_handler(Answer, {"model": "test", "messages": turns})
+    model, options = handlers.request_handler(User, {"model": "test", "messages": turns})
     result = retry_sync_v2(send, model, Provider.OPENAI, Mode.TOOLS, None, 2, (), options, True)
-    assert isinstance(result, Answer) and result.model_dump() == expected.model_dump()
+    assert isinstance(result, User) and result.model_dump() == expected.model_dump()
     assert send.call_count == 2 and send.call_args.kwargs["messages"][-1]["tool_call_id"] == "call_1"
     assert turns == original
 
 
-@pytest.mark.parametrize("model", [Answer, None])
+@pytest.mark.parametrize("model", [User, None])
 @given(text=st.text(min_size=1, max_size=32), system=st.booleans(), parts=st.booleans())
 def test_gemini_conversion_is_repeatable_including_hoisted_system_parts(model, text, system, parts):
     """03bf7803 (#2716). Injection and conversion must both leave the source list untouched."""
-    turns = [{"role": "user", "content": [{"type": "text", "text": text}] if parts else text}]
+    turns = turn([{"type": "text", "text": text}] if parts else text)
     if system:
         turns.insert(0, {"role": "system", "content": "policy"})
     original = deepcopy(turns)

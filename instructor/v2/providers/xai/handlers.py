@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Iterable
 from functools import partial
+from itertools import chain
 from typing import Any, cast
 
 from pydantic import BaseModel
@@ -18,7 +19,7 @@ from instructor.v2.core.protocols import Model, Payload, Request, Validation
 from instructor.v2.core.providers import Mode
 from instructor.v2.core.response_model import _ensure_schema
 from instructor.v2.core.streaming import JSONPromptHandler
-from instructor.v2.core.tools import function_json
+from instructor.v2.core.tools import class_name, function_json
 from instructor.v2.core.wire_schema import _derived_schema, wire_schema
 from instructor.v2.dsl.parallel import ParallelBase as ParallelBase
 from instructor.v2.dsl.parallel import function_arguments
@@ -38,26 +39,23 @@ def _part(part: Any, chat: Any) -> Any:
     raise ValueError("Only string content supported outside typed xAI text and image blocks")
 
 
-def _convert_messages_with_chat(messages: list[Payload], chat: Any) -> list[Any]:
+def _message(message: Payload, chat: Any) -> Any:
+    role, content = message["role"], message.get("content", "")
+    if not isinstance(content, str) and (role == "tool" or not isinstance(content, list) or not content):
+        raise ValueError("Only string content supported for bare xAI messages and tool results")
+    if role == "tool":
+        return chat.tool_result(content)
+    if role not in ("user", "assistant", "system"):
+        raise ValueError(f"Unsupported role: {role}")
+    parts = [_part(p, chat) for p in content] if isinstance(content, list) else [chat.text(content)]
+    return getattr(chat, role)(*parts)
+
+
+def _convert_messages(messages: list[Payload], chat: Any = None) -> list[Any]:
+    chat = chat or __getattr__("xchat")
     if chat is None:
         raise ImportError("xai_sdk is required for xAI provider")
-    converted = []
-    for message in messages:
-        role, content = message["role"], message.get("content", "")
-        if not isinstance(content, str) and (role == "tool" or not isinstance(content, list) or not content):
-            raise ValueError("Only string content supported for bare xAI messages and tool results")
-        if role == "tool":
-            converted.append(chat.tool_result(content))
-        elif role in ("user", "assistant", "system"):
-            parts = [_part(p, chat) for p in content] if isinstance(content, list) else [chat.text(content)]
-            converted.append(getattr(chat, role)(*parts))
-        else:
-            raise ValueError(f"Unsupported role: {role}")
-    return converted
-
-
-def _convert_messages(messages: list[Payload]) -> list[Any]:
-    return _convert_messages_with_chat(messages, __getattr__("xchat"))
+    return [_message(message, chat) for message in messages]
 
 
 def reask_xai_json(kwargs: Payload, response: Any, exception: Exception):
@@ -111,14 +109,20 @@ def _outputs(event: Any) -> Generator[Any]:
             yield output
 
 
+def _raw(response: Any) -> Any:
+    """Native parse and streaming pair the response with a model or a delta."""
+    return response[0] if isinstance(response, tuple) and response else response
+
+
+# Normalize xAI's wire enums before applying the common refusal and length policy.
+_STOPS = {1: "length", 2: "length", 5: "REASON_TIME_LIMIT", "REASON_MAX_LEN": "length", "REASON_MAX_CONTEXT": "length"}
+
+
 def _truncated(event: Any) -> bool:
-    # Native samples and stream pairs expose a name. Protobuf chunks use the wire enum value.
-    response = event[0] if isinstance(event, tuple) and event else event
     limited = False
-    for output in _outputs(response):
+    for output in _outputs(_raw(event)):
         reason = getattr(output, "finish_reason", None)
-        limited |= check_stop(event, "REASON_TIME_LIMIT" if reason == 5 else reason)
-        limited |= reason in ("REASON_MAX_LEN", "REASON_MAX_CONTEXT", 1, 2)
+        limited |= check_stop(event, _STOPS.get(reason, reason))
     return limited
 
 
@@ -130,27 +134,25 @@ class _Snapshots(_ChatStream):
         self.previous: dict[int, str] = {}
         self.slots: dict[str, int] = {}
 
-    def feed(self, chunk: Any) -> Generator[str]:
-        if _truncated(chunk) and (self.require_complete or not self.single_model):
+    def feed(self, chunk: Any) -> Iterable[str]:
+        if _truncated(chunk):
             self.incomplete_chunk = chunk
-        native = isinstance(chunk, tuple)
-        if native:
+        if self.mode is Mode.PARALLEL_TOOLS:
+            return ()
+        if isinstance(chunk, tuple):
             response, delta = chunk
-            parts = (response if self.mode is Mode.TOOLS else delta,)
-        else:
-            parts = (getattr(output, "delta", output) for output in _outputs(chunk))
-        for part in parts:
-            if self.mode == Mode.TOOLS:
-                yield from self._calls(part, native)
-            elif self.mode in (Mode.JSON_SCHEMA, Mode.MD_JSON) and (text := getattr(part, "content", None)):
-                yield from self.content(text)
+            if self.mode is Mode.TOOLS:
+                return self._tools(getattr(response, "tool_calls", None) or (), native=True)
+            return self._delta(delta)
+        return chain.from_iterable(self._delta(getattr(output, "delta", output)) for output in _outputs(chunk))
 
-    def _calls(self, part: Any, native: bool) -> Generator[str]:
-        for slot, value in self.arguments(getattr(part, "tool_calls", None), self.slots):
-            if not value and not (native and isinstance(value, dict)):
-                continue
-            if isinstance(value, dict):
-                value = json.dumps(value)
+    def _tools(self, calls: Any, native: bool = False) -> Generator[str]:
+        for slot, value in self.arguments(calls, self.slots):
+            match value:
+                case dict() if native or value:
+                    value = json.dumps(value)
+                case _ if not value:
+                    continue
             delta = value.removeprefix(self.previous.get(slot, ""))
             self.previous[slot] = value
             if delta:
@@ -159,6 +161,7 @@ class _Snapshots(_ChatStream):
 
 class XAIHandlerBase(ChatHandler):
     _provider = "xAI"
+    _name = staticmethod(class_name)
     _stream = _Snapshots
     _lazy = True
     _truncated = staticmethod(_truncated)
@@ -177,18 +180,18 @@ class XAIHandlerBase(ChatHandler):
         return response_model, request
 
     def _parse_completion(self, response: Any, model: Model, validate: Validation) -> Any:
-        if self.mode is Mode.JSON_SCHEMA and isinstance(response, tuple) and len(response) == 2:
-            if isinstance(response[1], BaseModel):
-                return response[1]
-        text = _payload(response, self.mode, validate.tool_name or model.__name__)
+        match self.mode, response:
+            case Mode.JSON_SCHEMA, tuple((_, BaseModel() as parsed)):
+                return parsed
+        text = _payload(response, self.mode, self._name(model, validate.tool_name), validate.require_name)
         if validate.strict is None:
             return validate.json(model, text)
         return _validate_model_from_json(model, text, validate.context, validate.strict)
 
 
-def _payload(response: Any, mode: Mode, name: str) -> str:
-    if mode == Mode.TOOLS and (calls := getattr(response, "tool_calls", None)):
-        return function_json(response, calls, name)
+def _payload(response: Any, mode: Mode, name: str, require_name: bool = False) -> str:
+    if mode == Mode.TOOLS and ((calls := getattr(response, "tool_calls", None)) or require_name):
+        return function_json(response, calls, name, require_name=require_name)
     if text := _response_text(response):
         return text if mode == Mode.JSON_SCHEMA else extract_json_from_codeblock(text)
     error = {
@@ -231,8 +234,7 @@ class XAIJSONSchemaHandler(XAIHandlerBase):
 
     @staticmethod
     def _finalize_parsed_result(response_model: Model | ParallelBase, response: Any, parsed: Any) -> Any:
-        raw = response[0] if isinstance(response, tuple) else response
-        return XAIHandlerBase._finalize_parsed_result(response_model, raw, parsed)
+        return XAIHandlerBase._finalize_parsed_result(response_model, _raw(response), parsed)
 
 
 def _md_instruction(model: Model) -> str:

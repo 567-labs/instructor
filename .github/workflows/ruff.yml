@@ -42,3 +42,4 @@ jobs:
           bash scripts/core_requirements.sh
           uv run --frozen --only-group lint ruff check .
           uv run --frozen --only-group lint ruff format --check .
+          uvx --no-build complexipy@9.0.0 --isolated --no-ignore --failed --max-complexity-allowed 6 --cache-dir .cache/complexipy instructor tests

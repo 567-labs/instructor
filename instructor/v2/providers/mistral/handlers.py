@@ -10,6 +10,8 @@ from instructor.v2.core.messages import reask_tools, replay_chat, tool_correctio
 from instructor.v2.core.protocols import Model, Payload, Request, Validation
 from instructor.v2.core.providers import Mode
 from instructor.v2.core.streaming import JSONPromptHandler
+from instructor.v2.core.utils import _unseen
+from instructor.v2.core.wire_schema import Schema, schema_children, wire_schema
 from instructor.v2.dsl.parallel import ParallelBase as ParallelBase
 from instructor.v2.dsl.parallel import function_arguments
 from instructor.v2.dsl.simple_type import AdapterBase as AdapterBase
@@ -55,6 +57,22 @@ class MistralToolsHandler(MistralHandlerBase):
         return iter(values)
 
 
+def _strict_schema(model: Model) -> Schema:
+    schema = wire_schema(model)
+    pending = [schema]
+    for node in _unseen(pending):
+        if node.get("type") == "object":
+            node["additionalProperties"] = False
+        pending.extend(child for _, child in schema_children(node))
+    return schema
+
+
+def mistral_response_format(model: Model) -> Schema:
+    """Keep optional fields and literal examples intact when closing schema objects."""
+    spec = {"name": model.__name__, "schema": wire_schema(model, _strict_schema), "strict": True}
+    return {"type": "json_schema", "json_schema": spec}
+
+
 class MistralJSONSchemaHandler(MistralHandlerBase):
     mode = Mode.JSON_SCHEMA
 
@@ -62,10 +80,8 @@ class MistralJSONSchemaHandler(MistralHandlerBase):
         self._register_streaming_from_kwargs(response_model, kwargs)
         if response_model is None:
             return None, kwargs
-        from mistralai.extra import response_format_from_pydantic_model
-
         kwargs = with_messages(kwargs)
-        kwargs["response_format"] = response_format_from_pydantic_model(response_model)
+        kwargs["response_format"] = mistral_response_format(response_model)
         kwargs.pop("tools", None)
         kwargs.pop("tool_choice", None)
         return response_model, kwargs

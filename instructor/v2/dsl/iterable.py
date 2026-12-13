@@ -18,7 +18,13 @@ from instructor.v2.dsl._stream import _ToolCallStart
 from instructor.v2.dsl.simple_type import AdapterBase, unwrap_adapter
 
 _FRAME_LIMIT = 65_536
-_TASKS_PREFIX = re.compile(r'\{\s*"tasks"\s*:\s*\[')
+_TASKS_FRAME = re.compile(r'\{\s*"tasks"\s*:\s*(\[.*\])\}', re.DOTALL)
+_MODEL_VALIDATE_JSON = BaseModel.model_validate_json.__func__
+
+
+def _standard_json(task: type[BaseModel]) -> bool:
+    parse = getattr(task.model_validate_json, "__func__", None)
+    return parse is _MODEL_VALIDATE_JSON and isinstance(task.__pydantic_validator__, SchemaValidator)
 
 
 def _record_list(model: type[BaseModel]) -> SchemaValidator | None:
@@ -36,17 +42,9 @@ def _record_list(model: type[BaseModel]) -> SchemaValidator | None:
 
 
 def _records(task: type[BaseModel], chunk: str, options: dict[str, Any]) -> list[Any] | None:
-    # A complete, bounded frame can use native validation. Preserve callbacks and custom parsers.
-    if chunk[-1] == "}" and (match := _TASKS_PREFIX.match(chunk)):
-        chunk = chunk[match.end() - 1 : -1]
-    elif not chunk.startswith("["):
-        return None
-    if (
-        getattr(task.model_validate_json, "__func__", None) is not BaseModel.model_validate_json.__func__
-        or not isinstance(task.__pydantic_validator__, SchemaValidator)
-        or task.__new__ is not object.__new__
-        or hasattr(task, "__del__")
-    ):
+    if match := _TASKS_FRAME.fullmatch(chunk):
+        chunk = match[1]
+    if chunk[0] != "[" or not _standard_json(task) or task.__new__ is not object.__new__ or hasattr(task, "__del__"):
         return None
     validator = _per_revision(task, _record_list)
     if validator is None:
@@ -69,112 +67,113 @@ class _Scanner(_Delimiters, Generic[T]):
     frame: Callable[[str], list[T] | None] | None = None
     unwrap_tasks: bool = True
     require_closed_list: bool = False
-    depth: int = 0
+    depth: int = 0  # Open containers in the current item, excluding its surrounding array.
     wrapper: int = 0
     in_array: bool = False
-    member: int | None = None
+    member: int = 0  # Index in buffer of the current top-level object's key.
     buffer: list[str] = field(default_factory=list)
 
     def feed(self, chunk: str) -> Iterable[T]:
-        if isinstance(chunk, _ToolCallStart):
-            self.finish()
-            self.in_array = self.quoted = self.escaped = False
-            self.wrapper = 0
-            self.buffer.clear()
-        if len(chunk) != 1:
+        if type(chunk) is not str:
             return self._frame(chunk)
-        if not self.quoted and chunk in "{}[],":
-            return self._scan(chunk, (0,))
-        if self.escaped or chunk in '"\\':
-            self._quote(chunk)
+        match len(chunk):
+            case _ if self.quoted and chunk and '"' not in chunk and "\\" not in chunk:
+                self.escaped = False
+            case 1 if chunk in "{}[],":
+                return self._scan(chunk, (0,))
+            case 1:
+                self._quote(chunk)
+            case _:
+                return self._frame(chunk)
         if self.depth or self.in_array:
             self.buffer.append(chunk)
         return ()
 
     def _frame(self, chunk: str) -> Iterable[T]:
+        if isinstance(chunk, _ToolCallStart):
+            self.finish()
+            self.in_array = self.quoted = self.escaped = False
+            self.wrapper = 0
+            self.buffer.clear()
         if not chunk:
             return ()
-        if self.quoted and '"' not in chunk and "\\" not in chunk:
-            self.escaped = False
-            return self._scan(chunk, ())
-        if (
-            not (self.depth or self.in_array or self.wrapper or self.quoted)
-            and self.frame
-            and len(chunk) <= _FRAME_LIMIT
-            and chunk.endswith(("]}", "]"))
-            and (records := self.frame(chunk)) is not None
-        ):
+        idle = not (self.depth or self.in_array or self.wrapper or self.quoted)
+        complete = idle and len(chunk) <= _FRAME_LIMIT and chunk.endswith(("]}", "]"))
+        if complete and self.frame and (records := self.frame(chunk)) is not None:
             return records
         return self._scan(chunk, self._boundaries(chunk))
 
-    def _open(self, chunk: str, start: int, i: int) -> int:
-        array = chunk[i] == "["
-        if array and self.depth == 1 and self.member is not None:
-            # Read only this top-level key. Earlier fields may themselves contain arrays.
-            prefix = "".join(self.buffer[self.member :]) + chunk[start:i]
-            key, colon, gap = prefix[1:].rpartition(":")
-            if colon and not gap.strip() and json.loads(key) == "tasks":
-                self.depth, self.wrapper = 0, 1
-        if not self.depth:
-            self.buffer.clear()
-            if array and not self.in_array:
-                self.in_array = True
-                return i + 1
-            start = i
-            self.member = 0 if self.unwrap_tasks and not self.in_array else None
-        self.depth += 1
-        return start
-
-    def _advance(self, chunk: str, start: int, i: int) -> int | None:
-        """Track an open container. None means its closing delimiter just arrived."""
-        c = chunk[i]
-        if self.wrapper and not self.in_array:
-            # Sibling fields after the tasks array are not tasks.
-            self.wrapper += (c in "{[") - (c in "}]")
-        elif c in "{[":
-            return self._open(chunk, start, i)
-        elif c == "," and self.depth == 1 and self.member is not None:
+    def _field(self, chunk: str, start: int, i: int) -> int:
+        """Track the current key of a top-level object, including escaped spellings."""
+        if chunk[i] == ",":
             self.buffer.append(chunk[start:i])
             self.member = len(self.buffer)
             return i
-        elif self.depth and c in "}]":
-            self.depth -= 1
-            if not self.depth:
-                return None
+        prefix = "".join(self.buffer[self.member :]) + chunk[start:i]
+        key, colon, gap = prefix[1:].rpartition(":")
+        if colon and not gap.strip() and json.loads(key) == "tasks":
+            self.wrapper, self.depth, self.in_array = 1, 0, True
+            self.buffer.clear()
+            return i + 1
+        self.depth += 1
         return start
+
+    def _advance(self, chunk: str, start: int, i: int) -> int:
+        c = chunk[i]
+        if self.depth == 1 and not self.in_array and self.unwrap_tasks and c in "[,":
+            return self._field(chunk, start, i)
+        change = (c in "{[") - (c in "}]")
+        if self.depth:
+            self.depth += change
+        elif self.wrapper and not self.in_array:
+            self.wrapper += change  # Sibling fields after the tasks array are not tasks.
+        elif change == 1:
+            self.member = 0
+            self.in_array = c == "["
+            self.depth = int(c == "{")
+            return i + self.in_array  # "[" surrounds the items. "{" starts one.
+        return start
+
+    def _take(self, text: str, end: int, scalar: bool = False) -> tuple[T, ...]:
+        if self.buffer:
+            self.buffer.append(text)
+            text = "".join(self.buffer)
+            self.buffer.clear()
+        if not scalar or self.unwrap_tasks and (text := text.strip()):
+            return (self.item(text, end),)
+        return ()
 
     def _scan(self, chunk: str, edges: Iterable[int]) -> Generator[T]:
         start = 0
         for i in edges:
-            if self.in_array and not self.depth and chunk[i] in ",]":
-                self.in_array = chunk[i] == ","
-                end = i  # A scalar ends before its separator.
-            elif (pos := self._advance(chunk, start, i)) is not None:
-                start = pos
-                continue
-            else:
-                end = i + 1
-            self.buffer.append(chunk[start:end])
-            text = "".join(self.buffer)
-            self.buffer.clear()
-            if end > i or self.unwrap_tasks and (text := text.strip()):
-                yield self.item(text, end)
-            start = i + 1
-        if start < len(chunk) and (self.depth or self.in_array):
+            c = chunk[i]
+            between = self.in_array and not self.depth
+            match c:
+                case "{" | "[" if between:
+                    self.depth = 1
+                    self.buffer.clear()
+                    start = i
+                case "}" | "]" if self.depth == 1:
+                    self.depth = 0
+                    yield from self._take(chunk[start : i + 1], i + 1)
+                    start = i + 1
+                case "," | "]" if between:
+                    self.in_array = c == ","
+                    yield from self._take(chunk[start:i], i, scalar=True)
+                    start = i + 1
+                case _:
+                    start = self._advance(chunk, start, i)
+        if self.depth or self.in_array:
             self.buffer.append(chunk[start:])
 
-    def finish(self) -> None:
-        # Providers can signal a normal stop between items. Raw consumers
-        # can also require a syntactically closed outer list.
-        if (
-            self.depth
-            or any(part.strip() for part in self.buffer)
-            or self.require_closed_list
-            and (self.wrapper or self.in_array)
-        ):
+    def finish(self) -> tuple[()]:
+        # Providers can stop between items. Raw callers may require a closed list.
+        open_list = self.require_closed_list and (self.wrapper or self.in_array)
+        if self.depth or open_list or any(part.strip() for part in self.buffer):
             from instructor.v2.core.errors import IncompleteOutputException
 
             raise IncompleteOutputException(message="The stream ended inside an unfinished item or list.")
+        return ()
 
 
 class _TaskObjects(_Scanner[tuple[str, int]]):
@@ -210,12 +209,15 @@ class IterableBase(_stream.Extract[T]):
             and getattr(read, "__func__", None) is IterableBase.extract_cls_task_type.__func__
             and options.keys() <= {"strict", "context"}
         ):
-            parse = task.model_validate_json
-            return _Scanner(
-                lambda part, _: cast(T, parse(part, **options)),
-                lambda chunk: _records(task, chunk, options),
-                require_closed_list=require_closed_list,
-            )
+            if _standard_json(task):
+                strict, context = options.get("strict"), options.get("context")
+                # Look up the validator per item so a model rebuild still takes effect.
+                return _Scanner(
+                    lambda part, _: task.__pydantic_validator__.validate_json(part, strict=strict, context=context),
+                    lambda chunk: _records(task, chunk, options),
+                    require_closed_list=require_closed_list,
+                )
+            read = cast(Callable[..., T], task.model_validate_json)
         return _Scanner(lambda part, _: read(part, **options), require_closed_list=require_closed_list)
 
     @classmethod
@@ -223,7 +225,6 @@ class IterableBase(_stream.Extract[T]):
         cls, json_chunks: AsyncIterable[str], **kwargs: Any
     ) -> AsyncGenerator[T]:
         """Process streaming chunks that contain a full tasks list."""
-
         async for chunk in json_chunks:
             for item in cls.tasks_from_task_list_chunks((chunk,), **kwargs):
                 yield item
@@ -240,19 +241,14 @@ class IterableBase(_stream.Extract[T]):
         cls, json_chunks: Iterable[str], *, require_closed_list: bool = False, **kwargs: Any
     ) -> Generator[T]:
         scanner = cls._reader(kwargs, require_closed_list)
-        for chunk in _frames(json_chunks):
-            yield from scanner.feed(chunk)
-        scanner.finish()
+        yield from _stream.decode(_frames(json_chunks), scanner)
 
     @classmethod
     async def tasks_from_chunks_async(
         cls, json_chunks: AsyncIterable[str], *, require_closed_list: bool = False, **kwargs: Any
     ) -> AsyncGenerator[T]:
-        scanner = cls._reader(kwargs, require_closed_list)
-        async for chunk in json_chunks:
-            for item in scanner.feed(chunk):
-                yield item
-        scanner.finish()
+        async for item in _stream.decode_async(json_chunks, cls._reader(kwargs, require_closed_list)):
+            yield item
 
     @classmethod
     def extract_cls_task_type(cls, task_json: str, **kwargs: Any) -> T:

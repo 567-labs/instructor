@@ -13,13 +13,13 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from instructor import Mode, Provider, patch
 from instructor.batch import BatchJob
-from instructor.v2.core.errors import IncompleteOutputException, ResponseParsingError
+from instructor.v2.core.errors import IncompleteOutputException, InstructorRetryException, ResponseParsingError
 from instructor.v2.core.registry import mode_registry
+from instructor.v2.core.tools import submitted_tool
 from instructor.v2.dsl.partial import Partial
-from tests.coverage._anthropic import tool
 from tests.coverage._batch import blocks, chat
 from tests.coverage._openai import chat_chunk, chat_completion, tool_call
-from tests.coverage._streams import parse_stream
+from tests.coverage._streams import chat_events, collect_items, mock_call, parse_stream, resolve, stream_source
 from tests.v2._answers import sdk_response
 
 
@@ -29,28 +29,26 @@ class Amount(BaseModel):
 
 
 @pytest.mark.parametrize(
-    "provider",
+    "provider,target,error",
     [
-        Provider.OPENAI,
-        Provider.MISTRAL,
-        Provider.WRITER,
-        Provider.ANTHROPIC,
-        Provider.XAI,
-        Provider.GENAI,
-        Provider.BEDROCK,
+        (Provider.OPENAI, "Total", ResponseParsingError),
+        (Provider.MISTRAL, "Total", ResponseParsingError),
+        (Provider.WRITER, "Total", ResponseParsingError),
+        (Provider.ANTHROPIC, "Total", ValidationError),
+        (Provider.XAI, "Amount", ResponseParsingError),
+        (Provider.GENAI, "Amount", ResponseParsingError),
+        (Provider.BEDROCK, "Amount", ResponseParsingError),
     ],
 )
 @given(values=st.lists(st.integers(), min_size=1, max_size=6, unique=True), pos=st.integers(0, 7))
-def test_exactly_one_requested_tool(provider, values, pos):
+def test_exactly_one_requested_tool(provider, target, error, values, pos):
     handler = mode_registry.get_handlers(provider, Mode.TOOLS)
-    target = "Amount" if provider in (Provider.XAI, Provider.GENAI, Provider.BEDROCK) else "Total"
     pos %= len(values)
     calls = [("Unrelated", {"cents": v}) for v in values]
 
     def parse():
         return handler.response_parser(sdk_response(provider, calls), Amount)
 
-    error = ValidationError if provider is Provider.ANTHROPIC else ResponseParsingError
     with pytest.raises(error):
         parse()
     calls[pos] = target, {"cents": values[pos]}
@@ -83,33 +81,111 @@ def test_dynamic_name_is_bound_to_the_actual_request():
     assert create(response_model=Dynamic, messages=[]).cents == 10
 
 
-@pytest.mark.parametrize("provider", [Provider.OPENAI, Provider.BEDROCK])
+def rename_tool(request, name):
+    """Edit the declaration and its forced choice together, as a request hook would."""
+    if config := request.get("config"):
+        config.tool_config.function_calling_config.allowed_function_names = [name]
+        config.tools[0].function_declarations[0].name = name
+        return config.tools
+    if config := request.get("toolConfig"):
+        config["toolChoice"]["tool"]["name"] = config["tools"][0]["toolSpec"]["name"] = name
+        return config["tools"]
+    choice, spec = request["tool_choice"], request["tools"][0]
+    choice.get("function", choice)["name"] = spec.get("function", spec)["name"] = name
+    return request["tools"]
+
+
+NATIVE_TOOLS = [Provider.OPENAI, Provider.OPENROUTER, Provider.ANTHROPIC, Provider.GENAI]
+
+
+@pytest.mark.parametrize("provider", [*NATIVE_TOOLS, Provider.BEDROCK])
 @given(name=st.text(alphabet="abc", min_size=1, max_size=12))
 def test_retry_selects_the_declaration_submitted_after_request_hooks(provider, name):
     """41c4636d. The default patched call allows a single correction."""
     from instructor.v2.core.hooks import Hooks
 
     hooks = Hooks()
+    sent = []
     names = iter(("before", name))
 
-    def rename(**request):
-        if provider is Provider.BEDROCK:
-            config = request["toolConfig"]
-            config["toolChoice"]["tool"]["name"] = config["tools"][0]["toolSpec"]["name"] = next(names)
-        else:
-            request["tool_choice"]["function"]["name"] = request["tools"][0]["function"]["name"] = next(names)
-
     def reply(**request):
-        spec = (
-            request["toolConfig"]["tools"][0]["toolSpec"]
-            if provider is Provider.BEDROCK
-            else request["tools"][0]["function"]
-        )
-        return sdk_response(provider, [(name, {"cents": int(spec["name"] == name)})])
+        sent.append(submitted_tool(request))
+        return sdk_response(provider, [(name, {"cents": len(sent)})])
+
+    hooks.on("completion:kwargs", lambda **r: rename_tool(r, next(names)))
+    create: Any = patch(create=reply, provider=provider)
+    assert create(response_model=Amount, messages=[], hooks=hooks).cents == 2
+    assert sent == ["before", name]
+
+
+@pytest.mark.parametrize("shape", [SimpleNamespace, dict])
+@pytest.mark.parametrize("model", ["gpt-6-luna", "gpt-5.4-pro"])
+def test_responses_match_the_submitted_function_even_when_the_reply_omits_declarations(shape, model):
+    from instructor.v2.core.hooks import Hooks
+
+    hooks = Hooks()
+
+    def rename(**request):
+        functions = request["tools"]
+        target = next(tool for tool in functions if tool["name"] != "search")
+        target["name"] = "Renamed"
+        functions.reverse()
 
     hooks.on("completion:kwargs", rename)
-    create: Any = patch(create=reply, provider=provider)
-    assert create(response_model=Amount, messages=[], hooks=hooks).cents == 1
+    anonymous = shape(type="function_call", arguments='{"cents":777}')
+    valid = shape(type="function_call", name="Renamed", arguments='{"cents":42}')
+    send = Mock(side_effect=[shape(output=[anonymous]), shape(output=[valid])])
+    create: Any = patch(create=send, mode=Mode.RESPONSES_TOOLS)
+    handler = mode_registry.get_handlers(Provider.OPENAI, Mode.RESPONSES_TOOLS)
+    _, prior = handler.request_handler(Amount, {})
+    caller = prior["tools"]
+    caller[0]["name"] = "search"
+    result = create(response_model=Amount, messages=[], model=model, tools=caller, hooks=hooks)
+    assert result.cents == 42
+    assert send.call_count == 2
+    feedback = send.call_args.kwargs["messages"][-1]["content"]
+    assert "Renamed" in feedback
+    assert "777" not in feedback
+
+
+@pytest.mark.parametrize("provider", NATIVE_TOOLS)
+def test_mixed_tools_require_the_submitted_name_on_samples_and_streams(provider):
+    from instructor.v2.core.hooks import Hooks
+
+    _, other = mode_registry.get_handlers(provider, Mode.TOOLS).request_handler(Amount, {})
+    original = submitted_tool(other)
+    assert original
+    [caller] = rename_tool(other, original)
+    hooks = Hooks()
+    hooks.on("completion:kwargs", lambda **r: rename_tool(r, "Renamed").insert(0, caller))
+    mixed = sdk_response(provider, [(original, {"cents": 7}), ("Renamed", {"cents": 42})])
+    raw = sdk_response(provider, [("", {"cents": 7})])
+    events = [raw] if provider == Provider.GENAI else chat_events(provider, Mode.TOOLS, "", ['{"cents":7}'])
+    create: Any = patch(create=Mock(side_effect=[mixed, raw, events]), provider=provider)
+    assert create(response_model=Amount, messages=[], hooks=hooks, max_retries=0).cents == 42
+    with pytest.raises(InstructorRetryException):
+        create(response_model=Amount, messages=[], hooks=hooks, max_retries=0)
+    with pytest.raises(IncompleteOutputException):
+        list(create(response_model=Partial[Amount], messages=[], hooks=hooks, stream=True))
+
+
+async def test_responses_stream_needs_identity_when_caller_tools_are_present(asynchronous):
+    def start(index, name):
+        return SimpleNamespace(
+            type="response.output_item.added", output_index=index, item=SimpleNamespace(type="function_call", name=name)
+        )
+
+    def args(index):
+        return SimpleNamespace(
+            type="response.function_call_arguments.delta", output_index=index, delta=json.dumps({"cents": index})
+        )
+
+    events = [args(0), start(1, None), args(1), start(2, Partial[Amount].__name__), args(2)]
+    send = mock_call(asynchronous, return_value=stream_source(events, asynchronous))
+    create: Any = patch(create=send, mode=Mode.RESPONSES_TOOLS)
+    reply = create(response_model=Partial[Amount], messages=[], stream=True, tools=[{"type": "web_search"}])
+    snapshots = await collect_items(await resolve(reply, asynchronous), asynchronous)
+    assert {item.cents for item in snapshots} == {2}
 
 
 def test_foreign_tool_is_retried_but_refusals_are_terminal():
@@ -159,6 +235,7 @@ def test_ambiguous_stream_identity_is_an_error(calls):
 
 def test_anthropic_stream_tracks_block_type_and_index():
     from instructor.v2.providers.anthropic.handlers import AnthropicToolsHandler
+    from tests.coverage._anthropic import tool
 
     events = [
         SimpleNamespace(type="content_block_start", index=n, content_block=block)
@@ -196,7 +273,14 @@ def test_responses_does_not_confuse_unidentified_and_named_calls():
     call = SimpleNamespace(type="function_call", name="Amount", arguments='{"cents":9}')
     custom = SimpleNamespace(type="custom_tool_call", name="Amount", input="opaque")
     assert handler.parse_response(SimpleNamespace(output=[custom, unnamed, call]), Amount).cents == 9
-    events = [SimpleNamespace(type="response.output_item.added", output_index=0, item=call)]
+    events = [
+        SimpleNamespace(type="response.output_item.added", output_index=0, item=SimpleNamespace()),
+        SimpleNamespace(type="response.output_item.added", output_index=0, item=call),
+        SimpleNamespace(type="response.output_text.delta", output_index=0, delta="unrelated"),
+        SimpleNamespace(type="response.function_call_arguments.delta", output_index=0, delta=call.arguments),
+        SimpleNamespace(type="response.output_text.delta", output_index=0, delta="unrelated"),
+    ]
+    assert list(handler.extract_streaming_json(events, "Amount")) == [call.arguments]
     with pytest.raises(IncompleteOutputException):
         list(handler.extract_streaming_json(events, "Other"))
 
@@ -211,21 +295,21 @@ def test_bedrock_rejects_ambiguous_or_blocked_output():
 
 
 @pytest.mark.parametrize("provider", [Provider.OPENAI, Provider.MISTRAL, Provider.WRITER])
-@given(value=st.integers(), target=st.booleans(), parallel=st.booleans())
-def test_chat_replays_only_declared_calls_and_pairs_every_reply(provider, value, target, parallel):
+@pytest.mark.parametrize("mode,parallel", [(Mode.TOOLS, False), (Mode.TOOLS, True), (Mode.MD_JSON, False)])
+@given(value=st.integers(), target=st.booleans())
+def test_chat_replays_only_declared_calls_and_pairs_every_reply(provider, mode, parallel, value, target):
     """A validation retry must never claim a foreign tool ran."""
     calls = [tool_call("Search", {"cents": value}, "other")]
     if target:
         calls.append(tool_call("Total", {"cents": value}, "requested"))
     raw = chat_completion(content="extract", tool_calls=calls)
-    for mode in (Mode.TOOLS, Mode.MD_JSON):
-        handler = mode_registry.get_handlers(provider, mode)
-        _, kwargs = handler.request_handler(Amount, {"messages": []})
-        if parallel and mode == Mode.TOOLS:
-            kwargs["tools"].append({"type": "function", "function": {"name": "Alternate"}})
-        turns = handler.reask_handler(kwargs, raw, ValueError("invalid amount"))["messages"]
-        sent = [call["id"] for turn in turns for call in turn.get("tool_calls", ())]
-        results = [turn["tool_call_id"] for turn in turns if turn["role"] == "tool"]
-        assert sent == results == (["requested"] if target and mode == Mode.TOOLS else [])
-        assert "invalid amount" in turns[-1]["content"]
+    handler = mode_registry.get_handlers(provider, mode)
+    _, kwargs = handler.request_handler(Amount, {"messages": []})
+    if parallel:
+        kwargs["tools"].append({"type": "function", "function": {"name": "Alternate"}})
+    turns = handler.reask_handler(kwargs, raw, ValueError("invalid amount"))["messages"]
+    sent = [call["id"] for turn in turns for call in turn.get("tool_calls", ())]
+    results = [turn["tool_call_id"] for turn in turns if turn["role"] == "tool"]
+    assert sent == results == (["requested"] if target and mode == Mode.TOOLS else [])
+    assert "invalid amount" in turns[-1]["content"]
     assert raw.choices[0].message.tool_calls == calls

@@ -10,9 +10,8 @@ import pytest
 from hypothesis import example, given, strategies as st
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from instructor import Provider
+from instructor import Mode, Provider
 from instructor.v2.core import errors
-from instructor.v2.core.mode import Mode
 from instructor.v2.core.registry import mode_registry
 from instructor.v2.dsl.parallel import ParallelBase, ParallelModel, VertexAIParallelModel, handle_parallel_model
 from instructor.v2.providers.anthropic.parallel import (
@@ -20,9 +19,8 @@ from instructor.v2.providers.anthropic.parallel import (
     handle_parallel_model as handle_anthropic_parallel_model,
 )
 from instructor.v2.providers.mistral.handlers import MistralToolsHandler
-from tests._models import User
-from tests.coverage._openai import chat_completion, tool_call
-from tests.v2._answers import Answer, sdk_response
+from tests._models import User, turn
+from tests.v2._answers import PARALLEL_CASES, Answer, sdk_response
 
 
 class Payment(BaseModel):
@@ -36,15 +34,13 @@ class Contact(BaseModel):
 
 
 class Payments:
-    class Record(BaseModel):
+    class Record(Payment):
         model_config = ConfigDict(title="Payment")
-        amount: int = 0
 
 
 class Contacts:
-    class Record(BaseModel):
+    class Record(Contact):
         model_config = ConfigDict(title="Contact")
-        name: str = ""
 
 
 @pytest.mark.parametrize(
@@ -58,7 +54,7 @@ def test_parallel_models_and_tools_reject_duplicate_schema_titles(factory):
 def test_mistral_preparation_rejects_duplicate_names() -> None:
     with pytest.raises(ValueError, match="unique.*Record"):
         MistralToolsHandler().prepare_request(
-            cast(Any, Iterable[Payment | Contact]), {"messages": [{"role": "user", "content": "Extract records"}]}
+            cast(Any, Iterable[Payment | Contact]), {"messages": turn("Extract records")}
         )
 
 
@@ -87,8 +83,7 @@ def test_vertex_uses_class_names_instead_of_schema_titles() -> None:
 def test_distinct_names_preserve_tool_call_routing() -> None:
     parallel = ParallelModel(Iterable[Payments.Record | Contacts.Record])
     assert ParallelModel(parallel) is parallel
-    calls = [tool_call("Payment", {"amount": 42}, "call_0"), tool_call("Contact", {"name": "Ada"}, "call_1")]
-    response = chat_completion(tool_calls=calls)
+    response = sdk_response(Provider.OPENAI, [("Payment", {"amount": 42}), ("Contact", {"name": "Ada"})])
     assert list(parallel.from_response(response, Mode.PARALLEL_TOOLS)) == [
         Payments.Record(amount=42),
         Contacts.Record(name="Ada"),
@@ -100,12 +95,7 @@ class Person(User):
 
 
 union = cast(type[BaseModel], Iterable[Person | Answer])
-parallel = pytest.mark.parametrize(
-    "provider,mode",
-    [(p, Mode.TOOLS) for p in (Provider.OPENAI, Provider.ANTHROPIC, Provider.MISTRAL)]
-    + [(p, Mode.PARALLEL_TOOLS) for p in (Provider.OPENAI, Provider.ANTHROPIC, Provider.XAI)],
-    ids=lambda p: p.value,
-)
+parallel = pytest.mark.parametrize("provider,mode", PARALLEL_CASES, ids=lambda p: p.value)
 
 
 @parallel
@@ -113,7 +103,7 @@ def test_parallel_declarations_preserve_names_and_tool_choice(provider, mode):
     handlers = mode_registry.get_handlers(provider, mode)
     empty = {"messages": []}
     missing, raw = handlers.request_handler(None, empty)
-    assert missing is None and (raw is empty if provider is Provider.XAI else raw == empty)
+    assert (missing, raw) == (None, empty)
     user = {"role": "user", "content": "find both"}
     source = dict(system="existing", messages=[dict(role="system", content="extract"), user])
     prepared, request = handlers.request_handler(union, source)
@@ -121,24 +111,27 @@ def test_parallel_declarations_preserve_names_and_tool_choice(provider, mode):
     if mode is Mode.PARALLEL_TOOLS:
         with pytest.raises(errors.ConfigurationError, match="stream=True"):
             handlers.request_handler(union, {"stream": True})
-    if mode is Mode.TOOLS or provider is Provider.ANTHROPIC:
+    if (provider, mode) in ((Provider.OPENAI, Mode.PARALLEL_TOOLS), (Provider.XAI, Mode.PARALLEL_TOOLS)):
+        assert isinstance(prepared, ParallelBase)
+        assert prepared.registry == {"Person": Person, "Answer": Answer}
+    else:
         assert prepared is union
-    else:
-        assert isinstance(prepared, ParallelBase) and prepared.registry == {"Person": Person, "Answer": Answer}
-    tools = request.get("tools") or request["_xai_tools"]
+    tools = request.get("tools", request.get("_xai_tools"))
     assert [t.get("function", t)["name"] for t in tools] == ["Person", "Answer"]
-    if provider is Provider.ANTHROPIC:
-        assert request["tool_choice"] == {"type": "auto"} and request["messages"] == [user]
-        assert request["system"] == [{"type": "text", "text": t} for t in ("existing", "extract")]
-        assert tools == handle_anthropic_parallel_model(union)
-        assert tools[0]["description"] == Person.__doc__
-        assert [t["input_schema"]["required"] for t in tools] == [["name", "age"], ["answer"]]
-        invalid = [None, object(), SimpleNamespace(content=[SimpleNamespace(text="ignored")])]
-    elif provider is Provider.XAI:
-        invalid = [SimpleNamespace(tool_calls=None)]
-    else:
-        assert request["tool_choice"] == ("any" if provider is Provider.MISTRAL else "auto")
-        invalid = [sdk_response(provider, [])]
+    match provider:
+        case Provider.ANTHROPIC:
+            assert (request["tool_choice"], request["messages"]) == ({"type": "auto"}, [user])
+            assert request["system"] == [{"type": "text", "text": t} for t in ("existing", "extract")]
+            assert tools == handle_anthropic_parallel_model(union)
+            assert tools[0]["description"] == Person.__doc__
+            assert [t["input_schema"]["required"] for t in tools] == [["name", "age"], ["answer"]]
+            invalid = [None, object(), SimpleNamespace(content=[SimpleNamespace(text="ignored")])]
+        case Provider.XAI:
+            assert raw is empty
+            invalid = [SimpleNamespace(tool_calls=None)]
+        case _:
+            assert request["tool_choice"] == {Provider.MISTRAL: "any", Provider.OPENAI: "auto"}[provider]
+            invalid = [sdk_response(provider, [])]
     for reply in invalid:
         with pytest.raises(errors.ResponseParsingError, match="No tool calls"):
             handlers.response_parser(reply, union)
@@ -150,62 +143,74 @@ def test_parallel_calls_validate_in_reply_order(provider, mode, number, name):
     parse = mode_registry.get_handlers(provider, mode).response_parser
     person, answer = Person(name=name, age=31), Answer(answer=number)
     reply = sdk_response(provider, [("Answer", answer.model_dump()), ("Person", person.model_dump())])
-    if provider is Provider.XAI:
-        decoded = SimpleNamespace(function=SimpleNamespace(name="Answer", arguments=answer.model_dump()))
-        reply = SimpleNamespace(tool_calls=[decoded, reply.tool_calls[1]])
-    elif provider is Provider.MISTRAL:
-        reply.choices[0].message.tool_calls[1].function.arguments = person.model_dump()
-    elif provider is Provider.ANTHROPIC:
-        reply.content.insert(0, SimpleNamespace(text="ignored"))
+    match provider:
+        case Provider.XAI:
+            decoded = SimpleNamespace(function=SimpleNamespace(name="Answer", arguments=answer.model_dump()))
+            reply = SimpleNamespace(tool_calls=[decoded, reply.tool_calls[1]])
+        case Provider.MISTRAL:
+            reply.choices[0].message.tool_calls[1].function.arguments = person.model_dump()
+        case Provider.ANTHROPIC:
+            reply.content.insert(0, SimpleNamespace(text="ignored"))
     first, second = parse(reply, union, validation_context={"scale": 2}, strict=True)
-    assert type(first) is Answer and first.answer == number * 2
-    assert type(second) is Person and second == person
+    assert type(first) is Answer
+    assert type(second) is Person
+    assert (first.answer, second) == (number * 2, person)
+
+
+answer_call = st.integers(-1000, 1000).map(lambda n: ("Answer", {"answer": n}))
+person_call = st.text(max_size=10).map(lambda n: ("Person", {"name": n, "age": 31}))
 
 
 @parallel
-@given(values=st.lists(st.integers(-1000, 1000), max_size=12), unknown=st.none() | st.integers(0, 12))
-@example(values=[], unknown=0)
-@example(values=[], unknown=None)
-def test_parallel_batches_are_atomic_and_replies_match_every_id(provider, mode, values, unknown):
+@pytest.mark.parametrize(
+    "bad,problem,detail,feedback",
+    [
+        ("Person", ValidationError, "name", None),
+        ("Unknown", errors.ResponseParsingError, "Unknown", errors.ValidationError),
+        ("Unknown", errors.ResponseParsingError, "Unknown", ValueError),
+    ],
+)
+@given(calls=st.lists(answer_call | person_call, max_size=12), index=st.integers(0, 12))
+@example(calls=[], index=0)
+def test_parallel_batches_are_atomic_and_replies_match_every_id(
+    provider, mode, bad, problem, detail, feedback, calls, index
+):
     """#2485, b113c931, c16d622e, fcaf722a, 02f4b0bb, ad046fbc, a5ea6e5c. Reject bad batches. Keep reply order."""
     handlers = mode_registry.get_handlers(provider, mode)
-    calls = [("Person", {"name": str(v), "age": 31}) if v % 2 else ("Answer", {"answer": v}) for v in values]
-    if unknown is None:
-        calls.append(("Person", {}))
-        error_type, message = ValidationError, "name"
-    else:
-        calls.insert(unknown, ("Unknown", {}))
-        error_type, message = errors.ResponseParsingError, "Unknown"
+    calls = [*calls[:index], (bad, {}), *calls[index:]]
     reply = sdk_response(provider, calls)
     if provider is Provider.ANTHROPIC:
         # Bedrock sends an explicit null caller, which Anthropic rejects on replay (#2277).
         reply.content[-1] = reply.content[-1].model_copy(update={"caller": None})
         reply.content.insert(0, sdk_response(provider, [], text="calls").content[0])
-    with pytest.raises(error_type, match=message) as error:
+    with pytest.raises(problem, match=detail) as error:
         handlers.response_parser(reply, union, strict=True)
-    failure = error.value
-    if unknown is not None:
-        failure = (errors.ValidationError if unknown % 2 else ValueError)("wrong job")
-    original = {"messages": [{"role": "user", "content": "Count"}]}
+    failure = feedback("wrong job") if feedback else error.value
+    original = {"messages": turn("Count")}
     first, assistant, *results = handlers.reask_handler(original, reply, failure)["messages"]
-    assert first == {"role": "user", "content": "Count"} and assistant["role"] == "assistant"
+    assert [first] == turn("Count")
+    assert assistant["role"] == "assistant"
     hint = f"Validation Error found:\n{failure}\nRecall the function correctly, fix the errors"
-    if provider is Provider.XAI:
-        assert assistant["content"] == str(reply) and results == [{"role": "user", "content": hint}]
-        return
+    match provider:
+        case Provider.XAI:
+            assert (assistant["content"], results) == (str(reply), turn(hint))
+            return
+        case Provider.ANTHROPIC:
+            assert all("caller" not in b for b in assistant["content"])
+            assert all(None not in b.values() for b in assistant["content"])
+            blocks = [
+                dict(type="tool_result", tool_use_id=f"call_{i}", is_error=True, content=hint)
+                for i in range(len(calls))
+            ]
+            assert results == [{"role": "user", "content": blocks}]
+        case _:
+            wire = [c.model_dump() for c in reply.choices[0].message.tool_calls]
+            assert assistant == dict(role="assistant", content="", tool_calls=wire)
+            assert results == [
+                dict(role="tool", tool_call_id=f"call_{i}", name=name, content=hint)
+                for i, (name, _) in enumerate(calls)
+            ]
+            assert handlers.message_converter
+            converted = handlers.message_converter([assistant, *results], autodetect_images=True)
+            assert (converted[0]["tool_calls"], converted[1:]) == (wire, results)
     assert original == {"messages": [first]}
-    if provider is Provider.ANTHROPIC:
-        assert all("caller" not in b and None not in b.values() for b in assistant["content"])
-        blocks = [
-            dict(type="tool_result", tool_use_id=f"call_{i}", is_error=True, content=hint) for i in range(len(calls))
-        ]
-        assert results == [{"role": "user", "content": blocks}]
-    else:
-        wire = [c.model_dump() for c in reply.choices[0].message.tool_calls]
-        assert assistant == dict(role="assistant", content="", tool_calls=wire)
-        assert results == [
-            dict(role="tool", tool_call_id=f"call_{i}", name=name, content=hint) for i, (name, _) in enumerate(calls)
-        ]
-        assert handlers.message_converter
-        converted = handlers.message_converter([assistant, *results], autodetect_images=True)
-        assert converted[0]["tool_calls"] == wire and converted[1:] == results

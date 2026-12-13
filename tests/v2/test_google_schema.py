@@ -67,6 +67,7 @@ def test_google_tool_schema_preserves_numeric_and_array_constraints(start, width
     assert parameters.items is not None
     assert (parameters.items.minimum, parameters.items.maximum) == (start, high)
     assert parameters.items.enum == [str(start), str(high)] and item["enum"] == [start, high]
+    assert convert({"type": "string", "const": str(start)})["enum"] == [str(start)]
     assert convert({"type": "integer", "const": start, "description": None}) == {
         "type": "integer",
         "enum": [str(start)],

@@ -17,7 +17,7 @@ from pydantic import BaseModel, ValidationError
 from pydantic_core import SchemaValidator
 
 from instructor.v2.core.hooks import Hooks, _capture_raw
-from instructor.v2.core.utils import _map_result, _per_revision, reject_async_validators
+from instructor.v2.core.utils import _SCHEMA_DATA, _map_result, _per_revision, reject_async_validators
 
 if TYPE_CHECKING:
     from instructor.cache import BaseCache
@@ -40,14 +40,15 @@ def _field_name_schema(node: Any, *, by_alias: bool) -> Any:
         return node
     kind = node.get("type")
     # Maps can include fields named "type", "metadata" or "validation_alias".
-    opaque = {"default", "metadata"} if isinstance(kind, str) else ()
+    opaque = _SCHEMA_DATA if isinstance(kind, str) else ()
     result = {k: v if k in opaque else _field_name_schema(v, by_alias=by_alias) for k, v in node.items()}
-    if not by_alias and kind in ("model-field", "typed-dict-field", "dataclass-field"):
-        result.pop("validation_alias", None)
-    if kind in ("model", "typed-dict", "dataclass"):
-        result["config"] = dict(
-            node.get("config", {}), populate_by_name=True, validate_by_name=True, validate_by_alias=by_alias
-        )
+    match kind:
+        case "model-field" | "typed-dict-field" | "dataclass-field" if not by_alias:
+            result.pop("validation_alias", None)
+        case "model" | "typed-dict" | "dataclass":
+            result["config"] = dict(
+                node.get("config", {}), populate_by_name=True, validate_by_name=True, validate_by_alias=by_alias
+            )
     return result
 
 
@@ -87,11 +88,12 @@ def load_cached_response(
 
     logger.debug("cache hit: %s", key)
     model, raw = _unpack(response_model, validate, cached)
-    if raw is not None:
-        value = _decode(raw, fallback=raw)
-        if isinstance(value, dict) and value.keys() & {"id", "object", "model", "choices"}:
-            value = json.loads(raw, object_hook=lambda fields: SimpleNamespace(**fields))
-        object.__setattr__(model, "_raw_response", value)
+    if raw is None:
+        return model
+    value = _decode(raw, fallback=raw)
+    if isinstance(value, dict) and value.keys() & {"id", "object", "model", "choices"}:
+        value = json.loads(raw, object_hook=lambda fields: SimpleNamespace(**fields))
+    object.__setattr__(model, "_raw_response", value)
     return model
 
 
@@ -111,19 +113,20 @@ def _untagged(
     model: type[M], validate: Callable[..., M], cached: str, inner: str, raw: str | None
 ) -> tuple[M, str | None]:
     """Legacy entries used aliases, Python names, or business fields called model and raw."""
-    fields = _decode(inner)
-    names = isinstance(fields, dict) and fields.keys() == model.model_fields.keys()
-    for alias in (False, True) if names else (True,):
+    aliases = (True,)
+    match _decode(inner):
+        case dict() as fields if fields.keys() == model.model_fields.keys():
+            aliases = (False, True)
+    for alias in aliases:
         try:
             return validate(inner, alias), raw
         except ValidationError as exc:
-            if {e["type"] for e in exc.errors(include_input=False)} - {"json_invalid", "model_type", "missing"}:
-                raise
             invalid = exc
-    try:
+        if {e["type"] for e in invalid.errors(include_input=False)} - {"json_invalid", "model_type", "missing"}:
+            raise invalid
+    with suppress(ValidationError):
         return validate(cached), None
-    except ValidationError:
-        raise invalid from None
+    raise invalid from None
 
 
 def _decode(value: Any, fallback: Any = None) -> Any:
@@ -158,24 +161,27 @@ def store_cached_response(cache: BaseCache, key: str, model: BaseModel, ttl: int
 
 
 def _store_cached_result(
-    cache: Any, key: str, requested_model: Any, ttl: int | None, adapter: Any, raw: deque[Any] | None, value: Any
+    cache: BaseCache, key: str, hint: Any, ttl: int | None, model: Model, wrap: bool, raw: deque[Any] | None, value: Any
 ) -> Any:
     result = value
+    completion = raw[0] if raw else None
     # The cache must validate the same envelope used to prepare the request.
-    if adapter is not None and (result is None or isinstance(result, BaseModel) or is_dataclass(result)):
-        result = adapter.model_construct(content=result)
-        object.__setattr__(result, "_raw_response", raw[0] if raw else None)
-    if isinstance(result, BaseModel):
-        with suppress(ModuleNotFoundError):
-            store_cached_response(cache, key, result, ttl=ttl)
+    if wrap and (value is None or isinstance(value, BaseModel) or is_dataclass(value)):
+        result = model.model_construct(content=value)
+        object.__setattr__(result, "_raw_response", completion)
+    if not isinstance(result, BaseModel):
+        _warn_unsupported(hint, value)
         return value
+    with suppress(ModuleNotFoundError):
+        store_cached_response(cache, key, result, ttl=ttl if isinstance(ttl, int) else None)
+    return value
 
-    name = getattr(requested_model, "__name__", type(requested_model).__name__)
-    args = get_args(requested_model)
-    if args and all(isinstance(arg, type) for arg in args):
+
+def _warn_unsupported(hint: Any, value: Any) -> None:
+    name = getattr(hint, "__name__", type(hint).__name__)
+    if (args := get_args(hint)) and all(isinstance(arg, type) for arg in args):
         name += "[" + ", ".join(arg.__name__ for arg in args) + "]"
     logging.getLogger("instructor.v2").warning("Caching is not supported for %s (%s).", name, type(value).__name__)
-    return value
 
 
 def _cached_call(
@@ -191,7 +197,7 @@ def _cached_call(
 ) -> Any:
     """Use the original prepared request as the key even if validation triggers a retry."""
     from instructor.cache import BaseCache, client_cache_identity, make_request_cache_key
-    from instructor.v2.dsl.simple_type import AdapterBase, unwrap_adapter
+    from instructor.v2.dsl.simple_type import AdapterBase
 
     model, provider, mode, context, _, args, request, strict = call
     if model is None or not isinstance(cache, BaseCache):
@@ -209,14 +215,19 @@ def _cached_call(
     )
     if key is None:
         return send(hooks)
-    hit = load_cached_response(cache, key, model, context=context, strict=strict)
-    if hit is not None:
-        if raw is not None:
-            raw.append(getattr(hit, "_raw_response", None))
-        return unwrap_adapter(hit)
+    if (hit := load_cached_response(cache, key, model, context=context, strict=strict)) is not None:
+        return _restore_result(hit, raw)
 
-    adapter = model if issubclass(model, AdapterBase) else None
-    if adapter is not None and raw is None:
+    wrap = AdapterBase in model.__mro__
+    if wrap and raw is None:
         hooks, raw = _capture_raw(hooks)
-    store = partial(_store_cached_result, cache, key, requested, ttl if isinstance(ttl, int) else None, adapter, raw)
+    store = partial(_store_cached_result, cache, key, requested, ttl, model, wrap, raw)
     return _map_result(send(hooks), store)
+
+
+def _restore_result(hit: BaseModel, raw: deque[Any] | None) -> Any:
+    from instructor.v2.dsl.simple_type import unwrap_adapter
+
+    if raw is not None:
+        raw.append(getattr(hit, "_raw_response", None))
+    return unwrap_adapter(hit)

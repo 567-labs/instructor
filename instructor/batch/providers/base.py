@@ -19,16 +19,17 @@ from ..models import BatchJobInfo
 Source = str | io.BytesIO
 _Client = TypeVar("_Client")
 _Action = Literal["submit", "get", "cancel", "delete", "retrieve", "download", "list"]
+_PASSTHROUGH = {"submit": (TypeError, ValueError), "delete": (NotImplementedError,)}
 _RESOURCE = {"retrieve": "results", "download": "results", "list": "batches", "get": "batch status"}
 
 
 def _source(value: Source, *, append: bool = False) -> AbstractContextManager[BinaryIO]:
     if isinstance(value, str):
         return open(value, "ab" if append else "rb")
-    if isinstance(value, io.BytesIO):
-        value.seek(0, io.SEEK_END if append else io.SEEK_SET)
-        return nullcontext(value)
-    raise ValueError(f"Unsupported file_path_or_buffer type: {type(value)}")
+    if not isinstance(value, io.BytesIO):
+        raise ValueError(f"Unsupported file_path_or_buffer type: {type(value)}")
+    value.seek(0, io.SEEK_END if append else io.SEEK_SET)
+    return nullcontext(value)
 
 
 @contextmanager
@@ -39,11 +40,9 @@ def _atomic_result_file(destination: str, *, preserve_mode: bool = False) -> Gen
     try:
         with handle:
             yield cast(BinaryIO, handle)
-        if preserve_mode:
-            with suppress(FileNotFoundError):
-                mode = Path(destination).lstat().st_mode
-                if stat.S_ISREG(mode):
-                    temporary.chmod(mode & 0o777)
+        with suppress(FileNotFoundError):
+            if preserve_mode and stat.S_ISREG(mode := Path(destination).lstat().st_mode):
+                temporary.chmod(mode & 0o777)
         temporary.replace(destination)
     except BaseException:
         temporary.unlink(missing_ok=True)
@@ -94,9 +93,7 @@ class _SDKProvider(BatchProvider, Generic[_Client]):
             with _managed(client):
                 yield client
         except Exception as exc:
-            if action == "submit" and isinstance(exc, (TypeError, ValueError)):
-                raise
-            if isinstance(exc, NotImplementedError) and action == "delete":
+            if isinstance(exc, _PASSTHROUGH.get(action, ())):
                 raise
             kind = RuntimeError if action == "submit" or self._name == "Mistral" else Exception
             resource = _RESOURCE.get(action, "batch")

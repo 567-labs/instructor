@@ -6,14 +6,18 @@ import json
 import re
 from collections.abc import AsyncGenerator, Generator, Iterable
 from dataclasses import dataclass, field
+from itertools import chain
+
+from instructor.v2.dsl import _stream
 
 MAX_JSON_EXTRACTION_CHARS = 1024 * 1024
 MAX_JSON_DEPTH = 128
 # Every delimiter is a separate token. Other runs cannot change nesting or quoting.
 _JSON_RUNS = re.compile(r'[^"\\`{}\[\]]+|.', re.DOTALL)
-_BOUNDARY = re.compile(r"[,\[\]{}\\]")
+# A backslash only affects quote parity before a quote, another slash, or the end of a chunk.
+_BOUNDARY = re.compile(r'[,\[\]{}]|\\(?:["\\]|\Z)')
 _JSON_START = re.compile(r"[\[{]")
-_NESTED_VALUE = re.compile(r":\s*[\[{]")
+_CHILD_OBJECT = re.compile(r":\s*\{")
 _CONTAINER_ENDS = {"{": "}", "[": "]"}
 
 _DECODE = json.JSONDecoder().raw_decode
@@ -38,7 +42,10 @@ def _check_depth(depth: int) -> None:
 
 
 def _decode_nested(content: str, index: int) -> tuple[object, int]:
-    value, end = _SHAPE(content, index)
+    try:
+        value, end = _SHAPE(content, index)
+    except RecursionError as exc:
+        raise ValueError("JSON extraction nesting limit exceeded") from exc
     pending = [(value, 1)]
     while pending:
         node, depth = pending.pop()
@@ -47,22 +54,21 @@ def _decode_nested(content: str, index: int) -> tuple[object, int]:
     return value, end
 
 
+def _may_be_deep(content: str) -> bool:
+    # Level 129 is an array, a child of an array, or an object after a colon.
+    if len(content) <= 2 * MAX_JSON_DEPTH:
+        return False
+    start = MAX_JSON_DEPTH - 1
+    return content.find("[", start) >= 0 or _CHILD_OBJECT.search(content, start, content.rfind("{") + 1) is not None
+
+
 def _last_json_span(content: str) -> str | None:
     size = _checked_size(len(content))
-    # Each ancestor contributes a distinct "[" or a colon before a container.
-    # At depth > limit at least one of these markers lies at index >= limit - 1.
-    late = MAX_JSON_DEPTH - 1
-    deep = size > 2 * MAX_JSON_DEPTH and (
-        content.find("[", late) >= 0
-        or (content.find(":", late) >= 0 and _NESTED_VALUE.search(content, late) is not None)
-    )
-    decode = _decode_nested if deep else _DECODE
+    decode = _decode_nested if _may_be_deep(content) else _DECODE
     last = None
     position = 0
-    # A failed decode may inspect the entire remaining suffix (including an
-    # unterminated string). Charge that upper bound, not the error position.
-    # Successful spans are disjoint. This bounds total decoding work linearly
-    # while retaining recovery after malformed brackets or quoted prose.
+    # Failed decodes may inspect the entire remaining suffix. Charging that and
+    # every successful span bounds recovery work linearly, even in malformed prose.
     remaining_work = 16 * size
     while match := _JSON_START.search(content, position):
         index = match.start()
@@ -74,8 +80,6 @@ def _last_json_span(content: str) -> str | None:
             remaining_work -= size - index
             position = index + 1
             continue
-        except RecursionError as exc:
-            raise ValueError("JSON extraction nesting limit exceeded") from exc
         remaining_work -= end - index
         last = content[index:end]
         position = end
@@ -94,20 +98,18 @@ class _Delimiters:
 
     def _boundaries(self, chunk: str) -> Generator[int]:
         """Yield unquoted delimiters. An escape can span two chunks."""
-        pos = 1 if self.escaped else 0
+        pos = int(self.escaped)
         self.escaped = False
-        while match := _BOUNDARY.search(chunk, pos):
+        for match in _BOUNDARY.finditer(chunk, pos):
             i = match.start()
-            if chunk.count('"', pos, i) % 2:
-                self.quoted = not self.quoted
+            self.quoted ^= chunk.count('"', pos, i) % 2 == 1
             pos = i + 1
             if not self.quoted:
                 yield i
             elif chunk[i] == "\\":
                 self.escaped = pos == len(chunk)
                 pos += 1
-        if chunk.count('"', pos) % 2:
-            self.quoted = not self.quoted
+        self.quoted ^= chunk.count('"', pos) % 2 == 1
 
 
 class _FencedRecord(_Delimiters):
@@ -121,13 +123,13 @@ class _FencedRecord(_Delimiters):
             self.fenced = first.startswith("`")
         if not self.fenced:
             return part
-        if self.depth < 0:
-            return None
-        if not self.depth:
-            start = _JSON_START.search(part)
-            if start is None:
+        match self.depth:
+            case -1:
                 return None
-            part = part[start.start() :]
+            case 0 if start := _JSON_START.search(part):
+                part = part[start.start() :]
+            case 0:
+                return None
         return part[: self._end(part)]
 
     def _end(self, part: str) -> int | None:
@@ -151,13 +153,8 @@ class _JSONStream(_Delimiters):
     size: int = 0
     stack: list[str] = field(default_factory=list)
     buffer: list[str] = field(default_factory=list)
-    deferred: list[str] = field(default_factory=list)
+    deferred: list[Iterable[str]] = field(default_factory=list)
     fallback: str | None = ""  # A valid candidate disables malformed-input recovery.
-
-    def _parts(self, candidate: str) -> Iterable[str]:
-        # The Iterable scanner can consume a whole candidate. Preserve the
-        # character-sized chunks returned by public extraction by default.
-        return (candidate,) if self.group_candidates else candidate
 
     def feed(self, chunk: str) -> Iterable[str]:
         self.size = _checked_size(self.size + len(chunk))
@@ -174,22 +171,18 @@ class _JSONStream(_Delimiters):
         for char in tokens:
             if self.quoted:
                 self.buffer.append(char)
-                self.quoted = self.escaped or char != '"'
-                self.escaped = not self.escaped and char == "\\"
-                continue
-            if char == "`":
+                self._quote(char)
+            elif char == "`":
                 yield from self._tick()
-                continue
-            self.ticks = 0
-            if not self.stack and (char not in "{[" or self.prefer_fenced and self.in_fence is False):
-                continue
-
-            self.buffer.append(char)
-            self.quoted = char == '"'
-            if self._closes_record(char):
+            elif self._closes_record(char):
                 yield from self._candidate()
 
     def _closes_record(self, char: str) -> bool:
+        self.ticks = 0
+        if not self.stack and (char not in _CONTAINER_ENDS or self.prefer_fenced and self.in_fence is False):
+            return False
+        self.buffer.append(char)
+        self.quoted = char == '"'
         if end := _CONTAINER_ENDS.get(char):
             self.stack.append(end)
             _check_depth(len(self.stack))
@@ -221,38 +214,32 @@ class _JSONStream(_Delimiters):
                 self.fallback = text
             return ()
         self.fallback = None
+        # Public extraction yields characters. Iterable parsing can consume the whole record.
+        parts = (text,) if self.group_candidates else text
         if self.in_fence or not self.prefer_fenced:
-            return self._parts(text)
-        self.deferred.append(text)
+            return parts
+        self.deferred.append(parts)
         return ()
 
-    def finish(self) -> Generator[str]:
-        if self.single_model:
-            content = "".join(self.buffer)
-            span = _last_json_span(content)
-            if span is None:
-                # Truncated input can still produce partial models.
-                yield from extract_json_from_stream(self.buffer)
-            else:
-                # Preserve snapshot boundaries when the entire response is a single record.
-                yield from self.buffer if span == content.strip() else (span,)
-            return
-        for candidate in self.deferred:
-            yield from self._parts(candidate)
-        yield from "".join(self.buffer) or self.fallback or ""
+    def finish(self) -> Iterable[str]:
+        content = "".join(self.buffer)
+        if not self.single_model:
+            return chain(chain.from_iterable(self.deferred), content or self.fallback or "")
+        span = _last_json_span(content)
+        if span is None:
+            return extract_json_from_stream(self.buffer)
+        # Keep the original snapshot boundaries for an unambiguous answer.
+        return self.buffer if span == content.strip() else (span,)
 
 
 def extract_json_from_stream(
     chunks: Iterable[str], *, single_model: bool = False, prefer_fenced: bool = True, _group_candidates: bool = False
 ) -> Generator[str]:
     """Prefer fenced Markdown output; set prefer_fenced=False for eager bare JSON."""
-    selection = _JSONStream(single_model, prefer_fenced, _group_candidates)
-    for chunk in chunks:
-        yield from selection.feed(chunk)
-    yield from selection.finish()
+    return _stream.decode(chunks, _JSONStream(single_model, prefer_fenced, _group_candidates))
 
 
-async def extract_json_from_stream_async(
+def extract_json_from_stream_async(
     chunks: AsyncGenerator[str],
     *,
     single_model: bool = False,
@@ -260,9 +247,4 @@ async def extract_json_from_stream_async(
     _group_candidates: bool = False,
 ) -> AsyncGenerator[str]:
     """Asynchronous counterpart of extract_json_from_stream."""
-    selection = _JSONStream(single_model, prefer_fenced, _group_candidates)
-    async for chunk in chunks:
-        for part in selection.feed(chunk):
-            yield part
-    for part in selection.finish():
-        yield part
+    return _stream.decode_async(chunks, _JSONStream(single_model, prefer_fenced, _group_candidates))
