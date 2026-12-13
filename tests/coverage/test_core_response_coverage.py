@@ -98,52 +98,50 @@ async def test_stream_protocol_follows_the_input(parse, asynchronous):
     assert await collect_items(result, asynchronous) == USERS
 
 
-@pytest.mark.parametrize("shape", ["snapshots", "envelope", "parallel", "scalar", "mapping"])
-async def test_keyword_only_extensions_preserve_their_result_shape(monkeypatch, parse, asynchronous, shape):
-    models = {
-        "snapshots": Partial[User],
-        "envelope": UsersEnvelope,
-        "parallel": ParallelBase(User),
-        "scalar": IntegerAdapter,
-        "mapping": User,
-    }
+@pytest.mark.parametrize(
+    "model, reply",
+    [
+        pytest.param(Partial[User], USERS, id="snapshots"),
+        pytest.param(UsersEnvelope, None, id="envelope"),
+        pytest.param(ParallelBase(User), None, id="parallel"),
+        pytest.param(IntegerAdapter, IntegerAdapter(content=42), id="scalar"),
+        pytest.param(User, TASKS, id="mapping"),
+    ],
+)
+async def test_keyword_only_extensions_preserve_their_result_shape(monkeypatch, parse, asynchronous, model, reply):
     raw = chat_completion(
         content=json.dumps(TASKS), tool_calls=[tool_call("User", user.model_dump(), user.name) for user in USERS]
     )
 
     def parser(*, response, response_model, validation_context, strict, stream, is_async):
-        assert response is raw and response_model is models[shape]
+        assert response is raw and response_model is model
         assert validation_context == {"id": 2} and strict is True
-        assert stream == (shape == "snapshots") and is_async == asynchronous
-        if shape == "envelope":
+        assert stream == (reply is USERS) and is_async == asynchronous
+        if model is UsersEnvelope:
             return response_model.model_validate_json(response.choices[0].message.content)
-        if shape == "parallel":
+        if isinstance(model, ParallelBase):
             return ListResponse.from_list(
                 list(response_model.from_response(response, mode=Mode.JSON)), raw_response=None
             )
-        if shape == "snapshots":
-            return USERS
-        return IntegerAdapter(content=42) if shape == "scalar" else TASKS
+        return reply
 
     _install_parser(monkeypatch, parser)
     result = await parse(
         raw,
-        models[shape],
+        model,
         mode=Mode.JSON,
         provider=Provider.UNKNOWN,
         validation_context={"id": 2},
         strict=True,
-        stream=shape == "snapshots",
+        stream=reply is USERS,
     )
-    if shape == "snapshots":
-        assert result is USERS
-    elif shape == "scalar":
-        assert result == 42
-    elif shape == "mapping":
-        assert result is TASKS
-    else:
+    if reply is None:
         assert isinstance(result, ListResponse) and result == USERS
         assert result.get_raw_response() is raw
+    elif model is IntegerAdapter:
+        assert result == 42
+    else:
+        assert result is reply
 
 
 def test_handle_response_model_without_schema_preserves_request_kwargs() -> None:

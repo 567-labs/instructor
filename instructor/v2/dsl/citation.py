@@ -26,11 +26,7 @@ class CitationMixin(BaseModel):
         return self
 
     def _get_span(self, quote: str, context: str, errs: int = 5) -> Generator[tuple[int, int]]:
-        if not quote or not context:
-            return
-
-        start = context.find(quote)
-        if start >= 0:
+        if quote and (start := context.find(quote)) >= 0:
             yield start, start + len(quote)
             return
 

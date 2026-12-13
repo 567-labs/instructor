@@ -29,12 +29,12 @@ from typing_extensions import deprecated
 from instructor._deprecations import warn_deprecated
 from instructor.v2.core.errors import IncompleteOutputException
 from instructor.v2.core.function_calls import _ModelCache
-from instructor.v2.core.json import _checked_size
+from instructor.v2.core.json import _checked_size, _Delimiters
 from instructor.v2.core.protocols import Model, Payload
 from instructor.v2.core.utils import UNION_ORIGINS, _per_revision, is_model
 from instructor.v2.dsl import _stream
 from instructor.v2.dsl._stream import _ToolCallStart
-from instructor.v2.dsl.json_tracker import JsonCompleteness, _location, _parse_prefix
+from instructor.v2.dsl.json_tracker import JsonCompleteness, _location, _open_key, _parse_prefix
 from instructor.v2.dsl.json_tracker import is_json_complete as is_json_complete
 
 T_Model = TypeVar("T_Model", bound=BaseModel)
@@ -43,11 +43,10 @@ UNION_TYPE = types.UnionType
 
 
 def _non_null(annotation: Any) -> Any:
-    if get_origin(annotation) in UNION_ORIGINS:
-        members = [x for x in get_args(annotation) if x is not type(None)]
-        if len(members) == 1:
-            return members[0]
-    return annotation
+    if get_origin(annotation) not in UNION_ORIGINS:
+        return annotation
+    members = [x for x in get_args(annotation) if x is not type(None)]
+    return members[0] if len(members) == 1 else annotation
 
 
 class MakeFieldsOptional:
@@ -77,31 +76,22 @@ def remove_control_chars(s: str) -> str:
     return _C0.sub("", s)
 
 
-class _JsonControlCharSanitizer:
+class _JsonControlCharSanitizer(_Delimiters):
     """Repair controls with lexical state that survives split escape sequences."""
 
-    _in_string = False
-    _escaped = False
-
     def __call__(self, chunk: str) -> str:
-        if "\\" not in chunk and chunk.isprintable():
-            if '"' in chunk and chunk.count('"', self._escaped) % 2:
-                self._in_string = not self._in_string
-            if chunk:
-                self._escaped = False
+        if chunk and "\\" not in chunk and chunk.isprintable():
+            if chunk.count('"', self.escaped) % 2:
+                self.quoted = not self.quoted
+            self.escaped = False
             return chunk
 
         # Removal may join a backslash and quote. Only repaired text consumes an escape.
         result = []
         for char in remove_control_chars(chunk):
-            if self._escaped:
-                self._escaped = False
-            elif char == '"':
-                self._in_string = not self._in_string
-            elif char == "\\":
-                self._escaped = self._in_string
-            elif not self._in_string and "\x7f" <= char <= "\x9f":
+            if not self.quoted and "\x7f" <= char <= "\x9f":
                 continue
+            self._quote(char)
             result.append(char)
         return "".join(result)
 
@@ -156,12 +146,17 @@ def _streamed_field(
         if isinstance(key, AliasPath) and (found := _location(data, key.path, last is None)):
             value, path, closed = found
             # A completed literal key can share this spelling with an open alias.
-            return value, str(key.path[0]), False if path not in paths else True if closed else None
+            complete = path in paths
+            return value, str(key.path[0]), None if complete and not closed else complete
 
     return None
 
 
-def _get_partial_default(field: FieldInfo) -> Any:
+def _get_partial_default(field: FieldInfo, options: Payload, parents: tuple[type, ...]) -> Any:
+    if field.is_required():
+        if is_model(child := field.annotation) and child not in parents:
+            return _construct({}, child, options, False, parents)
+        return None
     factory = field.default_factory
     if factory is None:
         return field.get_default()
@@ -187,7 +182,7 @@ def _construct(data: Any, model: Model, options: Payload, complete: bool, parent
         tracker = JsonCompleteness()
         tracker._walk(data, "", complete)
         paths = tracker.get_complete_paths()
-    last = None if complete else next(reversed(data), None)
+    last = _open_key(data, complete)
     missing = []
     for name, field in fields.items():
         match = _streamed_field(data, name, field, last, paths)
@@ -197,14 +192,8 @@ def _construct(data: Any, model: Model, options: Payload, complete: bool, parent
             result[name] = _value(value, field.annotation, options, closed)
         else:
             missing.append((name, field))
-    for name, field in missing:
-        if not field.is_required():
-            result[name] = _get_partial_default(field)
-        elif is_model(child := field.annotation) and child not in (model, *parents):
-            result[name] = _construct({}, child, options, False, (*parents, model))
-        else:
-            result[name] = None
-
+    # Resolve defaults only after processing all streamed fields.
+    result.update((name, _get_partial_default(field, options, (*parents, model))) for name, field in missing)
     instance = model.model_construct(**result)
     # model_construct reinterprets aliases. Restore overlapping field names.
     instance.__dict__.update(result)
@@ -218,10 +207,9 @@ def _construct(data: Any, model: Model, options: Payload, complete: bool, parent
 def _value(value: Any, annotation: Any, options: Payload, complete: bool | None) -> Any:
     if complete is None:
         # Ambiguous AliasPath values may already validate. Defer failures until closure.
-        try:
+        with suppress(ValidationError):
             return _value(value, annotation, options, True)
-        except ValidationError:
-            complete = False
+        complete = False
     if value is None or annotation in (str, int, float, bool, bytes, Any):
         return value
     annotation = _non_null(annotation)
@@ -235,8 +223,8 @@ def _value(value: Any, annotation: Any, options: Payload, complete: bool | None)
         last = len(value) - 1
         return origin(_value(v, next(hints, Any), options, complete or i < last) for i, v in enumerate(value))
     if len(args) == 2 and isinstance(value, dict) and isinstance(origin, type) and issubclass(origin, Mapping):
-        last = next(reversed(value), None)
-        return {k: _value(v, args[1], options, complete or k != last) for k, v in value.items()}
+        last = _open_key(value, complete)
+        return {k: _value(v, args[1], options, k != last) for k, v in value.items()}
     return value
 
 
@@ -294,9 +282,14 @@ def _snapshot_interval(value: int) -> int:
     return value
 
 
-def _escape(fragment: str) -> str:
-    """One character can finish a pending escape or extend it, never both."""
-    return from_json(('"' + fragment).encode(), partial_mode="trailing-strings")
+def _escape(fragment: str, *, closed: bool = False) -> str | None:
+    """Allow an unfinished escape for one-character deltas. Validate longer suffixes in full."""
+    try:
+        if closed:
+            return from_json(f'"{fragment}"'.encode())
+        return from_json(('"' + fragment).encode(), partial_mode="trailing-strings")
+    except ValueError:
+        return None  # Report failures against the full document.
 
 
 class _PartialStream(Generic[T_Model]):
@@ -318,20 +311,23 @@ class _PartialStream(Generic[T_Model]):
         self.buffer = StringIO()
         self.sanitize = _JsonControlCharSanitizer()
 
-    def _sample(self, chunk: object) -> Generator[T_Model]:
-        if chunk is None:
-            return
+    def _prepare_chunk(self, chunk: object) -> Generator[T_Model, None, str]:
         if not isinstance(chunk, str):
             try:
-                chunk = str(chunk)
+                chunk = str(chunk) if chunk is not None else ""
             except Exception:
-                return
+                return ""
         if isinstance(chunk, _ToolCallStart):
             yield from self.flush()
             self.buffer = StringIO()
             self.tail = None
             self.sanitize = _JsonControlCharSanitizer()
             self.next_size = 0
+        return chunk
+
+    def _sample(self, chunk: object) -> Generator[T_Model]:
+        if type(chunk) is not str:
+            chunk = yield from self._prepare_chunk(chunk)
         if not chunk:
             return
         self.size = _checked_size(self.size + len(chunk))
@@ -347,30 +343,29 @@ class _PartialStream(Generic[T_Model]):
             yield self._snapshot(chunk)
 
     def _snapshot(self, chunk: str) -> T_Model:
-        if self.tail and self.build:
-            key, fields, pending = self.tail
-            if not pending and '"' not in chunk and "\\" not in chunk and chunk.isprintable():
-                self.buffer.write(chunk)
-                fields[key] += chunk
-                return self.build(fields)
-            # While the value is open, a successful decode proves the fragment
-            # contains no unescaped quote or raw control. Keep the original wire text.
-            if (pending or "\\" in chunk) and chunk.isprintable():
-                fragment = pending + chunk
-                try:
-                    suffix = self.escape(fragment) if len(chunk) == 1 else from_json(f'"{fragment}"'.encode())
-                except ValueError:
-                    pass  # The chunk spans a field boundary or this parser drops split escapes.
-                else:
-                    self.buffer.write(chunk)
-                    fields[key] += suffix
-                    self.tail = key, fields, "" if suffix else fragment
-                    return self.build(fields)
-            self.sanitize._escaped = pending.endswith("\\")
+        if not self.tail or not self.build or not chunk.isprintable():
+            return self._append(chunk)
+        key, fields, pending = self.tail
+        suffix = chunk
+        if pending or "\\" in chunk:
+            fragment = pending + chunk
+            suffix = self.escape(fragment) if len(chunk) == 1 else _escape(fragment, closed=True)
+            if suffix is None:
+                return self._append(chunk)
+            self.tail = key, fields, "" if suffix else fragment
+        elif '"' in chunk:
+            return self._append(chunk)
+        self.buffer.write(chunk)
+        fields[key] += suffix
+        return self.build(fields)
+
+    def _append(self, chunk: str) -> T_Model:
+        if self.tail:
+            self.sanitize.escaped = self.tail[2].endswith("\\")
             self.tail = None
         self.buffer.write(self.sanitize(chunk))
         text = self.buffer.getvalue()
-        if self.build and self.sanitize._in_string and '"' in chunk:
+        if self.build and self.sanitize.quoted and '"' in chunk:
             # Only a top-level string value can end an object this way. Reject
             # duplicates so key order identifies it, and never share mutable values.
             try:

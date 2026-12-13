@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from enum import Enum
 from sys import float_info
 from typing import Annotated, Any, Literal, NamedTuple, TypeGuard, TypeVar, get_args, get_origin
@@ -85,31 +86,31 @@ def _inline_choice(origin: Any, metadata: list[Any]) -> Choice:
     return choices[0]
 
 
+def _add_options(options: Payload, entries: Iterator[tuple[Any, Choice | None]]) -> None:
+    for value, spec in entries:
+        if not isinstance(value, str) or not value or value in options:
+            raise ValueError("Choice values must be unique nonempty strings")
+        options[value] = _with_examples(spec.description, spec.examples) if spec else None
+
+
 def _choice_options(annotation: Any, root: list[Choice] | None = None) -> tuple[Payload, str | None]:
     options: Payload = {}
     doc = None
     pending: list[tuple[Any, list[Any]]] = [(annotation, root or [])]
     aliases = set()
-
-    def add(value: object, spec: Choice | None = None) -> None:
-        if not isinstance(value, str) or not value or value in options:
-            raise ValueError("Choice values must be unique nonempty strings")
-        options[value] = _with_examples(spec.description, spec.examples) if spec else None
-
     while pending:
         hint, metadata = pending.pop()
         hint, metadata = _annotation(hint, aliases, metadata)
         origin = get_origin(hint)
         spec = _inline_choice(origin, metadata) if metadata else None
         if origin is Literal:
-            for value in get_args(hint):
-                add(value, spec)
+            _add_options(options, ((value, spec) for value in get_args(hint)))
         elif origin in UNION_ORIGINS:
             pending.extend((member, []) for member in reversed(get_args(hint)))
         elif isinstance(hint, type) and issubclass(hint, Enum):
             doc = hint.__dict__.get("__doc__")
-            for member in hint.__members__.values():
-                add(member.value, member.choice if isinstance(member, Choices) else None)
+            members = hint.__members__.values()
+            _add_options(options, ((m.value, m.choice if isinstance(m, Choices) else None) for m in members))
         else:
             raise ValueError("Expected a string Literal, enum, or union of inline choices")
     if not 1 <= len(options) <= 255:
@@ -118,28 +119,36 @@ def _choice_options(annotation: Any, root: list[Choice] | None = None) -> tuple[
 
 
 def _probability(name: str, spec: Noul) -> Payload:
-    meanings = {"true": spec.when_true, "false": spec.when_false}
-    if spec.criteria is not None:
-        if spec.when_true is not None or spec.when_false is not None:
-            raise ValueError(f"{name}: criteria cannot be combined with when_true or when_false")
-        if not isinstance(spec.criteria, dict) or spec.criteria.keys() - meanings.keys():
-            raise ValueError(f"{name}: Noul criteria must contain only 'true' and 'false'")
-        meanings.update(spec.criteria)
     examples: dict[str, list[Any]] = {"true": [], "false": []}
+    meanings = spec.criteria
+    if meanings is None:
+        meanings = {"true": spec.when_true, "false": spec.when_false}
+    elif spec.when_true is not None or spec.when_false is not None:
+        raise ValueError(f"{name}: criteria cannot be combined with when_true or when_false")
+    elif not isinstance(meanings, dict) or meanings.keys() - examples.keys():
+        raise ValueError(f"{name}: Noul criteria must contain only 'true' and 'false'")
     for example, label in spec.examples:
         if type(label) is not bool:
             raise ValueError(f"{name}: Noul example labels must be booleans")
         examples["true" if label else "false"].append(example)
     return {
-        key: _with_examples(meaning, examples[key])
-        for key, meaning in meanings.items()
-        if meaning is not None or examples[key]
+        key: _with_examples(meaning, group)
+        for key, group in examples.items()
+        if (meaning := meanings.get(key)) is not None or group
     }
 
 
 def _number(value: object, low: float, high: float) -> TypeGuard[int | float]:
     # Bounds also reject NaN and infinities without converting large ints to floats.
     return isinstance(value, (int, float)) and not isinstance(value, bool) and low <= value <= high
+
+
+def _level(name: str, value: Any, examples: list[Any]) -> Any:
+    if isinstance(value, Level):
+        value, examples = value.meaning, value.examples + examples
+    if value is None:
+        raise ValueError(f"{name}: Score levels require a meaning")
+    return _with_examples(value, examples)
 
 
 def _levels(name: str, spec: Score) -> list[Any]:
@@ -157,14 +166,7 @@ def _levels(name: str, spec: Score) -> list[Any]:
         if type(index) is not int or not 0 <= index < len(groups):
             raise ValueError(f"{name}: invalid Score example level index")
         groups[index].append(example)
-    result = []
-    for value, examples in zip(spec.levels, groups, strict=True):
-        if isinstance(value, Level):
-            value, examples = value.meaning, value.examples + examples
-        if value is None:
-            raise ValueError(f"{name}: Score levels require a meaning")
-        result.append(_with_examples(value, examples))
-    return result
+    return [_level(name, level, examples) for level, examples in zip(spec.levels, groups, strict=True)]
 
 
 def build_questions(model: type[BaseModel], context: Payload) -> list[_Field]:
@@ -178,21 +180,40 @@ def _prepare(model: type[BaseModel], context: Context) -> tuple[Payload, list[_F
     if not isinstance(context, dict):
         raise TypeError("context must be a dictionary")
     context = _json_value(context, "context")
+    return context, list(_questions(model, context))
+
+
+def _questions(model: type[BaseModel], context: Payload) -> Iterator[_Field]:
     if not model.model_fields:
         raise ValueError("A decision model must contain at least one question")
 
     # Only Pydantic 2.11 and later honor validate_by_alias.
     aliases = not _ALIAS_OPTION or model.model_config.get("validate_by_alias") is not False
-    fields: dict[str, _Field] = {}
+    keys: set[str] = set()
     for name, field in model.model_fields.items():
         key = field.validation_alias if aliases and field.validation_alias is not None else name
         if not isinstance(key, str):
             raise ValueError(f"{name}: complex validation aliases are not supported")
-        if key in fields:
+        if key in keys:
             raise ValueError(f"{name}: validation aliases must be unique")
+        keys.add(key)
+        yield _question(name, key, field, context)
 
-        fields[key] = _question(name, key, field, context)
-    return context, list(fields.values())
+
+def _criteria(
+    name: str, hint: Any, spec: Question | None, choices: list[Choice]
+) -> tuple[_Kind, Payload | list[Any], str | None]:
+    if not isinstance(spec, (Noul, Score)):
+        if len(choices) > 1:
+            raise ValueError(f"{name}: use only one Choice annotation")
+        return "choice", *_choice_options(hint, choices)
+    if choices:
+        raise ValueError(f"{name}: Choice cannot be combined with {type(spec).__name__}")
+    if hint is not float:
+        raise ValueError(f"{name}: {type(spec).__name__} requires a float field")
+    if isinstance(spec, Score):
+        return "score", _levels(name, spec), None
+    return "noul", _probability(name, spec), None
 
 
 def _question(name: str, key: str, field: FieldInfo, context: Payload) -> _Field:
@@ -203,62 +224,40 @@ def _question(name: str, key: str, field: FieldInfo, context: Payload) -> _Field
     if len(specs) > 1:
         raise ValueError(f"{name}: use only one decision annotation")
     spec = specs[0] if specs else None
-    choices = [m for m in metadata if isinstance(m, Choice)]
-    kind: _Kind
-    criteria: Payload | list[Any]
-    scale = None
-    if isinstance(spec, (Noul, Score)):
-        label = type(spec).__name__
-        if choices:
-            raise ValueError(f"{name}: Choice cannot be combined with {label}")
-        if hint is not float:
-            raise ValueError(f"{name}: {label} requires a float field")
-        instructions = spec.instructions
-        if isinstance(spec, Score):
-            kind, criteria, scale = "score", _levels(name, spec), spec.scale
-        else:
-            kind, criteria = "noul", _probability(name, spec)
-    else:
-        if len(choices) > 1:
-            raise ValueError(f"{name}: use only one Choice annotation")
-        criteria, doc = _choice_options(hint, choices)
-        instructions = spec.instructions if spec else field.description or doc
-        kind = "choice"
-    prompt = _entry(instructions)
+    kind, criteria, doc = _criteria(name, hint, spec, [m for m in metadata if isinstance(m, Choice)])
+    prompt = _entry(spec.instructions if spec else field.description or doc)
     if not prompt:
         raise ValueError("Decision questions require instructions")
     question: Payload = dict(type=kind, instructions=_render(prompt, context))
     if criteria:
         question["criteria"] = criteria
-    return _Field(name, key, kind, question, scale)
+    return _Field(name, key, kind, question, spec.scale if isinstance(spec, Score) else None)
+
+
+def _interpolate(low: float, high: float, ratio: float) -> float:
+    # Opposite signs can overflow high-low. For equal signs the weighted sum
+    # can round backwards as the ratio increases.
+    if low <= 0 <= high:
+        return low * (1 - ratio) + high * ratio
+    return high if ratio == 1 else min(high, low + (high - low) * ratio)
+
+
+def _answer(field: _Field, answer: Any) -> str | int | float:
+    if not isinstance(answer, dict) or answer.get("type") != field.kind:
+        raise ValueError(f"{field.name}: missing or mismatched decision answer")
+    value = answer.get(field.kind)
+    if field.kind == "choice":
+        if not isinstance(value, str) or value not in field.question["criteria"]:
+            raise ValueError(f"{field.name}: invalid choice answer")
+        return value
+    maximum = 1 if field.kind == "noul" else len(field.question["criteria"]) - 1
+    if not _number(value, 0, maximum):
+        raise ValueError(f"{field.name}: invalid {field.kind} answer")
+    return value if field.scale is None else _interpolate(*field.scale, value / maximum)
 
 
 def parse_answers(model: type[T], fields: list[_Field], raw: Any, context: Payload, strict: bool) -> T:
     if not isinstance(raw, dict) or not isinstance(raw.get("answers"), dict):
         raise ValueError("Decision response must contain an answers object")
-    values = {}
-    for field in fields:
-        answer = raw["answers"].get(field.name)
-        if not isinstance(answer, dict) or answer.get("type") != field.kind:
-            raise ValueError(f"{field.name}: missing or mismatched decision answer")
-        value = answer.get(field.kind)
-        if field.kind == "choice":
-            if not isinstance(value, str) or value not in field.question["criteria"]:
-                raise ValueError(f"{field.name}: invalid choice answer")
-        else:
-            maximum = 1 if field.kind == "noul" else len(field.question["criteria"]) - 1
-            if not _number(value, 0, maximum):
-                raise ValueError(f"{field.name}: invalid {field.kind} answer")
-            if field.scale is not None:
-                low, high = field.scale
-                ratio = value / maximum
-                # Opposite signs can overflow high-low. For equal signs the
-                # weighted sum can round backwards as the ratio increases.
-                if low <= 0 <= high:
-                    value = low * (1 - ratio) + high * ratio
-                elif ratio == 1:
-                    value = high
-                else:
-                    value = min(high, low + (high - low) * ratio)
-        values[field.input_name] = value
+    values = {field.input_name: _answer(field, raw["answers"].get(field.name)) for field in fields}
     return model.model_validate_json(to_json(values), context=context, strict=strict)

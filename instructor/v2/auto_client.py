@@ -198,49 +198,44 @@ def _openai_compatible(config: _Connection) -> Any:
     provider = config.spec.provider
     name, kwargs = provider.value, config.kwargs
     key = config.api_key
-    endpoint = OPENAI_ENDPOINTS.get(provider)
     # An empty URL must never route a gateway key to the OpenAI SDK's default.
     url = kwargs.pop("base_url", None) or _CHAT_URLS[name]
     if provider is Provider.ANYSCALE and not url:
         raise ConfigurationError("Pass base_url for your Anyscale deployment.")
     sdk = _http(kwargs, *_OPENAI_KEYS)
-    if name == "databricks":
+    cls = openai.AsyncOpenAI if config.async_client else openai.OpenAI
+    if provider is Provider.OPENAI:
+        return cls(api_key=key, base_url=url, **sdk)
+    if provider is Provider.DATABRICKS:
         key = _key(key, "DATABRICKS_TOKEN", "DATABRICKS_API_KEY")
         url = _workspace_url(url)
         sdk.update(_take(kwargs, "app_info"))
-    elif name == "ollama":
+    elif provider is Provider.OLLAMA:
         key = key or "ollama"
-    elif name != "openai":
+    else:
+        endpoint = OPENAI_ENDPOINTS.get(provider)
         names = endpoint.key_variables if endpoint else (f"{name.upper()}_API_KEY",)
         key = _key(key, *names)
-    cls = openai.AsyncOpenAI if config.async_client else openai.OpenAI
     client = cls(api_key=key, base_url=url, **sdk)
-    if name != "openai":
-        _isolate_gateway(client, sdk)
+    _isolate_gateway(client, sdk)
     return client
 
 
+# Only these constructors use their own transport settings instead of the shared HTTP options.
+_TRANSPORT_KEYS = {
+    "cohere": "base_url environment client_name timeout httpx_client thread_pool_executor log_warning_experimental_features",
+    "xai": "api_host channel_options metadata timeout use_insecure_channel",
+}
+_HTTP_KEYS = {"anthropic": ("auth_token", "credentials", "webhook_key", "profile"), "fireworks": ("account_id",)}
+
+
 def _native_options(name: str, kwargs: Payload) -> Payload:
-    if name == "cohere":
-        return _take(
-            kwargs,
-            "base_url",
-            "environment",
-            "client_name",
-            "timeout",
-            "httpx_client",
-            "thread_pool_executor",
-            "log_warning_experimental_features",
-        )
-    if name == "xai":
-        return _take(kwargs, "api_host", "channel_options", "metadata", "timeout", "use_insecure_channel")
-    options = _http(kwargs, "base_url")
+    if transport := _TRANSPORT_KEYS.get(name):
+        return _take(kwargs, *transport.split())
+    options = _http(kwargs, "base_url", *_HTTP_KEYS.get(name, ()))
     if name == "cerebras":
         options["warm_tcp_connection"] = kwargs.pop("warm_tcp_connection", False)
-    elif name == "fireworks":
-        options.update(_take(kwargs, "account_id"))
     elif name == "anthropic":
-        options.update(_take(kwargs, "auth_token", "credentials", "webhook_key", "profile"))
         headers = options.get("default_headers") or {}
         options["default_headers"] = {"User-Agent": f"instructor/{__version__}", **headers}
     return options
@@ -273,8 +268,8 @@ def _google(config: _Connection) -> Any:
     vertex = kwargs.pop("vertexai", None)
     if enterprise is not None and vertex is not None and enterprise != vertex:
         raise ConfigurationError("Conflicting enterprise and vertexai options.")
-    if vertex is None:
-        vertex = enterprise if enterprise is not None else name == "vertexai"
+    backend = vertex if vertex is not None else enterprise
+    vertex = name == "vertexai" if backend is None else backend
     if name == "vertexai" and not vertex:
         raise ConfigurationError("The vertexai/ prefix requires the Vertex AI backend.")
     sdk = _take(kwargs, "debug_config", "http_options", "credentials", "project", "location")

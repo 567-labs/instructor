@@ -15,7 +15,7 @@ from typing_extensions import NotRequired, ReadOnly, Required, Self
 
 from instructor._deprecations import warn_deprecated
 from instructor.v2.core.errors import IncompleteOutputException, check_stop
-from instructor.v2.core.messages import text_from_content_blocks
+from instructor.v2.core.messages import message_text
 from instructor.v2.core.protocols import Context, Payload
 from instructor.v2.core.protocols import parse as _parse
 from instructor.v2.core.providers import Mode, Provider, _resolve
@@ -36,8 +36,7 @@ def _handle_incomplete_output(completion: Any) -> None:
 def _extract_text_content(completion: Any) -> str:
     """Extract text from Chat, Gemini, Messages or Converse completions."""
     if choices := getattr(completion, "choices", None):
-        content = choices[0].message.content
-        return (text_from_content_blocks(content) if isinstance(content, list) else content) or ""
+        return message_text(choices[0].message.content)
     if hasattr(completion, "text"):
         return completion.text
     for block in getattr(completion, "content", ()):

@@ -10,7 +10,7 @@ from typing import Any
 from instructor.v2.core.errors import IncompleteOutputException, check_stop, malformed
 from instructor.v2.core.handler import CorrectionHandler
 from instructor.v2.core.json import _JSONStream, extract_json_from_codeblock
-from instructor.v2.core.messages import ChatFamily, first_message, text_from_content_blocks
+from instructor.v2.core.messages import ChatFamily, first_message, message_text
 from instructor.v2.core.mode import RESPONSES_MODES, Mode
 from instructor.v2.core.protocols import Model, Payload, Validation
 from instructor.v2.core.streaming import StreamingResponseHandler, StreamPlan
@@ -35,6 +35,18 @@ class _ResponsesStreamResult:
 
     def delta(self, event: Any) -> str | None:
         kind = getattr(event, "type", None)
+        if kind != "response.output_text.delta" and (
+            self.text_only or kind != "response.function_call_arguments.delta"
+        ):
+            self._observe(kind, event)
+            return None
+        index, delta = getattr(event, "output_index", None), getattr(event, "delta", None)
+        if not delta or index is None or index in self.ignored or self.index not in (None, index):
+            return None
+        self.index = index
+        return delta
+
+    def _observe(self, kind: str | None, event: Any) -> None:
         if kind in ("error", "response.failed", "response.refusal.delta", "response.refusal.done"):
             raise IncompleteOutputException(
                 last_completion=getattr(event, "response", event), message=f"Responses stream reported {kind}."
@@ -53,16 +65,6 @@ class _ResponsesStreamResult:
             )
             if foreign or getattr(item, "phase", None) == "commentary":
                 self.ignored.add(event.output_index)
-        elif kind == "response.output_text.delta" or (
-            not self.text_only and kind == "response.function_call_arguments.delta"
-        ):
-            index = getattr(event, "output_index", None)
-            if index is not None and index not in self.ignored and getattr(event, "delta", None):
-                if self.index is None:
-                    self.index = index
-                if index == self.index:
-                    return event.delta
-        return None
 
     def finish(self, require_complete: bool) -> None:
         if self.incomplete_response is not None and (require_complete or self.text_only):
@@ -116,30 +118,33 @@ class _ChatStream:
 
     def _delta(self, delta: Any) -> Iterable[str]:
         if self.text:
-            text = getattr(delta, "content", None)
-            if isinstance(text, list):
-                text = text_from_content_blocks(text)
+            text = message_text(getattr(delta, "content", None))
             return self.content(text) if text and isinstance(text, str) else ()
-        if self.mode in _CHAT_TOOL_MODES:
-            if calls := getattr(delta, "tool_calls", None):
-                return self._tools(calls)
-            # Old saved streams carry a single function_call even after mode normalization.
-            if (function := getattr(delta, "function_call", None)) and self._accepted(0, function):
-                if text := getattr(function, "arguments", None):
-                    return (text,)
+        if self.mode not in _CHAT_TOOL_MODES:
+            return ()
+        if calls := getattr(delta, "tool_calls", None):
+            return self._tools(calls)
+        # Old saved streams carry a single function_call even after mode normalization.
+        if (function := getattr(delta, "function_call", None)) and self._accepted(0, function):
+            args = getattr(function, "arguments", None)
+            return (args,) if args else ()
         return ()
 
     def _accepted(self, index: int, function: Any) -> bool:
         return self.target is None or self.target.accept(index, getattr(function, "name", None))
 
-    def _tools(self, calls: Any) -> Generator[str]:
+    def arguments(self, calls: Any, slots: dict[str, int] | None = None) -> Generator[tuple[int, Any]]:
         for position, call in enumerate(calls or ()):
             slot = getattr(call, "index", None)
+            if slot is None and slots is not None and (identity := getattr(call, "id", None)):
+                slot = slots.setdefault(identity, position)
             index = position if slot is None else slot
             function = getattr(call, "function", None)
-            if function is None or not self._accepted(index, function):
-                continue
-            arguments = getattr(function, "arguments", None)
+            if function is not None and self._accepted(index, function):
+                yield index, getattr(function, "arguments", None)
+
+    def _tools(self, calls: Any) -> Generator[str]:
+        for index, arguments in self.arguments(calls):
             if arguments is not None and (arguments or not self.wrapped):
                 yield from self.fragment(index, arguments)
 
@@ -230,10 +235,7 @@ class ChatHandler(CorrectionHandler, StreamingResponseHandler):
         return first_message(response, self._provider, self.mode)
 
     def _extract_text_content(self, response: Any) -> str:
-        content = self._message(response).content
-        if isinstance(content, list):
-            return text_from_content_blocks(content) or ""
-        return content or ""
+        return message_text(self._message(response).content)
 
     _missing_tool: str | None = None
 
@@ -249,13 +251,9 @@ class ChatHandler(CorrectionHandler, StreamingResponseHandler):
         return ParallelBase._resolve(model).from_response(response, self.mode, validate.context, validate.strict)
 
     def _parse_completion(self, response: Any, model: Model, validate: Validation) -> Any:
-        if self.mode in _CHAT_TOOL_MODES:
-            if self.mode is Mode.PARALLEL_TOOLS or self._parallel(model):
-                return self._parse_parallel(response, model, validate)
-            return validate.json(
-                model, self._extract_tool_call_json(response, validate.tool_name or schema_title(model))
-            )
-        text = self._extract_text_content(response)
-        if self.mode == Mode.MD_JSON:
-            text = extract_json_from_codeblock(text)
-        return validate.json(model, text)
+        if self.mode not in _CHAT_TOOL_MODES:
+            text = self._extract_text_content(response)
+            return validate.json(model, extract_json_from_codeblock(text) if self.mode == Mode.MD_JSON else text)
+        if self.mode is Mode.PARALLEL_TOOLS or self._parallel(model):
+            return self._parse_parallel(response, model, validate)
+        return validate.json(model, self._extract_tool_call_json(response, validate.tool_name or schema_title(model)))

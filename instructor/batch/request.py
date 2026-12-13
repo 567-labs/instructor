@@ -17,6 +17,7 @@ from .models import T
 from .providers.base import Source, _source
 
 _RESPONSES = "/v1/responses"
+_POST = {"openai": {"method": "POST", "url": "/v1/chat/completions"}, _RESPONSES: {"method": "POST", "url": _RESPONSES}}
 
 
 def _uses_responses(provider: str, model: str) -> bool:
@@ -55,26 +56,23 @@ class _Row(BaseModel):
     messages: list[Payload]
 
     def _record(self, provider: str, options: Payload) -> Payload:
-        row: Payload = {"custom_id": self.custom_id}
+        row: Payload = {"custom_id": self.custom_id, **_POST.get(provider, {})}
         if provider == _RESPONSES:
             from instructor.v2.core.messages import convert_messages
             from instructor.v2.core.mode import Mode
 
-            row.update(method="POST", url=provider)
             row["body"] = {"input": convert_messages(self.messages, Mode.RESPONSES_TOOLS), **options}
             return row
-        if provider == "openai":
-            row.update(method="POST", url="/v1/chat/completions")
         if provider != "anthropic":
             row["body"] = {"messages": self.messages, **options}
-        else:
-            params: Payload = {"messages": []}
-            for message in self.messages:
-                if message.get("role") != "system":
-                    params["messages"].append(message)
-                elif content := message.get("content"):
-                    params["system"] = combine_system_messages(params.get("system"), content)
-            row["params"] = {**params, **options}
+            return row
+        params: Payload = {"messages": []}
+        for message in self.messages:
+            if message.get("role") != "system":
+                params["messages"].append(message)
+            elif content := message.get("content"):
+                params["system"] = combine_system_messages(params.get("system"), content)
+        row["params"] = {**params, **options}
         return row
 
 

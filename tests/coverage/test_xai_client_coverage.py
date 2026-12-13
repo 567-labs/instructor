@@ -179,6 +179,7 @@ async def test_native_client_unwraps_each_response_shape(asynchronous, mode, val
     from instructor.v2.core.response_model import prepare_response_model
 
     wrapped, factory = make_client(asynchronous, mode)
+    create = partial(wrapped.create_with_completion, MESSAGES, model="grok")
     answers = [Answer(answer=i) for i in items]
     for model, name, payload, expected in (
         (Answer, "Answer", {"answer": value}, value),
@@ -188,24 +189,21 @@ async def test_native_client_unwraps_each_response_shape(asynchronous, mode, val
     ):
         if mode is Mode.TOOLS:
             raw = factory.sample.return_value = sdk_response(Provider.XAI, [(name, payload)])
-            call = wrapped.create_with_completion(MESSAGES, model, model="grok", strict=False)
+            result, completion = await resolve(create(model, strict=False), asynchronous)
+            (tool,) = factory.proto.tools
+            assert factory.proto.tool_choice.function_name == tool.function.name == name
         else:
             shape = Answer if model is Answer else prepare_response_model(model)
             raw = sdk_response(Provider.XAI, [], text=json.dumps(payload))
             factory.parse.return_value = raw, shape.model_validate(payload)
-            call = wrapped.create_with_completion(MESSAGES, model, model="grok")
-        result, completion = await resolve(call, asynchronous)
+            result, completion = await resolve(create(model), asynchronous)
+            factory.parse.assert_called_once_with(shape)
+            factory.parse.reset_mock()
         assert completion is raw and factory.calls[-1]["model"] == "grok"
         if model is Answer:
             assert isinstance(result, Answer) and vars(result)["_raw_response"] is raw
             result = result.answer
         assert result == expected
-        if mode is Mode.TOOLS:
-            (tool,) = factory.proto.tools
-            assert factory.proto.tool_choice.function_name == tool.function.name == name
-        else:
-            factory.parse.assert_called_once_with(shape)
-            factory.parse.reset_mock()
 
 
 @pytest.mark.parametrize("mode", [Mode.TOOLS, Mode.MD_JSON])

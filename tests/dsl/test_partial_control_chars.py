@@ -61,12 +61,12 @@ async def check_splits(model, raw, asynchronous, expected):
 
 
 @pytest.mark.parametrize("control", ["\x7f", "\x85", "\x9f"])
-async def test_outside_repair_preserves_completed_validation(control, asynchronous):
+@pytest.mark.parametrize("model", [Positive, PositiveValidator])
+async def test_outside_repair_preserves_completed_validation(control, model, asynchronous):
     for raw in ('|{"n":1}', '{|"n":1}', '{"n"|:1}', '{"n":|1}', '{"n":1|}', '{"n":1,|"extra":0}', '{"n":1}|'):
-        await check_splits(Positive, raw.replace("|", control), asynchronous, {"n": 1})
-    for model in (Positive, PositiveValidator):
-        for raw in ('{"n":-1|}', '{"n":-1}|'):
-            await check_splits(model, raw.replace("|", control), asynchronous, ValidationError)
+        await check_splits(model, raw.replace("|", control), asynchronous, {"n": 1})
+    for raw in ('{"n":-1|}', '{"n":-1}|'):
+        await check_splits(model, raw.replace("|", control), asynchronous, ValidationError)
 
 
 @pytest.mark.parametrize("control", ["\x7f", "\x85", "\x9f"])

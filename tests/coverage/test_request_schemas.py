@@ -139,25 +139,21 @@ def test_nested_schema_callbacks_can_read_live_state(location, before):
 
     class Live:
         def __get_pydantic_json_schema__(self, schema, handler):
-            return dict(handler(schema), description=current)
+            result = handler.resolve_ref_schema(handler(schema))
+            amend(result)
+            return result
 
-    Alias = TypeAliasType("Alias", Annotated[int, Live()])
+    if location == "alias":
+        Alias = TypeAliasType("Alias", Annotated[int, Live()])
+        Envelope = create_model("Envelope", value=(Alias, ...))
+    else:
+        metadata = {"field": Field(json_schema_extra=amend), "metadata": Live(), "model": Field()}
 
-    class Nested(BaseModel):
-        if location == "model":
-            model_config = ConfigDict(json_schema_extra=amend)
-        if location == "field":
-            value: int = Field(json_schema_extra=amend)
-        elif location == "metadata":
-            value: Annotated[int, Live()]
-        else:
-            value: int
+        class Nested(BaseModel):
+            model_config = ConfigDict(json_schema_extra=amend if location == "model" else None)
+            value: Annotated[int, metadata[location]]
 
-    class Envelope(BaseModel):
-        if location == "alias":
-            value: Alias
-        else:
-            nested: list[Nested]
+        Envelope = create_model("Envelope", nested=(list[Nested], ...))
 
     for current in (before, before + "!"):
         schema = wire_schema(Envelope)

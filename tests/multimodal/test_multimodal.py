@@ -85,23 +85,25 @@ def test_file_errors_distinguish_missing_empty_and_unsupported(cls, tmp_path):
 
 
 @samples
-def test_http_selection_and_timeouts(cls, suffix, mime, body, http):
+@pytest.mark.parametrize("named", [False, True], ids=["probe", "extension"])
+def test_http_selection_and_timeouts(cls, suffix, mime, body, named, http):
     get, head = http
+    url = f"{URL}.{suffix}?download=1" if named else URL
     head.return_value = media._normalize_media_type(f"{mime.upper()}; charset=utf-8")
     get.return_value = RemoteContent(body, head.return_value, URL)
-    for url in (URL, f"{URL}.{suffix}?download=1"):
-        item = cls.from_url(url)
-        assert autodetect_media(url) == item
-        assert item.source == url and item.media_type == mime
-        if cls is Audio:
-            assert item.data == encoded(body)
-            get.assert_called_with(url, timeout=30, max_bytes=media.MAX_AUDIO_BYTES)
-        else:
-            assert item.data is None
-            if cls is PDF:
-                assert convert_contents(item, Mode.MISTRAL_TOOLS) == [{"type": "document_url", "document_url": url}]
-            get.assert_not_called()
-    assert head.call_args_list == [call(URL, timeout=30)] * (1 if cls is Audio else 2)
+    item = cls.from_url(url)
+    assert autodetect_media(url) == item
+    assert (item.source, item.media_type) == (url, mime)
+    if cls is PDF:
+        assert convert_contents(item, Mode.MISTRAL_TOOLS) == [{"type": "document_url", "document_url": url}]
+    probes = 1 if cls is Audio else 2
+    assert head.call_args_list == ([] if named else [call(url, timeout=30)] * probes)
+    if cls is Audio:
+        assert item.data == encoded(body)
+        assert get.call_args_list == [call(url, timeout=30, max_bytes=media.MAX_AUDIO_BYTES)] * 2
+    else:
+        assert item.data is None
+        get.assert_not_called()
 
 
 @samples
@@ -237,34 +239,33 @@ def test_large_or_signed_pdf_names_are_bounded(source):
     assert pdf.source == source
 
 
+@pytest.mark.parametrize(("cls", "mime"), [(Image, "image/png"), (PDF, "application/pdf"), (Audio, "audio/x-wav")])
 @given(
     raw=st.binary(min_size=1, max_size=256),
     params=st.sampled_from(["", ";charset=utf-8", ";name=photo.jpg", ";charset=utf-8;name=report.pdf"]),
     upper=st.booleans(),
 )
-def test_data_uri_payload_survives_normalization(raw: bytes, params: str, upper: bool) -> None:
+def test_data_uri_payload_survives_normalization(cls, mime: str, raw: bytes, params: str, upper: bool) -> None:
     """021c32d9, 8bbdc44a, 8ab9232e and 3a315b82."""
     data = encoded(raw)
-    for cls, mime in [(Image, "image/png"), (PDF, "application/pdf"), (Audio, "audio/x-wav")]:
-        prefix = f"data:{mime}{params};base64,"
-        uri = (prefix.upper() if upper else prefix) + data
-        assert cls.is_base64(uri)
-        item = autodetect_media(uri)
-        assert item == cls(source=uri, data=data, media_type="audio/wav" if cls is Audio else mime)
-        request = [{"role": "user", "content": [uri]}]
-        native = convert_messages(request, Mode.TOOLS, autodetect_images=True)
-        block = native[0]["content"][0]
-        canonical = f"data:{mime};base64,{data}"
-        if cls is Image:
-            assert Image(source=uri, media_type=mime).to_anthropic()["source"]["data"] == data
-            assert block["image_url"] == {"url": canonical}
-        elif cls is PDF:
-            assert PDF(source=uri).to_anthropic()["source"]["data"] == data
-            assert PDF(source=uri).to_openai(Mode.RESPONSES_TOOLS)["file_data"] == canonical
-            assert block["file"] == {"filename": uri if len(uri) <= 255 else "document.pdf", "file_data": canonical}
-        else:
-            assert block["input_audio"] == {"format": "wav", "data": data}
-        assert request[0]["content"] == [uri]
+    prefix = f"data:{mime}{params};base64,"
+    uri = (prefix.upper() if upper else prefix) + data
+    assert cls.is_base64(uri)
+    item = autodetect_media(uri)
+    assert item == cls(source=uri, data=data, media_type="audio/wav" if cls is Audio else mime)
+    request = [{"role": "user", "content": [uri]}]
+    block = convert_messages(request, Mode.TOOLS, autodetect_images=True)[0]["content"][0]
+    canonical = f"data:{mime};base64,{data}"
+    if cls is Image:
+        assert Image(source=uri, media_type=mime).to_anthropic()["source"]["data"] == data
+        assert block["image_url"] == {"url": canonical}
+    elif cls is PDF:
+        assert PDF(source=uri).to_anthropic()["source"]["data"] == data
+        assert PDF(source=uri).to_openai(Mode.RESPONSES_TOOLS)["file_data"] == canonical
+        assert block["file"] == {"filename": uri if len(uri) <= 255 else "document.pdf", "file_data": canonical}
+    else:
+        assert block["input_audio"] == {"format": "wav", "data": data}
+    assert request[0]["content"] == [uri]
 
 
 def test_bad_or_mismatched_data_uris_are_rejected() -> None:
@@ -293,20 +294,22 @@ def test_path_errors_report_pdf_metadata_and_allow_image_fallback(error, message
     assert Image.autodetect(data) == Image(source=data, data=data, media_type="image/jpeg")
 
 
+@pytest.mark.parametrize(("cls", "mime", "magic"), [(c, m, b) for c, _, m, b in SAMPLES if c is not Audio])
 @given(st.binary(max_size=128), st.integers(0, 4))
 @example(bytes(100), 0)
 @example(b"\xe0" + bytes(100), 4)
-def test_suffixless_text_and_line_wrapped_base64_never_probe_local_files(tail, split):
+def test_suffixless_text_and_line_wrapped_base64_never_probe_local_files(cls, mime, magic, tail, split):
     """6ea26eb4. Every supported file signature survives whitespace inside its base64 prefix."""
+    data = encoded(magic + tail)
+    wrapped = data[:split] + "\r\n" + data[split:]
     with patch.object(Path, "is_file", side_effect=AssertionError("unexpected access to local filesystem")):
-        for cls, _, mime, magic in SAMPLES:
-            if cls is Audio:  # No audio format accepts bare base64.
-                continue
-            data = encoded(magic + tail)
-            if cls is Image:
-                assert Image.autodetect(magic + tail) == Image(source=data, data=data, media_type=mime)
-            wrapped = data[:split] + "\r\n" + data[split:]
-            assert autodetect_media(wrapped) == cls(source=wrapped, data=wrapped, media_type=mime)
+        if cls is Image:
+            assert Image.autodetect(magic + tail) == Image(source=data, data=data, media_type=mime)
+        assert autodetect_media(wrapped) == cls(source=wrapped, data=wrapped, media_type=mime)
+
+
+def test_plain_text_never_probes_local_files():
+    with patch.object(Path, "is_file", side_effect=AssertionError("unexpected access to local filesystem")):
         for text in ("Explain this chart.", "背景に何がありますか？", "Which image is this?", "JVBERi" + "!" * 4100):
             assert autodetect_media(text) is text
 

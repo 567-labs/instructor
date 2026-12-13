@@ -2,6 +2,7 @@
 
 import io
 import json
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from functools import partial
 from types import SimpleNamespace
@@ -170,11 +171,9 @@ def test_publish_after_final_result(api, tmp_path, command, fails):
         cli.download_file(batch_id="batch_123", download_file_path=str(path), provider="anthropic")
     elif command == "results":
         cli.results(batch_id="batch_123", output_file=str(path), model="anthropic/claude-sonnet-4-5")
-    elif fails:
-        with pytest.raises(Exception, match="stream interrupted"):
-            read(AnthropicProvider(), tmp_path, True)
     else:
-        read(AnthropicProvider(), tmp_path, True)
+        with pytest.raises(Exception, match="stream interrupted") if fails else nullcontext():
+            read(AnthropicProvider(), tmp_path, True)
     assert list(tmp_path.iterdir()) == [path]
     if fails:
         assert path.read_bytes() == b"previous\n"
@@ -187,24 +186,21 @@ def test_result_stream_keeps_its_sdk_client_alive(n, fails):
     """ff198b6c. Close the client once, after the last read, even on failure."""
     import weakref
 
-    closed = []
-
     class OwnedClient:
+        close = Mock()
+
         def __init__(self):
             owner = weakref.ref(self)
 
             def results(ref):
                 for i in range(n):
-                    assert owner() and not closed
+                    assert owner() and not OwnedClient.close.called
                     yield make_result(str(i), "streamed")
-                assert ref == "batch_123" and owner() and not closed
+                assert ref == "batch_123" and owner() and not OwnedClient.close.called
                 if fails:
                     raise ConnectionError("interrupted")
 
             self.messages = SimpleNamespace(batches=SimpleNamespace(retrieve=make_batch, results=results))
-
-        def close(self):
-            closed.append(True)
 
     with patch.object(anthropic, "Anthropic", OwnedClient):
         retrieve = AnthropicProvider().retrieve_results
@@ -214,7 +210,7 @@ def test_result_stream_keeps_its_sdk_client_alive(n, fails):
         else:
             rows = retrieve("batch_123").splitlines()
             assert [int(json.loads(row)["custom_id"]) for row in rows] == list(range(n))
-    assert closed == [True]
+    OwnedClient.close.assert_called_once_with()
 
 
 @given(st.integers(0, 1000), st.sampled_from(["in_progress", "canceling", "ended"]))

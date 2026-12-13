@@ -56,9 +56,7 @@ def _convert_messages_to_cohere_v2(kwargs: Payload) -> Payload:
 
 
 def _convert_messages(kwargs: Payload) -> Payload:
-    """Convert messages based on detected client version."""
-    version = _detect_client_version(kwargs)
-    if version == "v1":
+    if _detect_client_version(kwargs) == "v1":
         return _convert_messages_to_cohere_v1(kwargs)
     return _convert_messages_to_cohere_v2(kwargs)
 
@@ -73,17 +71,11 @@ def _extract_text_from_response(response: Any) -> str:
 
 
 def _extract_text_from_stream_chunk(chunk: Any, _slots: object = None) -> str | None:
-    # Cohere V2 stream events
-    chunk_type = getattr(chunk, "type", None)
-    if chunk_type == "content-delta":
-        delta = getattr(chunk, "delta", None)
-        message = getattr(delta, "message", None)
-        content = getattr(message, "content", None)
-        text = getattr(content, "text", None)
-        if text:
+    if getattr(chunk, "type", None) == "content-delta":
+        message = getattr(getattr(chunk, "delta", None), "message", None)
+        if text := getattr(getattr(message, "content", None), "text", None):
             return text
-
-    # Cohere V1 stream events (best-effort)
+    # V1 puts text directly on the event.
     return getattr(chunk, "text", None) or None
 
 
@@ -93,30 +85,21 @@ def _is_max_tokens_end(chunk: Any) -> bool:
 
 
 class CohereHandlerBase(TextStream):
-    """Base class for Cohere handlers with shared utilities."""
-
     mode: Mode
     _lazy = True
     _unwrap = False
+    _truncated = staticmethod(_is_max_tokens_end)
+    _extract_chunk_json = staticmethod(_extract_text_from_stream_chunk)
 
-    def _create_reask_message(self, response: Any, exception: Exception) -> str:
-        """Create a reask message for validation errors."""
+    def handle_reask(self, kwargs: Payload, response: Any, exception: Exception) -> Payload:
         try:
             response_text = _extract_text_from_response(response)
         except ResponseParsingError:
             response_text = str(response)
-
-        return (
+        hint = (
             "Correct the following JSON response, based on the errors given below:\n\n"
             f"JSON:\n{response_text}\n\nExceptions:\n{exception}"
         )
-
-    _truncated = staticmethod(_is_max_tokens_end)
-
-    _extract_chunk_json = staticmethod(_extract_text_from_stream_chunk)
-
-    def handle_reask(self, kwargs: Payload, response: Any, exception: Exception) -> Payload:
-        hint = self._create_reask_message(response, exception)
         if "messages" in kwargs:
             return with_messages(kwargs, {"role": "user", "content": hint})
         previous = {"role": "user", "message": kwargs.get("message", "")}
@@ -131,13 +114,10 @@ class CohereHandlerBase(TextStream):
         if self.mode == Mode.JSON_SCHEMA:
             kwargs["response_format"] = {"type": "json_object", "schema": schema}
         elif self.mode == Mode.TOOLS:
-            hint = f"Extract a valid {model.__name__} from the chat history. Respond with JSON only.\n" + json.dumps(
-                schema, ensure_ascii=False
-            )
-            if "messages" in kwargs:
-                kwargs["messages"].insert(0, {"role": "user", "content": hint})
-            else:
-                kwargs.setdefault("chat_history", []).insert(0, {"role": "user", "message": hint})
+            declaration = json.dumps(schema, ensure_ascii=False)
+            hint = f"Extract a valid {model.__name__} from the chat history. Respond with JSON only.\n{declaration}"
+            history, field = ("messages", "content") if "messages" in kwargs else ("chat_history", "message")
+            kwargs.setdefault(history, []).insert(0, {"role": "user", field: hint})
         else:
             hint = f"Return your answer as JSON in a markdown code block.\nSchema: {json.dumps(schema, indent=2, ensure_ascii=False)}"
             if "messages" not in kwargs:

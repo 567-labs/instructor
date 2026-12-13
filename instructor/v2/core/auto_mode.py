@@ -12,6 +12,18 @@ from .schema_analyzer import MAX_DEPTH_WARNING, MAX_SIMPLE_SCORE, SchemaAnalysis
 from .schema_analyzer import analyze_schema as analyze_schema
 
 
+def _preferences(analysis: SchemaAnalysis, strict: bool) -> tuple[Mode, ...]:
+    if analysis.has_recursion:
+        return Mode.MD_JSON, Mode.JSON, Mode.JSON_SCHEMA, Mode.TOOLS
+    if strict and analysis.recommended_mode == "JSON_SCHEMA":
+        return Mode.JSON_SCHEMA, Mode.TOOLS, Mode.MD_JSON, Mode.JSON
+    if not strict and analysis.complexity_score > MAX_SIMPLE_SCORE:
+        return Mode.MD_JSON, Mode.JSON_SCHEMA, Mode.TOOLS, Mode.JSON
+    if strict or analysis.max_depth > MAX_DEPTH_WARNING:
+        return Mode.TOOLS, Mode.JSON_SCHEMA, Mode.MD_JSON, Mode.JSON
+    return Mode.TOOLS, Mode.MD_JSON, Mode.JSON_SCHEMA, Mode.JSON
+
+
 def select_mode(
     response_model: TypeForm[Any],
     provider: Provider,
@@ -32,19 +44,5 @@ def select_mode(
     modes = spec.supported_modes
     if len(modes) == 1:
         return modes[0]
-    if analysis is None:
-        analysis = _analysis_for(response_model)
-    if analysis.has_recursion:
-        preference = (Mode.MD_JSON, Mode.JSON, Mode.JSON_SCHEMA, Mode.TOOLS)
-    elif prefer_strict and analysis.recommended_mode == "JSON_SCHEMA":
-        preference = (Mode.JSON_SCHEMA, Mode.TOOLS, Mode.MD_JSON, Mode.JSON)
-    elif not prefer_strict and analysis.complexity_score > MAX_SIMPLE_SCORE:
-        preference = (Mode.MD_JSON, Mode.JSON_SCHEMA, Mode.TOOLS, Mode.JSON)
-    elif prefer_strict or analysis.max_depth > MAX_DEPTH_WARNING:
-        preference = (Mode.TOOLS, Mode.JSON_SCHEMA, Mode.MD_JSON, Mode.JSON)
-    else:
-        preference = (Mode.TOOLS, Mode.MD_JSON, Mode.JSON_SCHEMA, Mode.JSON)
-    for mode in preference:
-        if mode in modes:
-            return mode
-    return modes[0]
+    shape = _analysis_for(response_model) if analysis is None else analysis
+    return next((mode for mode in _preferences(shape, prefer_strict) if mode in modes), modes[0])

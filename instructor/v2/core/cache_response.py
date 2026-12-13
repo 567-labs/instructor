@@ -86,25 +86,25 @@ def load_cached_response(
         return validator.validate_json(value, context=context, strict=strict)
 
     logger.debug("cache hit: %s", key)
-    data = _decode(cached)
-    if not isinstance(data, dict) or not isinstance(inner := data.get("model"), str):
-        return validate(cached)
-
-    tagged = data.get("$instructor_cache") == _FORMAT
-    allowed = {"model", "raw", "$instructor_cache"} if tagged else {"model", "raw"}
-    raw = data.get("raw")
-    if not data.keys() <= allowed or (raw is not None and not isinstance(raw, str)):
-        return validate(cached)
-    if tagged:
-        model = validate(inner, False)
-    else:
-        model, raw = _untagged(response_model, validate, cached, inner, raw)
+    model, raw = _unpack(response_model, validate, cached)
     if raw is not None:
         value = _decode(raw, fallback=raw)
         if isinstance(value, dict) and value.keys() & {"id", "object", "model", "choices"}:
             value = json.loads(raw, object_hook=lambda fields: SimpleNamespace(**fields))
         object.__setattr__(model, "_raw_response", value)
     return model
+
+
+def _unpack(model: type[M], validate: Callable[..., M], cached: str) -> tuple[M, str | None]:
+    """Only unwrap exact envelopes. Extra fields belong to the caller's model."""
+    data = _decode(cached)
+    if isinstance(data, dict) and isinstance(data.get("model"), str) and isinstance(data.get("raw"), str | None):
+        inner, raw = data.pop("model"), data.pop("raw", None)
+        if data == {"$instructor_cache": _FORMAT}:
+            return validate(inner, False), raw
+        if not data:
+            return _untagged(model, validate, cached, inner, raw)
+    return validate(cached), None
 
 
 def _untagged(
@@ -136,14 +136,12 @@ def _decode(value: Any, fallback: Any = None) -> Any:
 def _dump_raw(raw: Any) -> str | None:
     if raw is None:
         return None
-    try:
+    with suppress(AttributeError, TypeError):
         return raw.model_dump_json()
-    except (AttributeError, TypeError):
-        try:
-            return json.dumps(raw, default=str)
-        except (TypeError, ValueError):
-            logger.warning("Raw response could not be serialized as JSON, using string fallback.")
-            return str(raw)
+    with suppress(TypeError, ValueError):
+        return json.dumps(raw, default=str)
+    logger.warning("Raw response could not be serialized as JSON, using string fallback.")
+    return str(raw)
 
 
 def store_cached_response(cache: BaseCache, key: str, model: BaseModel, ttl: int | None = None) -> None:

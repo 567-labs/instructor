@@ -19,16 +19,15 @@ from tests.llm import shared_config as cases
 ASSETS = Path(__file__).resolve().parents[1] / "assets"
 
 
-class ReceiptRevision(BaseModel):
-    reference: str
-    amount_cents: int
-    currency: str
-    purchase_order: str | None
-
-
 @pytest.mark.llm(contract="documented")
 @pytest.mark.parametrize("provider", cases.DOCUMENTED)
 async def test_current_documented_model(provider, make_client) -> None:
+    class ReceiptRevision(BaseModel):
+        reference: str
+        amount_cents: int
+        currency: str
+        purchase_order: str | None
+
     prompt = (
         "Extract only the corrected receipt. Use null for missing fields and report the total in cents. "
         "Superseded receipt RF-004: USD 29.00, purchase order PO-77. "
@@ -153,11 +152,6 @@ async def test_union_items(make_client, parallel):
     assert len(items) == 2 and PEOPLE[0] in items and Description(summary="python tutorials") in items
 
 
-class Receipt(BaseModel):
-    total: int
-    items: list[str]
-
-
 @pytest.mark.parametrize("provider", cases.VISION)
 def test_image(client):
     class Plant(BaseModel):
@@ -171,6 +165,10 @@ def test_image(client):
 
 @pytest.mark.parametrize("provider", cases.VISION)
 def test_pdf(client, provider):
+    class Receipt(BaseModel):
+        total: int
+        items: list[str]
+
     pdf = PDFWithCacheControl if provider in cases.BLOCKS else PDF
     messages = turn(["Extract the final total and exact item names.", pdf.from_path(ASSETS / "invoice.pdf")])
     result, raw = client.create_with_completion(messages, Receipt)
@@ -187,14 +185,13 @@ def test_audio(client, provider):
     assert "gettysburg" in answer or "four score and seven years ago" in answer.replace("fourscore", "four score")
 
 
-class Product(BaseModel):
-    code: int | str
-    price: Decimal
-
-
 @pytest.mark.parametrize("provider", cases.NATIVE_PARTS)
 @pytest.mark.parametrize("mode", [Mode.JSON, Mode.TOOLS])
 async def test_templated_native_parts(make_client, sdk_types, mode):
+    class Product(BaseModel):
+        code: int | str
+        price: Decimal
+
     client = await make_client(mode=mode)
     parts = [sdk_types.Part.from_text(text="Item {{ code }}"), "costs $999.99."]
     item = client.create(Product, turn(parts), context={"code": 12345})
@@ -209,9 +206,8 @@ def test_retry_preserves_model_content(client):
     failure = error.value
     assert failure.failed_attempts and len(failure.failed_attempts) == failure.n_attempts == 2
     for attempt in failure.failed_attempts:
-        assert isinstance(attempt.exception, ValidationError) and "Use the name from the request" in str(
-            attempt.exception
-        )
+        assert isinstance(attempt.exception, ValidationError)
+        assert "Use the name from the request" in str(attempt.exception)
     first = failure.failed_attempts[0].completion
     assert first and failure.create_kwargs and first.candidates[0].content in failure.create_kwargs["contents"]
 

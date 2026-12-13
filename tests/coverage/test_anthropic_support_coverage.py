@@ -77,12 +77,13 @@ async def test_anthropic_wraps_hosted_messages(host, asynchronous, own_sdk, monk
     if host != "vertex":
         path = "/model/claude-local/invoke"
         bedrock = anthropic.AsyncAnthropicBedrock if asynchronous else anthropic.AnthropicBedrock
+        key, access, session = (None, "unit", "session") if signed else ("unit", None, None)
         sdk = bedrock(
             aws_region="us-east-1",
-            api_key=None if signed else "unit",
-            aws_access_key="unit" if signed else None,
-            aws_secret_key="unit" if signed else None,
-            aws_session_token="session" if signed else None,
+            api_key=key,
+            aws_access_key=access,
+            aws_secret_key=access,
+            aws_session_token=session,
             base_url=url,
             http_client=client,
         )

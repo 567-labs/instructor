@@ -86,12 +86,10 @@ def get_provider(base_url: str) -> Provider:
             return Provider.OLLAMA
     except ValueError:
         return Provider.UNKNOWN
-    if host in ENDPOINT_HOSTS:
-        return ENDPOINT_HOSTS[host]
+    if gateway := ENDPOINT_HOSTS.get(host):
+        return gateway
     if host == "x.ai" or host.endswith(".x.ai"):
         return Provider.XAI
-    for component in (host, parts.path):
-        for name, provider in LEGACY_HOST_NAMES.items():
-            if name in component:
-                return provider
-    return Provider.UNKNOWN
+    return next(
+        (p for part in (host, parts.path) for name, p in LEGACY_HOST_NAMES.items() if name in part), Provider.UNKNOWN
+    )

@@ -50,8 +50,7 @@ async def test_dependent_defaults_run_once_after_validation(asynchronous, quanti
     for _ in filter(None, chunks[:-1]):
         snapshot = await anext(pending)
         assert not calls
-        if not explicit:
-            assert snapshot.total is None
+        assert explicit or snapshot.total is None
     [final] = [row async for row in pending]
     expected = 7 if quantity is None else quantity + 1
     assert calls == ([] if explicit else [expected])

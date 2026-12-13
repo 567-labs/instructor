@@ -28,6 +28,29 @@ def _result_ids(batch: Batch) -> tuple[str, ...] | None:
     return () if counts is not None and batch.status in {"cancelled", "expired"} else None
 
 
+def _wait_for_files(client: OpenAI, batch_id: str) -> tuple[str, ...]:
+    for attempt in range(11):
+        if attempt:
+            wait = 4 + attempt
+            print(f"Result files not ready, waiting {wait}s (attempt {attempt}/10)...")
+            time.sleep(wait)
+        batch = client.batches.retrieve(batch_id)
+        if batch.status not in {"completed", "expired", "cancelled"}:
+            raise Exception(
+                f"Batch status changed to {batch.status} while waiting for result files"
+                if attempt
+                else f"Batch not completed, status: {batch.status}"
+            )
+        if (files := _result_ids(batch)) is None:
+            continue
+        if attempt:
+            print("Result files now available")
+        return files
+    raise RuntimeError(
+        f"No result files available after 10 retries over 95 seconds. Batch status: {batch.status}, Request counts: {batch.request_counts}."
+    )
+
+
 def _copy_file(chunks: Iterable[bytes], output: BinaryIO, *, trim: bool) -> None:
     """Preserve single files. Trim only the trailing line feeds of joined files."""
     end = output.tell()
@@ -80,25 +103,7 @@ class OpenAIProvider(_SDKProvider["OpenAI"]):
             return dict(id=batch.id, status=batch.status, created_at=batch.created_at, request_counts=counts)
 
     def _write(self, client: OpenAI, batch_id: str, output: BinaryIO) -> None:
-        for attempt in range(11):
-            if attempt:
-                wait = 4 + attempt
-                print(f"Result files not ready, waiting {wait}s (attempt {attempt}/10)...")
-                time.sleep(wait)
-            batch = client.batches.retrieve(batch_id)
-            if batch.status not in {"completed", "expired", "cancelled"}:
-                if attempt:
-                    raise Exception(f"Batch status changed to {batch.status} while waiting for result files")
-                raise Exception(f"Batch not completed, status: {batch.status}")
-            if (files := _result_ids(batch)) is not None:
-                if attempt:
-                    print("Result files now available")
-                break
-        else:
-            raise RuntimeError(
-                f"No result files available after 10 retries over 95 seconds. Batch status: {batch.status}, Request counts: {batch.request_counts}."
-            )
-
+        files = _wait_for_files(client, batch_id)
         for index, ref in enumerate(files):
             if index:
                 output.write(b"\n")

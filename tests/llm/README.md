@@ -14,7 +14,7 @@ Collection sends no requests. To run the selected cases, remove `--collect-only`
 | Google and OpenRouter | A key runs the documented model. Set `GOOGLE_GENAI_MODEL` or `OPENROUTER_MODEL` to enable the full suite. Keep nested model IDs such as `google/gemini-3.8-flash` intact. |
 | DeepSeek, Groq and Together | A key runs the documented model only. |
 | Other API keys | Run the shared contracts for supported features. Cohere accepts `CO_API_KEY` or `COHERE_API_KEY`. |
-| Azure, Bedrock and Vertex | Local runs require [account settings](../live.py). Set `GOOGLE_CLOUD_LOCATION=global` for Vertex models that require the global endpoint. |
+| Azure, Bedrock and Vertex | Local runs require [account settings](shared_config.py). Set `GOOGLE_CLOUD_LOCATION=global` for Vertex models that require the global endpoint. |
 | [Decisions](test_decisions/test_live_decisions.py) | Set the matching API key and pass `--run-decisions-live` to `pytest tests/llm/test_decisions`. Model overrides use `OPENAI_DECISIONS_MODEL`, `OPENROUTER_DECISIONS_MODEL` or `TYPESAFE_DECISIONS_MODEL`. |
 
 [CI](../../.github/workflows/test.yml) starts one job per configured route. Only the test step receives that route’s key. Repository model variables take precedence over secrets. Paid Decisions jobs require `INSTRUCTOR_RUN_DECISIONS_LIVE=true`.

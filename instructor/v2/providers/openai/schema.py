@@ -85,20 +85,25 @@ def _recursive(schema: Schema, ref: str) -> bool:
     return False
 
 
-def _expand(node: Schema, schema: Schema, outer: bool, recursive: Callable[[str], bool]) -> None:
-    """Inline single wrappers and annotated references, keeping the nearest field metadata."""
-    seen = set()
+def _unwrap(node: Schema) -> None:
+    seen = {id(node)}
     while True:
         if node.get("default") is None:
             node.pop("default", None)
         parts = node.get("allOf")
-        if isinstance(parts, list) and len(parts) == 1 and isinstance(inner := parts[0], dict):
-            if inner is node or id(inner) in seen:
-                raise ValueError("Cyclic allOf object. Use a local $ref to express recursion.")
-            seen.add(id(inner))
-            del node["allOf"]
-            node.update({**inner, **node})
-            continue
+        if not isinstance(parts, list) or len(parts) != 1 or not isinstance(inner := parts[0], dict):
+            return
+        if id(inner) in seen:
+            raise ValueError("Cyclic allOf object. Use a local $ref to express recursion.")
+        seen.add(id(inner))
+        del node["allOf"]
+        node.update(inner | node)
+
+
+def _expand(node: Schema, schema: Schema, outer: bool, recursive: Callable[[str], bool]) -> None:
+    """Inline single wrappers and annotated references, keeping the nearest field metadata."""
+    while True:
+        _unwrap(node)
         ref = node.get("$ref")
         if not isinstance(ref, str) or len(node) == 1:
             return
@@ -107,9 +112,28 @@ def _expand(node: Schema, schema: Schema, outer: bool, recursive: Callable[[str]
         if isinstance(target, bool) or ((not outer or "$ref" in target) and recursive(ref)):
             return
         del node["$ref"]
-        node.update({**deepcopy(target), **node})
-        seen.clear()
+        node.update(deepcopy(target) | node)
         outer = False
+
+
+def _close_object(node: Schema) -> None:
+    properties = node.get("properties")
+    additional = node.get("additionalProperties")
+    kind = node.get("type")
+    if (
+        isinstance(additional, dict)
+        or (additional is True and not properties)
+        or (kind == "object" and "properties" not in node and additional is None)
+        or node.get("patternProperties")
+    ):
+        raise ValueError(
+            "Arbitrary mapping schemas are not supported by OpenAI "
+            "strict mode; use a model with named fields or pass strict=False"
+        )
+    if kind == "object" or (isinstance(kind, list) and "object" in kind) or isinstance(properties, dict):
+        node["additionalProperties"] = False
+    if isinstance(properties, dict):
+        node["required"] = list(properties)
 
 
 def make_strict_schema(schema: _Node) -> _Node:
@@ -126,25 +150,9 @@ def make_strict_schema(schema: _Node) -> _Node:
             continue
         visited.add(id(node))
         _expand(node, schema, outer, recursive)
-        properties = node.get("properties")
-        additional = node.get("additionalProperties")
-        kind = node.get("type")
-        if (
-            isinstance(additional, dict)
-            or (additional is True and not properties)
-            or (kind == "object" and "properties" not in node and additional is None)
-            or node.get("patternProperties")
-        ):
-            raise ValueError(
-                "Arbitrary mapping schemas are not supported by OpenAI "
-                "strict mode; use a model with named fields or pass strict=False"
-            )
-        if kind == "object" or (isinstance(kind, list) and "object" in kind) or isinstance(properties, dict):
-            node["additionalProperties"] = False
-        if isinstance(properties, dict):
-            node["required"] = list(properties)
-        for path, child in schema_children(node):
-            nodes.append((child, node is strict_schema and path.startswith("properties.")))
+        _close_object(node)
+        outer = node is strict_schema
+        nodes.extend((child, outer and path.startswith("properties.")) for path, child in schema_children(node))
     return strict_schema
 
 

@@ -27,6 +27,12 @@ DECISIONS = {"typesafe": "jev-latest", "openrouter": "typesafe/jev-1.13", "opena
 ORDERED_ANSWERS = ("openai",)
 METERED = ("openrouter",)
 MODEL_ENV = dict(google="GOOGLE_GENAI_MODEL", openrouter="OPENROUTER_MODEL", azure_openai="AZURE_OPENAI_DEPLOYMENT")
+CREDENTIALS = {
+    "cohere": (("CO_API_KEY",), ("COHERE_API_KEY",)),
+    "vertexai": (("GOOGLE_CLOUD_PROJECT", "GOOGLE_APPLICATION_CREDENTIALS"),),
+    "bedrock": (("AWS_PROFILE",), ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY")),
+    "azure_openai": tuple(("AZURE_OPENAI_ENDPOINT", key) for key in ("AZURE_OPENAI_AD_TOKEN", "AZURE_OPENAI_API_KEY")),
+}
 
 SPECS = {p: PROVIDER_SPECS[ALIAS_TO_PROVIDER[p]] for p in (*FACTORY, *SMOKE_ONLY)}
 

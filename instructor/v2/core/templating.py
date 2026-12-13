@@ -38,13 +38,13 @@ _short_template = lru_cache(maxsize=64)(_compile)
 
 
 def apply_template(text: str, context: Payload) -> str:
-    if "{{" not in text and "{%" not in text and "{#" not in text:
-        if "\r" not in text and "\n" not in text and not text[:1].isspace():
-            return text
-        # Jinja normalizes line endings and strips one final newline.
-        return dedent(text.replace("\r\n", "\n").replace("\r", "\n").removesuffix("\n"))
-    template = _short_template(text) if len(text) <= 4096 else _compile(text)
-    return dedent(template.render(**context))
+    if "{{" in text or "{%" in text or "{#" in text:
+        template = _short_template(text) if len(text) <= 4096 else _compile(text)
+        return dedent(template.render(**context))
+    if "\r" not in text and "\n" not in text and not text[:1].isspace():
+        return text
+    # Jinja normalizes line endings and strips one final newline.
+    return dedent(text.replace("\r\n", "\n").replace("\r", "\n").removesuffix("\n"))
 
 
 def render_text_blocks(blocks: list[Any], context: Payload, render: Render, provider: Provider) -> None:
@@ -64,30 +64,45 @@ class _TextField:
         return message
 
 
+_SHAPES = (
+    ("content", str, "openai"),
+    ("content", list, "anthropic"),
+    ("parts", list, "gemini"),
+    ("message", str, "cohere"),
+)
+
+
 def process_message(message: M, context: Payload, provider: Provider) -> M:
     """Delegate native structures before considering compatible chat formats."""
-    if provider == Provider.GENAI:
-        target = "genai"
-    elif not isinstance(message, dict):
-        if not getattr(message, "parts", None):
-            return message
-        target = "genai"
-    elif isinstance(content := message.get("content"), str):
-        target = "openai"
-    elif isinstance(content, list):
-        if provider in _TEXT_BLOCK_TYPES:
-            render_text_blocks(content, context, apply_template, provider)
-            return message
-        target = "anthropic"
-    elif isinstance(message.get("parts"), list):
-        target = "gemini"
-    elif isinstance(message.get("message"), str):
-        target = "cohere"
-    else:
+    if provider == Provider.GENAI or (not isinstance(message, dict) and getattr(message, "parts", None)):
+        from instructor.v2.providers.genai.templating import process_message as render
+
+        return render(message, context, apply_template)
+    if not isinstance(message, dict):
         return message
-    path = f"instructor.v2.providers.{target}.templating"
-    adapter = modules.get(path) or import_module(path)
-    return adapter.process_message(message, context, apply_template)
+    if provider in _TEXT_BLOCK_TYPES and isinstance(blocks := message.get("content"), list):
+        render_text_blocks(blocks, context, apply_template, provider)
+        return message
+    for key, shape, target in _SHAPES:
+        if isinstance(message.get(key), shape):
+            path = f"instructor.v2.providers.{target}.templating"
+            adapter = modules.get(path) or import_module(path)
+            return adapter.process_message(message, context, apply_template)
+    return message
+
+
+def _render_preamble(options: Payload, context: Payload, provider: Provider) -> str:
+    if "message" in options:
+        options["message"] = apply_template(options["message"], context)
+        options.setdefault("chat_history", [])
+        return "chat_history"
+    system = options.get("system") if provider in (Provider.ANTHROPIC, Provider.BEDROCK) else None
+    if isinstance(system, list):
+        options["system"] = copy_blocks(system)
+        render_text_blocks(options["system"], context, apply_template, provider)
+    elif isinstance(system, str):
+        options["system"] = apply_template(system, context)
+    return "messages" if options.get("messages") else "contents"
 
 
 def handle_templating(
@@ -103,19 +118,7 @@ def handle_templating(
     options = kwargs.copy()
     if isinstance(options, list):
         return options
-    if "message" in options:
-        options["message"] = apply_template(options["message"], context)
-        key = "chat_history"
-        options.setdefault(key, [])
-    else:
-        key = "messages" if options.get("messages") else "contents"
-        if provider in (Provider.ANTHROPIC, Provider.BEDROCK):
-            system = options.get("system")
-            if isinstance(system, list):
-                options["system"] = copy_blocks(system)
-                render_text_blocks(options["system"], context, apply_template, provider)
-            elif isinstance(system, str):
-                options["system"] = apply_template(system, context)
+    key = _render_preamble(options, context, provider)
     if turns := options.get(key):
         options[key] = [
             process_message(copy_message(m) if isinstance(m, dict) else m, context, provider) for m in turns

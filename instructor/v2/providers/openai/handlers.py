@@ -21,7 +21,7 @@ from instructor.v2.core.wire_schema import wire_schema
 from instructor.v2.dsl.parallel import ParallelBase as ParallelBase
 from instructor.v2.dsl.simple_type import AdapterBase as AdapterBase
 from instructor.v2.providers._chat import ChatHandler
-from instructor.v2.providers.openai._responses import response_json, response_tool
+from instructor.v2.providers.openai._responses import _FUNCTIONS, _empty_args, _item_dict, response_json, response_tool
 from instructor.v2.providers.openai.schema import function_tool, responses_tool, set_chat_tools, strict_json_schema
 
 logger = logging.getLogger("instructor")
@@ -45,8 +45,7 @@ def _filter_responses_tool_calls(output_items: list[Any]) -> list[Any]:
     return [
         item
         for item in output_items
-        if (kind := getattr(item, "type", None)) in ("function_call", "tool_call")
-        or (kind is None and hasattr(item, "arguments"))
+        if (kind := getattr(item, "type", None)) in _FUNCTIONS or (kind is None and hasattr(item, "arguments"))
     ]
 
 
@@ -63,10 +62,12 @@ def _ensure_text_format_config(new_kwargs: Payload, response_model: type[Any], p
     text = new_kwargs.get("text")
     if not isinstance(text, dict):
         text = {}
-    if text.get("format") != desired:
-        if isinstance(text.get("format"), dict):
-            logger.debug("Overriding user-provided text.format with the structured tool schema")
-        new_kwargs["text"] = {**text, "format": desired}
+    existing = text.get("format")
+    if existing == desired:
+        return
+    if isinstance(existing, dict):
+        logger.debug("Overriding user-provided text.format with the structured tool schema")
+    new_kwargs["text"] = {**text, "format": desired}
 
 
 def reask_responses_tools(kwargs: Payload, response: Any, exception: Exception) -> Payload:
@@ -77,15 +78,13 @@ def reask_responses_tools(kwargs: Payload, response: Any, exception: Exception) 
     if not target and (tools := kwargs.get("tools")):
         target = tools[-1].get("name")
     text = tool_correction(exception)
+    missing = ". You MUST populate ALL required fields. Do not return empty arguments."
     corrections = []
     for call in _filter_responses_tool_calls(getattr(response, "output", None) or []):
         if target and getattr(call, "name", None) not in (None, target):
             continue
         args = getattr(call, "arguments", "")
-        missing = not args or (isinstance(args, str) and args.strip() in {"", "{}"})
-        suffix = (
-            ". You MUST populate ALL required fields. Do not return empty arguments." if missing else f" with {args}"
-        )
+        suffix = missing if _empty_args(args) else f" with {args}"
         corrections.append(text + suffix + _format_responses_tool_call_details(call))
     if not corrections:
         corrections.append(f"{text}. Return the {target} result." if target else text)
@@ -173,12 +172,7 @@ class OpenAIParallelToolsHandler(OpenAIToolsHandler):
     mode = Mode.PARALLEL_TOOLS
 
 
-def _responses_options(kwargs: Payload) -> Payload:
-    request = with_messages(kwargs)
-    if tools := request.get("tools"):
-        request["tools"] = [response_tool(tool) for tool in tools]
-    if "tool_choice" in request:
-        request["tool_choice"] = response_tool(request["tool_choice"])
+def _responses_aliases(request: Payload) -> None:
     # Explicit Responses options take precedence over Chat aliases.
     for key in ("max_completion_tokens", "max_tokens"):
         if (limit := request.pop(key, None)) is not None:
@@ -186,6 +180,15 @@ def _responses_options(kwargs: Payload) -> Payload:
     for key, group, field in (("reasoning_effort", "reasoning", "effort"), ("verbosity", "text", "verbosity")):
         if (value := request.pop(key, None)) is not None:
             request[group] = {field: value, **(request.get(group) or {})}
+
+
+def _responses_options(kwargs: Payload) -> Payload:
+    request = with_messages(kwargs)
+    if tools := request.get("tools"):
+        request["tools"] = [response_tool(tool) for tool in tools]
+    if "tool_choice" in request:
+        request["tool_choice"] = response_tool(request["tool_choice"])
+    _responses_aliases(request)
     if request.get("conversation") and request.get("previous_response_id"):
         raise ValueError("Use either conversation or previous_response_id for a Responses request")
     return request
@@ -196,10 +199,7 @@ def _reask_response_text(kwargs: Payload, response: Any, exception: Exception) -
     if kwargs.get("conversation"):
         # The server has already appended the previous input and output.
         return {**kwargs, "messages": [feedback]}
-    replay = [
-        item.model_dump(mode="json", by_alias=True, exclude_unset=True)
-        for item in getattr(response, "output", None) or ()
-    ]
+    replay = map(_item_dict, getattr(response, "output", None) or ())
     return with_messages(kwargs, *replay, feedback)
 
 
@@ -229,11 +229,9 @@ class _ResponsesSchema(OpenAIHandlerBase):
     def _parse_completion(self, response: Any, model: Model, validate: Validation) -> Any:
         name = None if self._text_only else validate.tool_name or model.__name__
         args = response_json(response, name)
-        if not args:
-            if self._text_only:
-                raise malformed(response, self.mode.value, "No structured text in the Responses answer")
-            args = self._extract_tool_call_json(response, name)
-        return validate.json(model, args)
+        if not args and self._text_only:
+            raise malformed(response, self.mode.value, "No structured text in the Responses answer")
+        return validate.json(model, args or self._extract_tool_call_json(response, name))
 
 
 class OpenAIResponsesToolsHandler(_ResponsesSchema):

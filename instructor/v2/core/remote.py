@@ -84,7 +84,7 @@ def _public_addresses(host: str, port: int | None) -> Sequence[tuple[int, int, i
     return addresses
 
 
-def _validate_public_url(url: str) -> None:
+def _http_endpoint(url: str) -> tuple[str, int]:
     try:
         parsed = urlsplit(url)
         port = parsed.port
@@ -97,16 +97,20 @@ def _validate_public_url(url: str) -> None:
         raise RemoteFetchError("Remote media URL must include a hostname")
     if parsed.username is not None or parsed.password is not None:
         raise RemoteFetchError("Remote media URL must not include credentials")
+    return parsed.hostname, port or (443 if parsed.scheme == "https" else 80)
 
+
+def _validate_public_url(url: str) -> None:
+    host, port = _http_endpoint(url)
     try:
-        ipaddress.ip_address(parsed.hostname)
+        ipaddress.ip_address(host)
     except ValueError:
         try:
-            _public_addresses(parsed.hostname, port or (443 if parsed.scheme == "https" else 80))
+            _public_addresses(host, port)
         except socket.gaierror as exc:
-            raise RemoteFetchError(f"Unable to resolve remote media hostname: {parsed.hostname}") from exc
+            raise RemoteFetchError(f"Unable to resolve remote media hostname: {host}") from exc
     else:
-        _validate_public_address(parsed.hostname)
+        _validate_public_address(host)
 
 
 def _response_peer_address(response: requests.Response) -> str | None:
@@ -126,6 +130,14 @@ def _validate_connected_peer(response: requests.Response) -> None:
 
 
 class _PublicHTTPConnection(HTTPConnection):
+    def _configure_socket(self, sock: socket.socket) -> None:
+        if isinstance(self.timeout, (int, float)) or self.timeout is None:
+            sock.settimeout(self.timeout)
+        for option in self.socket_options or ():
+            sock.setsockopt(*option)
+        if self.source_address:
+            sock.bind(self.source_address)
+
     def _new_conn(self) -> socket.socket:
         """Resolve once, check every address, then connect to an exact sockaddr.
 
@@ -137,12 +149,7 @@ class _PublicHTTPConnection(HTTPConnection):
             for family, socktype, proto, _, address in _public_addresses(self.host, self.port):
                 sock = socket.socket(family, socktype, proto)
                 try:
-                    if isinstance(self.timeout, (int, float)) or self.timeout is None:
-                        sock.settimeout(self.timeout)
-                    for option in self.socket_options or []:
-                        sock.setsockopt(*option)
-                    if self.source_address:
-                        sock.bind(self.source_address)
+                    self._configure_socket(sock)
                     sock.connect(address)
                     return sock
                 except OSError as exc:
@@ -197,26 +204,26 @@ def _stream(url: str, timeout: float, *, probe: bool = False) -> Generator[tuple
     """Close every hop without buffering its body, including rejected HEAD requests."""
     with closing(_new_session()) as session:
         method = "HEAD" if probe else "GET"
-        while True:
-            target = url
-            for _ in range(MAX_REDIRECTS + 1):
-                _validate_public_url(target)
-                response = session.request(method, target, allow_redirects=False, stream=True, timeout=timeout)
-                with closing(response):
-                    _validate_connected_peer(response)
-                    if method == "HEAD" and response.status_code in (405, 501):
-                        method = "GET"
-                        break
-                    if response.status_code not in _REDIRECT_STATUSES:
-                        response.raise_for_status()
-                        yield response, target
-                        return
-                    location = response.headers.get("Location")
-                    if not location:
-                        raise RemoteFetchError("Remote media redirect is missing a location")
-                    target = urljoin(target, location)
-            else:
-                raise RemoteFetchError(f"Remote media URL exceeded {MAX_REDIRECTS} redirects")
+        target = url
+        remaining = MAX_REDIRECTS
+        while remaining >= 0:
+            _validate_public_url(target)
+            response = session.request(method, target, allow_redirects=False, stream=True, timeout=timeout)
+            with closing(response):
+                _validate_connected_peer(response)
+                if method == "HEAD" and response.status_code in (405, 501):
+                    method, target, remaining = "GET", url, MAX_REDIRECTS
+                    continue
+                if response.status_code not in _REDIRECT_STATUSES:
+                    response.raise_for_status()
+                    yield response, target
+                    return
+                location = response.headers.get("Location")
+                if not location:
+                    raise RemoteFetchError("Remote media redirect is missing a location")
+                target = urljoin(target, location)
+                remaining -= 1
+        raise RemoteFetchError(f"Remote media URL exceeded {MAX_REDIRECTS} redirects")
 
 
 def probe_remote_content_type(url: str, *, timeout: int | float = 30) -> str | None:

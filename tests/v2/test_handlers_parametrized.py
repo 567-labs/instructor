@@ -103,28 +103,58 @@ def _response(provider: Provider, mode: Mode, payload: dict[str, Any], *, limite
 def test_prepare_request(provider, mode, typed):
     require_request_sdk(provider, mode)
     handlers = mode_registry.get_handlers(provider, mode)
-    prepare = handlers.request_handler
     messages = [] if provider is Provider.COHERE else turn("What is 2+2?")
-    kwargs: dict[str, Any] = {"messages": messages}
+    overrides: dict[str, Any] = {}
     if typed and mode in (Mode.TOOLS, Mode.PARALLEL_TOOLS) and provider not in (Provider.GENAI, Provider.BEDROCK):
-        kwargs["tool_choice"] = {"type": "any"} if provider is Provider.ANTHROPIC else "none"
+        overrides["tool_choice"] = {"type": "any"} if provider is Provider.ANTHROPIC else "none"
+    kwargs = dict(messages=messages, **overrides)
     original = deepcopy(kwargs)
     if not typed and provider == Provider.ANTHROPIC and mode == Mode.JSON_SCHEMA:
         with pytest.raises(ConfigurationError, match="requires a `response_model`"):
-            prepare(None, kwargs)
+            handlers.request_handler(None, kwargs)
         return
-    model, result = prepare(_response_model(mode) if typed else None, kwargs)
+    model, result = handlers.request_handler(_response_model(mode) if typed else None, kwargs)
     assert (model is not None) == typed
     assert kwargs == original
+    assert all(result[key] == original[key] for key in overrides)
     if not typed and provider in (Provider.MISTRAL, Provider.COHERE):
         assert result == original
-    if "tool_choice" in original:
-        assert result["tool_choice"] == original["tool_choice"]
-    if typed:
-        if provider not in (Provider.GENAI, Provider.BEDROCK, Provider.ANTHROPIC, Provider.PERPLEXITY):
-            assert result["messages"] is not messages
-        handlers.reask_handler(result, _response(provider, mode, {}), ValueError("answer is required"))
-        assert kwargs == original
+    if not typed:
+        return
+    if provider not in (Provider.GENAI, Provider.BEDROCK, Provider.ANTHROPIC, Provider.PERPLEXITY):
+        assert result["messages"] is not messages
+    handlers.reask_handler(result, _response(provider, mode, {}), ValueError("answer is required"))
+    assert kwargs == original
+
+
+def _check_json_schema(provider, request, model):
+    if provider is Provider.COHERE:
+        assert request["response_format"] == {"type": "json_object", "schema": Person.model_json_schema()}
+    elif provider is Provider.XAI:
+        assert model is Person
+        assert request["_xai_json_schema"] == {"name": "Person", "schema": Person.model_json_schema()}
+    else:
+        fmt = request["response_format"]
+        schema = fmt["json_schema"]["schema"]
+        assert fmt["type"] == "json_schema" and schema["$defs"]["Address"]["required"] == ["city"]
+        assert schema["required"] == (list(Person.model_fields) if provider is Provider.OPENAI else ["name", "address"])
+
+
+def _check_tools(provider, request, history):
+    if provider is Provider.COHERE:
+        prompt, _ = request["chat_history" if history else "messages"]
+        text = prompt["message" if history else "content"]
+        assert all(p in text for p in ("Extract a valid Person", "address", "age"))
+        return
+    if provider is Provider.XAI:
+        spec = request["_xai_tool"]
+    else:
+        (tool,) = request["tools"]
+        assert tool["type"] == "function"
+        spec = tool["function"]
+    assert spec["name"] == "Person"
+    assert sorted(spec["parameters"]["required"]) == ["address", "name"]
+    assert spec["parameters"]["properties"].keys() == {"name", "address", "tags", "age"}
 
 
 @pytest.mark.parametrize(
@@ -146,41 +176,17 @@ def test_nested_request_and_validated_reply(provider, mode, history):
     model, request = handler.request_handler(Person, options)
     assert options == before and model is not None and issubclass(model, Person)
     assert (request["max_tokens"], request["temperature"]) == (500, 0.7)
-    match provider, mode:
-        case Provider.COHERE, Mode.JSON_SCHEMA:
-            assert request["response_format"] == {"type": "json_object", "schema": Person.model_json_schema()}
-        case Provider.COHERE, Mode.TOOLS:
-            prompt, _ = request["chat_history" if history else "messages"]
-            assert all(
-                p in prompt["message" if history else "content"] for p in ("Extract a valid Person", "address", "age")
-            )
-        case Provider.COHERE, Mode.MD_JSON:
-            prompt = request["message"] if history else request["messages"][-1]["content"]
-            assert all(p in prompt for p in ("question", "markdown code block", "Schema:"))
-        case Provider.XAI, Mode.JSON_SCHEMA:
-            assert model is Person
-            assert request["_xai_json_schema"] == {"name": "Person", "schema": Person.model_json_schema()}
-        case _, Mode.JSON_SCHEMA:
-            fmt = request["response_format"]
-            schema = fmt["json_schema"]["schema"]
-            assert fmt["type"] == "json_schema" and schema["$defs"]["Address"]["required"] == ["city"]
-            assert schema["required"] == (
-                list(Person.model_fields) if provider is Provider.OPENAI else ["name", "address"]
-            )
-        case _, Mode.TOOLS:
-            if provider is Provider.XAI:
-                spec = request["_xai_tool"]
-            else:
-                (tool,) = request["tools"]
-                assert tool["type"] == "function"
-                spec = tool["function"]
-            assert spec["name"] == "Person"
-            assert sorted(spec["parameters"]["required"]) == ["address", "name"]
-            assert spec["parameters"]["properties"].keys() == {"name", "address", "tags", "age"}
-        case _, Mode.MD_JSON:
-            system = request["messages"][0]
-            assert system["role"] == "system" and "json_schema" in system["content"]
-            assert system["content"].startswith("Be helpful.\n\n") == history and '"age"' in system["content"]
+    if mode is Mode.JSON_SCHEMA:
+        _check_json_schema(provider, request, model)
+    elif mode is Mode.TOOLS:
+        _check_tools(provider, request, history)
+    elif provider is Provider.COHERE:
+        prompt = request["message"] if history else request["messages"][-1]["content"]
+        assert all(p in prompt for p in ("question", "markdown code block", "Schema:"))
+    else:
+        system = request["messages"][0]
+        assert system["role"] == "system" and "json_schema" in system["content"]
+        assert system["content"].startswith("Be helpful.\n\n") == history and '"age"' in system["content"]
     answer = Person.model_validate({"name": "Ada", "age": 37, "address": {"city": "London"}})
     reply = _response(provider, mode, answer.model_dump(), name="Person")
     result = handler.response_parser(reply, model, strict=True)
@@ -233,30 +239,34 @@ def test_length_limit_precedes_validation(provider, mode):
     assert error.value.last_completion is reply
 
 
-def alternate_replies(provider, mode, data):
-    text = json.dumps(data)
-    fenced = f"```json\n{text}\n```"
-    if provider is Provider.COHERE:
-        for value in (text, fenced) if mode is Mode.MD_JSON else (text,):
-            yield SimpleNamespace(text=value)
-            block = SimpleNamespace(type="text", text=value)
-            yield SimpleNamespace(message=SimpleNamespace(content=[block]))
-        if mode is Mode.TOOLS:
-            yield SimpleNamespace(tool_calls=[SimpleNamespace(parameters=data)])
+def _text_replies(provider, text):
+    if provider is Provider.MISTRAL:
+        yield chat_completion(content=text)
+        return
+    yield SimpleNamespace(text=text)
     if provider is Provider.XAI:
-        yield SimpleNamespace(text=text)
         yield SimpleNamespace(content=text)
         yield SimpleNamespace(content=[text])
-        if mode is not Mode.JSON_SCHEMA:
-            yield SimpleNamespace(text=fenced)
-    if provider is Provider.MISTRAL and mode is not Mode.TOOLS:
-        for value in (text, fenced) if mode is Mode.MD_JSON else (text,):
-            yield chat_completion(content=value)
-    if provider in (Provider.MISTRAL, Provider.XAI) and mode is Mode.TOOLS:
-        for args in (data, text):
-            call = SimpleNamespace(function=SimpleNamespace(name="Answer", arguments=args))
-            reply = SimpleNamespace(tool_calls=[call])
-            yield SimpleNamespace(choices=[SimpleNamespace(message=reply)]) if provider is Provider.MISTRAL else reply
+    else:
+        block = SimpleNamespace(type="text", text=text)
+        yield SimpleNamespace(message=SimpleNamespace(content=[block]))
+
+
+def alternate_replies(provider, mode, data):
+    text = json.dumps(data)
+    if mode is not Mode.TOOLS or provider is not Provider.MISTRAL:
+        yield from _text_replies(provider, text)
+    if mode is Mode.MD_JSON or (provider is Provider.XAI and mode is Mode.TOOLS):
+        yield from _text_replies(provider, f"```json\n{text}\n```")
+    if mode is not Mode.TOOLS:
+        return
+    if provider is Provider.COHERE:
+        yield SimpleNamespace(tool_calls=[SimpleNamespace(parameters=data)])
+        return
+    for args in (data, text):
+        call = SimpleNamespace(function=SimpleNamespace(name="Answer", arguments=args))
+        reply = SimpleNamespace(tool_calls=[call])
+        yield SimpleNamespace(choices=[SimpleNamespace(message=reply)]) if provider is Provider.MISTRAL else reply
 
 
 @pytest.mark.parametrize("provider", [Provider.COHERE, Provider.MISTRAL, Provider.XAI])
@@ -270,11 +280,7 @@ def test_sdk_variants_preserve_context(provider, mode, value, strict):
             assert vars(result)["_raw_response"] is reply
 
 
-@pytest.mark.parametrize("provider", [Provider.MISTRAL, Provider.WRITER, Provider.XAI])
-@pytest.mark.parametrize("mode", [Mode.TOOLS, Mode.MD_JSON, Mode.JSON_SCHEMA])
-def test_direct_reask_with_and_without_tool_calls(provider, mode):
-    handler = mode_registry.get_handlers(provider, mode)
-    content = '{"answer":"bad"}'
+def _check_missing_payload(provider, mode, handler, content):
     if provider is Provider.XAI:
         errors = {
             Mode.TOOLS: "No tool calls returned",
@@ -290,10 +296,20 @@ def test_direct_reask_with_and_without_tool_calls(provider, mode):
             handler.response_parser(reply, DefaultAnswer)
         assert error.value.raw_response is reply
         assert error.value.mode == (mode.name if provider is Provider.MISTRAL else mode.value)
-    for tools in [False, True] if mode is Mode.TOOLS else [False]:
+
+
+@pytest.mark.parametrize("provider", [Provider.MISTRAL, Provider.WRITER, Provider.XAI])
+@pytest.mark.parametrize("mode", [Mode.TOOLS, Mode.MD_JSON, Mode.JSON_SCHEMA])
+def test_direct_reask_with_and_without_tool_calls(provider, mode):
+    handler = mode_registry.get_handlers(provider, mode)
+    content = '{"answer":"bad"}'
+    _check_missing_payload(provider, mode, handler, content)
+    hint = "Correct your JSON" if provider is Provider.WRITER and mode is not Mode.TOOLS else "Validation Error"
+    tool_calls = [("Answer", {"answer": "bad"})]
+    for calls in ([], tool_calls) if mode is Mode.TOOLS else ([],):
         turns = turn("extract")
         kwargs = {"messages": turns}
-        raw = sdk_response(provider, [("Answer", {"answer": "bad"})] if tools else [], text=content)
+        raw = sdk_response(provider, calls, text=content)
         result = handler.reask_handler(kwargs, raw, ValueError("bad score"))
         assert result is not kwargs
         if provider is Provider.XAI:  # Public retries isolate this shared legacy list.
@@ -301,8 +317,7 @@ def test_direct_reask_with_and_without_tool_calls(provider, mode):
             roles = ["assistant", "user"] if mode is Mode.TOOLS else ["user"]
         else:
             assert len(turns) == 1
-            roles = ["assistant", "tool" if tools else "user"]
+            roles = ["assistant", "tool" if calls else "user"]
         assert [row["role"] for row in result["messages"]] == ["user", *roles]
         feedback = result["messages"][-1]["content"]
-        hint = "Correct your JSON" if provider is Provider.WRITER and mode is not Mode.TOOLS else "Validation Error"
         assert hint in feedback and "bad score" in feedback

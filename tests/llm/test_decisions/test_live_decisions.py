@@ -20,6 +20,17 @@ class TicketDecision(BaseModel):
     urgency: Annotated[float, Score("How urgently does the customer need help?", LEVELS, scale=(0, 10))]
 
 
+def assert_distribution(answer: dict[str, Any], keys: set[str], ordered: bool) -> None:
+    probabilities = answer["probabilities"]
+    if ordered:
+        assert isinstance(probabilities, list) and len(probabilities) == len(keys)
+        probabilities = {str(item["value"]): item["probability"] for item in probabilities}
+    assert set(probabilities) == keys
+    for value in (*probabilities.values(), answer["confidence"]):
+        assert type(value) in (float, int) and 0 <= value <= 1
+    assert sum(probabilities.values()) == pytest.approx(1, abs=1e-5)
+
+
 def assert_live_contract(provider: str, result: TicketDecision, raw: dict[str, Any]) -> None:
     assert isinstance(result, TicketDecision)
     assert result.department == "billing" and 0.5 < result.refund <= 1 and 0 <= result.urgency <= 10
@@ -35,16 +46,8 @@ def assert_live_contract(provider: str, result: TicketDecision, raw: dict[str, A
     kind, key = ("predicate", "probability") if ordered else ("noul", "noul")
     assert answers["refund"]["type"] == kind and answers["refund"][key] == result.refund
     assert answers["urgency"]["type"] == "score" and result.urgency == pytest.approx(answers["urgency"]["score"] * 5)
-    for name, expected_keys in (("department", {"billing", "technical"}), ("urgency", {"0", "1", "2"})):
-        answer = answers[name]
-        probabilities = answer["probabilities"]
-        if ordered:
-            assert isinstance(probabilities, list) and len(probabilities) == len(expected_keys)
-            probabilities = {str(item["value"]): item["probability"] for item in probabilities}
-        assert set(probabilities) == expected_keys
-        for value in (*probabilities.values(), answer["confidence"]):
-            assert type(value) in (float, int) and 0 <= value <= 1
-        assert sum(probabilities.values()) == pytest.approx(1, abs=1e-5)
+    assert_distribution(answers["department"], {"billing", "technical"}, ordered)
+    assert_distribution(answers["urgency"], {"0", "1", "2"}, ordered)
     usage = raw["usage"]
     assert type(usage["input_tokens"]) is int and usage["input_tokens"] > 0
     assert type(usage["output_tokens"]) is int

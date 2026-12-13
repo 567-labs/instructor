@@ -183,22 +183,21 @@ async def test_annotated_model_streams_apply_outer_validators_and_context(asynch
         assert [item async for item in items] == [Weather(location=city[:cutoff])]
 
 
+@pytest.mark.parametrize("source", [str, list, iter])
 @given(names=st.lists(st.text(max_size=32), max_size=25), wrapped=st.booleans(), fail=st.booleans())
-def test_complete_frame_matches_individual_items(names, wrapped, fail):
+def test_complete_frame_matches_individual_items(source, names, wrapped, fail):
     records = [{"name": name, "bio": ""} for name in names]
     if fail:
         records.append({"name": "missing bio"})
     chunk = json.dumps({"tasks": records} if wrapped else records)
-    for source in (chunk, list(chunk), iter(chunk)):
-        stream = USERS.tasks_from_chunks(source, strict=True)
-        for name in names:
-            assert next(stream) == User(name=name, bio="")
-        if fail:
-            with pytest.raises(ValidationError) as error:
-                next(stream)
-            assert error.value.title == "User" and error.value.errors()[0]["loc"] == ("bio",)
-        else:
-            assert list(stream) == []
+    stream = USERS.tasks_from_chunks(source(chunk), strict=True)
+    for name in names:
+        assert next(stream) == User(name=name, bio="")
+    if fail:
+        with pytest.raises(ValidationError) as error:
+            next(stream)
+        assert error.value.title == "User" and error.value.errors()[0]["loc"] == ("bio",)
+    assert list(stream) == []
 
 
 def test_complete_frames_still_defer_user_validation_and_context_reads():

@@ -117,9 +117,8 @@ jobs:
       - name: Verify full offline coverage
         run: |
           uv run --frozen --only-group coverage coverage combine "$RUNNER_TEMP/coverage-parts"/coverage.{core,v2,focused}
-          uv run --frozen --only-group coverage coverage report --show-missing --fail-under=99
-          uv run --frozen --only-group coverage coverage json -o "$RUNNER_TEMP/coverage.json"
-          uv run --frozen --only-group coverage python scripts/check_statement_coverage.py "$RUNNER_TEMP/coverage.json" 100
+          python -m scripts.ci_test_plan --verify-coverage .coverage
+          uv run --frozen --only-group coverage coverage report --show-missing --skip-covered --fail-under=100
 
   # The planner sees presence flags only. Each test receives at most one allowlisted key.
   provider-tests:

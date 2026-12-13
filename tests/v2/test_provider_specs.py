@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import warnings
 from typing import Literal
 
 import pytest
@@ -24,17 +23,6 @@ def test_manifest_and_compatibility_queries_agree() -> None:
     assert set(mode_registry.list_modes()) == declared
     with pytest.raises(ValueError, match="Invalid handler_type"):
         mode_registry.get_handler(Provider.OPENAI, Mode.TOOLS, "invalid_type")
-    aliases = {
-        Provider.GENERATIVE_AI: Provider.GENAI,
-        Provider.GEMINI: Provider.GENAI,
-        Provider.VERTEXAI: Provider.GENAI,
-        Provider.AZURE_OPENAI: Provider.OPENAI,
-        Provider.OLLAMA: Provider.OPENAI,
-    }
-    for p, spec in PROVIDER_SPECS.items():
-        assert spec.canonical_provider is aliases.get(p, p)
-        for model in ("custom/id", "claude", "llama3.2"):
-            assert mode_registry.is_registered(spec.client_provider, spec.default_mode(model))
     for mode in Mode:
         assert set(endpoint_providers(mode)) == {
             p for p in OPENAI_ENDPOINTS if mode in PROVIDER_SPECS[p].supported_modes
@@ -52,13 +40,24 @@ def test_chat_compatibility_lists_include_specialized_gateways():
     assert set(OPENAI_JSON_SCHEMA_PROVIDERS) == set(OPENAI_COMPAT_PROVIDERS)
 
 
-@pytest.mark.parametrize(
-    "spec", [s for s in PROVIDER_SPECS.values() if s.supported_modes], ids=lambda s: s.provider.value
-)
-def test_supported_and_rejected_modes(spec):
-    provider = spec.provider
+@pytest.mark.parametrize("provider", PROVIDER_SPECS, ids=lambda p: p.value)
+def test_supported_and_rejected_modes(provider: Provider):
+    spec = PROVIDER_SPECS[provider]
+    aliases = {
+        Provider.GENERATIVE_AI: Provider.GENAI,
+        Provider.GEMINI: Provider.GENAI,
+        Provider.VERTEXAI: Provider.GENAI,
+        Provider.AZURE_OPENAI: Provider.OPENAI,
+        Provider.OLLAMA: Provider.OPENAI,
+    }
+    assert spec.provider is provider and spec.canonical_provider is aliases.get(provider, provider)
+    for model in ("custom/id", "claude", "llama3.2"):
+        assert mode_registry.is_registered(spec.client_provider, spec.default_mode(model))
     supported = set(spec.supported_modes)
     assert set(mode_registry.get_modes_for_provider(provider)) == supported
+    if not supported:
+        assert spec.client_provider is not provider
+        return
     for old, current in spec.legacy_modes.items():
         assert old is not current
         with mode_warning(old):
@@ -71,24 +70,18 @@ def test_supported_and_rejected_modes(spec):
             mode_registry.get_handlers(provider, mode)
 
 
+@pytest.mark.filterwarnings("error::DeprecationWarning")
 def test_warning_as_error_never_marks_a_deprecated_mode_as_reported(monkeypatch):
     monkeypatch.setattr("instructor.v2.core.mode._deprecated_modes_warned", set())
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", DeprecationWarning)
-        for _ in range(2):
-            with pytest.raises(DeprecationWarning, match="Use Mode.TOOLS"):
-                normalize_mode(Provider.OPENAI, Mode.FUNCTIONS)
+    for _ in range(2):
+        with pytest.raises(DeprecationWarning, match="Use Mode.TOOLS"):
+            normalize_mode(Provider.OPENAI, Mode.FUNCTIONS)
 
 
 def test_deprecated_modes_keep_canonical_mode_classification() -> None:
-    tool_modes = Mode.tool_modes()
-    json_modes = Mode.json_modes()
-
-    for deprecated, canonical in DEPRECATED_TO_CORE.items():
-        if canonical in tool_modes:
-            assert deprecated in tool_modes
-        if canonical in json_modes:
-            assert deprecated in json_modes
+    for modes in (Mode.tool_modes(), Mode.json_modes()):
+        aliases = {old for old, current in DEPRECATED_TO_CORE.items() if current in modes}
+        assert aliases <= modes
 
 
 def test_json_routes_do_not_depend_on_import_order() -> None:

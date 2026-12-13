@@ -54,9 +54,7 @@ class ProviderSpec:
             return Mode.TOOLS if model and _OLLAMA_TOOLS.search(model) else Mode.JSON
         if self.provider is Provider.BEDROCK and model:
             return Mode.TOOLS if re.search("anthropic|claude", model, re.I) else Mode.MD_JSON
-        if endpoint := OPENAI_ENDPOINTS.get(self.provider):
-            return endpoint.default_mode
-        return {Provider.GEMINI: Mode.JSON, Provider.PERPLEXITY: Mode.MD_JSON}.get(self.provider, Mode.TOOLS)
+        return _DEFAULTS.get(self.provider, Mode.TOOLS)
 
 
 _OLLAMA_TOOLS = re.compile(
@@ -66,13 +64,18 @@ _BASIC = STRUCTURED_CHAT[:-1]
 _OPENAI = (*PARALLEL_CHAT, Mode.RESPONSES_TOOLS)
 _BEDROCK = (Mode.TOOLS, Mode.TOOLS_STRICT, Mode.JSON_SCHEMA, Mode.MD_JSON)
 _GENAI = (Mode.TOOLS, Mode.JSON, Mode.PARALLEL_TOOLS)
-
+_DEFAULTS = {p: endpoint.default_mode for p, endpoint in OPENAI_ENDPOINTS.items()}
+_DEFAULTS.update({Provider.GEMINI: Mode.JSON, Provider.PERPLEXITY: Mode.MD_JSON})
 
 _LEGACY: dict[Provider, dict[Mode, Mode]] = {}
 # Historical provider tables list tool aliases before JSON aliases.
 for _old, _new in sorted(DEPRECATED_TO_CORE.items(), key=lambda pair: pair[1] is not Mode.TOOLS):
     _owner = provider_from_mode(_old, Provider.UNKNOWN)
     _LEGACY.setdefault(_owner, {})[_old] = _new
+
+_GOOGLE_LEGACY = (
+    {Mode.MD_JSON: Mode.JSON} | _LEGACY[Provider.GEMINI] | _LEGACY[Provider.VERTEXAI] | _LEGACY[Provider.GENAI]
+)
 
 
 def _spec(
@@ -90,15 +93,9 @@ def _spec(
     name = "azure" if provider is Provider.AZURE_OPENAI else provider.value
     factory = client or (name if supported and canonical is not Provider.GENAI else None)
     # OpenAI gateways accept generic legacy modes only for supported targets.
-    legacy = {}
+    legacy = _GOOGLE_LEGACY if sdk == "google.genai" else _LEGACY.get(provider, {})
     if sdk == "openai":
-        legacy = {old: new for old, new in _LEGACY[Provider.UNKNOWN].items() if new in supported}
-    if sdk == "google.genai":
-        legacy[Mode.MD_JSON] = Mode.JSON
-        for spelling in (Provider.GEMINI, Provider.VERTEXAI, Provider.GENAI):
-            legacy.update(_LEGACY[spelling])
-    else:
-        legacy.update(_LEGACY.get(provider, {}))
+        legacy = {old: new for old, new in _LEGACY[Provider.UNKNOWN].items() if new in supported} | legacy
     prefix = "google" if provider is Provider.GENAI else provider.value
     return ProviderSpec(
         provider=provider,

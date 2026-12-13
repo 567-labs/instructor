@@ -197,9 +197,9 @@ def test_client_namespace_without_its_sdk(monkeypatch, provider, bindings, messa
     client = import_module(spec.client_module)
     original = {key: getattr(client, key) for key in bindings}
     with monkeypatch.context() as ctx:
-        for module in (spec.sdk_module, *tuple(sys.modules)):
-            if module == spec.sdk_module or module.startswith(spec.sdk_module + "."):
-                ctx.setitem(sys.modules, module, None)
+        submodules = [name for name in sys.modules if name.startswith(spec.sdk_module + ".")]
+        for module in (spec.sdk_module, *submodules):
+            ctx.setitem(sys.modules, module, None)
         assert all(getattr(client, name) is None for name in bindings)
         for binding in bindings:
             ctx.setitem(vars(client), binding, None)

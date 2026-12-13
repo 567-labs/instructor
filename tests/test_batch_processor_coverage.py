@@ -56,8 +56,6 @@ def test_batch_and_chat_share_the_model_name_grammar(model):
 )
 def test_bulk_rows_match_file_and_rewound_buffer_appends(family, texts, temperature, custom):
     """012d86e8, 7962b7ae, 3302ba80, d94ce1be. Typed rows round-trip through files and buffers."""
-    for cls in (BatchSuccess, BatchRequest):
-        assert "Config" not in vars(cls) and cls.model_config["arbitrary_types_allowed"]
     body = RequestBody(model="local", messages=[], tools=None, tool_choice=None)
     assert body.temperature == 1.0
     assert RequestBody.model_validate(dict(body.model_dump(), temperature=temperature)).temperature == temperature
@@ -68,6 +66,10 @@ def test_bulk_rows_match_file_and_rewound_buffer_appends(family, texts, temperat
     prefix = ("id_" if family == "anthropic" else texts[0]) if custom else "request-"
     ids = [prefix + str(i) for i in range(len(turns))]
     options: dict[str, Any] = dict(max_tokens=321, temperature=temperature)
+    endpoint = {"method": "POST", "url": "/v1/chat/completions"} if family == "openai" else {}
+    settings = options.copy() if family == "mistral" else dict(options, model="test-model")
+    if family == "anthropic" and temperature is None:
+        del settings["temperature"]
     rows = processor.create_batch_from_messages(iter(turns), custom_ids=ids if custom else None, **options)
     assert isinstance(rows, io.BytesIO) and rows.tell() == 0
     expected = rows.read()
@@ -84,20 +86,13 @@ def test_bulk_rows_match_file_and_rewound_buffer_appends(family, texts, temperat
             request.save_to_file(str(path), family)
             assert row == getattr(request, f"to_{family}_format")()
             body = row.pop("params" if family == "anthropic" else "body")
-            if family == "openai":
-                assert (row.pop("method"), row.pop("url")) == ("POST", "/v1/chat/completions")
-            assert row == {"custom_id": ref}
-            if family != "mistral":
-                assert body.pop("model") == "test-model"
-            expected_body = dict(messages=messages, **options)
+            assert row == {"custom_id": ref, **endpoint}
             if family == "anthropic":
                 (tool,) = body.pop("tools")
                 assert body.pop("tool_choice") == {"type": "tool", "name": tool["name"]}
-                if temperature is None:
-                    del expected_body["temperature"]
             else:
                 assert body.pop("response_format")["type"] == "json_schema"
-            assert body == expected_body
+            assert body == dict(messages=messages, **settings)
         assert memory.getvalue() == path.read_bytes() == expected
         path.write_bytes(b"replace me")
         assert processor.create_batch_from_messages(turns, str(path), custom_ids=ids, **options) == str(path)
@@ -105,6 +100,8 @@ def test_bulk_rows_match_file_and_rewound_buffer_appends(family, texts, temperat
 
 
 def test_new_file_and_buffer_report_row_count_and_use_defaults(capsys, tmp_path):
+    for cls in (BatchSuccess, BatchRequest):
+        assert "Config" not in vars(cls) and cls.model_config["arbitrary_types_allowed"]
     proc = BatchProcessor("anthropic/test-model", Person)
     path = str(tmp_path / "new")
     assert proc.create_batch_from_messages([[]], path) == path

@@ -64,6 +64,12 @@ response schema, validation context, strictness and cache namespace.
 Opaque credentials or context values and malformed Unicode can prevent safe
 key generation. Instructor then sends the request without using the cache.
 
+Native Anthropic clients can cache responses with a static API key or token.
+Changing the key, organization ID or endpoint selects a different entry.
+Anthropic clients for Bedrock or Vertex AI, dynamic authentication and
+transports with request hooks or cookies bypass the response cache. Anthropic
+prompt caching works independently.
+
 A changed schema produces a new key. A change to a validator's implementation
 can leave the schema unchanged. A stored answer that fails the current
 validator raises a validation error. Change your namespace when you change

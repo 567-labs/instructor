@@ -92,6 +92,13 @@ def uploaded_pdf_to_genai(pdf: PDF) -> Any:
     return pdf_to_genai(pdf)
 
 
+def _detect_part(part: Any) -> Any:
+    text = _unsigned_text(part)
+    if text and isinstance(media := autodetect_media(text), (Image, Audio, PDF)):
+        return media.to_genai()
+    return part
+
+
 def extract_multimodal_content(contents: list[Any], autodetect_images: bool = True) -> list[Any]:
     """Convert typed Google GenAI contents, auto-detecting media when needed."""
     types = _types()
@@ -107,10 +114,6 @@ def extract_multimodal_content(contents: list[Any], autodetect_images: bool = Tr
         if not content.parts:
             raise ValueError("Content parts are empty")
         # Retain SDK subclasses and metadata, with a private list for converted parts.
-        parts = list(content.parts)
-        if autodetect_images:
-            for index, part in enumerate(content.parts):
-                if (text := _unsigned_text(part)) and isinstance(media := autodetect_media(text), (Image, Audio, PDF)):
-                    parts[index] = media.to_genai()
+        parts = list(map(_detect_part, content.parts)) if autodetect_images else list(content.parts)
         result.append(content.model_copy(update={"parts": parts}))
     return result

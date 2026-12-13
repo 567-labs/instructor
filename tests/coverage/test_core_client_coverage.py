@@ -1,14 +1,14 @@
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Iterable
+from contextlib import suppress
 from copy import copy
-from typing import Any, cast, get_origin
+from typing import Any, cast
 from unittest.mock import AsyncMock, Mock
 
 import openai
 import pytest
 from hypothesis import given, strategies as st
-from openai.types.chat import ChatCompletionMessageParam
 from pydantic import BaseModel, PrivateAttr
 
 from instructor.v2.core import client as core_client
@@ -16,6 +16,7 @@ from instructor.v2.core.client import AsyncInstructor, AsyncResponse, Instructor
 from instructor.v2.core.hooks import HookName, Hooks
 from instructor.v2.core.mode import Mode
 from tests import openai_http as httpx
+from tests._models import turn
 from tests.coverage._streams import async_items, collect_items, resolve
 
 
@@ -24,18 +25,7 @@ class User(BaseModel):
     _raw_response: Any = PrivateAttr(default=None)
 
 
-MESSAGES: list[ChatCompletionMessageParam] = [{"role": "user", "content": "Return a user"}]
-
-
-def hooks_with_handler(label: str, events: list[str]) -> Hooks:
-    hooks = Hooks()
-    hooks.on(HookName.COMPLETION_RESPONSE, lambda _response: events.append(label))
-    return hooks
-
-
-def assert_combined_hooks(hooks: Hooks, events: list[str]) -> None:
-    hooks.emit_completion_response(object())
-    assert events[-2:] == ["client", "call"]
+MESSAGES = turn("Return a user")
 
 
 @given(st.text(max_size=35), st.booleans())
@@ -47,11 +37,10 @@ async def test_responses_endpoint_and_input_alias_match_the_client(asynchronous,
     )
     endpoint = core_client.from_openai(sdk, Mode.RESPONSES_TOOLS).responses
     assert type(endpoint) is (AsyncResponse if asynchronous else Response)
-    turns = [{"role": "user", "content": text}]
-    inputs: dict[str, Any] = {"input": text} if alias else {"messages": turns}
+    inputs: dict[str, Any] = {"input": text} if alias else {"messages": turn(text)}
     result = await resolve(endpoint.create(response_model=None, temperature=0, **inputs), asynchronous)
     assert result is send.return_value
-    send.assert_called_once_with(input=[{"role": "user", "content": text or []}], temperature=0)
+    send.assert_called_once_with(input=turn(text or []), temperature=0)
     sdk.chat.completions.create.assert_not_called()
     assert endpoint._normalize_messages(MESSAGES, {}) is MESSAGES
     with pytest.raises(TypeError, match="Either 'messages' or 'input'"):
@@ -126,20 +115,16 @@ async def test_shallow_copy_rebinds_responses(mode, slotted, asynchronous):
 @pytest.mark.parametrize("responses", [False, True])
 async def test_client_methods_preserve_defaults_hooks_and_stream_protocol(monkeypatch, asynchronous, responses):
     events = []
-    hooks = hooks_with_handler("client", events)
-    local = hooks_with_handler("call", events)
+    hooks, local = Hooks(), Hooks()
+    hooks.on(HookName.COMPLETION_RESPONSE, lambda _: events.append("client"))
+    local.on(HookName.COMPLETION_RESPONSE, lambda _: events.append("call"))
     complete = User(name="Ada")
     complete._raw_response = object()
     tasks = [complete, User(name="Grace")]
     snapshots = [User.model_construct(name=None), complete]
 
-    def reply(**request):
-        if not request.get("stream"):
-            return complete
-        items = tasks if get_origin(request["response_model"]) is Iterable else snapshots
-        return async_items(items) if asynchronous else iter(items)
-
-    create = (AsyncMock if asynchronous else Mock)(side_effect=reply)
+    stream = async_items if asynchronous else iter
+    create = (AsyncMock if asynchronous else Mock)(side_effect=[complete, complete, stream(tasks), stream(snapshots)])
     cls = AsyncInstructor if asynchronous else Instructor
     warnings = Mock()
     monkeypatch.setattr(Mode, "warn_mode_functions_deprecation", warnings)
@@ -176,18 +161,20 @@ async def test_client_methods_preserve_defaults_hooks_and_stream_protocol(monkey
     assert calls[0]["response_model"] is User and calls[0]["context"] is context
     assert calls[1]["context"] is calls[3]["context"] is default
     assert calls[2]["context"] == {}
+    assert not calls[0].get("stream") and not calls[1].get("stream")
     assert calls[2]["stream"] is calls[3]["stream"] is True
     assert calls[3]["response_model"]._original_model is User
     assert calls[2]["response_model"] == Iterable[User]
-    for text, call in zip(("one", "raw", "list", "partial"), calls, strict=True):
-        assert call["model"] == ("override" if text == "one" else "default")
-        assert call["temperature"] == (0 if text == "one" else 0.1)
-        if responses:
-            assert call["messages"] == [{"role": "user", "content": text}]
-            assert call["hooks"] is hooks
-        else:
-            assert call["messages"] is MESSAGES
-            assert_combined_hooks(call["hooks"], events)
+    assert [(c["model"], c["temperature"]) for c in calls] == [("override", 0)] + [("default", 0.1)] * 3
+    if responses:
+        assert [c["messages"] for c in calls] == [turn(text) for text in ("one", "raw", "list", "partial")]
+        assert all(c["hooks"] is hooks for c in calls)
+        return
+    for call in calls:
+        assert call["messages"] is MESSAGES
+        events.clear()
+        call["hooks"].emit_completion_response(object())
+        assert events == ["client", "call"]
 
 
 @pytest.mark.parametrize("hint", [Iterable[User], AsyncIterable[User], AsyncIterator[User], AsyncGenerator[User, None]])
@@ -227,7 +214,7 @@ def test_client_hooks_follow_an_ordered_multiset(steps):
             expected[event].append(i)
         elif action == "off":
             client.off(key, callbacks[i])
-            if i in expected[event]:
+            with suppress(ValueError):
                 expected[event].remove(i)
         elif action == "clear":
             client.clear(key)

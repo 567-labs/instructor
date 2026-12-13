@@ -171,25 +171,21 @@ class _RetryState(Generic[Policy]):
     def _record(self, response: Any) -> None:
         self.received = True
         raw_usage = getattr(response, "usage", None)
-        charge = _usage_total_tokens(raw_usage, verify=True) if self.budget is not None else None
+        budgeted = self.budget is not None
+        charge = _usage_total_tokens(raw_usage, verify=True) if budgeted else None
+        valid_charge = not budgeted or charge is not None
         if hooks := self._listeners(HookName.COMPLETION_RESPONSE):
             hooks.emit_completion_response(response)
             raw_usage = getattr(response, "usage", None)
-            if self.budget is not None and charge != _usage_total_tokens(raw_usage, verify=True):
-                charge = None
-        if self.budget is not None and charge is None:
+            valid_charge &= not budgeted or charge == _usage_total_tokens(raw_usage, verify=True)
+        if not valid_charge or (raw_usage is None and not self.standalone):
             self.usage_complete = False
-        elif (
-            raw_usage is not None
-            and self.attempt == 1
-            and (initial := _first_usage(raw_usage, self.provider is Provider.ANTHROPIC)) is not None
-        ):
+            return
+        if self.attempt == 1 and (initial := _first_usage(raw_usage, self.provider is Provider.ANTHROPIC)) is not None:
             self.usage = initial
-        elif self.standalone or raw_usage is not None:
+        else:
             self.usage_complete &= has_compatible_usage(response, self.usage)
             update_total_usage(response=response, total_usage=self.usage)
-        else:
-            self.usage_complete = False
         if self.usage_complete and (hooks := self._listeners(HookName.COMPLETION_USAGE)):
             usage = self.usage if type(hooks) is Hooks else _usage_snapshot(self.usage)
             hooks.emit_completion_usage(usage, attempt_number=self.attempt)
@@ -203,11 +199,11 @@ class _RetryState(Generic[Policy]):
                 if self.decoder is not None
                 else parse(self.handlers.response_parser, response, model, context, strict, stream, is_async)
             )
-            if stream and not is_async and isinstance(parsed, Generator):
-                # Retry only before the first snapshot reaches the caller.
-                if isinstance(model, type) and issubclass(model, PartialBase):
-                    with suppress(StopIteration):
-                        parsed = owned(parsed, parsed.__iter__, next(parsed))
+            # Retry a synchronous stream only before its first snapshot reaches the caller.
+            sync_stream = stream and not is_async and isinstance(parsed, Generator)
+            if sync_stream and isinstance(model, type) and issubclass(model, PartialBase):
+                with suppress(StopIteration):
+                    parsed = owned(parsed, parsed.__iter__, next(parsed))
             logger.debug("Successfully parsed response on attempt %d", self.attempt)
             # No further retry can mutate this accumulator after success.
             return _finish(parsed, response, self.usage if self.usage_complete else None)
@@ -226,10 +222,13 @@ class _RetryState(Generic[Policy]):
         if hooks := self._listeners(HookName.PARSE_ERROR):
             hooks.emit_parse_error(exc, **self.metadata(error is not None or self._last()))
         if error is not None:
-            if hooks := self._listeners(HookName.COMPLETION_LAST_ATTEMPT):
-                hooks.emit_completion_last_attempt(error, **self.metadata(True))
+            self._notify_last(error)
             raise error from exc
         self.kwargs = self.handlers.reask_handler(kwargs=self.kwargs, response=response, exception=exc)
+
+    def _notify_last(self, error: Exception) -> None:
+        if hooks := self._listeners(HookName.COMPLETION_LAST_ATTEMPT):
+            hooks.emit_completion_last_attempt(error, **self.metadata(True))
 
     def exhausted(self, entry: str) -> NoReturn:
         cause = self.failure
@@ -237,8 +236,7 @@ class _RetryState(Generic[Policy]):
             logger.error("Unexpected code path in %s", entry)
         else:
             logger.error("Max retries exceeded. Total attempts: %d (%s)", self.attempt, type(cause).__name__)
-            if hooks := self._listeners(HookName.COMPLETION_LAST_ATTEMPT):
-                hooks.emit_completion_last_attempt(cause, **self.metadata(True))
+            self._notify_last(cause)
         raise InstructorRetryException(
             str(cause) if cause is not None else "Unknown error",
             last_completion=self.failed[-1].completion if self.failed else None,
@@ -305,9 +303,8 @@ def retry_sync(
     token_budget: int | None = None,
 ) -> T_Model | None:
     strict = True if strict is None else strict
-    opts = dict(kwargs)
     return retry_sync_v2(
-        func, response_model, provider, mode, context, max_retries, args, opts, strict, hooks, token_budget
+        func, response_model, provider, mode, context, max_retries, args, dict(kwargs), strict, hooks, token_budget
     )
 
 
@@ -325,9 +322,8 @@ async def retry_async(
     token_budget: int | None = None,
 ) -> T_Model | None:
     strict = True if strict is None else strict
-    opts = dict(kwargs)
     return await retry_async_v2(
-        func, response_model, provider, mode, context, max_retries, args, opts, strict, hooks, token_budget
+        func, response_model, provider, mode, context, max_retries, args, dict(kwargs), strict, hooks, token_budget
     )
 
 

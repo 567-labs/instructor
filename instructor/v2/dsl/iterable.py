@@ -48,13 +48,14 @@ def _records(task: type[BaseModel], chunk: str, options: dict[str, Any]) -> list
         or hasattr(task, "__del__")
     ):
         return None
-    if validator := _per_revision(task, _record_list):
-        try:
-            return validator.validate_json(chunk, **options)
-        except ValidationError:
-            # The incremental parser must yield earlier records and report the original item error.
-            pass
-    return None
+    validator = _per_revision(task, _record_list)
+    if validator is None:
+        return None
+    try:
+        return validator.validate_json(chunk, **options)
+    except ValidationError:
+        # The incremental parser must yield earlier records and report the original item error.
+        return None
 
 
 T = TypeVar("T")
@@ -80,30 +81,31 @@ class _Scanner(_Delimiters, Generic[T]):
             self.in_array = self.quoted = self.escaped = False
             self.wrapper = 0
             self.buffer.clear()
+        if len(chunk) != 1:
+            return self._frame(chunk)
+        if not self.quoted and chunk in "{}[],":
+            return self._scan(chunk, (0,))
+        if self.escaped or chunk in '"\\':
+            self._quote(chunk)
+        if self.depth or self.in_array:
+            self.buffer.append(chunk)
+        return ()
+
+    def _frame(self, chunk: str) -> Iterable[T]:
         if not chunk:
             return ()
-        # Most streamed fragments contain a single character or uninterrupted string content.
-        if not self.escaped and (len(chunk) == 1 or self.quoted and '"' not in chunk and "\\" not in chunk):
-            if not self.quoted and chunk in "{}[],":
-                return self._scan(chunk, (0,))
-            if chunk == '"':
-                self.quoted = not self.quoted
-            elif self.quoted and chunk == "\\":
-                self.escaped = True
-            if self.depth or self.in_array:
-                self.buffer.append(chunk)
-            return ()
-        pos = 1 if self.escaped else 0
-        self.escaped = False
+        if self.quoted and '"' not in chunk and "\\" not in chunk:
+            self.escaped = False
+            return self._scan(chunk, ())
         if (
             not (self.depth or self.in_array or self.wrapper or self.quoted)
             and self.frame
-            and 1 < len(chunk) <= _FRAME_LIMIT
+            and len(chunk) <= _FRAME_LIMIT
             and chunk.endswith(("]}", "]"))
             and (records := self.frame(chunk)) is not None
         ):
             return records
-        return self._scan(chunk, self._boundaries(chunk, pos))
+        return self._scan(chunk, self._boundaries(chunk))
 
     def _open(self, chunk: str, start: int, i: int) -> int:
         array = chunk[i] == "["
@@ -123,35 +125,41 @@ class _Scanner(_Delimiters, Generic[T]):
         self.depth += 1
         return start
 
+    def _advance(self, chunk: str, start: int, i: int) -> int | None:
+        """Track an open container. None means its closing delimiter just arrived."""
+        c = chunk[i]
+        if self.wrapper and not self.in_array:
+            # Sibling fields after the tasks array are not tasks.
+            self.wrapper += (c in "{[") - (c in "}]")
+        elif c in "{[":
+            return self._open(chunk, start, i)
+        elif c == "," and self.depth == 1 and self.member is not None:
+            self.buffer.append(chunk[start:i])
+            self.member = len(self.buffer)
+            return i
+        elif self.depth and c in "}]":
+            self.depth -= 1
+            if not self.depth:
+                return None
+        return start
+
     def _scan(self, chunk: str, edges: Iterable[int]) -> Generator[T]:
         start = 0
         for i in edges:
-            c, pos = chunk[i], i + 1
-            if self.wrapper and not self.in_array:
-                # Sibling fields after the tasks array are not tasks.
-                self.wrapper += (c in "{[") - (c in "}]")
-            elif self.in_array and not self.depth and c in ",]":
-                # Numbers, strings and other scalars need a separator to be unambiguous.
-                self.buffer.append(chunk[start:i])
-                scalar = "".join(self.buffer).strip()
-                self.buffer.clear()
-                if scalar and self.unwrap_tasks:
-                    yield self.item(scalar, i)
-                self.in_array = c != "]"
+            if self.in_array and not self.depth and chunk[i] in ",]":
+                self.in_array = chunk[i] == ","
+                end = i  # A scalar ends before its separator.
+            elif (pos := self._advance(chunk, start, i)) is not None:
                 start = pos
-            elif c == "," and self.depth == 1 and self.member is not None:
-                self.buffer.append(chunk[start:i])
-                self.member = len(self.buffer)
-                start = i
-            elif c in "{[":
-                start = self._open(chunk, start, i)
-            elif c in "}]" and self.depth:
-                self.depth -= 1
-                if not self.depth:
-                    self.buffer.append(chunk[start:pos])
-                    yield self.item("".join(self.buffer), pos)
-                    self.buffer.clear()
-                    start = pos
+                continue
+            else:
+                end = i + 1
+            self.buffer.append(chunk[start:end])
+            text = "".join(self.buffer)
+            self.buffer.clear()
+            if end > i or self.unwrap_tasks and (text := text.strip()):
+                yield self.item(text, end)
+            start = i + 1
         if start < len(chunk) and (self.depth or self.in_array):
             self.buffer.append(chunk[start:])
 
@@ -178,10 +186,11 @@ def _frames(chunks: Iterable[str]) -> Iterable[str]:
     """Coalesce bounded, already buffered text without advancing a live iterator."""
     if type(chunks) is str:
         return (chunks,)
-    if (type(chunks) is list or type(chunks) is tuple) and 1 < len(chunks) <= _FRAME_LIMIT:
-        # String subclasses can mark the start of another tool call.
-        if set(map(type, chunks)) == {str} and sum(map(len, chunks)) <= _FRAME_LIMIT:
-            return ("".join(chunks),)
+    if type(chunks) is not list and type(chunks) is not tuple:
+        return chunks
+    # String subclasses can mark the start of another tool call.
+    if 1 < len(chunks) <= _FRAME_LIMIT and set(map(type, chunks)) == {str} and sum(map(len, chunks)) <= _FRAME_LIMIT:
+        return ("".join(chunks),)
     return chunks
 
 
@@ -222,10 +231,9 @@ class IterableBase(_stream.Extract[T]):
     @classmethod
     def tasks_from_task_list_chunks(cls, json_chunks: Iterable[str], **kwargs: Any) -> Generator[T]:
         """Process streaming chunks that contain a full tasks list."""
-        for chunk in json_chunks:
-            if chunk:
-                for item in json.loads(chunk)["tasks"] or ():
-                    yield cls.extract_cls_task_type(json.dumps(item), **kwargs)
+        for chunk in filter(None, json_chunks):
+            for item in json.loads(chunk)["tasks"] or ():
+                yield cls.extract_cls_task_type(json.dumps(item), **kwargs)
 
     @classmethod
     def tasks_from_chunks(

@@ -138,27 +138,27 @@ class Extract(Generic[T]):
     def extract_json(
         completion: Events, stream_extractor: Extractor[Events] | Mode | None, on_event: Callback = None
     ) -> Chunks:
-        if isinstance(stream_extractor, Mode):
-            decode = _responses(stream_extractor, on_event)
-            for event in completion:
-                delta, _ = decode(event)
-                if delta is not None:
-                    yield delta
-        else:
+        if not isinstance(stream_extractor, Mode):
             yield from _required(stream_extractor)(completion)
+            return
+        decode = _responses(stream_extractor, on_event)
+        for event in completion:
+            delta, _ = decode(event)
+            if delta is not None:
+                yield delta
 
     @staticmethod
     async def extract_json_async(
         completion: AsyncEvents, stream_extractor: AsyncExtractor[AsyncEvents] | Mode | None, on_event: Callback = None
     ) -> AsyncChunks:
-        if isinstance(stream_extractor, Mode):
-            decode = _responses(stream_extractor, on_event)
-            async for event in completion:
-                delta, result = decode(event)
-                if delta is not None:
-                    yield delta
-                elif isawaitable(result):
-                    await result
-        else:
+        if not isinstance(stream_extractor, Mode):
             async for chunk in _required(stream_extractor)(completion):
                 yield chunk
+            return
+        decode = _responses(stream_extractor, on_event)
+        async for event in completion:
+            delta, result = decode(event)
+            if delta is not None:
+                yield delta
+            elif isawaitable(result):
+                await result

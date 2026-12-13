@@ -40,16 +40,13 @@ def test_config_precedence(config, configured, override, pinned):
     user = {"automatic_function_calling": automatic, "labels": {"env": "prod"}, "cached_content": "caches/user"}
     if configured is not None:
         user["thinking_config"] = thinking(thinking_budget=configured)
-    kwargs: dict[str, Any] = {"config": config(**user)}
-    if override is not None:
-        kwargs["thinking_config"] = thinking(thinking_budget=override)
-    original = deepcopy(kwargs)
+    explicit = {} if override is None else {"thinking_config": thinking(thinking_budget=override)}
+    kwargs = dict(config=config(**user), **explicit)
     base = {"labels": {"key": "base"}, "cached_content": "caches/base"} if pinned else {}
-    expected = {**user, **base}
+    original = deepcopy((kwargs, base))
+    expected = user | base | explicit
     result = utils.update_genai_kwargs(kwargs, base)
-    assert kwargs == original
-    if override is not None:
-        expected["thinking_config"] = thinking(thinking_budget=override)
+    assert (kwargs, base) == original
     assert result == expected
     assert type(result["automatic_function_calling"]) is type(automatic)
 
@@ -80,6 +77,32 @@ def test_generation_aliases_preserve_values_without_mutating_the_source(n, optio
     )
 
 
+def _sampling_options(source, resource, temp, tokens, safety):
+    config: dict[str, Any] = {"labels": {"cost-center": "123"}}
+    options: dict[str, Any] = {
+        "messages": [{"role": "system", "content": "rules"}, {"role": "user", "content": "quote"}],
+        "generation_config": {"temperature": temp / 100, "seed": 0, "max_tokens": tokens},
+        "thinking_config": {"thinking_budget": temp},
+        "n": 1,
+        "stop": ["END"],
+        "top_p": 0.7,
+        "presence_penalty": 0.1,
+        "frequency_penalty": 0.2,
+    }
+    entry = types.SafetySetting(category="HARM_CATEGORY_HARASSMENT", threshold="BLOCK_ONLY_HIGH")
+    if safety != "none":
+        options["safety_settings"] = [entry] if safety == "list" else {entry.category: entry.threshold}
+    if source == "native":
+        config["max_output_tokens"] = tokens + 1
+        options["thinking_config"] = types.ThinkingConfig(thinking_budget=temp)
+    cached = options if source == "top" else config
+    cached["cached_content"] = resource
+    if resource and source != "top":
+        options["cached_content"] = "caches/lower-priority"
+    options["config"] = types.GenerateContentConfig(**config) if source == "native" else config
+    return options, config, [entry] if safety != "none" else None
+
+
 @modes
 @models
 @pytest.mark.parametrize("source", ["native", "dict", "top"])
@@ -98,30 +121,8 @@ def test_request_owns_its_schema_but_never_changes_reusable_options(
 ):
     """e72ac077, 5b9a641a, 142be680, f539bf2b, 00493462 and #2366. Options and sampling overrides are request-local."""
     resource = None if cache is None else f"caches/{cache}"
-    config: dict[str, Any] = {"labels": {"cost-center": "123"}}
-    options: dict[str, Any] = {
-        "messages": [{"role": "system", "content": "rules"}, {"role": "user", "content": "quote"}],
-        "generation_config": {"temperature": temp / 100, "seed": 0, "max_tokens": tokens},
-        "thinking_config": {"thinking_budget": temp},
-        "n": 1,
-        "stop": ["END"],
-        "top_p": 0.7,
-        "presence_penalty": 0.1,
-        "frequency_penalty": 0.2,
-    }
-    entry = types.SafetySetting(category="HARM_CATEGORY_HARASSMENT", threshold="BLOCK_ONLY_HIGH")
-    if safety != "none":
-        options["safety_settings"] = [entry] if safety == "list" else {entry.category: entry.threshold}
-    if source == "native":
-        config["max_output_tokens"] = tokens + 1
-        options["thinking_config"] = types.ThinkingConfig(thinking_budget=temp)
-    if source == "top":
-        options["cached_content"] = resource
-    else:
-        config["cached_content"] = resource
-        if resource:
-            options["cached_content"] = "caches/lower-priority"
-    options["config"] = types.GenerateContentConfig(**config) if source == "native" else config
+    options, config, thresholds = _sampling_options(source, resource, temp, tokens, safety)
+    instruction = "rules\n\n" if resource is None else None
     before = deepcopy(options)
     prepare = mode_registry.get_handlers(Provider.GENAI, mode).request_handler
     for overrides in ({"temperature": override / 100, "max_tokens": 16}, {}):
@@ -134,10 +135,14 @@ def test_request_owns_its_schema_but_never_changes_reusable_options(
         assert isinstance(native, types.GenerateContentConfig)
         if model is None:
             assert schema is None and native.response_schema is None
-        assert native.safety_settings == (None if safety == "none" else [entry])
+        elif mode == Mode.JSON:
+            assert schema is not None and issubclass(schema, Price)
+            assert native.response_schema == schema.model_json_schema()
+            assert native.response_mime_type == "application/json"
+        assert native.safety_settings == thresholds
         assert native.thinking_config.thinking_budget == temp
         assert native.cached_content == resource and native.labels == config["labels"]
-        assert native.system_instruction == ("rules\n\n" if resource is None else None)
+        assert native.system_instruction == instruction
         assert native.temperature == overrides.get("temperature", temp / 100)
         assert (native.seed, native.candidate_count) == (0, 1)
         assert native.max_output_tokens == config.get("max_output_tokens", overrides.get("max_tokens", tokens))
@@ -148,11 +153,6 @@ def test_request_owns_its_schema_but_never_changes_reusable_options(
             assert native.tool_config.function_calling_config.allowed_function_names == [model.__name__]
         else:
             assert native.tools is None and native.tool_config is None
-        if mode == Mode.JSON and model is not None:
-            assert schema is not None and issubclass(schema, Price)
-            assert (
-                native.response_schema == schema.model_json_schema() and native.response_mime_type == "application/json"
-            )
 
 
 @given(st.integers(0, 6))

@@ -239,17 +239,14 @@ async def test_nullable_records_and_frozen_dataclasses_keep_their_native_type(as
     from instructor.cache import AutoCache
     from instructor.v2.core.patch import patch_v2
     from tests.coverage._streams import resolve
+    from tests.v2._answers import sdk_response
 
     def reply(**kwargs):
         assert "_raw_completion" not in kwargs
+        (tool,) = kwargs["tools"]
+        name = (tool if sdk is Provider.ANTHROPIC else tool["function"])["name"]
         data = {"content": None if missing else {"x": value}}
-        if provider == "anthropic":
-            from tests.coverage._anthropic import message, tool
-
-            return message(tool(kwargs["tools"][0]["name"], data))
-        from tests.coverage._openai import chat_completion, tool_call
-
-        return chat_completion(tool_calls=[tool_call(kwargs["tools"][0]["function"]["name"], data)])
+        return sdk_response(sdk, [(name, data)])
 
     async def areply(**kwargs):
         return reply(**kwargs)
@@ -262,11 +259,9 @@ async def test_nullable_records_and_frozen_dataclasses_keep_their_native_type(as
     for hint in (A | None, Point | None) if missing else (A | None, Point | None, Point):
         cache = AutoCache()
         calls.clear()
+        model = A if hint == A | None else Point
+        expected = None if missing else model(x=value)
         for _ in range(2):
             result, raw = await resolve(client.create_with_completion([], hint, cache=cache), asynchronous)
             assert len(calls) == 1 and raw.id == calls[0].id
-            if missing:
-                assert result is None
-            else:
-                assert type(result) is (A if hint == A | None else Point)
-                assert result.x == value
+            assert type(result) is type(expected) and result == expected

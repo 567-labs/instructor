@@ -34,39 +34,37 @@ class Record(TypedDict):
 
 
 @pytest.fixture(autouse=True)
-def clear_schema_cache():
+def schema_cache_size():
     generate_openai_schema.cache_clear()
-    yield
+    size = generate_openai_schema.cache_info().maxsize
+    assert size is not None
+    yield size
     generate_openai_schema.cache_clear()
 
 
 @pytest.mark.parametrize("with_schema", [False, True], ids=["prepare", "schema"])
-def test_generated_classes_are_collectible(with_schema):
-    cap = generate_openai_schema.cache_info().maxsize
-    assert cap is not None
+def test_generated_classes_are_collectible(with_schema, schema_cache_size):
     hints = (User, Nested, list[User], Iterable[User], Record, list[Record], int)
     refs = set()
     # Batch collection across all shapes. Only the public schema LRU owns its keys.
-    for _ in range(cap + 10 if with_schema else 10):
-        for model in map(prepare_response_model, hints):
-            assert model is not None
-            refs.add(weakref.ref(model))
-            if with_schema:
-                generate_openai_schema(model)
+    capacity = schema_cache_size if with_schema else 0
+    for model in map(prepare_response_model, hints * (capacity + 10)):
+        assert model is not None
+        refs.add(weakref.ref(model))
+        if with_schema:
+            generate_openai_schema(model)
     del model
     gc.collect()
-    assert sum(ref() is not None for ref in refs) == (min(len(refs), cap) if with_schema else 0)
+    assert sum(ref() is not None for ref in refs) == min(len(refs), capacity)
     generate_openai_schema.cache_clear()
     gc.collect()
     assert all(ref() is None for ref in refs)
 
 
 @pytest.mark.parametrize("nullable", [False, True])
-def test_dynamic_input_and_wrapped_classes_are_released_after_eviction(nullable):
-    cap = generate_openai_schema.cache_info().maxsize
-    assert cap is not None
+def test_dynamic_input_and_wrapped_classes_are_released_after_eviction(nullable, schema_cache_size):
     refs = []
-    for index in range(cap + 10):
+    for index in range(schema_cache_size + 10):
         name = f"Ephemeral{index}"
         source: Any = (
             make_dataclass(name, [("value", int)], slots=True) if nullable else create_model(name, value=(int, ...))

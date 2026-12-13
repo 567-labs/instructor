@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Iterator
+from contextlib import suppress
 from copy import deepcopy
 from functools import lru_cache, partial
 from typing import Any, TypeVar
@@ -25,17 +26,13 @@ _STANDARD = BaseModel.model_json_schema.__func__
 _DEFAULT_HOOK = BaseModel.__get_pydantic_json_schema__.__func__
 
 
-def _has_live_schema(root: Model) -> bool:
-    """Check nested models and Annotated metadata once per compiled validator."""
-    for node in type_nodes(root, metadata=True):
-        hook = getattr(node, "__get_pydantic_json_schema__", None)
-        if hook is not None and getattr(hook, "__func__", None) is not _DEFAULT_HOOK:
-            return True
-        if callable(getattr(node, "json_schema_extra", None)):
-            return True
-        if is_model(node) and callable(node.model_config.get("json_schema_extra")):
-            return True
-    return False
+def _has_schema_hook(node: Any) -> bool:
+    hook = getattr(node, "__get_pydantic_json_schema__", None)
+    if hook is not None and getattr(hook, "__func__", None) is not _DEFAULT_HOOK:
+        return True
+    return callable(getattr(node, "json_schema_extra", None)) or (
+        is_model(node) and callable(node.model_config.get("json_schema_extra"))
+    )
 
 
 def _plain(model: Model) -> Schema:
@@ -44,23 +41,21 @@ def _plain(model: Model) -> Schema:
 
 def _encode(model: Model, render: Render) -> bytes | Schema:
     schema = render(model)
-    try:
+    with suppress(TypeError, ValueError):
         data = json.dumps(schema, ensure_ascii=False, separators=(",", ":")).encode()
         if from_json(data) == schema:
             return data
-    except (TypeError, ValueError):
-        pass
     # Non-JSON metadata, including tuples and integer keys, must survive unchanged.
     return deepcopy(schema)
 
 
 def _wire_cache(model: Model) -> _Encoder | None:
+    """Check nested models and Annotated metadata once per compiled validator."""
     try:
-        if not _has_live_schema(model):
-            return lru_cache(maxsize=16)(partial(_encode, model))
+        dynamic = any(map(_has_schema_hook, type_nodes(model, metadata=True)))
     except NameError:
-        pass  # A local record may need Pydantic's private namespace.
-    return None
+        return None  # A local record may need Pydantic's private namespace.
+    return None if dynamic else lru_cache(maxsize=16)(partial(_encode, model))
 
 
 def _encoder(model: Model) -> _Encoder | None:
@@ -100,6 +95,13 @@ _SUBSCHEMAS = frozenset(
 )
 
 
+def _pointer_index(part: str) -> int:
+    index = int(part)
+    if index < 0 or str(index) != part:
+        raise ValueError(f"Invalid JSON Pointer index {part!r}")
+    return index
+
+
 def _local_ref(schema: Schema, ref: str) -> Schema | bool:
     """Resolve a JSON Pointer in the original document, without fetching a resource."""
     if ref == "#":
@@ -108,13 +110,8 @@ def _local_ref(schema: Schema, ref: str) -> Schema | bool:
         raise ValueError(f"Unexpected $ref format {ref!r}. Only local JSON Schema references are supported")
     node: Any = schema
     for part in unquote(ref[2:]).split("/"):
-        if isinstance(node, list):
-            index = int(part)
-            if index < 0 or str(index) != part:
-                raise ValueError(f"Invalid JSON Pointer index {part!r}")
-            node = node[index]
-        else:
-            node = node[part.replace("~1", "/").replace("~0", "~")]
+        key = _pointer_index(part) if isinstance(node, list) else part.replace("~1", "/").replace("~0", "~")
+        node = node[key]
     if not isinstance(node, (dict, bool)):
         raise ValueError(f"JSON Pointer {ref!r} must target a schema object or boolean")
     return node
@@ -124,16 +121,13 @@ def schema_children(schema: Schema) -> Iterator[tuple[str, Schema]]:
     """Visit schema positions only. Property names, examples and defaults are data."""
     for key, value in schema.items():
         if key in _MAPS and isinstance(value, dict):
-            for name, child in value.items():
-                if isinstance(child, dict):
-                    yield f"{key}.{name}", child
-        elif key in _SUBSCHEMAS:
-            if isinstance(value, dict):
-                yield key, value
-            elif isinstance(value, list):
-                for index, child in enumerate(value):
-                    if isinstance(child, dict):
-                        yield f"{key}[{index}]", child
+            yield from ((f"{key}.{name}", child) for name, child in value.items() if isinstance(child, dict))
+        elif key not in _SUBSCHEMAS:
+            continue
+        elif isinstance(value, dict):
+            yield key, value
+        elif isinstance(value, list):
+            yield from ((f"{key}[{i}]", child) for i, child in enumerate(value) if isinstance(child, dict))
 
 
 def _title(model: Model) -> str:
@@ -150,19 +144,18 @@ def default_description(model: Model) -> str:
 
 def tool_metadata(model: Model, schema: Schema, parameters: Schema | None = None) -> Schema:
     """Use the native schema for naming. Document OpenAI parameters on a private copy."""
-    short = None
+    doc = None
     if model.__doc__ and (parameters is not None or "description" not in schema):
         from docstring_parser import parse
 
         doc = parse(model.__doc__)
-        short = doc.short_description
-        if parameters is not None and "properties" in parameters:
-            properties = parameters["properties"] = parameters["properties"].copy()
-            for param in doc.params:
-                prop = properties.get(param.arg_name)
-                if isinstance(prop, dict) and "description" not in prop and param.description:
-                    properties[param.arg_name] = dict(prop, description=param.description)
-    return {
-        "name": schema.get("title", model.__name__),
-        "description": schema.get("description", short or default_description(model)),
-    }
+    fallback = (doc and doc.short_description) or default_description(model)
+    result = {"name": schema.get("title", model.__name__), "description": schema.get("description", fallback)}
+    if doc is None or parameters is None or "properties" not in parameters:
+        return result
+    properties = parameters["properties"] = parameters["properties"].copy()
+    for param in doc.params:
+        prop = properties.get(param.arg_name)
+        if isinstance(prop, dict) and "description" not in prop and param.description:
+            properties[param.arg_name] = dict(prop, description=param.description)
+    return result

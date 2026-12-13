@@ -25,14 +25,13 @@ def optional_message(response: Any) -> Any:
 
 def first_message(response: Any, family: ChatFamily, mode: Mode) -> Any:
     """Never accept even a parseable object after a provider length limit."""
-    if choices := getattr(response, "choices", None):
-        choice = choices[0]
-        reason = getattr(choice, "finish_reason", None)
-        message = getattr(choice, "message", None)
-        if check_stop(response, reason, getattr(message, "refusal", None)):
-            raise IncompleteOutputException(last_completion=choice if family == "Anthropic" else response)
-        if message is not None:
-            return message
+    choices = getattr(response, "choices", None)
+    choice = choices[0] if choices else None
+    message = getattr(choice, "message", None)
+    if check_stop(response, getattr(choice, "finish_reason", None), getattr(message, "refusal", None)):
+        raise IncompleteOutputException(last_completion=choice if family == "Anthropic" else response)
+    if message is not None:
+        return message
     label = mode.name if family in ("Mistral", "Anthropic") else mode.value
     raise malformed(response, label, f"No {'message' if choices else 'choices'} in {family} response")
 
@@ -45,6 +44,10 @@ def text_from_content_blocks(blocks: list[Any]) -> str | None:
         if read_field(block, "type") == "text" and isinstance(text := read_field(block, "text"), str)
     ]
     return "".join(parts) if parts else None
+
+
+def message_text(content: Any) -> str:
+    return (text_from_content_blocks(content) if isinstance(content, list) else content) or ""
 
 
 def append_system_instruction(message: Payload, instruction: str) -> None:
@@ -64,10 +67,7 @@ _HISTORY = ("messages", "contents", "chat_history")
 
 
 def extract_messages(kwargs: Payload) -> Any:
-    for field in _HISTORY:
-        if field in kwargs:
-            return kwargs[field]
-    return []
+    return next((kwargs[key] for key in _HISTORY if key in kwargs), [])
 
 
 def copy_blocks(parts: list[Any]) -> list[Any]:
@@ -163,11 +163,9 @@ def merge_consecutive_messages(messages: list[Payload]) -> list[Payload]:
     can_merge = False
     for message in messages:
         role = message.get("role", "user")
-        content = message.get("content")
-        if content is None:
-            content = ""
-        if not flat and isinstance(content, str):
-            content = {"type": "text", "text": content}
+        content = message.get("content", "")
+        if not flat and (isinstance(content, str) or content is None):
+            content = {"type": "text", "text": content or ""}
         parts = content if isinstance(content, list) else [content]
         plain = message.keys() <= {"role", "content"}
         if can_merge and plain and turns[-1]["role"] == role:
@@ -202,34 +200,40 @@ def with_instruction(
     return merge_consecutive_messages(messages) if merge else messages
 
 
+def _convert_content(content: Any, mode: Mode, autodetect: bool) -> str | list[Payload]:
+    if not content:
+        return []
+    if isinstance(content, str) and not autodetect:
+        return content
+
+    from instructor.v2.core.multimodal import _detect_content, convert_contents
+
+    if autodetect:
+        content = [_detect_content(item) for item in content] if isinstance(content, list) else _detect_content(content)
+    return convert_contents(content, mode)
+
+
 def convert_messages(messages: Iterable[Payload], mode: Mode, autodetect_images: bool = False) -> list[Payload]:
     """Convert media on demand and preserve all provider metadata, including empty tool turns."""
-    if mode in RESPONSES_MODES:
+    responses = mode in RESPONSES_MODES
+    if responses:
         from instructor.v2.providers.openai._responses import response_inputs
 
         messages = response_inputs(messages)
     converted = []
     for message in messages:
         if "type" in message:
-            if mode not in RESPONSES_MODES and message["type"] not in {"audio", "image"}:
+            if not responses and message["type"] not in {"audio", "image"}:
                 raise ValueError(f"Unsupported message type: {message['type']}")
             converted.append(message)
             continue
         turn = message.copy()
         converted.append(turn)
-        if message["role"] == "assistant" and message.get("content") is None:
-            if message.get("tool_calls") or message.get("function_call"):
-                continue
-        if not (content := message["content"]):
-            turn["content"] = []
+        if (
+            turn["role"] == "assistant"
+            and turn.get("content") is None
+            and (turn.get("tool_calls") or turn.get("function_call"))
+        ):
             continue
-        if isinstance(content, str) and not autodetect_images:
-            continue
-        from instructor.v2.core.multimodal import _detect_content, convert_contents
-
-        if autodetect_images:
-            content = (
-                [_detect_content(item) for item in content] if isinstance(content, list) else _detect_content(content)
-            )
-        turn["content"] = convert_contents(content, mode)
+        turn["content"] = _convert_content(turn["content"], mode, autodetect_images)
     return converted

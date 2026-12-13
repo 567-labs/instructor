@@ -67,6 +67,11 @@ def download(request: pytest.FixtureRequest) -> bool:
     return request.param
 
 
+async def _close_sdk(close):
+    if isawaitable(result := close()):
+        await result
+
+
 @pytest.fixture
 async def own_sdk():
     async with AsyncExitStack() as stack:
@@ -77,12 +82,7 @@ async def own_sdk():
             elif isinstance(sdk, AbstractContextManager):
                 stack.enter_context(sdk)
             elif close := getattr(sdk, "aclose", None) or getattr(sdk, "close", None):
-
-                async def finish():
-                    if isawaitable(result := close()):
-                        await result
-
-                stack.push_async_callback(finish)
+                stack.push_async_callback(_close_sdk, close)
             return sdk
 
         yield own

@@ -214,10 +214,10 @@ def test_siblings_of_shared_references_count_once_per_use(left, right):
 @pytest.mark.parametrize(
     "provider", [Provider.OPENAI, Provider.ANTHROPIC, Provider.GENAI, Provider.COHERE, Provider.MISTRAL]
 )
-def test_ordinary_models_prefer_tools(provider):
-    for strict in (True, False):
-        for model in (SimpleModel, ModelWithList):
-            assert select_mode(model, provider, prefer_strict=strict) is Mode.TOOLS
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize("model", [SimpleModel, ModelWithList])
+def test_ordinary_models_prefer_tools(provider, model, strict):
+    assert select_mode(model, provider, prefer_strict=strict) is Mode.TOOLS
 
 
 def test_perplexity_only_suggests_its_declared_mode():

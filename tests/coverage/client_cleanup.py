@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
 import warnings
-from collections.abc import Awaitable
+from inspect import isawaitable
 from typing import Any
+
+from tests.coverage._streams import resolve
 
 
 def close_idle_event_loop() -> None:
@@ -15,11 +16,9 @@ def close_idle_event_loop() -> None:
     except (RuntimeError, DeprecationWarning):
         return
 
-    if loop.is_running():
-        return
-    if not loop.is_closed():
+    if not loop.is_running():
         loop.close()
-    asyncio.set_event_loop(None)
+        asyncio.set_event_loop(None)
 
 
 def _close(client: Any, asynchronous: bool) -> Any:
@@ -29,15 +28,6 @@ def _close(client: Any, asynchronous: bool) -> Any:
     return None
 
 
-async def _finish(result: Awaitable[Any]) -> None:
-    await result
-
-
 def close_provider_client(client: Any, *, async_client: bool = False) -> None:
-    if inspect.isawaitable(result := _close(client, async_client)):
-        asyncio.run(_finish(result))
-
-
-async def close_async_provider_client(client: Any) -> None:
-    if inspect.isawaitable(result := _close(client, True)):
-        await result
+    if isawaitable(result := _close(client, async_client)):
+        asyncio.run(resolve(result, True))

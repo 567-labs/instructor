@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import subprocess
 import sys
@@ -111,18 +112,15 @@ def main() -> None:
         subprocess.run([sys.executable, *pytest], env=env, check=True)
         subprocess.run([*coverage, "combine", str(directory)], env=env, check=True)
         if args.group == "focused":
-            report = directory / "coverage.json"
-            subprocess.run([*coverage, "json", "-o", str(report)], env=env, check=True)
-            subprocess.run(
-                [
-                    sys.executable,
-                    "scripts/check_statement_coverage.py",
-                    str(report),
-                    "90",
-                ],
-                env=env,
-                check=True,
+            report = subprocess.check_output([*coverage, "json", "-o", "-"], env=env)
+            totals = json.loads(report)["totals"]
+            covered, total = totals["covered_lines"], totals["num_statements"]
+            percent = 100 * covered / total if total else 0
+            print(
+                f"Statement coverage {percent:.2f}% with {total - covered} missing lines"
             )
+            if percent < 90:
+                raise SystemExit("Focused tests must cover at least 90% of statements")
         data.replace(destination)
 
 

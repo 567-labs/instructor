@@ -7,14 +7,9 @@ from typing import Any
 from pydantic.alias_generators import to_snake
 
 _Payload = dict[str, Any]
-_LEGACY_OPTIONS = {
-    "max_tokens": "max_output_tokens",
-    "temperature": "temperature",
-    "n": "candidate_count",
-    "top_p": "top_p",
-    "stop": "stop_sequences",
-}
-_NATIVE = (*_LEGACY_OPTIONS.values(), "top_k", "seed", "presence_penalty", "frequency_penalty")
+# Process native keys last so an explicit value wins over an alias.
+_LEGACY_OPTIONS = {"max_tokens": "max_output_tokens", "n": "candidate_count", "stop": "stop_sequences"}
+_NATIVE = (*_LEGACY_OPTIONS.values(), "temperature", "top_p", "top_k", "seed", "presence_penalty", "frequency_penalty")
 OPENAI_TO_GEMINI_MAP = _LEGACY_OPTIONS | {name: name for name in _NATIVE}
 
 
@@ -33,21 +28,18 @@ def update_genai_kwargs(kwargs: _Payload, base_config: _Payload | None) -> _Payl
     config = apply_openai_generation_config(dict(kwargs.get("generation_config") or {}), {})
     apply_openai_generation_config(kwargs.copy(), config)
     user = kwargs.get("config") or {}
-    native = user if isinstance(user, dict) else vars(user)
+    fields = user if isinstance(user, dict) else vars(user)
+    native = {k if k.islower() else to_snake(k): v for k, v in fields.items() if v is not None}
     overrides = {k: kwargs[k] for k in ("thinking_config", "safety_settings") if kwargs.get(k) is not None}
-    config.update(overrides)
-    config.update((k if k.islower() else to_snake(k), v) for k, v in native.items() if v is not None)
-    if base_config is not None:
-        config.update(base_config)
-        config.update(overrides)
-        if "response_schema" in base_config:
-            config.pop("response_json_schema", None)
+    config.update(overrides | native if base_config is None else native | base_config | overrides)
+    if base_config and "response_schema" in base_config:
+        config.pop("response_json_schema", None)
     # Omitted categories keep the backend's defaults. Never invent explicit thresholds.
     if isinstance(settings := config.get("safety_settings"), dict):
         config["safety_settings"] = [{"category": key, "threshold": value} for key, value in settings.items()]
-    if kwargs.get("cached_content") is not None:
-        config.setdefault("cached_content", kwargs["cached_content"])
-    if config.get("cached_content") is not None:
+    cached = config.get("cached_content", kwargs.get("cached_content"))
+    if cached is not None:
+        config["cached_content"] = cached
         for field in ("system_instruction", "tools", "tool_config"):
             config.pop(field, None)
     return config

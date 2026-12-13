@@ -60,7 +60,7 @@ async def test_invalid_final_answer_triggers_validation_and_iterables_keep_all_i
         await streams.parse_stream(
             handler, Partial[Answer], [event('{"value":1}{"wrong":true}')], asynchronous, stream=True
         )
-    events = [event('[{"value":1}]'), event('[{"value":2}]')]
+    events = [event('[{"value":1}]'), event('[{"value":2}]'), event("{invalid}")]
     items = await streams.parse_stream(handler, IterableModel(Answer), events, asynchronous, stream=True)
     assert items == [Answer(value=1), Answer(value=2)]
 
@@ -69,6 +69,7 @@ async def test_single_model_size_limit_and_incomplete_fallback(asynchronous):
     chunks = ["example ```json\n", '{"value":12']
 
     assert await streams.extract_json(chunks, asynchronous, single_model=True) == '{"value":12'
+    assert await streams.extract_json([*chunks, "```"], asynchronous) == '{"value":12'
     with pytest.raises(ValueError, match="1 MiB"):
         await streams.extract_json([" " * MAX_JSON_EXTRACTION_CHARS, "x"], asynchronous, single_model=True)
 
@@ -90,6 +91,20 @@ STREAMS += [(Provider.OPENAI, Mode.JSON), (Provider.OPENAI, Mode.RESPONSES_TOOLS
 STREAMS += [(Provider.ANTHROPIC, mode) for mode in (Mode.TOOLS, Mode.JSON)]
 ADA = User(name="Ada", age=36)
 NUMBER = NumericAnswer(answer=12)
+
+
+def check_stream_request(provider, mode, request, name):
+    assert request["stream"] is True
+    if mode is Mode.MD_JSON:
+        assert [row["role"] for row in request["messages"]] == ["system", "user"]
+        assert "json_schema" in request["messages"][0]["content"]
+    elif provider is Provider.XAI and mode is Mode.JSON_SCHEMA:
+        assert request["_xai_json_schema"]["name"] == name
+    elif mode is Mode.TOOLS and provider is not Provider.XAI:
+        (tool,) = request["tools"]
+        assert (tool if provider is Provider.ANTHROPIC else tool["function"])["name"] == name
+        if provider is Provider.OPENAI:
+            assert request["tool_choice"] != "auto"
 
 
 @pytest.mark.parametrize("provider,mode", STREAMS, ids=lambda p: p.value)
@@ -114,25 +129,17 @@ async def test_stream_parser_consumes_request_marker(provider, mode, asynchronou
     else:
         schema = streams.partial_api(type(reply))
     model, request = handler.prepare_request(schema, {"stream": True, "messages": []})
-    assert model and request["stream"] is True and issubclass(model, IterableBase) == many
+    assert model and issubclass(model, IterableBase) == many
+    check_stream_request(provider, mode, request, model.__name__)
     text = (model(tasks=reply) if many else reply).model_dump_json()
-    if mode is Mode.MD_JSON:
-        assert [row["role"] for row in request["messages"]] == ["system", "user"]
-        assert "json_schema" in request["messages"][0]["content"]
-        text = f"```json\n{text}\n```"
-    if provider is Provider.XAI and mode is Mode.JSON_SCHEMA:
-        assert request["_xai_json_schema"]["name"] == model.__name__
-    if mode is Mode.TOOLS and provider is not Provider.XAI:
-        (tool,) = request["tools"]
-        assert (tool if provider is Provider.ANTHROPIC else tool["function"])["name"] == model.__name__
-        if provider is Provider.OPENAI:
-            assert request["tool_choice"] != "auto"
-    parts = streams.partition(text, cuts)
+    parts = streams.partition(f"```json\n{text}\n```" if mode is Mode.MD_JSON else text, cuts)
     events = streams.chat_events(provider, mode, model.__name__, parts)
     source = streams.async_items(events) if asynchronous else iter(events)
     records = handler.parse_response(source, model, validation_context={"id": "stream"}, strict=True)
-    if many or asynchronous:
-        assert isinstance(records, AsyncGenerator if asynchronous else Generator)
+    if asynchronous:
+        assert isinstance(records, AsyncGenerator)
+    elif many:
+        assert isinstance(records, Generator)
     items = await streams.collect_items(records, asynchronous)
     if parts[0] == '{"name":"Ad':
         assert items[0].name == "Ad"

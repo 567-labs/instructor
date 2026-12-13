@@ -113,11 +113,12 @@ def test_upload_uses_complete_input_before_creating_job(client, tmp_path, name, 
 
     def upload(*, file, purpose):
         if name == "Mistral":
-            filename, stream = file["file_name"], file["content"]
-        else:
-            filename, stream = file if memory else (None, file)
-        assert filename == ("batch.jsonl" if memory or name == "Mistral" else None)
-        assert stream.read() == payload and purpose == "batch"
+            assert file["file_name"] == "batch.jsonl"
+            file = file["content"]
+        elif memory:
+            filename, file = file
+            assert filename == "batch.jsonl"
+        assert file.read() == payload and purpose == "batch"
         batches.create.assert_not_called()
         return SimpleNamespace(id="in")
 

@@ -29,6 +29,11 @@ _SDK_MODULES = {
 }
 
 
+def loaded_type(module: str, name: str) -> type | tuple[()]:
+    """An SDK instance already has its class loaded. An absent class matches nothing."""
+    return getattr(sys.modules.get(module), name, ())
+
+
 def _is_missing(module: str, error: ImportError) -> bool:
     return error.name is None or module == error.name or module.startswith(error.name + ".")
 

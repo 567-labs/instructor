@@ -63,15 +63,7 @@ def from_xai(
         chat = client.chat.create(messages=handlers._convert_messages_with_chat(messages, xchat), **options)
         if shape is not None:
             return chat.parse(shape)
-        if tool:
-            chat.proto.tools.append(xchat.tool(**tool))
-            if not chat.proto.HasField("tool_choice"):
-                chat.proto.tool_choice.CopyFrom(xchat.required_tool(tool["name"]))
-        if schema:
-            fmt = xchat.chat_pb2.ResponseFormat(
-                format_type="FORMAT_TYPE_JSON_SCHEMA", schema=json.dumps(schema["schema"])
-            )
-            chat.proto.response_format.CopyFrom(fmt)
+        _set_output(chat, xchat, tool, schema)
         return chat.stream() if stream else chat.sample()
 
     model = kwargs.get("model")
@@ -80,6 +72,16 @@ def from_xai(
     return wrapper._from_sdk(
         _create_wrapper, client, sample, Provider.XAI, mode, kwargs, default_model=model, single_attempt=single
     )
+
+
+def _set_output(chat: Any, sdk: Any, tool: Payload | None, schema: Payload | None) -> None:
+    if tool:
+        chat.proto.tools.append(sdk.tool(**tool))
+        if not chat.proto.HasField("tool_choice"):
+            chat.proto.tool_choice.CopyFrom(sdk.required_tool(tool["name"]))
+    if schema:
+        fmt = sdk.chat_pb2.ResponseFormat(format_type="FORMAT_TYPE_JSON_SCHEMA", schema=json.dumps(schema["schema"]))
+        chat.proto.response_format.CopyFrom(fmt)
 
 
 def _submit(
@@ -102,13 +104,12 @@ def _submit(
     from instructor.v2.core.streaming import supports_stream
     from instructor.v2.core.utils import _map_result, is_async
 
-    stream = request.pop("stream", False)
+    requested = request.pop("stream", False)
     if prepared is None:
         return send(**request)
-    if stream and not supports_stream(prepared):
-        if mode is not Mode.MD_JSON:
-            raise ValueError(f"Unsupported response model type for streaming: {prepared.__name__}")
-        stream = False
+    stream = requested and supports_stream(prepared)
+    if requested and not stream and mode is not Mode.MD_JSON:
+        raise ValueError(f"Unsupported response model type for streaming: {prepared.__name__}")
 
     # SDK parse() cannot forward Pydantic context or override strictness.
     policy = request.pop("strict", None if mode is Mode.JSON_SCHEMA and not stream else strict)

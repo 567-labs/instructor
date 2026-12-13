@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import threading
 from collections.abc import AsyncGenerator, Iterator
-from typing import Any, cast
+from contextlib import suppress
+from typing import Any
 
 import pytest
 from hypothesis import given, settings, strategies as st
@@ -17,7 +18,7 @@ from tests import openai_http as httpx
 from tests._http_server import QuietHandler, serve
 from tests._models import turn
 from tests.coverage._openai import chat_chunk
-from tests.coverage._streams import chat_events, collect_items, resolve
+from tests.coverage._streams import async_items, chat_events, collect_items, resolve
 
 
 class Item(BaseModel):
@@ -25,6 +26,8 @@ class Item(BaseModel):
 
 
 MODES = [Mode.TOOLS, Mode.JSON, Mode.JSON_SCHEMA, Mode.MD_JSON, Mode.RESPONSES_TOOLS]
+DONE = b"data: [DONE]\n\n"
+PARTIAL, ITERABLE = instructor.Partial[Item], instructor.IterableModel(Item)
 
 
 def stream_body(mode: Mode, invalid: bool) -> bytes:
@@ -33,7 +36,7 @@ def stream_body(mode: Mode, invalid: bool) -> bytes:
     if mode == Mode.MD_JSON:
         fragments = ["```json\n" + fragments[0], fragments[1] + "\n```"]
     events = chat_events(instructor.Provider.OPENAI, mode, "IterableItem", fragments)
-    return b"".join(event_bytes(event) for event in events) + b"data: [DONE]\n\n"
+    return b"".join(map(event_bytes, events))
 
 
 def event_bytes(event: BaseModel) -> bytes:
@@ -51,19 +54,16 @@ def stream_endpoint(mode: Mode, outcome: str) -> Iterator[tuple[str, list[dict[s
             calls.append({"path": self.path, "body": self.read_json()})
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
-            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Content-Length", str(len(body) + len(DONE)))
             self.end_headers()
-            if outcome == "cancel":
-                prefix, suffix = body.split(b"data: [DONE]", 1)
-                self.wfile.write(prefix)
-                self.wfile.flush()
-                release.wait()
-                try:
-                    self.wfile.write(b"data: [DONE]" + suffix)
-                except (BrokenPipeError, ConnectionResetError):
-                    pass
-            else:
-                self.wfile.write(body)
+            if outcome != "cancel":
+                self.wfile.write(body + DONE)
+                return
+            self.wfile.write(body)
+            self.wfile.flush()
+            release.wait()
+            with suppress(BrokenPipeError, ConnectionResetError):
+                self.wfile.write(DONE)
 
     with serve(Handler) as url:
         try:
@@ -82,7 +82,7 @@ def stream_endpoint(mode: Mode, outcome: str) -> Iterator[tuple[str, list[dict[s
         if async_ or outcome != "cancel"
     ],
 )
-async def test_iterable_releases_the_only_connection(stream_endpoint, mode, outcome, asynchronous):
+async def test_iterable_releases_the_only_connection(stream_endpoint, mode, outcome, asynchronous, own_sdk):
     url, calls = stream_endpoint
     transport = httpx.AsyncClient if asynchronous else httpx.Client
     client = instructor.from_provider(
@@ -96,110 +96,70 @@ async def test_iterable_releases_the_only_connection(stream_endpoint, mode, outc
         ),
         max_retries=0,
     )
+    await own_sdk(client.client)
     raw: list[Any] = []
     client.on("completion:response", raw.append)
     count = 2 if outcome == "reuse" else 1
+    for n in range(1, count + 1):
+        items = client.create_iterable(messages=turn("extract"), response_model=Item, max_retries=0)
+        await consume(items, outcome, asynchronous, raw)
+        sent = 0 if asynchronous and outcome == "unread" else n
+        assert len(calls) == len(raw) == sent
+        assert all(reply.response.is_closed for reply in raw)
+    path = "/v1/responses" if mode == Mode.RESPONSES_TOOLS else "/v1/chat/completions"
+    assert all(call["path"] == path and call["body"]["stream"] for call in calls)
+
+
+async def consume(items, outcome, asynchronous, raw):
     expected = [Item(value=1), Item(value=2)]
-    try:
-        for _ in range(count):
-            items = client.create_iterable(messages=turn("extract"), response_model=Item, max_retries=0)
-            if outcome == "validation-error":
-                with pytest.raises(ValidationError):
-                    await collect_items(items, asynchronous)
-            elif outcome == "exhausted":
-                assert await collect_items(items, asynchronous) == expected
-            elif outcome == "cancel":
-                await cancel_last_read(items, expected)
-            else:
-                if outcome != "unread":
-                    first = await anext(items) if asynchronous else next(items)
-                    assert first == expected[0] and not raw[-1].response.is_closed
-                await resolve(items.aclose() if asynchronous else items.close(), asynchronous)
-                if asynchronous and outcome == "unread":
-                    assert not calls and not raw  # Async requests start on first iteration.
-                    return
-            assert raw[-1].response.is_closed
-        assert len(calls) == len(raw) == count
-        path = "/v1/responses" if mode == Mode.RESPONSES_TOOLS else "/v1/chat/completions"
-        assert all(call["path"] == path and call["body"]["stream"] for call in calls)
-    finally:
-        for resource in (*raw, client.client):
-            await resolve(resource.close(), asynchronous)
-
-
-async def cancel_last_read(items, expected):
-    for item in expected:
-        assert await anext(items) == item
-    pending = asyncio.create_task(anext(items))
-    await asyncio.sleep(0)  # Enter the blocked read before cancelling it.
-    assert not pending.done()
-    pending.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await pending
-
-
-class _Source:
-    """Async chunk source without any close hook."""
-
-    def __init__(self, chunks: list[str]) -> None:
-        self._chunks = iter(chunks)
-
-    def __aiter__(self) -> _Source:
-        return self
-
-    async def __anext__(self) -> str:
-        try:
-            return next(self._chunks)
-        except StopIteration:
-            raise StopAsyncIteration from None
-
-
-class _SyncClosingSource(_Source):
-    """Async chunk source whose only close hook is synchronous."""
-
-    closed = False
-
-    def close(self) -> None:
-        self.closed = True
-
-
-async def _passthrough(chunks: Any) -> AsyncGenerator[str, None]:
-    async for chunk in chunks:
-        yield chunk
+    if outcome == "validation-error":
+        with pytest.raises(ValidationError):
+            await collect_items(items, asynchronous)
+    elif outcome == "exhausted":
+        assert await collect_items(items, asynchronous) == expected
+    elif outcome == "cancel":
+        for item in expected:
+            assert await anext(items) == item
+        pending = asyncio.create_task(anext(items))
+        await asyncio.sleep(0)  # Enter the blocked read before cancelling it.
+        assert not pending.done()
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+    else:
+        if outcome != "unread":
+            first = await anext(items) if asynchronous else next(items)
+            assert first == expected[0] and not raw[-1].response.is_closed
+        await resolve(items.aclose() if asynchronous else items.close(), asynchronous)
 
 
 @pytest.mark.parametrize("source_kind", ["async-generator", "sync-close", "no-close"])
 @pytest.mark.parametrize(
-    ("dsl", "chunks"), [("partial", ['{"value":1', "}"]), ("iterable", ['{"tasks":[{"value":1}', ',{"value":2}]}'])]
+    "dsl,chunks", [(PARTIAL, ['{"value":1', "}"]), (ITERABLE, ['{"tasks":[{"value":1}', ',{"value":2}]}'])]
 )
-async def test_async_dsl_stream_closes_source_on_early_exit(dsl: str, chunks: list[str], source_kind: str) -> None:
-    from instructor.v2.dsl.iterable import IterableModel
-    from instructor.v2.dsl.partial import Partial
+async def test_async_dsl_stream_closes_source_on_early_exit(dsl, chunks: list[str], source_kind: str) -> None:
+    finalized: list[str] = []
 
-    finalized: list[bool] = []
+    class Source:
+        def __aiter__(self) -> AsyncGenerator[str, None]:
+            return async_items(chunks)
+
+    class SyncClose(Source):
+        def close(self) -> None:
+            finalized.append("sync-close")
 
     async def generator() -> AsyncGenerator[str, None]:
         try:
             for chunk in chunks:
                 yield chunk
         finally:
-            finalized.append(True)
+            finalized.append("async-generator")
 
-    source: Any = {
-        "async-generator": generator,
-        "sync-close": lambda: _SyncClosingSource(chunks),
-        "no-close": lambda: _Source(chunks),
-    }[source_kind]()
-    model = cast(Any, Partial[Item] if dsl == "partial" else IterableModel(Item))
-    items = model.from_streaming_response_async(source, stream_extractor=_passthrough)
-
-    assert (await items.__anext__()).value == 1
+    source = {"async-generator": generator, "sync-close": SyncClose, "no-close": Source}[source_kind]()
+    items = dsl.from_streaming_response_async(source, stream_extractor=aiter)
+    assert (await anext(items)).value == 1 and not finalized
     await items.aclose()
-
-    if source_kind == "async-generator":
-        assert finalized == [True]
-    elif source_kind == "sync-close":
-        assert source.closed
+    assert finalized == ([] if source_kind == "no-close" else [source_kind])
 
 
 @pytest.mark.parametrize("direct", [False, True])
@@ -212,7 +172,7 @@ async def test_async_partial_releases_even_an_unread_sdk_response(direct, unread
         for part in ['{"value": 1', "}"]:
             consumed.append(part)
             yield event_bytes(chat_chunk({"content": part}))
-        yield b"data: [DONE]\n\n"
+        yield DONE
 
     def reply(_request):
         return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body())
@@ -223,7 +183,7 @@ async def test_async_partial_releases_even_an_unread_sdk_response(direct, unread
         client.on("completion:response", raw.append)
         turns = turn("extract")
         if direct:
-            items = await client.create(response_model=instructor.Partial[Item], messages=turns, stream=True)
+            items = await client.create(response_model=PARTIAL, messages=turns, stream=True)
             assert raw and not raw[0].response.is_closed
         else:
             items = client.create_partial(Item, turns)
@@ -239,8 +199,7 @@ async def test_async_partial_releases_even_an_unread_sdk_response(direct, unread
         assert all(stream.response.is_closed for stream in raw)
 
 
-@pytest.mark.parametrize("asynchronous", [False, True])
-@pytest.mark.parametrize("dsl", [instructor.IterableModel(Item), instructor.Partial[Item]])
+@pytest.mark.parametrize("dsl", [ITERABLE, PARTIAL])
 @given(items=st.lists(st.text(max_size=16), min_size=1, max_size=6))
 @settings(max_examples=20)
 async def test_closing_a_stream_releases_custom_decoders_in_reverse_order(dsl, asynchronous, items):
@@ -266,7 +225,7 @@ async def test_closing_a_stream_releases_custom_decoders_in_reverse_order(dsl, a
         retained.append(result)
         return result
 
-    native = _Source([*items, "unread"]) if asynchronous else [*items, "unread"]
+    native = async_items([*items, "unread"]) if asynchronous else [*items, "unread"]
     read = dsl.from_streaming_response_async if asynchronous else dsl.from_streaming_response
     result = read(wrap("provider", native), lambda s: wrap("extract", s), lambda s: wrap("parse", s))
     assert [await anext(result) if asynchronous else next(result) for _ in items] == items

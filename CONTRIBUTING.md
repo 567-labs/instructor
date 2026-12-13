@@ -126,8 +126,8 @@ case is missing, a request fails or a test skips unexpectedly.
 ## Code Style Guidelines
 
 <!-- --8<-- [start:style] -->
-Use Ruff for linting and formatting, and ty for type checks. Preserve the
-return type inferred from `response_model`.
+Ruff limits McCabe complexity to 6 per function in `instructor/` and `tests/`.
+Use Ruff for formatting and ty to check the return type inferred from `response_model`.
 
 ### Conventional Comments
 
@@ -155,14 +155,16 @@ for group in focused core v2; do
     COVERAGE_FILE=".coverage.$group" uv run --no-sync python -m scripts.run_unit_tests "$group" || exit 1
 done
 uv run --no-sync coverage combine .coverage.focused .coverage.core .coverage.v2
-uv run --no-sync coverage report --show-missing --fail-under=99
+uv run --no-sync python -m scripts.ci_test_plan --verify-coverage .coverage
+uv run --no-sync coverage report --show-missing --skip-covered --fail-under=100
 uv sync --locked --extra dev --extra docs --extra google-genai --extra sqlmodel --extra writer
 uv run --no-sync pytest -Werror::DeprecationWarning -Werror::PendingDeprecationWarning -Werror::FutureWarning tests/docs
 uv run --no-sync mkdocs build --strict
 ```
 
-See the [runtime test map](https://github.com/567-labs/instructor/blob/main/tests/v2/README.md)
-for focused checks. CI also requires 100% statement coverage.
+The [focused tests](https://github.com/567-labs/instructor/blob/main/tests/v2/README.md)
+must cover at least 90% of statements on each tested Python version. The combined
+Python 3.11 run must cover every measured statement and branch.
 
 To embed a runnable script, put `--8<-- "examples/path/sample.py"` inside
 a Python fence and format the script with Ruff. See the

@@ -158,8 +158,8 @@ async def test_legacy_retries_are_strict_unless_overridden(asynchronous, strict,
     assert all(c is context for c in observed)
     for sdk_call, hook in zip(send.call_args_list, requests.call_args_list, strict=True):
         assert sdk_call.args == ("request-id",) and sdk_call.kwargs == hook.kwargs
-        if not strict:
-            assert hook.kwargs["timeout"] == 30 and hook.kwargs["stream"] is True
+        assert hook.kwargs.get("timeout") == (None if strict else 30)
+        assert hook.kwargs.get("stream") is (None if strict else True)
     assert requests.call_args_list[0].kwargs["messages"] == MESSAGES
     first, assistant, feedback = requests.call_args.kwargs["messages"]
     assert first == MESSAGES[0] and assistant == {"role": "assistant", "content": raw[0].choices[0].message.content}

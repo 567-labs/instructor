@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from functools import cache
 from inspect import Parameter, signature
 from typing import Any, TypeVar, cast
@@ -25,36 +25,37 @@ class AsyncValidationContext:
         self.context = context
 
 
-def _validator(*fields: str) -> Callable[[T], T]:
-    def decorate(member: T) -> T:
-        func = member.__func__ if isinstance(member, (classmethod, staticmethod)) else member
-        params = signature(func).parameters
-        if not fields and len(params) > 2:
-            raise ValueError("Invalid Parameter Count!")
-        needs_info = len(params) == (3 if fields else 2)
-        if needs_info:
-            if "info" not in params:
-                raise ValueError("Async validator can only have a value parameter and an optional info parameter")
-            if params["info"].annotation not in (ValidationInfo, "ValidationInfo"):
-                raise ValueError("Async validator info parameter must be of type ValidationInfo")
-            cast(Any, func).__async_keyword_info__ = params["info"].kind is Parameter.KEYWORD_ONLY
-        if fields:
-            setattr(func, ASYNC_VALIDATOR_KEY, (fields, func, needs_info))
-        else:
-            setattr(func, ASYNC_MODEL_VALIDATOR_KEY, (func, needs_info))
-        return member
+def _unbound(member: Any) -> Any:
+    return member.__func__ if isinstance(member, (classmethod, staticmethod)) else member
 
-    return decorate
+
+def _validator(member: T, *fields: str) -> T:
+    func = _unbound(member)
+    params = signature(func).parameters
+    if not fields and len(params) > 2:
+        raise ValueError("Invalid Parameter Count!")
+    needs_info = len(params) == (3 if fields else 2)
+    if needs_info:
+        if "info" not in params:
+            raise ValueError("Async validator can only have a value parameter and an optional info parameter")
+        if params["info"].annotation not in (ValidationInfo, "ValidationInfo"):
+            raise ValueError("Async validator info parameter must be of type ValidationInfo")
+        func.__async_keyword_info__ = params["info"].kind is Parameter.KEYWORD_ONLY
+    if fields:
+        setattr(func, ASYNC_VALIDATOR_KEY, (fields, func, needs_info))
+    else:
+        setattr(func, ASYNC_MODEL_VALIDATOR_KEY, (func, needs_info))
+    return member
 
 
 def async_field_validator(field: str, *fields: str) -> Callable[[T], T]:
     """Mark a field validator for explicit asynchronous validation."""
-    return _validator(field, *fields)
+    return lambda member: _validator(member, field, *fields)
 
 
 def async_model_validator() -> Callable[[T], T]:
     """Mark a model validator for explicit asynchronous validation."""
-    return _validator()
+    return _validator
 
 
 @cache
@@ -76,7 +77,7 @@ def _framework():
 def _methods(cls: type[BaseModel]) -> dict[str, Any]:
     bases, metadata = _framework()
     return {
-        name: member.__func__ if isinstance(member, (classmethod, staticmethod)) else member
+        name: _unbound(member)
         for base in reversed(cls.__mro__)
         if base not in bases and not vars(base).keys() <= metadata
         for name, member in vars(base).items()
@@ -87,6 +88,10 @@ def _methods(cls: type[BaseModel]) -> dict[str, Any]:
 def model_declares_async_validators(model_cls: Any) -> bool:
     """Check the model and nested types for asynchronous validators."""
     return _find_validator(model_cls) is not None
+
+
+def _validators(methods: Iterable[Any], key: str) -> Iterator[Any]:
+    return (marker for method in methods if (marker := getattr(method, key, None)))
 
 
 class _Validation:
@@ -109,19 +114,15 @@ class _Validation:
         info = AsyncValidationContext(self.context if self.context is not None else {})
         values = {key: await self.visit(getattr(model, key)) for key in cls.model_fields}
         methods = _methods(cls).values()
-        for method in methods:
-            if marker := getattr(method, ASYNC_VALIDATOR_KEY, None):
-                names, check, needs_info = marker
-                for name in names:
-                    if name in values:
-                        values[name] = await self.apply(info, check, needs_info, cls, values[name])
+        for names, check, needs_info in _validators(methods, ASYNC_VALIDATOR_KEY):
+            for name in names:
+                if name in values:
+                    values[name] = await self.apply(info, check, needs_info, cls, values[name])
         changes = {k: v for k, v in values.items() if v is not getattr(model, k)}
-        if changes:
-            model = model.model_copy(update=changes)
-        for method in methods:
-            if marker := getattr(method, ASYNC_MODEL_VALIDATOR_KEY, None):
-                if (result := await self.apply(info, *marker, model)) is not None:
-                    model = result
+        model = model.model_copy(update=changes) if changes else model
+        for marker in _validators(methods, ASYNC_MODEL_VALIDATOR_KEY):
+            if (result := await self.apply(info, *marker, model)) is not None:
+                model = result
         return model
 
     async def visit(self, item: Any) -> Any:

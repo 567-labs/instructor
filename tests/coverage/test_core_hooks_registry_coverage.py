@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import traceback
 import warnings
-from functools import wraps
+from functools import partial, wraps
 from typing import Any, cast
 
 import pytest
@@ -13,9 +13,10 @@ from hypothesis import given, strategies as st
 from instructor.v2.core import registry as registry_module
 from instructor.v2.core.errors import ConfigurationError
 from instructor.v2.core.hooks import HookName, Hooks
-from instructor.v2.core.mode import Mode, reset_deprecated_mode_warnings
+from instructor.v2.core.mode import Mode
 from instructor.v2.core.providers import Provider, get_provider, normalize_mode_for_provider, provider_from_mode
 from instructor.v2.core.registry import ModeHandlers, ModeRegistry
+from tests.v2._modes import mode_warning
 
 
 def _request(response_model, kwargs):
@@ -76,14 +77,15 @@ def test_combining_and_copying_preserves_order_and_duplicate_callbacks(left, rig
     """7ce209d9. Combining request hooks does not alter either source."""
     seen = []
 
-    def callback(n):
-        return lambda **kwargs: seen.append((n, kwargs))
+    callbacks = [lambda n=n, /, **kwargs: seen.append((n, kwargs)) for n in range(5)]
 
-    callbacks = [callback(n) for n in range(5)]
-    a, b = Hooks(), Hooks()
-    for hooks, values in ((a, left), (b, right)):
+    def register(values):
+        hooks = Hooks()
         for value in values:
             hooks.on("completion:kwargs", callbacks[value])
+        return hooks
+
+    a, b = register(left), register(right)
     combined = a + b
     copied = combined.copy()
     original = a
@@ -125,6 +127,14 @@ def test_error_dispatch_survives_opaque_and_failing_handlers(event):
     assert "private detail" not in str(caught[0].message)
 
 
+def _wrapped(callback):
+    @wraps(callback)
+    def forward(*args, **kw):
+        return callback(*args, **kw)
+
+    return forward
+
+
 @given(st.dictionaries(st.sampled_from(["error", "other", "attempt_number"]), st.integers()))
 def test_callbacks_follow_python_argument_binding(metadata):
     seen, hooks = [], Hooks()
@@ -141,19 +151,11 @@ def test_callbacks_follow_python_argument_binding(metadata):
 
     method = Callback().method
 
-    @wraps(method)
-    def wrapped(*args, **kw):
-        method(*args, **kw)
-
-    @wraps(named)
-    def variadic(*args, **kw):
-        named(*args, **kw)
-
     @wraps(positional)
     def mutating(*_args, **kw):
         kw.clear()
 
-    for callback in (mutating, named, variadic, positional, method, wrapped):
+    for callback in (mutating, named, _wrapped(named), positional, method, _wrapped(method)):
         hooks.on(HookName.PARSE_ERROR, callback)
     exc = ValueError()
     hooks.emit(HookName.PARSE_ERROR, exc, **metadata)
@@ -172,42 +174,42 @@ KEYS = st.tuples(
 )
 
 
+def _load(registry, key, loaded):
+    assert registry.is_registered(*key) and key in registry.list_modes()
+    loaded.append(key)
+    return _handlers()
+
+
 @given(st.lists(st.tuples(KEYS, st.sampled_from(("lazy", "publish", "read"))), max_size=30))
 def test_registry_transitions_and_queries(operations):
     """96984048. A mode stays discoverable before, during and after import."""
-    registry, known, pending, loaded = ModeRegistry(), set(), set(), []
-
-    def load(key):
-        assert registry.is_registered(*key) and key in registry.list_modes()
-        loaded.append(key)
-        return _handlers()
+    registry, state, loaded = ModeRegistry(), {}, []
 
     for key, op in operations:
         provider, mode = key
+        expected = [key] if op == "read" and state.get(key) == "lazy" else []
         loaded.clear()
-        if op == "lazy" and key in known:
+        if op == "lazy" and key in state:
             with pytest.raises(ConfigurationError, match="already registered"):
                 registry.register_lazy(*key, _handlers)
         elif op == "lazy":
-            registry.register_lazy(*key, lambda key=key: load(key))
-            known.add(key)
-            pending.add(key)
+            registry.register_lazy(*key, partial(_load, registry, key, loaded))
+            state[key] = "lazy"
         elif op == "publish":
             registry.register(provider, mode, _request, _reask, _response)
-            known.add(key)
-            pending.discard(key)
-        elif key in known:
+            state[key] = "ready"
+        elif key in state:
             assert registry.get_handlers(*key) is registry.get_handlers(*key)
             assert registry.get_handler(*key) is _request
+            state[key] = "ready"
         else:
             with pytest.raises(KeyError, match="not registered"):
                 registry.get_handlers(*key)
-        ordered = sorted(known, key=lambda k: (k[0].value, k[1].value))
+        ordered = sorted(state, key=lambda k: (k[0].value, k[1].value))
         assert registry.list_modes() == ordered
         assert registry.get_providers_for_mode(mode) == [p for p, m in ordered if m == mode]
         assert registry.get_modes_for_provider(provider) == [m for p, m in ordered if p == provider]
-        assert loaded == ([key] if op == "read" and key in pending else [])
-        pending.difference_update(loaded)
+        assert loaded == expected
 
 
 def test_registry_distinguishes_unknown_and_absent_callbacks():
@@ -223,13 +225,10 @@ def test_registry_normalizes_legacy_mode_before_handler_lookup() -> None:
     registry = ModeRegistry()
     registry.register(Provider.ANTHROPIC, Mode.TOOLS, _request, _reask, _response)
 
-    reset_deprecated_mode_warnings()
-    with pytest.warns(DeprecationWarning, match="Mode.ANTHROPIC_TOOLS is deprecated"):
+    with mode_warning(Mode.ANTHROPIC_TOOLS):
         handlers = registry.get_handlers(Provider.ANTHROPIC, Mode.ANTHROPIC_TOOLS)
-
-    assert handlers.request_handler is _request
-    assert registry.is_registered(Provider.ANTHROPIC, Mode.ANTHROPIC_TOOLS)
-    reset_deprecated_mode_warnings()
+        assert handlers.request_handler is _request
+        assert registry.is_registered(Provider.ANTHROPIC, Mode.ANTHROPIC_TOOLS)
 
 
 def test_registry_finds_bound_handler_class_and_handles_unbound_or_missing_modes() -> None:
@@ -289,12 +288,9 @@ def test_provider_helpers_detect_known_urls_and_normalize_legacy_modes() -> None
     assert get_provider("https://api.openai.com/v1") is Provider.OPENAI
     assert provider_from_mode(Mode.ANTHROPIC_TOOLS) is Provider.ANTHROPIC
     assert provider_from_mode(Mode.JSON, Provider.COHERE) is Provider.COHERE
-    reset_deprecated_mode_warnings()
-    with pytest.warns(DeprecationWarning, match="Mode.ANTHROPIC_TOOLS is deprecated"):
-        normalized = normalize_mode_for_provider(Mode.ANTHROPIC_TOOLS, Provider.ANTHROPIC)
-    assert normalized is Mode.TOOLS
+    with mode_warning(Mode.ANTHROPIC_TOOLS):
+        assert normalize_mode_for_provider(Mode.ANTHROPIC_TOOLS, Provider.ANTHROPIC) is Mode.TOOLS
     assert normalize_mode_for_provider(Mode.JSON, Provider.COHERE) is Mode.JSON
-    reset_deprecated_mode_warnings()
 
 
 @given(st.uuids())

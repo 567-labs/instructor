@@ -3,6 +3,7 @@ line-length = 120
 
 [lint]
 extend-select = ["C901", "I", "RUF100"]
+mccabe.max-complexity = 6
 
 [lint.isort]
 split-on-trailing-comma = false

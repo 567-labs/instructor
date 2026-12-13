@@ -118,14 +118,14 @@ class _Format(NamedTuple):
     def check(self, mime: str | None, *, inline: bool = False) -> str:
         if self.kind == "audio":
             mime = _normalize_audio_media_type(mime)
-        if mime is None or mime not in self.allowed:
-            reason = f"Unsupported {self.kind} format: {mime}"
-            if inline and self.kind == "image":
-                raise MultimodalError(f"{reason}. Supported formats: {', '.join(self.allowed)}", content_type="image")
-            if self.kind == "audio" and not inline:
-                reason += f". Must be one of: {', '.join(self.allowed)}"
-            raise ValueError(reason)
-        return mime
+        if mime is not None and mime in self.allowed:
+            return mime
+        reason = f"Unsupported {self.kind} format: {mime}"
+        if inline and self.kind == "image":
+            raise MultimodalError(f"{reason}. Supported formats: {', '.join(self.allowed)}", content_type="image")
+        if self.kind == "audio" and not inline:
+            reason += f". Must be one of: {', '.join(self.allowed)}"
+        raise ValueError(reason)
 
 
 def _encoders(provider: Literal["anthropic", "genai", "mistral", "openai"]):
@@ -231,6 +231,10 @@ class _Media(BaseModel):
             return cls.from_base64(source)
         if is_http_url(source) or source.startswith("gs://"):
             return cls.from_url(source)
+        return cls._from_file_or_raw(source)
+
+    @classmethod
+    def _from_file_or_raw(cls, source: str) -> Self:
         try:
             if Path(source).is_file():
                 return cls.from_path(source)
@@ -336,18 +340,21 @@ class PDF(_BinaryMedia):
     def to_mistral(self) -> Payload:
         return _encoders("mistral").pdf_to_mistral(self)
 
+    def _filename(self) -> str:
+        source = self.source
+        if not isinstance(source, str):
+            return source.name if isinstance(source, Path) else "document"
+        if is_http_url(source) or source.startswith("gs://"):
+            return Path(urlparse(source).path).name
+        if source != self.data and not self.is_base64(source):
+            with suppress(OSError, ValueError):
+                if (path := Path(source)).exists():
+                    return path.name
+        return "document"
+
     def to_bedrock(self, name: str | None = None) -> Payload:
         source = self.source
-        if name is None:
-            name = "document"
-            if isinstance(source, Path):
-                name = source.name
-            elif isinstance(source, str) and (is_http_url(source) or source.startswith("gs://")):
-                name = Path(urlparse(source).path).name
-            elif isinstance(source, str) and source != self.data and not self.is_base64(source):
-                with suppress(OSError, ValueError):
-                    if (path := Path(source)).exists():
-                        name = path.name
+        name = self._filename() if name is None else name
         name = re.sub(r"[^\w\s\-()\[\]]|_", "", name)
         name = " ".join(name.split())[:200].rstrip() or "document"
         content: Payload
@@ -385,6 +392,18 @@ class PDFWithGenaiFile(PDF):
 _Content = str | Payload | Image | Audio | PDF
 
 
+def _media_block(item: Image | Audio | PDF, mode: Mode) -> Payload:
+    if not isinstance(item, (Image, Audio, PDF)):
+        raise ValueError(f"Unsupported content type: {type(item)}")
+    if mode in (Mode.ANTHROPIC_JSON, Mode.ANTHROPIC_TOOLS, Mode.ANTHROPIC_REASONING_TOOLS):
+        return item.to_anthropic()
+    if mode in (Mode.GEMINI_JSON, Mode.GEMINI_TOOLS):
+        raise NotImplementedError("Gemini is not supported yet")
+    if isinstance(item, PDF) and mode in (Mode.MISTRAL_STRUCTURED_OUTPUTS, Mode.MISTRAL_TOOLS):
+        return item.to_mistral()
+    return item.to_openai(mode)
+
+
 def convert_contents(contents: _Content | list[_Content], mode: Mode) -> str | list[Payload]:
     """Encode media and leave native SDK blocks untouched."""
     if isinstance(contents, str):
@@ -400,16 +419,8 @@ def convert_contents(contents: _Content | list[_Content], mode: Mode) -> str | l
             block = {"type": text, "text": item}
         elif isinstance(item, dict):
             block = response_block(item) if responses else item
-        elif not isinstance(item, (Image, Audio, PDF)):
-            raise ValueError(f"Unsupported content type: {type(item)}")
-        elif mode in (Mode.ANTHROPIC_JSON, Mode.ANTHROPIC_TOOLS, Mode.ANTHROPIC_REASONING_TOOLS):
-            block = item.to_anthropic()
-        elif mode in (Mode.GEMINI_JSON, Mode.GEMINI_TOOLS):
-            raise NotImplementedError("Gemini is not supported yet")
-        elif isinstance(item, PDF) and mode in (Mode.MISTRAL_STRUCTURED_OUTPUTS, Mode.MISTRAL_TOOLS):
-            block = item.to_mistral()
         else:
-            block = item.to_openai(mode)
+            block = _media_block(item, mode)
         result.append(block)
     return result
 
@@ -422,27 +433,26 @@ def _probe_media(source: str) -> Image | Audio | PDF | str | None:
         mime = mimetypes.guess_type(urlparse(source).path)[0] or probe_remote_content_type(source, timeout=30)
     else:
         mime = inline or mimetypes.guess_type(source)[0]
-    mime = _normalize_audio_media_type(mime)
-    for cls in (Image, Audio, PDF):
-        if mime in cls._format.allowed:
-            if inline:
-                return cls(source=source, media_type=mime, data=source.partition(",")[2])
-            if remote and cls is not Audio:
-                return cls(source=source, media_type=mime)
-            return cls.autodetect_safely(source)
-    return source if remote else None
+    mime = _normalize_audio_media_type(mime) or ""
+    cls = next((kind for kind in (Image, Audio, PDF) if mime in kind._format.allowed), None)
+    if cls is None:
+        return source if remote else None
+    if inline:
+        return cls(source=source, media_type=mime, data=source.partition(",")[2])
+    if remote and cls is not Audio:
+        return cls(source=source, media_type=mime)
+    return cls.autodetect_safely(source)
 
 
 def autodetect_media(source: str | Path | Image | Audio | PDF) -> Image | Audio | PDF | str:
     """Recognize media or leave unrecognized text alone."""
-    if not isinstance(source, str):
-        if isinstance(source, (Image, Audio, PDF)):
-            return source
-        source = str(source)
-    if _bare(source):
-        if source.startswith("JVBE"):  # %PD: avoid decoding a large PDF twice.
-            return PDF.autodetect_safely(source)
-    elif (known := _probe_media(source)) is not None:
+    if isinstance(source, (Image, Audio, PDF)):
+        return source
+    source = source if isinstance(source, str) else str(source)
+    bare = _bare(source)
+    if bare and source.startswith("JVBE"):  # %PD: avoid decoding a large PDF twice.
+        return PDF.autodetect_safely(source)
+    if not bare and (known := _probe_media(source)) is not None:
         return known
     for cls in (Image, Audio, PDF):
         item = cls.autodetect_safely(source)

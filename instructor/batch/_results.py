@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable, Iterator
+from contextlib import suppress
+from itertools import islice
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from pydantic_core import PydanticUndefined, from_json
@@ -17,6 +19,7 @@ if TYPE_CHECKING:
 
 T = TypeVar("T", bound="BaseModel")
 M = TypeVar("M")
+_NO_RESULT = ("extraction_error", "Unknown error")
 
 
 def _decode(text: str) -> Any:
@@ -62,13 +65,10 @@ def _message_result(data: Payload, legacy: bool, target: str | None, missing: M)
         calls = named(tools, "extract_data") or (named(tools, target) if legacy else [])
         value = calls[0].get("input") if len(calls) == 1 else None
         return missing if value is None else value
-    for block in blocks:
-        if block.get("type") == "text":
-            try:
-                return _decode(block.get("text", ""))
-            except json.JSONDecodeError:
-                if legacy:
-                    break
+    texts = (block.get("text", "") for block in blocks if block.get("type") == "text")
+    for text in islice(texts, 1 if legacy else None):
+        with suppress(json.JSONDecodeError):
+            return _decode(text)
     return missing
 
 
@@ -80,10 +80,9 @@ def _extract(
         family = provider or ("openai" if "response" in data else "anthropic")
         if _error(family, data):
             return missing
-        if family in ("openai", "mistral"):
-            return _chat_result(data, provider, target)
         if family == "anthropic":
             return _message_result(data, provider is None, target, missing)
+        return _chat_result(data, provider, target)
     except IncompleteOutputException:
         if provider is not None:
             raise
@@ -104,25 +103,31 @@ def _row_usage(data: Payload, provider: str) -> Payload | None:
 
 def _error(provider: str, data: Payload) -> tuple[str, str] | None:
     """Explicit errors take precedence over content, including partially filled rows."""
+    if provider in ("openai", "mistral"):
+        return _chat_error(provider, data)
+    if provider != "anthropic":
+        return _NO_RESULT
+    result = _object(data.get("result"))
+    info = data.get("error") or result.get("error", {})
+    if not info and result.get("type") not in ("error", "errored"):
+        return None
+    if isinstance(details := _object(info).get("error"), dict):
+        return _details(details, "Anthropic")
+    return "anthropic_error", str(info)
+
+
+def _chat_error(provider: str, data: Payload) -> tuple[str, str] | None:
+    response = _object(data.get("response"))
     error = data.get("error")
-    if provider == "anthropic":
-        result = _object(data.get("result"))
-        info = error or result.get("error", {})
-        if info or result.get("type") in ("error", "errored"):
-            if isinstance(details := _object(info).get("error"), dict):
-                return _details(details, "Anthropic")
-            return "anthropic_error", str(info)
-    elif provider in ("openai", "mistral"):
-        response = _object(data.get("response"))
-        if error is None:
-            error = _object(response.get("body")).get("error")
-        if isinstance(error, dict):
-            return _details(error, "OpenAI" if provider == "openai" else "Mistral")
-        if error and (isinstance(error, str) or provider == "mistral"):
-            return f"{provider}_error", str(error)
-        status = response.get("status_code")
-        if isinstance(status, int) and not 200 <= status < 300:
-            return f"{provider}_error", f"HTTP {status} error"
+    if error is None:
+        error = _object(response.get("body")).get("error")
+    if isinstance(error, dict):
+        return _details(error, "OpenAI" if provider == "openai" else "Mistral")
+    if error and (isinstance(error, str) or provider == "mistral"):
+        return f"{provider}_error", str(error)
+    status = response.get("status_code")
+    if isinstance(status, int) and not 200 <= status < 300:
+        return f"{provider}_error", f"HTTP {status} error"
     return None
 
 
@@ -154,11 +159,10 @@ class BatchJob:
                 continue
             value = cls._extract_structured_data(data, target=model.__name__, missing=PydanticUndefined)
             if value is not PydanticUndefined:
-                try:
+                # Legacy callers receive the complete row on any validation failure.
+                with suppress(Exception):
                     successes.append(model.model_validate(value))
                     continue
-                except Exception:
-                    pass  # Legacy callers receive the complete failed row.
             errors.append(data)
         return successes, errors
 

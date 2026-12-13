@@ -92,19 +92,24 @@ def _compiled_models(root: type[sdk.pydantic.BaseModel]) -> tuple[type[sdk.pydan
         if not isinstance(node, (list, tuple, dict)) or id(node) in visited:
             continue
         visited.add(id(node))
-        if isinstance(node, dict):
-            kind = node.get("type")
-            if kind == "model":
-                models[node["cls"]] = None
-            # Field maps can have properties named default, metadata or config.
-            pending.extend(
-                value
-                for key, value in reversed(node.items())
-                if not isinstance(kind, str) or key not in ("default", "metadata", "config", "serialization")
-            )
-        else:
+        if not isinstance(node, dict):
             pending.extend(reversed(node))
+            continue
+        kind = node.get("type")
+        if kind == "model":
+            models[node["cls"]] = None
+        # A field map can have properties named default, metadata or config.
+        skipped = ("default", "metadata", "config", "serialization") if isinstance(kind, str) else ()
+        pending.extend(value for key, value in reversed(node.items()) if key not in skipped)
     return tuple(models)
+
+
+def _field_hints(model: type[sdk.pydantic.BaseModel], metadata: bool) -> Iterator[Any]:
+    for field in reversed(model.model_fields.values()):
+        if metadata:
+            yield field
+            yield from field.metadata
+        yield field.annotation
 
 
 def type_nodes(root: Any, *, metadata: bool = False) -> Iterator[Any]:
@@ -116,19 +121,15 @@ def type_nodes(root: Any, *, metadata: bool = False) -> Iterator[Any]:
         if id(node) in seen:
             continue
         seen.add(id(node))
-        if is_model(node):
-            if not metadata and node.__pydantic_complete__:
-                yield from _per_revision(node, _compiled_models)
-                continue
+        if not is_model(node):
+            pending.extend(_hint_children(node))
+            if metadata:
+                yield node
+        elif not metadata and node.__pydantic_complete__:
+            yield from _per_revision(node, _compiled_models)
+        else:
             yield node
-            for field in reversed(node.model_fields.values()):
-                if metadata:
-                    pending.extend((field, *field.metadata))
-                pending.append(field.annotation)
-            continue
-        pending.extend(_hint_children(node))
-        if metadata:
-            yield node
+            pending.extend(_field_hints(node, metadata))
 
 
 def _hint_children(hint: Any) -> Iterable[Any]:
@@ -140,11 +141,11 @@ def _hint_children(hint: Any) -> Iterable[Any]:
         return (hint.__bound__, getattr(hint, "__default__", None), *hint.__constraints__)
     if (origin := get_origin(hint)) is not None:
         return (origin, *reversed(get_args(hint)))
-    if isinstance(hint, type):
-        if is_typeddict(hint) or is_dataclass(hint):
-            return typing.get_type_hints(hint, include_extras=True).values()
-        return getattr(hint, "__annotations__", {}).values()
-    return getattr(hint, "models", ()) or ()
+    if not isinstance(hint, type):
+        return getattr(hint, "models", ()) or ()
+    record = is_typeddict(hint) or is_dataclass(hint)
+    annotations = typing.get_type_hints(hint, include_extras=True) if record else getattr(hint, "__annotations__", {})
+    return annotations.values()
 
 
 class classproperty(Generic[R_co]):

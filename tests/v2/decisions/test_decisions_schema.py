@@ -347,8 +347,16 @@ def test_choices_support_named_aliases_without_changing_order():
             build_questions(decision_model(Union[hint, colors]), {})
 
 
+@pytest.mark.parametrize(
+    "kind,annotation",
+    [
+        ("score", Annotated[float, Score("Rate", ["No", "Yes"], (0, 10))]),
+        ("noul", Annotated[float, Noul("Flag?")]),
+        ("choice", Annotated[Literal["ok"], Question("Accept?"), Choice("Yes")]),
+    ],
+)
 @given(st.integers(1, 5), st.floats(0, 1))
-def test_named_decisions_have_the_same_meaning_as_inline_annotations(depth, ratio):
+def test_named_decisions_have_the_same_meaning_as_inline_annotations(kind, annotation, depth, ratio):
     # A validator at each level also keeps the inner alias resolvable in Pydantic 2.8.
     seen = []
 
@@ -356,20 +364,15 @@ def test_named_decisions_have_the_same_meaning_as_inline_annotations(depth, rati
         seen.append(value)
         return value
 
-    for hint, kind, value in (
-        (Annotated[float, Score("Rate", ["No", "Yes"], (0, 10))], "score", ratio),
-        (Annotated[float, Noul("Flag?")], "noul", ratio),
-        (Annotated[Literal["ok"], Question("Accept?"), Choice("Yes")], "choice", "ok"),
-    ):
-        inline = decision_model(hint)
-        seen.clear()
-        for i in range(depth):
-            hint = cast(Any, TypeAliasType)(f"Alias{i}", Annotated[hint, AfterValidator(record)])
-        named = decision_model(hint)
-        assert build_questions(named, {}) == build_questions(inline, {})
-        expected = parse(inline, kind, value)
-        assert parse(named, kind, value) == expected
-        assert seen == [expected] * depth
+    inline = decision_model(annotation)
+    for i in range(depth):
+        annotation = cast(Any, TypeAliasType)(f"Alias{i}", Annotated[annotation, AfterValidator(record)])
+    named = decision_model(annotation)
+    assert build_questions(named, {}) == build_questions(inline, {})
+    value = "ok" if kind == "choice" else ratio
+    expected = parse(inline, kind, value)
+    assert parse(named, kind, value) == expected
+    assert seen == [expected] * depth
 
 
 @given(st.integers(2, 10))

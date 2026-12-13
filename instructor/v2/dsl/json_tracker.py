@@ -7,7 +7,7 @@ from typing import Any
 
 from jiter import from_json
 
-_CONTAINER_ENDS = {"{": "}", "[": "]"}
+from instructor.v2.core.json import _CONTAINER_ENDS
 
 
 def _parse_prefix(text: str, mode: Any = "trailing-strings", parsed: Any = None) -> tuple[Any, bool]:
@@ -31,13 +31,17 @@ def is_json_complete(json_str: str) -> bool:
         return False
 
 
+def _open_key(data: dict[str, Any], complete: bool) -> str | None:
+    return None if complete else next(reversed(data), None)
+
+
 def _location(data: Any, parts: Sequence[str | int], complete: bool) -> tuple[Any, str, bool] | None:
     """Resolve an exact location and its legacy spelling. Negative indices count from the end."""
     path = ""
     for key in parts:
         if isinstance(data, dict) and isinstance(key, str) and key in data:
             path = f"{path}.{key}" if path else key
-            complete = complete or key != next(reversed(data))
+            complete = key != _open_key(data, complete)
             data = data[key]
         elif isinstance(data, (list, tuple)) and type(key) is int and -len(data) <= key < len(data):
             index = key if key >= 0 else len(data) + key
@@ -112,11 +116,12 @@ class JsonCompleteness:
                 self.analyze(self._shared_json)
             match = _location(self._data, path, self.document_complete)
             return match is not None and match[2]
-        if path not in self._complete_paths:
-            # Bound prefix checks by actual ancestors, even for keys made of punctuation.
-            for n in self._prefix_lengths:
-                if (not n or path[n : n + 1] in (".", "[")) and path[:n] in self._complete_subtrees:
-                    self._expand(path[:n])
+        if path in self._complete_paths:
+            return True
+        # Bound prefix checks by actual ancestors, even for keys made of punctuation.
+        for n in self._prefix_lengths:
+            if (not n or path[n : n + 1] in (".", "[")) and path[:n] in self._complete_subtrees:
+                self._expand(path[:n])
         return path in self._complete_paths
 
     def get_complete_paths(self) -> set[str]:

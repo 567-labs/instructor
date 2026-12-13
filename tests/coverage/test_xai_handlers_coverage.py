@@ -29,10 +29,8 @@ def _tool_call(name: str, arguments: dict[str, Any] | str | None, tool_id: str |
 
 
 def _chunk(*, content: str | None = None, tool_calls: list[Any] | None = None, wrapped: bool = True) -> SimpleNamespace:
-    delta = SimpleNamespace(content=content, tool_calls=tool_calls)
-    if wrapped:
-        return SimpleNamespace(choices=[SimpleNamespace(delta=delta)])
-    return SimpleNamespace(delta=delta)
+    event = SimpleNamespace(delta=SimpleNamespace(content=content, tool_calls=tool_calls))
+    return SimpleNamespace(choices=[event]) if wrapped else event
 
 
 @given(text=st.text())
@@ -133,8 +131,9 @@ def test_markdown_instructions_preserve_native_system_blocks(text):
             assert sent.content[1] == chat.image(url, detail="high") and blocks[0]["text"] == text
 
 
+@pytest.mark.parametrize("field", ["choices", "outputs"])
 @given(text=st.text(), reason=st.sampled_from((0, 1, 2, 3)))
-def test_xai_stream_wire_rename_preserves_content_and_stop_reason(text: str, reason: int):
+def test_xai_stream_wire_rename_preserves_content_and_stop_reason(field: str, text: str, reason: int):
     from instructor.v2.core.errors import IncompleteOutputException
 
     handler = handlers.XAIJSONSchemaHandler()
@@ -142,14 +141,13 @@ def test_xai_stream_wire_rename_preserves_content_and_stop_reason(text: str, rea
         SimpleNamespace(delta=SimpleNamespace(role=5, content="tool result"), finish_reason=1),
         SimpleNamespace(delta=SimpleNamespace(role=2, content=text), finish_reason=reason),
     ]
-    for field in ("choices", "outputs"):
-        chunk = SimpleNamespace(**{field: outputs})
-        events = handler.extract_streaming_json([chunk])
-        if text:
-            assert next(events) == text
-        if reason in (1, 2):
-            with pytest.raises(IncompleteOutputException) as exc:
-                next(events)
-            assert exc.value.last_completion is chunk
-        else:
-            assert list(events) == []
+    chunk = SimpleNamespace(**{field: outputs})
+    events = handler.extract_streaming_json([chunk])
+    if text:
+        assert next(events) == text
+    if reason in (1, 2):
+        with pytest.raises(IncompleteOutputException) as exc:
+            next(events)
+        assert exc.value.last_completion is chunk
+    else:
+        assert list(events) == []

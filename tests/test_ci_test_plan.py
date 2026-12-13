@@ -33,21 +33,39 @@ def test_selects_affected_suites(config: PlanCase) -> None:
     assert ci.select_tests(list(config.paths)) == ci.TestPlan(set(config.shards), set(config.live))
 
 
-def test_each_key_enables_only_its_provider():
-    from tests.llm.shared_config import DOCUMENTED, SPECS
+def test_matrix_uses_credential_flags_and_covers_all_documented_routes():
+    from tests.llm.shared_config import DOCUMENTED
 
-    plan = ci.full_plan()
     assert set(DOCUMENTED) == ci.CORE
-    assert not plan.matrix({"OPENAI_API_KEY": "secret", "HAS_OPENAI_API_KEY": "false"})[0]
-    for provider in (*DOCUMENTED, "typesafe"):
-        flags = {f"HAS_{provider.upper()}_API_KEY": "true"}
-        expected = [] if provider == "typesafe" else [(provider, SPECS[provider].extra)]
-        for paid in (False, True):
-            if paid and provider in {"openai", "openrouter", "typesafe"}:
-                expected.append((provider, "decisions"))
-            rows, skipped = plan.matrix({**flags, "INSTRUCTOR_RUN_DECISIONS_LIVE": str(paid).lower()})
-            assert [(r["prefix"], r["extra"]) for r in rows] == expected
-            assert skipped
+    assert not ci.full_plan().matrix({"OPENAI_API_KEY": "secret", "HAS_OPENAI_API_KEY": "false"})[0]
+
+
+@pytest.mark.parametrize("branches", [False, True])
+def test_full_coverage_requires_branch_data(tmp_path, branches):
+    from coverage import CoverageData
+
+    path = tmp_path / ".coverage"
+    data = CoverageData(basename=str(path))
+    if branches:
+        data.add_arcs({"example.py": [(-1, 1), (1, -1)]})
+    else:
+        data.add_lines({"example.py": [1]})
+    data.write()
+    assert ci.usable_coverage(path) is branches
+
+
+@pytest.mark.parametrize("provider", sorted(ci.CORE | {"typesafe"}))
+@pytest.mark.parametrize("paid", [False, True])
+def test_each_key_enables_only_its_provider(provider, paid):
+    from tests.llm.shared_config import SPECS
+
+    expected = [] if provider == "typesafe" else [(provider, SPECS[provider].extra)]
+    if paid and provider in {"openai", "openrouter", "typesafe"}:
+        expected.append((provider, "decisions"))
+    flags = {f"HAS_{provider.upper()}_API_KEY": "true", "INSTRUCTOR_RUN_DECISIONS_LIVE": str(paid).lower()}
+    rows, skipped = ci.full_plan().matrix(flags)
+    assert [(r["prefix"], r["extra"]) for r in rows] == expected
+    assert skipped
 
 
 def test_live_model_overrides_keep_the_owners_and_suffixes(monkeypatch):
@@ -80,13 +98,13 @@ def test_model_gate_applies_only_to_broad_cases(monkeypatch, provider, model_var
 
 
 @pytest.mark.parametrize("provider", ["openai", "openrouter", "typesafe"])
-def test_decisions_requires_key_and_separate_opt_in(monkeypatch, provider):
+@pytest.mark.parametrize("key", ["", "present"])
+def test_decisions_requires_key_and_separate_opt_in(monkeypatch, provider, key):
     from tests.live import missing
 
-    for key in ("", "present"):
-        monkeypatch.setenv(f"{provider.upper()}_API_KEY", key)
-        for paid in (False, True):
-            assert (missing(provider, "decisions", paid=paid) is None) == bool(key and paid)
+    monkeypatch.setenv(f"{provider.upper()}_API_KEY", key)
+    assert missing(provider, "decisions", paid=False)
+    assert (missing(provider, "decisions", paid=True) is None) == bool(key)
 
 
 @pytest.mark.parametrize(

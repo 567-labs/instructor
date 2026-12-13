@@ -22,20 +22,17 @@ from instructor.v2.providers.writer.handlers import (
 from tests._models import User, turn
 from tests.coverage._openai import chat_chunk
 from tests.coverage._streams import resolve
-from tests.coverage.client_cleanup import close_async_provider_client, close_provider_client
 from tests.v2._answers import sdk_response
 
 MESSAGES = turn("Return Ada, age 37")
 PROVIDERS = ("cerebras", "fireworks", "groq", "writer")
 
 
-def response_payload(provider, model, name, age):
-    reply = sdk_response(Provider(provider), [("User", {"name": name, "age": age})])
+def response_payload(provider: Provider, model, name, age):
+    content = "" if provider is Provider.WRITER else None
+    reply = sdk_response(provider, [("User", {"name": name, "age": age})], text=content)
     payload = reply.model_dump(mode="json", exclude_none=True)
-    payload.update(model=model, system_fingerprint="coverage-fingerprint", time_info={})
-    if provider == "writer":
-        payload["choices"][0]["message"]["content"] = ""
-    return payload
+    return dict(payload, model=model, system_fingerprint="coverage-fingerprint", time_info={})
 
 
 @pytest.mark.parametrize("provider", PROVIDERS)
@@ -55,7 +52,7 @@ async def test_native_chat_over_http(provider, asynchronous, name, age):
         body = json.loads(request.content)
         seen.append(body)
         if not body.get("stream"):
-            return httpx.Response(200, json=response_payload(provider, body["model"], name, age))
+            return httpx.Response(200, json=response_payload(owner, body["model"], name, age))
         chunk = chat_chunk({"role": "assistant", "content": "streamed"}, finish_reason="stop")
         chunk.model = body["model"]
         return httpx.Response(
@@ -75,9 +72,8 @@ async def test_native_chat_over_http(provider, asynchronous, name, age):
         http_client=transport,
         _strict_response_validation=provider != "fireworks",
     )
-    native = client.client
-    assert not seen
     try:
+        assert not seen
         assert type(client) is (AsyncInstructor if asynchronous else Instructor)
         assert client.provider is owner and client.mode is Mode.TOOLS
         parsed = await resolve(client.create(User, MESSAGES, max_retries=0), asynchronous)
@@ -92,10 +88,7 @@ async def test_native_chat_over_http(provider, asynchronous, name, age):
             assert [c.choices[0].delta.content async for c in stream] == ["streamed"]
             assert seen[1]["stream"] is True and seen[1]["model"] == model
     finally:
-        if asynchronous:
-            await close_async_provider_client(native)
-        else:
-            close_provider_client(native)
+        await resolve(client.client.close(), asynchronous)
 
 
 @given(st.text(max_size=40), st.text(min_size=1, max_size=40))

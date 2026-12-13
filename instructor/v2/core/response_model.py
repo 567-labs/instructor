@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from dataclasses import is_dataclass
 from functools import reduce
 from operator import or_
@@ -22,8 +22,6 @@ from .utils import UNION_ORIGINS, is_model, reject_async_validators
 
 M = TypeVar("M", bound=BaseModel)
 _P = TypeVar("_P", bound=Model | None)
-
-_create_dynamic_model = cast(Callable[..., Model], create_model)
 
 
 def is_typed_dict(cls: Any) -> bool:
@@ -54,7 +52,7 @@ class _TypedDictModel(ResponseSchema):
     @model_serializer(mode="wrap")
     def _round_trip_keys(self, handler: SerializerFunctionWrapHandler, info: SerializationInfo) -> Any:
         values = handler(self)
-        if not info.round_trip:
+        if info.round_trip is False:
             return values
         # Cache round trips need original keys and must not invent omitted keys.
         return {
@@ -70,6 +68,14 @@ class _RecordLookup(_TypedDictModel):
         return self[key] if key in self else default
 
 
+def _bind(hint: Any, bindings: dict[Any, Any]) -> Any:
+    if isinstance(hint, TypeVar):
+        return bindings.get(hint, hint)
+    if params := getattr(hint, "__parameters__", ()):
+        return hint[tuple(bindings.get(p, p) for p in params)]
+    return hint
+
+
 def _typed_dict_to_model(typed_dict: Any) -> Model:
     """Bind generic arguments before compiling fields and checking cached revisions."""
     origin = get_origin(typed_dict) or typed_dict
@@ -78,11 +84,7 @@ def _typed_dict_to_model(typed_dict: Any) -> Model:
         hints = get_type_hints(origin, include_extras=True)
     if args := get_args(typed_dict):
         bindings = dict(zip(origin.__parameters__, args, strict=True))
-        for name, hint in hints.items():
-            if isinstance(hint, TypeVar):
-                hints[name] = bindings.get(hint, hint)
-            elif params := getattr(hint, "__parameters__", ()):
-                hints[name] = hint[tuple(bindings.get(p, p) for p in params)]
+        hints = {name: _bind(hint, bindings) for name, hint in hints.items()}
     required = origin.__required_keys__
     if origin.__total__:
         required = required.union(hints.keys() - origin.__optional_keys__)
@@ -93,28 +95,29 @@ def _typed_dict_to_model(typed_dict: Any) -> Model:
     return _typed_models.cached(key, (shape, hints), revisions)
 
 
+def _record_field(annotation: Any, required: bool) -> tuple[Any, Any]:
+    metadata: list[Any] = []
+    while (origin := get_origin(annotation)) in (Required, NotRequired, ReadOnly, Annotated):
+        annotation, *extra = get_args(annotation)
+        if origin in (Required, NotRequired):
+            required = origin is Required
+        metadata[:0] = extra
+    if metadata:
+        annotation = Annotated[(annotation, *metadata)]
+    return annotation, ... if required else None
+
+
 def _compile_typed_dict(spec: tuple[tuple[str, frozenset[str]], dict[str, Any]]) -> Model:
     (title, required), annotations = spec
     reserved = set(dir(_TypedDictModel))
-    fields: dict[str, tuple[Any, Any]] = {}
+    fields: dict[str, Any] = {}
 
     for name, annotation in annotations.items():
-        is_required = name in required
-        metadata: list[Any] = []
-        while (annotation_origin := get_origin(annotation)) in (Required, NotRequired, ReadOnly, Annotated):
-            if annotation_origin in (Required, NotRequired):
-                is_required = annotation_origin is Required
-            elif annotation_origin is Annotated:
-                metadata = [*get_args(annotation)[1:], *metadata]
-            annotation = get_args(annotation)[0]
-
-        if metadata:
-            annotation = Annotated[(annotation, *metadata)]
+        annotation, default = _record_field(annotation, name in required)
         field_name = name
-        default: Any = ... if is_required else None
         if name.startswith("_") or name in reserved:
             # Keep the original wire key as an alias without shadowing model methods.
-            field_name = f"field{name}" if name.startswith("_") else f"field_{name}"
+            field_name = "field_" + name.removeprefix("_")
             while field_name in annotations or field_name in fields or field_name in reserved:
                 field_name += "_"
             default = Field(default=default, alias=name)
@@ -122,8 +125,8 @@ def _compile_typed_dict(spec: tuple[tuple[str, frozenset[str]], dict[str, Any]])
 
     # A field named "get" was a readable attribute in 1.x.
     base = _TypedDictModel if "get" in fields else _RecordLookup
-    model = _create_dynamic_model(title, __base__=base, **fields)
-    cast(type[_TypedDictModel], model)._key_names = dict(zip(annotations, fields, strict=True))
+    model = create_model(title, __base__=base, **fields)
+    model._key_names = dict(zip(annotations, fields, strict=True))
     return model
 
 
@@ -137,16 +140,26 @@ def _structured_item(hint: Any) -> Any:
         return hint
     if is_typed_dict(hint):
         return _typed_dict_to_model(hint)
-    if get_origin(hint) in UNION_ORIGINS:
-        members = tuple(map(_structured_item, get_args(hint)))
-        if None not in members:
-            return reduce(or_, members)
-    return None
+    if get_origin(hint) not in UNION_ORIGINS:
+        return None
+    members = tuple(map(_structured_item, get_args(hint)))
+    return None if None in members else reduce(or_, members)
 
 
 _typed_models = _ModelCache(_compile_typed_dict)
 _adapters = _ModelCache(ModelAdapter.__class_getitem__)
 _iterables = _ModelCache(IterableModel)
+
+
+def _iterable_item(item: Any) -> Any:
+    if get_origin(item) is Annotated and (base := _structured_item(get_args(item)[0])) is not None:
+        return Annotated[(base, *get_args(item)[1:])]
+    if is_simple_type(item):
+        native = item in _NATIVE_VALUES or is_dataclass(get_origin(item) or item)
+        return item if native else _adapters.resolve(item)
+    if isinstance(item, type) and not has_pydantic_schema(item):
+        raise TypeError(f"response_model iterable elements must have a Pydantic validation schema; got {item!r}")
+    return item
 
 
 def _annotation_model(hint: Any) -> Model:
@@ -162,15 +175,7 @@ def _annotation_model(hint: Any) -> Model:
         return response_schema(hint)
     if not args or args[0] is None:
         raise ValueError("response_model must be parameterized, e.g. list[User] or Iterable[User]")
-    item = args[0]
-    if get_origin(item) is Annotated and (base := _structured_item(get_args(item)[0])) is not None:
-        item = Annotated[(base, *get_args(item)[1:])]
-    elif is_simple_type(item):
-        if item not in _NATIVE_VALUES and not is_dataclass(get_origin(item) or item):
-            item = _adapters.resolve(item)
-    elif isinstance(item, type) and not has_pydantic_schema(item):
-        raise TypeError(f"response_model iterable elements must have a Pydantic validation schema; got {item!r}")
-    return _iterables.resolve(item)
+    return _iterables.resolve(_iterable_item(args[0]))
 
 
 @overload

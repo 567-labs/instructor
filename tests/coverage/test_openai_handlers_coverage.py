@@ -44,22 +44,20 @@ def test_responses_tool_filter_accepts_legacy_items_and_formats_missing_details(
     assert handlers._format_responses_tool_call_details(legacy_call) == ""
 
 
+@pytest.mark.parametrize("retry", [reask_tools, reask_default, handlers.reask_md_json])
 @given(st.text(max_size=80))
-def test_missing_or_malformed_chat_messages_still_receive_feedback(detail):
+def test_missing_or_malformed_chat_messages_still_receive_feedback(retry, detail):
     """bf9421b1, 1b6d8253, 8ee9c5d1. Preserve the correction on replies without choices."""
     broken = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=detail))])
     valid = chat_completion(content=detail)
     original = {"messages": [{"role": "user", "content": "extract"}]}
-    for retry in (reask_tools, reask_default, handlers.reask_md_json):
-        for reply in (broken, valid, iter(()), None):
-            messages = retry(original, reply, ValueError("bad answer"))["messages"]
-            assert messages[0] == original["messages"][0] and len(original["messages"]) == 1
-            assert messages[-1]["role"] == "user" and "bad answer" in messages[-1]["content"]
-            assert "errorsexceptions" not in messages[-1]["content"]
-            if reply is valid or reply is broken:
-                assert messages[1:-1] == [{"role": "assistant", "content": detail}]
-            else:
-                assert len(messages) == 2
+    replay = [{"role": "assistant", "content": detail}]
+    for reply, expected in ((broken, replay), (valid, replay), (iter(()), []), (None, [])):
+        *history, feedback = retry(original, reply, ValueError("bad answer"))["messages"]
+        assert original["messages"] == [{"role": "user", "content": "extract"}]
+        assert history == original["messages"] + expected
+        assert feedback["role"] == "user" and "bad answer" in feedback["content"]
+        assert "errorsexceptions" not in feedback["content"]
 
 
 def test_responses_reask_uses_legacy_arguments_without_inventing_call_details() -> None:

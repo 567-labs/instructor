@@ -131,7 +131,7 @@ async def test_native_clients_and_registered_modes(connect, provider, asynchrono
         # xAI 1.0 exposes no close method. Own the channel directly.
         import grpc
 
-        transport = grpc.aio if asynchronous else grpc
+        transport, module = (grpc.aio, "xai_sdk.aio.client") if asynchronous else (grpc, "xai_sdk.sync.client")
         channel = await own_sdk(transport.secure_channel("localhost:9", grpc.local_channel_credentials()))
         create = Mock(return_value=channel)
         wrap = Mock(wraps=factory)
@@ -140,7 +140,6 @@ async def test_native_clients_and_registered_modes(connect, provider, asynchrono
         sdk, wrapped = connect(provider, mode=Mode.JSON_SCHEMA, max_tokens=53, **opts)
         create.assert_called_once()
         wrap.assert_called_once_with(sdk, model="local", mode=Mode.JSON_SCHEMA, max_tokens=53)
-        module = "xai_sdk.aio.client" if asynchronous else "xai_sdk.sync.client"
         assert isinstance(sdk, importlib.import_module(module).Client)
     else:
         sdk, wrapped = connect(provider, **opts)
@@ -155,18 +154,24 @@ async def test_native_clients_and_registered_modes(connect, provider, asynchrono
     assert Mode.TOOLS in spec.supported_modes and aliases.items() <= spec.legacy_modes.items()
     for mode in spec.supported_modes:
         assert mode.value in error.value.valid_modes and mode.value in str(error.value)
+    cls = Instructor if provider in ("google", "mistral", "bedrock") else type(wrapped)
     for alias, replacement in spec.legacy_modes.items():
         with mode_warning(alias):
             direct = factory(sdk, mode=alias)
         assert direct.client is sdk and direct.provider is spec.client_provider and direct.mode is replacement
-        assert type(direct) is (Instructor if provider in ("google", "mistral", "bedrock") else type(wrapped))
-    if provider in ("groq", "writer", "mistral", "cerebras", "fireworks"):
-        mode = Mode.MD_JSON if provider == "groq" else Mode.JSON_SCHEMA
-        sdk, wrapped = connect(provider, mode=mode, max_tokens=17, **opts)
-        assert wrapped.mode is mode and wrapped.kwargs["max_tokens"] == 17
-        if provider in ("cerebras", "fireworks"):
-            cls = ("Async" if asynchronous else "") + provider.capitalize()
-            assert isinstance(sdk, getattr(importlib.import_module(spec.sdk_module), cls)) and sdk.api_key == "test"
+        assert type(direct) is cls
+
+
+@pytest.mark.parametrize("provider", ["groq", "writer", "mistral", "cerebras", "fireworks"])
+def test_native_mode_override(connect, provider, asynchronous):
+    mode = Mode.MD_JSON if provider == "groq" else Mode.JSON_SCHEMA
+    sdk, wrapped = connect(provider, mode=mode, max_tokens=17, api_key="test")
+    assert wrapped.mode is mode and wrapped.kwargs["max_tokens"] == 17
+    if provider in ("cerebras", "fireworks"):
+        symbol = ("Async" if asynchronous else "") + provider.capitalize()
+        module = PROVIDER_SPECS[ALIAS_TO_PROVIDER[provider]].sdk_module
+        assert module
+        assert isinstance(sdk, getattr(importlib.import_module(module), symbol)) and sdk.api_key == "test"
 
 
 @pytest.mark.parametrize(

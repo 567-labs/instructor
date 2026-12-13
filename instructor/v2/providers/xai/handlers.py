@@ -140,23 +140,13 @@ class _Snapshots(_ChatStream):
         else:
             parts = (getattr(output, "delta", output) for output in _outputs(chunk))
         for part in parts:
-            if self.mode in (Mode.JSON_SCHEMA, Mode.MD_JSON):
-                if text := getattr(part, "content", None):
-                    yield from self.content(text)
-            elif self.mode == Mode.TOOLS:
+            if self.mode == Mode.TOOLS:
                 yield from self._calls(part, native)
+            elif self.mode in (Mode.JSON_SCHEMA, Mode.MD_JSON) and (text := getattr(part, "content", None)):
+                yield from self.content(text)
 
     def _calls(self, part: Any, native: bool) -> Generator[str]:
-        for position, call in enumerate(getattr(part, "tool_calls", None) or ()):
-            slot = getattr(call, "index", None)
-            if slot is None:
-                slot = position
-                if identity := getattr(call, "id", None):
-                    slot = self.slots.setdefault(identity, position)
-            function = getattr(call, "function", None)
-            if function is None or not self._accepted(slot, function):
-                continue
-            value = getattr(function, "arguments", None)
+        for slot, value in self.arguments(getattr(part, "tool_calls", None), self.slots):
             if not value and not (native and isinstance(value, dict)):
                 continue
             if isinstance(value, dict):

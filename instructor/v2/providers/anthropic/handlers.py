@@ -3,19 +3,18 @@
 from __future__ import annotations
 
 import json
-import sys
 from functools import cached_property
 from typing import TYPE_CHECKING, Annotated, Any
 
 from pydantic import Field, TypeAdapter
 from typing_extensions import TypeIs
 
-if TYPE_CHECKING:  # pragma: no cover - typing only
+if TYPE_CHECKING:
     from anthropic.types import Message
     from anthropic.types.beta import BetaMessage
 
 from instructor._deprecations import warn_deprecated
-from instructor._optional import sdk_attribute
+from instructor._optional import loaded_type, sdk_attribute
 from instructor.v2.core.decorators import _publish
 from instructor.v2.core.errors import ConfigurationError, check_stop, malformed
 from instructor.v2.core.json import extract_json_from_codeblock
@@ -43,8 +42,7 @@ from instructor.v2.providers.claude import extract_system_messages as extract_sy
 
 
 def serialize_message_content(content: Any) -> Any:
-    """Serialize message content, converting Pydantic models to dicts."""
-
+    """Preserve native blocks and recursively encode Chat content."""
     if isinstance(content, str):
         return {"type": "text", "text": content}
     if isinstance(content, list):
@@ -53,27 +51,26 @@ def serialize_message_content(content: Any) -> Any:
         if isinstance(content.get("type"), str):
             return content
         return {k: serialize_message_content(v) for k, v in content.items()}
+    return _model_content(content)
+
+
+def _model_content(content: Any) -> Any:
     from instructor.v2.core.multimodal import PDF, Audio, Image
 
     if isinstance(content, (Image, PDF)):
         return content.to_anthropic()
-    if isinstance(content, Audio):
-        source = str(content.source)
-        if is_http_url(source):
-            return {"type": "audio", "source": {"type": "url", "url": source}}
-        return {
-            "type": "audio",
-            "source": {"type": "base64", "media_type": content.media_type, "data": content.data or source},
-        }
-    if hasattr(content, "model_dump"):
-        return content.model_dump()
-    return content
+    if not isinstance(content, Audio):
+        return content.model_dump() if hasattr(content, "model_dump") else content
+    source = str(content.source)
+    if is_http_url(source):
+        return {"type": "audio", "source": {"type": "url", "url": source}}
+    data = {"type": "base64", "media_type": content.media_type, "data": content.data or source}
+    return {"type": "audio", "source": data}
 
 
 def _is_anthropic_message(response: object) -> TypeIs[Message | BetaMessage]:
-    """An SDK instance already has its own module loaded, including beta messages."""
-    return isinstance(response, getattr(sys.modules.get("anthropic.types.message"), "Message", ())) or isinstance(
-        response, getattr(sys.modules.get("anthropic.types.beta.beta_message"), "BetaMessage", ())
+    return isinstance(response, loaded_type("anthropic.types.message", "Message")) or isinstance(
+        response, loaded_type("anthropic.types.beta.beta_message", "BetaMessage")
     )
 
 
@@ -126,17 +123,16 @@ class AnthropicHandlerBase(TextStream):
         return check_stop(chunk, reason)
 
     def _extract_chunk_json(self, chunk: Any, slots: ToolSlots | None = None) -> str | None:
-        if self.mode in (Mode.TOOLS, Mode.PARALLEL_TOOLS):
-            if slots and getattr(chunk, "type", None) == "content_block_start":
-                block = chunk.content_block
-                if block.type == "tool_use":
-                    slots.accept(chunk.index, block.name)
-                return None
-            value = chunk.delta.partial_json
-            return value if slots is None or slots.accept(getattr(chunk, "index", 0), None) else None
         if self.mode in (Mode.JSON, Mode.JSON_SCHEMA):
             return chunk.delta.text or None
-        return None
+        if self.mode not in (Mode.TOOLS, Mode.PARALLEL_TOOLS):
+            return None
+        if slots and getattr(chunk, "type", None) == "content_block_start":
+            if chunk.content_block.type == "tool_use":
+                slots.accept(chunk.index, chunk.content_block.name)
+            return None
+        value = chunk.delta.partial_json
+        return value if slots is None or slots.accept(getattr(chunk, "index", 0), None) else None
 
     def convert_messages(self, messages: list[Payload], autodetect_images: bool = False) -> list[Payload]:
         tools = self.mode in (Mode.TOOLS, Mode.PARALLEL_TOOLS)

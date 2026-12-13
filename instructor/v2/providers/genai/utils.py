@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from copy import deepcopy
 from typing import TYPE_CHECKING, Any
 
@@ -54,16 +54,17 @@ def is_truncated_at_max_tokens(response: Any) -> bool:
     return finish_reason(response) == "MAX_TOKENS"
 
 
+def _unpack_text(part: Any) -> Any:
+    return part.get("text") if isinstance(part, dict) and part.get("type") == "text" else part
+
+
 def _system_text(messages: Iterable[object]) -> Iterator[str]:
     for turn in messages:
         if not isinstance(turn, dict) or turn.get("role") != "system":
             continue
         content = turn.get("content")
-        for part in content if isinstance(content, list) else (content,):
-            if isinstance(part, dict) and part.get("type") == "text":
-                part = part.get("text")
-            if isinstance(part, str):
-                yield part
+        parts = map(_unpack_text, content if isinstance(content, list) else (content,))
+        yield from (part for part in parts if isinstance(part, str))
 
 
 def transform_to_gemini_prompt(messages_chatgpt: Sequence[Message]) -> list[Payload]:
@@ -74,8 +75,7 @@ def transform_to_gemini_prompt(messages_chatgpt: Sequence[Message]) -> list[Payl
         if message.get("role") in ("user", "assistant")
     ]
     if prompt := "\n\n".join(filter(None, _system_text(messages_chatgpt))):
-        if not turns:
-            turns.append({"role": "user", "parts": []})
+        turns = turns or [{"role": "user", "parts": []}]
         turns[0]["parts"].insert(0, f"*{prompt}*")
     return turns
 
@@ -87,7 +87,34 @@ _PARAMETERS = frozenset(
 )
 
 
-def _resolve_refs(obj: Payload, project: Callable[[Payload], None]) -> Payload:
+def _schema_target(schema: Payload, ref: str) -> Payload:
+    try:
+        target = _local_ref(schema, ref)
+        if not isinstance(target, dict):
+            raise ValueError("Expected a schema object")
+        return target
+    except (LookupError, TypeError, ValueError) as exc:
+        raise ConfigurationError(f"Unresolvable JSON pointer {ref!r}: {exc}") from exc
+
+
+def _project(node: Payload) -> None:
+    variants = node.get("anyOf", ())
+    non_null = [item for item in variants if item.get("type") != "null"] if len(variants) == 2 else ()
+    if len(non_null) == 1:
+        del node["anyOf"]
+        node.update(non_null[0] | node, nullable=True)
+    if "const" in node and node.get("type") in ("integer", "string"):
+        node.setdefault("enum", [node["const"]])
+    if "enum" in node:
+        node.setdefault("format", "enum")
+        if node.get("type") == "integer":
+            node["enum"] = [str(value) for value in node["enum"]]
+    unsupported = [key for key, value in node.items() if key not in _PARAMETERS or value is None]
+    for key in unsupported:
+        del node[key]
+
+
+def map_to_gemini_function_schema(obj: Payload) -> Payload:
     """Expand references only in schema positions. Examples and defaults are opaque."""
     # Resolve against the original definitions, copying only referenced nodes.
     schema = deepcopy({key: value for key, value in obj.items() if key != "$defs"})
@@ -102,42 +129,16 @@ def _resolve_refs(obj: Payload, project: Callable[[Payload], None]) -> Payload:
                 raise ConfigurationError("Google tool schema reference expansion limit exceeded")
             remaining -= 1
             active = active | {ref}
-            try:
-                target = _local_ref(obj, ref)
-                if not isinstance(target, dict):
-                    raise ValueError("Expected a schema object")
-            except (LookupError, TypeError, ValueError) as exc:
-                raise ConfigurationError(f"Unresolvable JSON pointer {ref!r}: {exc}") from exc
+            target = _schema_target(obj, ref)
             del node["$ref"]
             node.update(deepcopy(target) | node)
         node.pop("$defs", None)
         for _, child in schema_children(node):
             visit(child, active)
-        project(node)
+        _project(node)
 
     visit(schema, frozenset())
     return schema
-
-
-def map_to_gemini_function_schema(obj: Payload) -> Payload:
-    def project(node: Payload) -> None:
-        variants = node.get("anyOf", ())
-        if len(variants) == 2:
-            non_null = [item for item in variants if item.get("type") != "null"]
-            if len(non_null) == 1:
-                del node["anyOf"]
-                node.update(non_null[0] | node, nullable=True)
-        if "const" in node and node.get("type") in ("integer", "string"):
-            node.setdefault("enum", [node["const"]])
-        if "enum" in node:
-            node.setdefault("format", "enum")
-            if node.get("type") == "integer":
-                node["enum"] = [str(value) for value in node["enum"]]
-        for key in list(node):
-            if key not in _PARAMETERS or node[key] is None:
-                del node[key]
-
-    return _resolve_refs(obj, project)
 
 
 def _google_parameters(model: Model) -> Payload:
@@ -165,13 +166,25 @@ def _part(item: Any) -> genai_types.Part:
 
     if isinstance(item, types.Part):
         return item
-    if isinstance(item, dict) and item.get("type") == "text":
-        item = item.get("text")
+    item = _unpack_text(item)
     if isinstance(item, str):
         return types.Part.from_text(text=item)
     if isinstance(item, (multimodal.Image, multimodal.Audio, multimodal.PDF)):
         return item.to_genai()
     raise ValueError(f"Unsupported content item type: {type(item)}")
+
+
+def _role_content(message: Any) -> tuple[str, Any]:
+    if isinstance(message, str):
+        return "user", message
+    if not isinstance(message, dict):
+        raise ValueError(f"Unsupported message type: {type(message)}")
+    if "role" not in message or "content" not in message:
+        raise AssertionError("GenAI messages need both role and content")
+    role = message["role"]
+    if role not in ("assistant", "model", "system", "user"):
+        raise ValueError(f"Unsupported role: {role}")
+    return "model" if role == "assistant" else role, message["content"]
 
 
 def convert_to_genai_messages(
@@ -184,20 +197,9 @@ def convert_to_genai_messages(
         if isinstance(message, (types.Content, types.File)):
             result.append(message)
             continue
-        if isinstance(message, str):
-            role, content = "user", message
-        elif isinstance(message, dict):
-            if "role" not in message or "content" not in message:
-                raise AssertionError("GenAI messages need both role and content")
-            role, content = message["role"], message["content"]
-            if role == "system":
-                continue
-            if role == "assistant":
-                role = "model"
-            if role not in ("user", "model"):
-                raise ValueError(f"Unsupported role: {role}")
-        else:
-            raise ValueError(f"Unsupported message type: {type(message)}")
+        role, content = _role_content(message)
+        if role == "system":
+            continue
         if not isinstance(content, (list, str)):
             raise ValueError(f"Unsupported content type: {type(content)}")
         parts = [_part(content)] if isinstance(content, str) else list(map(_part, content))
@@ -225,17 +227,15 @@ def _configure_genai(
         turns = convert_to_genai_messages(options.pop("messages", []))
         options["contents"] = multimodal.extract_genai_multimodal_content(turns, autodetect_images)
     config = update_genai_kwargs(options, schema)
-    if config.get("cached_content") is None:
-        if system:
-            config["system_instruction"] = system
-        if tools:
-            declarations = [generate_gemini_schema(model) for model in tools]
-            config["tools"] = [types.Tool(function_declarations=declarations)]
-            if "tool_config" not in config:
-                policy = types.FunctionCallingConfig(
-                    mode=types.FunctionCallingConfigMode.ANY, allowed_function_names=[m.__name__ for m in tools]
-                )
-                config["tool_config"] = types.ToolConfig(function_calling_config=policy)
+    cached = config.get("cached_content") is not None
+    if system and not cached:
+        config["system_instruction"] = system
+    if tools and not cached:
+        config["tools"] = [types.Tool(function_declarations=list(map(generate_gemini_schema, tools)))]
+        policy = types.FunctionCallingConfig(
+            mode=types.FunctionCallingConfigMode.ANY, allowed_function_names=[model.__name__ for model in tools]
+        )
+        config.setdefault("tool_config", types.ToolConfig(function_calling_config=policy))
     if config:
         options["config"] = types.GenerateContentConfig(**config)
     for key in options.keys() & _GENERATION_KEYS:

@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import logging
-import sys
 from collections.abc import Iterable
+from contextlib import suppress
 from copy import deepcopy as _usage_snapshot
 from numbers import Real
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 from pydantic import BaseModel
+
+from instructor._optional import loaded_type
 
 if TYPE_CHECKING:
     from anthropic.types import Usage as AnthropicUsage
@@ -26,38 +28,44 @@ _DETAILS = {
     "prompt_tokens_details": {"audio_tokens": 0, "cached_tokens": 0},
 }
 _EMPTY_CHAT = {"completion_tokens": 0, "prompt_tokens": 0, "total_tokens": 0, **_DETAILS}
-
-
 _CACHE_TOKENS = {"cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}
+_IO = ("input_tokens", "output_tokens")
+_CHAT = ("prompt_tokens", "completion_tokens")
+_MESSAGES = (*_IO, *_CACHE_TOKENS)
+_OPENAI = ("openai.types.completion_usage", "CompletionUsage")
+_ANTHROPIC = ("anthropic.types.usage", "Usage")
 
 
 def _first_usage(usage: Any, messages: bool = False) -> OpenAIUsage | AnthropicUsage | None:
     """Add a standard first record to zero without allocating and merging an empty total."""
-    module, name = (
-        ("anthropic.types.usage", "Usage") if messages else ("openai.types.completion_usage", "CompletionUsage")
-    )
     cls = type(usage)
-    if cls is not getattr(sys.modules.get(module), name, None) or usage.model_extra:
+    if cls is not loaded_type(*(_ANTHROPIC if messages else _OPENAI)) or usage.model_extra:
         return None
-    raw = usage.__dict__
-    if messages:
-        # These defaults are scalars. Nested and extra metadata need a deep copy.
-        fields = _CACHE_TOKENS | {k: v for k, v in raw.items() if v is not None}
-        if any(type(v) not in (int, str) for v in fields.values()):
-            return None
-    else:
-        fields = raw | _DETAILS
-        for name, defaults in _DETAILS.items():
-            if (detail := raw.get(name)) is not None:
-                if BaseModel not in type(detail).__mro__ or detail.model_extra:
-                    return None
-                fields[name] = defaults | {k: v for k, v in detail.__dict__.items() if v is not None}
+    fields = _initial_fields(usage.__dict__, messages)
+    if fields is None:
+        return None
     try:
         total = cls.__pydantic_validator__.validate_python(fields, strict=True)
     except ValueError:
         return None
     _fill_defaults(usage, total, messages)
     return total
+
+
+def _initial_fields(raw: dict, messages: bool) -> dict | None:
+    if messages:
+        # Metadata needs a deep copy by the general accumulator.
+        fields = _CACHE_TOKENS | {k: v for k, v in raw.items() if v is not None}
+        return fields if all(type(v) in (int, str) for v in fields.values()) else None
+    fields = raw | _DETAILS
+    for name, defaults in _DETAILS.items():
+        detail = raw.get(name)
+        if detail is None:
+            continue
+        if BaseModel not in type(detail).__mro__ or detail.model_extra:
+            return None
+        fields[name] = defaults | {k: v for k, v in detail.__dict__.items() if v is not None}
+    return fields
 
 
 def _fill_defaults(usage: Any, total: Any, messages: bool) -> None:
@@ -73,29 +81,31 @@ def _fill_defaults(usage: Any, total: Any, messages: bool) -> None:
                     setattr(detail, key, value)
 
 
-def _usage_total_tokens(total_usage: Any, *, verify: bool = False) -> int | None:
-    """Keep reported totals for accounting. Verify disjoint counters before authorizing a retry."""
-    total = getattr(total_usage, "total_tokens", None)
-    fields = ("input_tokens", "output_tokens", *_CACHE_TOKENS)
-    if total is not None:
-        if type(total) is not int or total < 0:
-            return None
-        if not verify:
-            return total
-        chat = hasattr(total_usage, "prompt_tokens") or hasattr(total_usage, "completion_tokens")
-        fields = ("prompt_tokens", "completion_tokens") if chat else fields[:2]
+def _token_sum(usage: Any, fields: tuple[str, ...], *, partial: bool = False) -> int | None:
     count = 0
     for key in fields:
-        value = getattr(total_usage, key, None)
-        if value is None and (total is not None or key in _CACHE_TOKENS):
+        value = getattr(usage, key, None)
+        if value is None and (partial or key in _CACHE_TOKENS):
             continue
         if type(value) is not int or value < 0:
             return None
         count += value
+    return count
+
+
+def _usage_total_tokens(total_usage: Any, *, verify: bool = False) -> int | None:
+    """Keep reported totals for accounting. Verify disjoint counters before authorizing a retry."""
+    total = getattr(total_usage, "total_tokens", None)
     if total is None:
-        return count
-    # Detailed cache and reasoning counts overlap with the input and output totals.
-    return total if total >= count else None
+        return _token_sum(total_usage, _MESSAGES)
+    if type(total) is not int or total < 0:
+        return None
+    if not verify:
+        return total
+    # Cache and reasoning counts overlap with the reported total.
+    chat = hasattr(total_usage, "prompt_tokens") or hasattr(total_usage, "completion_tokens")
+    subtotal = _token_sum(total_usage, _CHAT if chat else _IO, partial=True)
+    return total if subtotal is not None and subtotal <= total else None
 
 
 def _is_numeric(value: object) -> bool:
@@ -119,29 +129,31 @@ def _costs(previous: dict, current: dict) -> dict:
     return combined
 
 
+def _add_field(total: BaseModel, name: str, previous: Any, current: Any) -> Any:
+    """Update the total and return what the latest reply should expose."""
+    if isinstance(previous, BaseModel):
+        if isinstance(current, BaseModel):
+            _accumulate_models(current, previous)
+        return current if type(current) is type(previous) else _usage_snapshot(previous)
+    if previous is not None and _is_numeric(current):
+        value = (previous if _is_numeric(previous) else 0) + current
+        setattr(total, name, value)
+        return current if type(value) is type(current) and value == current else value
+    if _is_numeric(previous) and not isinstance(current, BaseModel):
+        return previous
+    setattr(total, name, _usage_snapshot(current))
+    return current
+
+
 def _accumulate_models(response: BaseModel, total: BaseModel, names: Iterable[str] | None = None) -> None:
     """Add counters and echo independent totals back to the latest SDK usage."""
     for name in _usage_fields(response, total) if names is None else names:
-        current = getattr(response, name, None)
-        previous = getattr(total, name, None)
-        if previous is None and current is None:
+        current, previous = getattr(response, name, None), getattr(total, name, None)
+        if current is None and previous is None:
             continue
-        if current is None:
-            setattr(response, name, _usage_snapshot(previous))
-        elif isinstance(previous, BaseModel):
-            if isinstance(current, BaseModel):
-                _accumulate_models(current, previous)
-            if type(current) is not type(previous):
-                setattr(response, name, _usage_snapshot(previous))
-        elif previous is not None and _is_numeric(current):
-            value = (previous if _is_numeric(previous) else 0) + current
-            setattr(total, name, value)
-            if value != current or type(value) is not type(current):
-                setattr(response, name, value)
-        elif _is_numeric(previous) and not isinstance(current, BaseModel):
-            setattr(response, name, previous)
-        else:
-            setattr(total, name, _usage_snapshot(current))
+        merged = _usage_snapshot(previous) if current is None else _add_field(total, name, previous, current)
+        if merged is not current:
+            setattr(response, name, merged)
 
 
 def _add_responses(usage: ResponseUsage, total: OpenAIUsage) -> None:
@@ -154,7 +166,7 @@ def _add_responses(usage: ResponseUsage, total: OpenAIUsage) -> None:
         total.prompt_tokens_details = PromptTokensDetails(cached_tokens=0)
     if total.completion_tokens_details is None:
         total.completion_tokens_details = CompletionTokensDetails(reasoning_tokens=0)
-    for source, target in (("input_tokens", "prompt_tokens"), ("output_tokens", "completion_tokens")):
+    for source, target in zip(_IO, _CHAT, strict=True):
         count = getattr(usage, source, None)
         value = getattr(total, target) + (count if type(count) is int else 0)
         setattr(total, target, value)
@@ -167,22 +179,15 @@ def _add_responses(usage: ResponseUsage, total: OpenAIUsage) -> None:
 
 
 def _usage_kind(usage: object, total: object) -> str | None:
-    # A genuine SDK object already has its class loaded. Never import a
-    # different SDK to decide whether a usage pair belongs to it.
-    chat = getattr(sys.modules.get("openai.types.completion_usage"), "CompletionUsage", ())
-    if isinstance(total, chat):
-        if isinstance(usage, chat):
-            return "chat"
-        responses = sys.modules.get("openai.types.responses")
-        if isinstance(usage, getattr(responses, "ResponseUsage", ())):
-            return "responses"
-    groq = getattr(sys.modules.get("groq.types.completion_usage"), "CompletionUsage", ())
+    chat = loaded_type(*_OPENAI)
+    if isinstance(total, chat) and isinstance(usage, chat):
+        return "chat"
+    if isinstance(total, chat) and isinstance(usage, loaded_type("openai.types.responses", "ResponseUsage")):
+        return "responses"
+    groq = loaded_type("groq.types.completion_usage", "CompletionUsage")
     if isinstance(total, groq) and isinstance(usage, groq):
         return "chat"
-    messages = (
-        getattr(sys.modules.get("anthropic.types.usage"), "Usage", ()),
-        getattr(sys.modules.get("anthropic.types.beta.beta_usage"), "BetaUsage", ()),
-    )
+    messages = (loaded_type(*_ANTHROPIC), loaded_type("anthropic.types.beta.beta_usage", "BetaUsage"))
     if isinstance(total, messages) and isinstance(usage, messages):
         return "messages"
     return None
@@ -205,12 +210,10 @@ def update_total_usage(response: T_Response, total_usage: BaseModel) -> T_Respon
     elif kind == "responses":
         _add_responses(usage, cast("OpenAIUsage", total_usage))
     else:
-        try:
+        with suppress(ImportError):
             from instructor.v2.providers.anthropic.usage import update_total_usage as accumulate
 
             if accumulate(usage, total_usage):
                 return response
-        except ImportError:
-            pass
         logger.debug("No compatible response.usage found, token usage not updated.")
     return response

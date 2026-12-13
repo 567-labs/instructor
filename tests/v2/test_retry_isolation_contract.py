@@ -104,23 +104,17 @@ async def test_public_retries_isolate_reused_caller_history_over_http(
 
     assert len(retry_endpoint.calls) == 4
     assert retry_endpoint.responses == []
-    for index, call in enumerate(retry_endpoint.calls):
-        assert call["path"] == "/v1/chat/completions"
-        body = call["body"]
-        assert body["tools"] == snapshot["tools"]
-        if index % 2 == 0:
-            assert body["messages"] == snapshot["messages"]
-        else:
-            assert body["messages"][:2] == snapshot["messages"]
-            assert len(body["messages"]) == 4
-            assistant, feedback = body["messages"][-2:]
-            assert assistant["role"] == "assistant"
-            assert assistant["tool_calls"][0]["id"] == f"call_{index}"
-            assert json.loads(assistant["tool_calls"][0]["function"]["arguments"]) == {"name": "Ada"}
-            assert feedback["role"] == "tool"
-            assert feedback["tool_call_id"] == f"call_{index}"
-            assert "age" in feedback["content"]
-            assert "Field required" in feedback["content"]
+    for index in (1, 3):
+        initial, correction = retry_endpoint.calls[index - 1 : index + 1]
+        assert initial["path"] == correction["path"] == "/v1/chat/completions"
+        assert initial["body"]["tools"] == correction["body"]["tools"] == snapshot["tools"]
+        *prefix, assistant, feedback = correction["body"]["messages"]
+        assert prefix == initial["body"]["messages"] == snapshot["messages"]
+        assert assistant["role"] == "assistant" and feedback["role"] == "tool"
+        tool = assistant["tool_calls"][0]
+        assert tool["id"] == feedback["tool_call_id"] == f"call_{index}"
+        assert json.loads(tool["function"]["arguments"]) == {"name": "Ada"}
+        assert "age" in feedback["content"] and "Field required" in feedback["content"]
     if failures:
         assert failures[0] is not failures[1]
 

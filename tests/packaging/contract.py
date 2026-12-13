@@ -10,9 +10,11 @@ import inspect
 import json
 import sys
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, get_type_hints
+from unittest import TestCase
 
 from pydantic import BaseModel, Field
+from typing_extensions import get_overloads
 
 import instructor
 
@@ -30,17 +32,16 @@ def missing_providers() -> None:
         if spec.sdk_module is None:
             continue  # LiteLLM accepts a plain callable.
         factory = getattr(instructor.v2, name)
-        try:
+        with TestCase().assertRaises((ImportError, ClientError), msg=name) as error:
             factory(object())
-        except (ImportError, ClientError) as exc:
-            assert f"instructor[{spec.extra}]" in str(exc), (name, exc)
-            if spec.missing_sdk_message:
-                assert spec.missing_sdk_message in str(exc), (name, exc)
-        else:
-            raise AssertionError(f"{name} accepted a client without its SDK")
+        hint = str(error.exception)
+        assert f"instructor[{spec.extra}]" in hint, (name, hint)
+        assert not spec.missing_sdk_message or spec.missing_sdk_message in hint, (name, hint)
 
 
 def _installation(extras: list[str]) -> None:
+    from instructor.v2.core.errors import ConfigurationError
+
     package = Path(instructor.__file__).resolve().parent
     assert package.is_relative_to(Path(sys.prefix).resolve()), package
     assert (package / "py.typed").is_file()
@@ -49,37 +50,27 @@ def _installation(extras: list[str]) -> None:
 
     if not any(extras):
         missing_providers()
-    legacy = "legacy" in extras
-    google = bool({"vertexai", "google-genai"}.intersection(extras))
-    for sdk, installed in (
-        ("openai", legacy or "openai" in extras),
-        ("anthropic", "anthropic" in extras),
-        ("typer", legacy or "cli" in extras),
-        ("jinja2", legacy),
-        ("requests", legacy or google),
-        ("aiohttp", legacy),
-        ("vertexai", False),
-        ("jsonref", False),
-        ("regex", legacy),
-    ):
-        assert (importlib.util.find_spec(sdk) is not None) == installed, sdk
-    for sdk in ("openai", "anthropic"):
-        exposed = f"from_{sdk}" in instructor.__all__
-        assert exposed == (importlib.util.find_spec(sdk) is not None)
-        if not exposed:
-            from instructor.v2.core.errors import ConfigurationError
-
-            try:
-                instructor.from_provider(f"{sdk}/offline")
-            except ConfigurationError as exc:
-                assert f"instructor[{sdk}]" in str(exc)
-            else:
-                raise AssertionError(f"{sdk} should require an SDK")
-    assert ("from_genai" in instructor.__all__) == google
+    profiles = {
+        "openai": {"openai"},
+        "anthropic": {"anthropic"},
+        "cli": {"typer"},
+        "google-genai": {"requests"},
+        "vertexai": {"requests"},
+        "legacy": {"openai", "typer", "jinja2", "requests", "aiohttp", "regex"},
+    }
+    checked = {"vertexai", "jsonref"}.union(*profiles.values())
+    installed = {name for name in checked if importlib.util.find_spec(name) is not None}
+    expected = {name for extra in extras for name in profiles.get(extra, ())}
+    assert installed == expected, (installed, expected)
+    providers = {"openai", "anthropic"}
+    assert providers & installed == {sdk for sdk in providers if f"from_{sdk}" in instructor.__all__}
+    assert ("from_genai" in instructor.__all__) == bool({"vertexai", "google-genai"}.intersection(extras))
+    for sdk in providers - installed:
+        with TestCase().assertRaisesRegex(ConfigurationError, rf"instructor\[{sdk}\]"):
+            instructor.from_provider(f"{sdk}/offline")
 
 
-def core(extras: list[str]) -> None:
-    _installation(extras)
+def check_exports() -> None:
     assert instructor.v2.analyze_schema is instructor.analyze_schema
     assert instructor.v2.select_mode is instructor.select_mode
     for name in instructor.__all__:
@@ -92,7 +83,13 @@ def core(extras: list[str]) -> None:
         ("instructor.dsl.partial", "Partial"),
     ):
         assert getattr(importlib.import_module(module), name) is getattr(instructor, name)
+    assert not {"Instructions", "FinetuneFormat"} & set(instructor.__all__)
+    assert importlib.util.find_spec("instructor.distil") is None
 
+
+def core(extras: list[str]) -> None:
+    _installation(extras)
+    check_exports()
     from instructor.v2.dsl.partial import PartialBase
 
     partial = instructor.Partial[Result]
@@ -101,18 +98,12 @@ def core(extras: list[str]) -> None:
     assert [item.value for item in snapshots] == ["", "4", 42]
     assert type(snapshots[-1]) is Result
 
-    assert not {"Instructions", "FinetuneFormat"} & set(instructor.__all__)
-    assert importlib.util.find_spec("instructor.distil") is None
     local = instructor.Instructor(None, lambda **kw: kw["response_model"](value=7))
     assert local.create(Result, []).value == 7
     assert "openai" not in sys.modules
     schema = instructor.generate_openai_schema(Result)
     assert schema["parameters"]["required"] == ["value"]
     assert instructor.response_schema(Result).model_validate({"value": 7}).value == 7
-
-    from typing import get_type_hints
-
-    from typing_extensions import get_overloads
 
     from instructor.v2.core.templating import apply_template
     from instructor.v2.providers.openai.schema import make_strict_schema
@@ -129,8 +120,7 @@ def core(extras: list[str]) -> None:
 
     factories = (getattr(instructor, name) for name in instructor.__all__ if name.startswith("from_"))
     for factory in factories:
-        for implementation in (factory, *get_overloads(factory)):
-            assert "return" in get_type_hints(implementation)
+        assert all("return" in get_type_hints(impl) for impl in (factory, *get_overloads(factory))), factory
     if "from_genai" in instructor.__all__:
         from google.genai.types import FunctionDeclaration
 
@@ -141,12 +131,8 @@ def core(extras: list[str]) -> None:
     if "legacy" in extras:
         assert apply_template("{{ k }}", {"k": 7}) == "7"
     else:
-        try:
+        with TestCase().assertRaisesRegex(ImportError, r"instructor\[templates\]"):
             apply_template("{{ k }}", {"k": 7})
-        except ImportError as exc:
-            assert "instructor[templates]" in str(exc)
-        else:
-            raise AssertionError("Jinja should be optional")
 
 
 def check_openai() -> None:
@@ -158,6 +144,8 @@ def check_openai() -> None:
     sdk_major = int(importlib.metadata.version("openai").split(".", 1)[0])
     http = importlib.import_module("httpx2" if sdk_major >= 3 else "httpx")
     endpoint = "https://package-contract.invalid/v1"
+    model, prompt = "offline-model", "Return seven."
+    messages: list[instructor.Message] = [{"role": "user", "content": prompt}]
 
     def completion(request: Any) -> Any:
         body = json.loads(request.content)
@@ -182,6 +170,8 @@ def check_openai() -> None:
             )
         assert request.url.path == "/v1/chat/completions"
         assert body["tools"][0]["function"]["name"] == "Result"
+        tool = {"id": "offline-tool", "type": "function", "function": {"name": "Result", "arguments": '{"value":7}'}}
+        message = {"role": "assistant", "tool_calls": [tool]}
         return http.Response(
             200,
             json={
@@ -189,23 +179,8 @@ def check_openai() -> None:
                 "object": "chat.completion",
                 "created": 1,
                 "usage": {"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5},
-                "model": "offline-model",
-                "choices": [
-                    {
-                        "index": 0,
-                        "finish_reason": "tool_calls",
-                        "message": {
-                            "role": "assistant",
-                            "tool_calls": [
-                                {
-                                    "id": "offline-tool",
-                                    "type": "function",
-                                    "function": {"name": "Result", "arguments": '{"value":7}'},
-                                }
-                            ],
-                        },
-                    }
-                ],
+                "model": model,
+                "choices": [{"index": 0, "finish_reason": "tool_calls", "message": message}],
             },
         )
 
@@ -227,15 +202,8 @@ def check_openai() -> None:
     ) as client:
         wrapped = instructor.from_openai(client)
         assert isinstance(wrapped, instructor.Instructor)
-        result = wrapped.chat.completions.create(
-            model="offline-model",
-            response_model=Result,
-            messages=[{"role": "user", "content": "Return seven."}],
-            max_retries=0,
-        )
-        answer = wrapped.responses.create(
-            model="offline-model", input="Return seven.", response_model=Result, strict=False
-        )
+        result = wrapped.chat.completions.create(model=model, response_model=Result, messages=messages, max_retries=0)
+        answer = wrapped.responses.create(model=model, input=prompt, response_model=Result, strict=False)
         assert isinstance(result, Result) and result.value == answer.value == 7
         with instructor.from_openai(client, mode=instructor.Mode.DECISIONS) as decisions:
             assert decisions.create(response_model=Route, input="Refund the duplicate charge.").team == "billing"
@@ -249,14 +217,9 @@ def check_openai() -> None:
             wrapped = instructor.from_openai(client)
             assert isinstance(wrapped, instructor.AsyncInstructor)
             result = await wrapped.chat.completions.create(
-                model="offline-model",
-                response_model=Result,
-                messages=[{"role": "user", "content": "Return seven."}],
-                max_retries=0,
+                model=model, response_model=Result, messages=messages, max_retries=0
             )
-            answer = await wrapped.responses.create(
-                model="offline-model", input="Return seven.", response_model=Result, strict=False
-            )
+            answer = await wrapped.responses.create(model=model, input=prompt, response_model=Result, strict=False)
             assert isinstance(result, Result) and result.value == answer.value == 7
             async with instructor.from_openai(client, mode=instructor.Mode.DECISIONS) as decisions:
                 decision = await decisions.create(response_model=Route, input="Refund the duplicate charge.")
@@ -343,16 +306,17 @@ async def check_native(provider: str) -> None:
 
 if __name__ == "__main__":
     # Run in separate processes, including when both SDKs are installed.
-    if sys.argv[1] == "core":
-        core(sys.argv[2].split(","))
-    elif sys.argv[1] == "openai":
-        check_openai()
-    elif sys.argv[1] == "native":
-        asyncio.run(check_native(sys.argv[2]))
-    elif sys.argv[1] == "anthropic":
-        check_anthropic()
-    else:
-        raise ValueError(sys.argv[1])
+    match sys.argv[1:]:
+        case ["core", extras]:
+            core(extras.split(","))
+        case ["native", provider]:
+            asyncio.run(check_native(provider))
+        case ["openai"]:
+            check_openai()
+        case ["anthropic"]:
+            check_anthropic()
+        case _:
+            raise ValueError(sys.argv[1:])
     assert "instructor.v2.validation.async_validators" not in sys.modules
     from instructor.v2.core.response_model import prepare_response_model
     from instructor.v2.validation import async_field_validator
@@ -362,10 +326,6 @@ if __name__ == "__main__":
         async def validate_later(cls, value: int) -> int:
             return value
 
-    try:
+    with TestCase().assertRaisesRegex(ValueError, r"Late\.validate_later"):
         prepare_response_model(list[Late])
-    except ValueError as exc:
-        assert "Late.validate_later" in str(exc)
-    else:
-        raise AssertionError("Late validator registration must invalidate the shortcut")
     print(f"Installed-wheel {sys.argv[1:]} passed on Python {sys.version.split()[0]}")

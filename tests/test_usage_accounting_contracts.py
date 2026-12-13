@@ -57,18 +57,21 @@ _count = st.integers(0, 1_000_000)
 def test_missing_counts_do_not_erase_previous_usage(responses, attempts, omit):
     """4cd06cda, 422d9f52. Compatible endpoints can omit even SDK-required counters."""
     total = CompletionUsage(prompt_tokens=0, completion_tokens=0, total_tokens=0)
-    names = ("input_tokens", "output_tokens") if responses else ("prompt_tokens", "completion_tokens")
+    usage_type, reply_type, names = (
+        (ResponseUsage, Response, ("input_tokens", "output_tokens"))
+        if responses
+        else (CompletionUsage, ChatCompletion, ("prompt_tokens", "completion_tokens"))
+    )
     read = written = charged = 0
-    for prompt, output, count in attempts:
-        fields = dict(zip((*names, "total_tokens"), (prompt, output, count), strict=True))
-        if omit:
-            fields = {key: value for key, value in fields.items() if value is not None}
-        usage = (ResponseUsage if responses else CompletionUsage).model_construct(**fields)
-        response = (Response if responses else ChatCompletion).model_construct(usage=usage)
-        if responses and count is None and prompt is not None and output is not None:
-            count = prompt + output
-        assert _usage_total_tokens(usage) == count
+    for prompt, output, reported in attempts:
+        pairs = zip((*names, "total_tokens"), (prompt, output, reported), strict=True)
+        fields = {key: value for key, value in pairs if value is not None or not omit}
+        usage = usage_type.model_construct(**fields)
+        response = reply_type.model_construct(usage=usage)
         minimum = (prompt or 0) + (output or 0)
+        infer = responses and reported is None and prompt is not None and output is not None
+        count = minimum if infer else reported
+        assert _usage_total_tokens(usage) == count
         assert _usage_total_tokens(usage, verify=True) == (count if count is not None and count >= minimum else None)
         read += prompt or 0
         written += output or 0

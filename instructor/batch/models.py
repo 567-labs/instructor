@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import suppress
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Generic, Literal, TypeAlias, TypeVar, Union
@@ -204,13 +205,11 @@ def _timestamps(values: Payload, *, epoch: bool = True) -> dict[str, datetime]:
     """Accept ISO dates and SDK datetimes. Only OpenAI and Mistral use epoch seconds."""
     parsed = {}
     for key, value in values.items():
-        try:
+        with suppress(OSError, OverflowError, ValueError):
             if isinstance(value, datetime):
                 parsed[key] = value
             elif isinstance(value, str):
                 parsed[key] = datetime.fromisoformat(value.replace("Z", "+00:00"))
             elif epoch and type(value) in (int, float):
                 parsed[key] = datetime.fromtimestamp(value, tz=timezone.utc)
-        except (OSError, OverflowError, ValueError):
-            continue
     return parsed

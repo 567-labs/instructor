@@ -53,6 +53,13 @@ def _buckets(key: str, days: int, project: str | None, costs: bool) -> Iterator[
             params["page"] = cursor
 
 
+def _columns(row: dict[str, Any], costs: bool) -> tuple[str, ...]:
+    if costs:
+        return row.get("line_item") or "unknown", str(row["amount"]["value"]), row["amount"]["currency"]
+    counts = (str(row[k]) for k in ("num_model_requests", "input_tokens", "output_tokens"))
+    return row.get("model") or "unknown", *counts
+
+
 @app.command(help="Show daily OpenAI completions usage or billed costs. Requires OPENAI_ADMIN_KEY.")
 def list(
     n: Annotated[int, typer.Option(help="Number of UTC days, including today.")] = 0,
@@ -70,13 +77,7 @@ def list(
     for bucket in _buckets(key, n, project_id, costs):
         day = datetime.fromtimestamp(bucket["start_time"], timezone.utc).date().isoformat()
         for row in bucket["results"]:
-            if costs:
-                table.add_row(
-                    day, row.get("line_item") or "unknown", str(row["amount"]["value"]), row["amount"]["currency"]
-                )
-            else:
-                counts = (str(row[k]) for k in ("num_model_requests", "input_tokens", "output_tokens"))
-                table.add_row(day, row.get("model") or "unknown", *counts)
+            table.add_row(day, *_columns(row, costs))
     console.print(table)
 
 

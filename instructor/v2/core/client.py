@@ -13,6 +13,7 @@ from typing_extensions import Self, TypeVar, Unpack
 
 from instructor._types import Message, RequestOptions, TypeForm, _BudgetOptions, _Extras
 from instructor._types import sdk as sdk  # Resolve lazy retry types in get_type_hints().
+from instructor.v2.core import openai_endpoints
 from instructor.v2.core.hooks import HandlerType, HookNameType, Hooks, _capture_raw
 from instructor.v2.core.hooks import HookName as HookName
 from instructor.v2.core.mode import RESPONSES_MODES
@@ -86,18 +87,14 @@ class _ResponseBase:
 
     @staticmethod
     def _normalize_messages(messages: _Input, kwargs: Payload) -> _Messages:
-        if messages is None:
-            if "input" not in kwargs:
-                if any(kwargs.get(key) for key in ("prompt", "previous_response_id", "conversation")):
-                    return []
-                raise TypeError("Either 'messages' or 'input' must be provided")
-            messages = kwargs.pop("input")
-        elif "input" in kwargs:
+        if messages is not None and "input" in kwargs:
             raise TypeError("Pass only one of 'messages' or 'input'")
-
-        if isinstance(messages, str):
-            return [{"role": "user", "content": messages}]
-        return messages
+        if messages is not None or "input" in kwargs:
+            turns = kwargs.pop("input", messages)
+            return [{"role": "user", "content": turns}] if isinstance(turns, str) else turns
+        if any(kwargs.get(key) for key in ("prompt", "previous_response_id", "conversation")):
+            return []
+        raise TypeError("Either 'messages' or 'input' must be provided")
 
 
 class Response(_ResponseBase):
@@ -354,30 +351,29 @@ class Instructor(Generic[_ResponseT]):
             reject_async_validators(model)
         if stream:
             kwargs["stream"] = True
-        kwargs = self.handle_kwargs(kwargs)
-        if stream:
             model = _stream_model(model, stream, snapshot_interval)
+        kwargs = self.handle_kwargs(kwargs)
         if isinstance(strict, bool) or not patched:
-            kwargs["strict"] = strict if isinstance(strict, bool) else True
+            kwargs["strict"] = strict is not False
         kwargs["messages"] = messages if isinstance(messages, list) else list(messages)
         kwargs["hooks"] = self.hooks if hooks is None else self.hooks + hooks
         if context is None and kwargs.get("validation_context") is None:
             context = kwargs.get("context")
         kwargs.update(response_model=model, max_retries=retries, context=context)
-        send = self.create_fn
-        if self._openai:
-            from instructor.v2.core.openai_endpoints import prefer_responses
-
-            explicit = kwargs.pop("_instructor_responses", False)
-            if explicit or (
-                self.mode is Mode.TOOLS
-                and model is not None
-                and prefer_responses(kwargs.get("model", self.default_model), self.client)
-            ):
-                if not explicit:
-                    kwargs.setdefault("store", False)
-                send = self.responses._native or send
+        send = self._openai_endpoint(kwargs) if self._openai else self.create_fn
         return send(**kwargs)
+
+    def _openai_endpoint(self, kwargs: Payload) -> Callable[..., Any]:
+        explicit = kwargs.pop("_instructor_responses", False)
+        if not explicit and (
+            self.mode is not Mode.TOOLS
+            or kwargs["response_model"] is None
+            or not openai_endpoints.prefer_responses(kwargs.get("model", self.default_model), self.client)
+        ):
+            return self.create_fn
+        if not explicit:
+            kwargs.setdefault("store", False)
+        return self.responses._native or self.create_fn
 
     def handle_kwargs(self, kwargs: Payload) -> Payload:
         """Apply client defaults without overriding request options."""
@@ -389,11 +385,12 @@ class Instructor(Generic[_ResponseT]):
         copied = object.__new__(type(self))
         copied.__dict__.update(self.__dict__)
         for cls in type(self).__mro__:
-            if "__slots__" in vars(cls):
-                for descriptor in vars(cls).values():
-                    if isinstance(descriptor, MemberDescriptorType):
-                        with suppress(AttributeError):  # Leave unassigned slots untouched.
-                            descriptor.__set__(copied, descriptor.__get__(self, type(self)))
+            fields = vars(cls)
+            if not fields.get("__slots__"):
+                continue
+            for slot in (d for d in fields.values() if isinstance(d, MemberDescriptorType)):
+                with suppress(AttributeError):  # Leave unassigned slots untouched.
+                    slot.__set__(copied, slot.__get__(self, type(self)))
         # Do not invoke __getattr__ and accidentally load an SDK endpoint.
         try:
             responses = object.__getattribute__(self, "responses")
@@ -432,13 +429,13 @@ class AsyncInstructor(Instructor[AsyncResponse]):
         if token_budget is not None:
             kwargs["token_budget"] = token_budget
         origin = get_origin(response_model)
-        if origin in (AsyncIterable, AsyncIterator, AsyncGenerator) or (
+        streaming = origin in (AsyncIterable, AsyncIterator, AsyncGenerator) or (
             origin is Iterable and self.mode not in Mode.parallel_modes()
-        ):
-            if items := get_args(response_model):
-                reject_async_validators(response_model)
-                stream = self.create_iterable(messages, items[0], max_retries, context, strict, hooks, **kwargs)
-                return cast(T, stream)
+        )
+        if streaming and (items := get_args(response_model)):
+            reject_async_validators(response_model)
+            stream = self.create_iterable(messages, items[0], max_retries, context, strict, hooks, **kwargs)
+            return cast(T, stream)
         return await self._request(response_model, messages, max_retries, context, strict, hooks, kwargs)
 
     async def create_partial(  # type: ignore[override]  # ty: ignore[invalid-method-override]

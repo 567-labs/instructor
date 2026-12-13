@@ -16,7 +16,7 @@ from instructor._factory import split_model
 from instructor.v2.core.errors import IncompleteOutputException
 from instructor.v2.core.protocols import Payload
 
-from ._results import M, _decode, _error, _extract, _lines, _row_usage
+from ._results import _NO_RESULT, M, _decode, _error, _extract, _lines, _row_usage
 from .models import BatchError, BatchJobInfo, BatchSuccess, T
 from .providers import _NAMES, BatchProvider, get_provider
 from .providers.base import _atomic_result_file
@@ -181,15 +181,13 @@ class BatchProcessor(Generic[T]):
 
         try:
             value = self._extract_from_response(data, missing=PydanticUndefined)
-            if value is PydanticUndefined:
-                kind, message = _error(self.provider_name, data) or ("extraction_error", "Unknown error")
-            else:
+            if value is not PydanticUndefined:
                 usage = _row_usage(data, self.provider_name)
-                if isinstance(value, dict):
-                    data = value
+                data = value if isinstance(value, dict) else data
                 row = BatchSuccess(custom_id=ref, result=self.response_model.model_validate(value))
                 object.__setattr__(row, "_usage", usage)
                 return row
+            kind, message = _error(self.provider_name, data) or _NO_RESULT
         except IncompleteOutputException as exc:
             kind, message = "incomplete_output", str(exc)
         except Exception as exc:

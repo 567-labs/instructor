@@ -1,5 +1,6 @@
 """Shared records and SDK replies for provider contracts."""
 
+import json
 from typing import Any
 
 import pytest
@@ -55,24 +56,15 @@ def sdk_response(provider: Provider, calls: list[tuple[str, Any]], *, text=None,
         return gm.GenerateContentResponse(
             candidates=[gm.Candidate(content=content, finish_reason="MAX_TOKENS" if limited else "STOP")]
         )
-    if provider is Provider.ANTHROPIC:
-        types = pytest.importorskip("anthropic.types")
-        from tests.coverage._anthropic import message, tool
-
-        parts = [tool(name, args, f"call_{i}") for i, (name, args) in enumerate(calls)]
-        if text is not None:
-            parts.append(types.TextBlock(type="text", text=text))
-        result = message(*parts, stop_reason="max_tokens" if limited else "tool_use" if calls else "end_turn")
-        return result.model_dump(mode="json") if wire else result
-    from tests.coverage._openai import chat_completion, tool_call
-
-    tools = [tool_call(name, args, f"call_{i}") for i, (name, args) in enumerate(calls)]
     if provider is Provider.XAI:
-        native = [{"id": t.id, "function": t.function.model_dump()} for t in tools]
+        tools = [
+            {"id": f"call_{i}", "function": {"name": name, "arguments": json.dumps(args)}}
+            for i, (name, args) in enumerate(calls)
+        ]
         return xai_event(
-            wire=wire, tool_calls=native, content=text or "", finish="REASON_MAX_LEN" if limited else "REASON_STOP"
+            wire=wire, tool_calls=tools, content=text or "", finish="REASON_MAX_LEN" if limited else "REASON_STOP"
         )
-    reply = chat_completion(content=text, tool_calls=tools, usage=True, finish_reason="length" if limited else None)
+    reply = _completion(provider, calls, text, limited)
     if wire:
         return reply.model_dump(mode="json")
     if provider is Provider.MISTRAL:
@@ -80,3 +72,19 @@ def sdk_response(provider: Provider, calls: list[tuple[str, Any]], *, text=None,
 
         return models.ChatCompletionResponse.model_validate(reply.model_dump())
     return reply
+
+
+def _completion(provider, calls, text, limited):
+    if provider is Provider.ANTHROPIC:
+        types = pytest.importorskip("anthropic.types")
+        from tests.coverage._anthropic import message, tool
+
+        parts = [tool(name, args, f"call_{i}") for i, (name, args) in enumerate(calls)]
+        if text is not None:
+            parts.append(types.TextBlock(type="text", text=text))
+        reason = "tool_use" if calls else "end_turn"
+        return message(*parts, stop_reason="max_tokens" if limited else reason)
+    from tests.coverage._openai import chat_completion, tool_call
+
+    tools = [tool_call(name, args, f"call_{i}") for i, (name, args) in enumerate(calls)]
+    return chat_completion(content=text, tool_calls=tools, usage=True, finish_reason="length" if limited else None)

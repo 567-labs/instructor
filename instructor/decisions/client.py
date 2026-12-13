@@ -102,14 +102,14 @@ class _Client(Generic[_HTTP, _SDK]):
         self._client: _HTTP | _SDK
         if _sdk_client is not None:
             self._client = _sdk_client
-        else:
-            http = _transport(http_client)
-            factory = http.AsyncClient if self._async else http.Client
-            if http_client is not None and not isinstance(http_client, factory):
-                raise TypeError(f"decisions require an {http.__name__}.{factory.__name__}")
-            default = isinstance(timeout, PydanticUndefinedType)
-            self._timeout = http.USE_CLIENT_DEFAULT if default else timeout
-            self._client = http_client if http_client is not None else factory(timeout=60.0 if default else timeout)
+            return
+        http = _transport(http_client)
+        factory = http.AsyncClient if self._async else http.Client
+        if http_client is not None and not isinstance(http_client, factory):
+            raise TypeError(f"decisions require an {http.__name__}.{factory.__name__}")
+        default = isinstance(timeout, PydanticUndefinedType)
+        self._timeout = http.USE_CLIENT_DEFAULT if default else timeout
+        self._client = http_client if http_client is not None else factory(timeout=60.0 if default else timeout)
 
     def _post(self, body: Payload) -> Any:
         if self._sdk is None:
@@ -121,6 +121,12 @@ class _Client(Generic[_HTTP, _SDK]):
             return resource.with_raw_response.create(**body)
         # OpenAI SDKs that predate the decisions resource can post this route.
         return self._sdk.post("/decisions", cast_to=object, body=body)
+
+    def _raw(self, response: Any) -> Payload:
+        if self._sdk is None:
+            response.raise_for_status()
+            return response.json()
+        return response.http_response.json() if hasattr(response, "http_response") else response
 
     def _submit(
         self,
@@ -147,11 +153,7 @@ class _Client(Generic[_HTTP, _SDK]):
         )
 
         def parse(response: Any) -> tuple[T, Payload]:
-            if self._sdk is None:
-                response.raise_for_status()
-                raw = response.json()
-            else:
-                raw = response.http_response.json() if hasattr(response, "http_response") else response
+            raw = self._raw(response)
             answers = answer_envelope(fields, raw) if openai else raw
             return parse_answers(model, fields, answers, state, strict), raw
 
@@ -165,8 +167,7 @@ class DecisionsClient(_Client["_SyncHTTP", "openai.OpenAI"]):
         http_client: _SyncHTTP | None
 
     def create(self, *, response_model: type[T], **options: Unpack[_Options]) -> T:
-        reply = self.create_with_completion(response_model=response_model, **options)
-        return reply[0]
+        return self.create_with_completion(response_model=response_model, **options)[0]
 
     def create_with_completion(self, *, response_model: type[T], **options: Unpack[_Options]) -> tuple[T, Payload]:
         response, parse = self._submit(response_model, **options)
@@ -192,8 +193,7 @@ class AsyncDecisionsClient(_Client["_AsyncHTTP", "openai.AsyncOpenAI"]):
     _async = True
 
     async def create(self, *, response_model: type[T], **options: Unpack[_Options]) -> T:
-        reply = await self.create_with_completion(response_model=response_model, **options)
-        return reply[0]
+        return (await self.create_with_completion(response_model=response_model, **options))[0]
 
     async def create_with_completion(
         self, *, response_model: type[T], **options: Unpack[_Options]

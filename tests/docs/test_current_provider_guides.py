@@ -134,26 +134,26 @@ def test_intro_sends_documented_sdk_request(path: str, host: str, model: str, pa
         assert request.url.host == host and body["model"] == model
         if key := {GEMINI_HOST: "GOOGLE", "workspace.example": "TOKEN", "openrouter.ai": "OPENROUTER"}.get(host):
             assert request.headers.get("authorization") == f"Bearer local-{key}"
-        if host == GEMINI_HOST:
-            assert request.url.path == "/v1beta/openai/chat/completions"
-        if host == "api.anthropic.com":
-            assert request.url.path == "/v1/messages" and body["max_tokens"] == 4096 and "temperature" not in body
-            assert body["tool_choice"]["name"] == "User"
-            return claude.message(claude.tool("User", payload), stop_reason="tool_use").model_dump(exclude_none=True)
-        if model == "gpt-6.2-sol":
-            assert request.url.path == "/v1/responses" and not body["store"]
-            assert "tools" not in body and body["text"]["format"]["strict"]
-            content = [{"type": "output_text", "text": json.dumps(payload)}]
-            return {"status": "completed", "output": [{"type": "message", "content": content}]}
-        return chat_reply(request.url.path, body, payload)
+        return http.Response(200, json=sdk_reply(host, request.url.path, body, payload))
 
-    send = Mock(side_effect=lambda req: http.Response(200, json=reply(req)))
+    send = Mock(side_effect=reply)
     with http.Client(transport=http.MockTransport(send), trust_env=False) as transport:
         monkeypatch.setattr(instructor, "from_provider", partial(instructor.from_provider, http_client=transport))
         run_guide(path, send, payload)
 
 
-def chat_reply(path: str, body: dict[str, Any], payload: dict[str, object]) -> dict[str, Any]:
+def sdk_reply(host: str, path: str, body: dict[str, Any], payload: dict[str, object]) -> dict[str, Any]:
+    if host == GEMINI_HOST:
+        assert path == "/v1beta/openai/chat/completions"
+    if host == "api.anthropic.com":
+        assert path == "/v1/messages" and body["max_tokens"] == 4096 and "temperature" not in body
+        assert body["tool_choice"]["name"] == "User"
+        return claude.message(claude.tool("User", payload), stop_reason="tool_use").model_dump(exclude_none=True)
+    if body["model"] == "gpt-6.2-sol":
+        assert path == "/v1/responses" and not body["store"]
+        assert "tools" not in body and body["text"]["format"]["strict"]
+        content = [{"type": "output_text", "text": json.dumps(payload)}]
+        return {"status": "completed", "output": [{"type": "message", "content": content}]}
     if body["model"] == "gpt-6-luna":
         assert path == "/v1/chat/completions" and body["reasoning_effort"] == "none"
     if body["model"] == "sonar":

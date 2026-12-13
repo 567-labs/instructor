@@ -130,7 +130,22 @@ def _analyze(response_model: type[BaseModel]) -> SchemaAnalysis:
     return analysis
 
 
-def _schema_depth(schema: dict[str, Any], analysis: SchemaAnalysis) -> int:
+def _children(schema: Schema, analysis: SchemaAnalysis, node: Schema, path: str) -> Iterator[tuple[int, Any, str, str]]:
+    """Only fields and collection elements increase depth. Constraints apply at the same level."""
+    if isinstance(ref := node.get("$ref"), str):
+        name = ref.removeprefix("#/$defs/").replace("~1", "/").replace("~0", "~")
+        with suppress(LookupError, TypeError, ValueError):  # Analysis is advisory.
+            yield 0, _local_ref(schema, ref), path, name
+        if len(node) == 1:
+            return
+    for key in ("anyOf", "oneOf", "allOf"):
+        for index, child in enumerate(node.get(key, ())):
+            yield 0, child, f"{path}.{key}[{index}]", ""
+    for suffix, child in _members(node, analysis, path):
+        yield 1, child, path + suffix, ""
+
+
+def _schema_depth(schema: Schema, analysis: SchemaAnalysis) -> int:
     """Count declared fields once per definition and measure the deepest use."""
     report = analysis._report
     heights: dict[int, int | None] = {}  # None marks an active schema, regardless of the pointer spelling.
@@ -138,30 +153,19 @@ def _schema_depth(schema: dict[str, Any], analysis: SchemaAnalysis) -> int:
     def walk(node: Any, path: str, via: str = "") -> int:
         if not isinstance(node, dict):
             return 0
-        if id(node) in heights:
-            height = heights[id(node)]
+        key = id(node)
+        if key in heights:
+            height = heights[key]
             if height is None:
                 analysis.has_recursion = True
                 report("RECURSIVE_REF", f"Recursive reference to {via or path}.", "Check support for recursion.", path)
             return height or 0
-        heights[id(node)] = None
-        if via:
-            path += f".${via}"
+        heights[key] = None
+        path = f"{path}.${via}" if via else path
         depth = 0
-        if isinstance(ref := node.get("$ref"), str):
-            name = ref.removeprefix("#/$defs/").replace("~1", "/").replace("~0", "~")
-            target: dict[str, Any] | bool = False
-            with suppress(LookupError, TypeError, ValueError):  # Analysis is advisory.
-                target = _local_ref(schema, ref)
-            depth = walk(target, path, name)
-
-        # JSON Schema allows additional constraints beside a reference.
-        for key in ("anyOf", "oneOf", "allOf"):
-            for index, child in enumerate(node.get(key, ())):
-                depth = max(depth, walk(child, f"{path}.{key}[{index}]"))
-        for suffix, child in _members(node, analysis, path):
-            depth = max(depth, 1 + walk(child, path + suffix))
-        heights[id(node)] = depth
+        for step, child, location, ref in _children(schema, analysis, node, path):
+            depth = max(depth, step + walk(child, location, ref))
+        heights[key] = depth
         return depth
 
     return walk(schema, "$")
@@ -183,11 +187,9 @@ def _members(node: Schema, analysis: SchemaAnalysis, path: str) -> Iterator[tupl
         if count > MAX_PROPERTIES_PER_OBJECT_WARNING:
             message = f"Object at {path} has {count} properties."
             report("WIDE_OBJECT", message, "Consider grouping related properties.", path)
-        for key, value in properties.items():
-            yield f".{key}", value
+        yield from ((f".{key}", value) for key, value in properties.items())
     if isinstance(node.get("additionalProperties"), dict):
         yield ".*", node["additionalProperties"]
     if "items" in node:
         yield "[]", node["items"]
-    for index, child in enumerate(node.get("prefixItems", ())):
-        yield f"[{index}]", child
+    yield from ((f"[{i}]", child) for i, child in enumerate(node.get("prefixItems", ())))
