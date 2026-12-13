@@ -1228,3 +1228,139 @@ async def test_retry_async_v2_reports_an_empty_retry_policy_without_losing_conte
     assert "Unexpected code path in retry_async_v2" in [
         record.getMessage() for record in caplog.records
     ]
+
+
+# ---------------------------------------------------------------------------
+# IncompleteOutputException hooks (issue #3087)
+# ---------------------------------------------------------------------------
+
+
+def _monkeypatch_retry_infra(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Shared monkeypatching for IncompleteOutputException hook tests."""
+
+    def no_validate(_provider: Provider, _mode: Mode) -> None:
+        return None
+
+    def get_handlers(_provider: Provider, _mode: Mode) -> SimpleNamespace:
+        from instructor.v2.core.errors import IncompleteOutputException
+
+        def raising_parser(**_kwargs: Any) -> Answer:
+            raise IncompleteOutputException(last_completion=None)
+
+        return SimpleNamespace(
+            response_parser=raising_parser,
+            reask_handler=lambda **_kw: {},
+        )
+
+    def update_usage(response: Any, total_usage: Any) -> Any:  # noqa: ARG001
+        return response
+
+    def initialize_usage(_provider: Any) -> dict[str, int]:
+        return {"tokens": 0}
+
+    monkeypatch.setattr(
+        "instructor.v2.core.retry.RegistryValidationMixin.validate_mode_registration",
+        no_validate,
+    )
+    monkeypatch.setattr(
+        "instructor.v2.core.retry.mode_registry.get_handlers",
+        get_handlers,
+    )
+    monkeypatch.setattr(
+        "instructor.v2.core.retry.update_total_usage",
+        update_usage,
+    )
+    monkeypatch.setattr(
+        "instructor.v2.core.retry._initialize_usage",
+        initialize_usage,
+    )
+
+
+def test_incomplete_output_exception_emits_hooks_sync(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """completion:error and completion:last_attempt must fire for IncompleteOutputException."""
+    from instructor.v2.core.errors import IncompleteOutputException
+
+    _monkeypatch_retry_infra(monkeypatch)
+
+    emitted: dict[str, list[Any]] = {"completion_errors": [], "last_attempts": []}
+
+    hooks = Hooks()
+    hooks.on(
+        "completion:error",
+        lambda error, **kwargs: emitted["completion_errors"].append((error, kwargs)),
+    )
+    hooks.on(
+        "completion:last_attempt",
+        lambda error, **kwargs: emitted["last_attempts"].append((error, kwargs)),
+    )
+
+    with pytest.raises(IncompleteOutputException):
+        retry_sync_v2(
+            func=lambda *_a, **_kw: {"result": "ok"},
+            response_model=Answer,
+            provider=Provider.OPENAI,
+            mode=Mode.TOOLS,
+            context=None,
+            max_retries=1,
+            args=(),
+            kwargs={"messages": [{"role": "user", "content": "hi"}]},
+            strict=True,
+            hooks=hooks,
+        )
+
+    assert len(emitted["completion_errors"]) == 1
+    assert isinstance(emitted["completion_errors"][0][0], IncompleteOutputException)
+    assert emitted["completion_errors"][0][1]["is_last_attempt"] is True
+
+    assert len(emitted["last_attempts"]) == 1
+    assert isinstance(emitted["last_attempts"][0][0], IncompleteOutputException)
+    assert emitted["last_attempts"][0][1]["is_last_attempt"] is True
+
+
+@pytest.mark.asyncio
+async def test_incomplete_output_exception_emits_hooks_async(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Async: completion:error and completion:last_attempt must fire for IncompleteOutputException."""
+    from instructor.v2.core.errors import IncompleteOutputException
+
+    _monkeypatch_retry_infra(monkeypatch)
+
+    emitted: dict[str, list[Any]] = {"completion_errors": [], "last_attempts": []}
+
+    hooks = Hooks()
+    hooks.on(
+        "completion:error",
+        lambda error, **kwargs: emitted["completion_errors"].append((error, kwargs)),
+    )
+    hooks.on(
+        "completion:last_attempt",
+        lambda error, **kwargs: emitted["last_attempts"].append((error, kwargs)),
+    )
+
+    async def fake_func(*_a: Any, **_kw: Any) -> dict[str, Any]:
+        return {"result": "ok"}
+
+    with pytest.raises(IncompleteOutputException):
+        await retry_async_v2(
+            func=fake_func,
+            response_model=Answer,
+            provider=Provider.OPENAI,
+            mode=Mode.TOOLS,
+            context=None,
+            max_retries=1,
+            args=(),
+            kwargs={"messages": [{"role": "user", "content": "hi"}]},
+            strict=True,
+            hooks=hooks,
+        )
+
+    assert len(emitted["completion_errors"]) == 1
+    assert isinstance(emitted["completion_errors"][0][0], IncompleteOutputException)
+    assert emitted["completion_errors"][0][1]["is_last_attempt"] is True
+
+    assert len(emitted["last_attempts"]) == 1
+    assert isinstance(emitted["last_attempts"][0][0], IncompleteOutputException)
+    assert emitted["last_attempts"][0][1]["is_last_attempt"] is True
