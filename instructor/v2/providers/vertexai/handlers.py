@@ -83,10 +83,70 @@ def vertexai_message_parser(
 def vertexai_message_list_parser(
     messages: list[dict[str, Any]],
 ) -> list[Any]:
-    return [
-        vertexai_message_parser(message) if isinstance(message, dict) else message
-        for message in messages
-    ]
+    """Parse messages into VertexAI Content objects.
+
+    System messages are extracted and prepended to the first user message,
+    since VertexAI only accepts 'user' and 'model' as valid content roles.
+    """
+    # Collect system message text
+    system_parts: list[str] = []
+    non_system_messages: list[dict[str, Any] | Any] = []
+    for message in messages:
+        if isinstance(message, dict) and message.get("role") == "system":
+            content = message.get("content", "")
+            if isinstance(content, str) and content:
+                system_parts.append(content)
+            elif isinstance(content, list):
+                for item in content:
+                    if isinstance(item, str) and item:
+                        system_parts.append(item)
+                    elif isinstance(item, dict) and item.get("type") == "text":
+                        text = item.get("text", "")
+                        if text:
+                            system_parts.append(text)
+        else:
+            non_system_messages.append(message)
+
+    system_text = "\n\n".join(system_parts)
+
+    parsed: list[Any] = []
+    system_prepended = False
+    for message in non_system_messages:
+        if isinstance(message, dict):
+            # Prepend system text to the first user message
+            if (
+                system_text
+                and not system_prepended
+                and message.get("role") == "user"
+            ):
+                msg_copy = dict(message)
+                content = msg_copy.get("content", "")
+                if isinstance(content, str):
+                    msg_copy["content"] = f"{system_text}\n\n{content}" if content else system_text
+                elif isinstance(content, list):
+                    msg_copy["content"] = [system_text, *content]
+                else:
+                    msg_copy["content"] = system_text
+                parsed.append(vertexai_message_parser(msg_copy))
+                system_prepended = True
+            else:
+                parsed.append(vertexai_message_parser(message))
+        else:
+            parsed.append(message)
+
+    # If there were system messages but no user message to prepend to,
+    # insert a user message with the system content at the start
+    if system_text and not system_prepended:
+        gm = _gm()
+        parsed.insert(
+            0,
+            gm.Content(
+                role="user",
+                parts=[gm.Part.from_text(system_text)],
+            ),
+        )
+
+    return parsed
 
 
 def vertexai_function_response_parser(response: Any, exception: Exception) -> Any:
