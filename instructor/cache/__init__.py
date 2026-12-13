@@ -426,9 +426,24 @@ def load_cached_response(
 
 
 def store_cached_response(
-    cache: BaseCache, key: str, model: BaseModel, ttl: int | None = None
+    cache: BaseCache,
+    key: str,
+    model: BaseModel,
+    ttl: int | None = None,
+    *,
+    response_model: type[BaseModel] | None = None,
+    context: dict[str, Any] | None = None,
+    strict: bool | None = None,
 ) -> None:  # noqa: D401
     """Serialize *model* and optional raw response to JSON and cache it."""
     from instructor.v2.core.cache_response import store_cached_response as store
 
-    store(cache, key, model, ttl=ttl)
+    store(
+        cache,
+        key,
+        model,
+        ttl=ttl,
+        response_model=response_model,
+        context=context,
+        strict=strict,
+    )
