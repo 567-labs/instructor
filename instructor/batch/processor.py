@@ -22,6 +22,10 @@ from instructor.v2.core.errors import IncompleteOutputException
 _ANTHROPIC_CUSTOM_ID = re.compile(r"[a-zA-Z0-9_-]{1,64}")
 
 
+class _OpenAIBatchRefusal(Exception):
+    """An explicit refusal in an otherwise successful OpenAI batch response."""
+
+
 class BatchProcessor(Generic[T]):
     """Unified batch processor that works across all providers"""
 
@@ -334,6 +338,15 @@ class BatchProcessor(Generic[T]):
                     )
                     results.append(error_result)
 
+            except _OpenAIBatchRefusal as e:
+                results.append(
+                    BatchError(
+                        custom_id=custom_id,
+                        error_type="refusal",
+                        error_message=str(e),
+                        raw_data=data,
+                    )
+                )
             except IncompleteOutputException as e:
                 results.append(
                     BatchError(
@@ -362,8 +375,12 @@ class BatchProcessor(Generic[T]):
                 choice = data["response"]["body"]["choices"][0]
                 if choice.get("finish_reason") == "length":
                     raise IncompleteOutputException(last_completion=data)
-                content = choice["message"]["content"]
-                return json.loads(content)
+                message = choice["message"]
+                if self.provider_name == "openai":
+                    refusal = message.get("refusal")
+                    if isinstance(refusal, str) and refusal:
+                        raise _OpenAIBatchRefusal(refusal)
+                return json.loads(message["content"])
 
             if self.provider_name == "anthropic":
                 # Anthropic batch response format
@@ -399,7 +416,7 @@ class BatchProcessor(Generic[T]):
 
                 return None
 
-        except IncompleteOutputException:
+        except (IncompleteOutputException, _OpenAIBatchRefusal):
             raise
         except Exception:
             return None

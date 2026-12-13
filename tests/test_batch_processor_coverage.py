@@ -514,6 +514,53 @@ def test_anthropic_error_and_empty_results_keep_provider_details(
     assert parsed[0].error_message == expected_message
 
 
+@pytest.mark.parametrize("content", [None, '{"name": "Ada", "age": 36}'])
+def test_openai_batch_preserves_refusal(content: str | None) -> None:
+    from openai.types.chat import ChatCompletion
+
+    refusal = "I cannot help with that request."
+    completion = ChatCompletion.model_validate(
+        {
+            "id": "chatcmpl-1",
+            "object": "chat.completion",
+            "created": 1,
+            "model": "fixture",
+            "choices": [
+                {
+                    "index": 0,
+                    "finish_reason": "stop",
+                    "message": {
+                        "role": "assistant",
+                        "content": content,
+                        "refusal": refusal,
+                    },
+                }
+            ],
+        }
+    )
+    record = {
+        "custom_id": "refused-request",
+        "response": {"status_code": 200, "body": completion.model_dump()},
+    }
+    processor = BatchProcessor("openai/fixture", Person)
+
+    parsed = processor.parse_results(
+        json.dumps(record)
+        + "\n"
+        + openai_result("valid-request", '{"name": "Lin", "age": 28}')
+    )
+
+    assert parsed[0] == BatchError(
+        custom_id="refused-request",
+        error_type="refusal",
+        error_message=refusal,
+        raw_data=record,
+    )
+    assert isinstance(parsed[1], BatchSuccess)
+    assert parsed[1].custom_id == "valid-request"
+    assert parsed[1].result == Person(name="Lin", age=28)
+
+
 @pytest.mark.parametrize(
     ("record", "expected_type", "expected_message"),
     [
