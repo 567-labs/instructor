@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import Any, Optional, cast
 
+import pytest
 from pydantic import AliasChoices, AliasPath, BaseModel, ConfigDict, Field
 
 from instructor.v2.dsl.partial import Partial
@@ -126,3 +127,35 @@ def test_nested_aliases_keep_extra_input() -> None:
     partial = _last(WithExtras, raw)
     assert partial.item == Tag(name="a", score=1)
     assert partial.model_extra == {"other": "kept"}
+
+
+@pytest.mark.skipif(
+    "validate_by_alias" not in ConfigDict.__annotations__, reason="Pydantic 2.11+"
+)
+def test_disabled_alias_matches_final_model_during_streaming() -> None:
+    class Reading(BaseModel):
+        value: int = Field(alias="legacy")
+
+    snapshots = list(
+        cast(Any, Partial[Reading]).model_from_chunks(
+            iter(['{"value":42,"legacy":99,', '"tail":0}']),
+            by_alias=False,
+            by_name=True,
+        )
+    )
+    assert [item.value for item in snapshots] == [42, 42]
+
+
+@pytest.mark.skipif(
+    "validate_by_alias" not in ConfigDict.__annotations__, reason="Pydantic 2.11+"
+)
+def test_nested_model_can_disable_aliases() -> None:
+    class NamedTag(BaseModel):
+        model_config = ConfigDict(validate_by_alias=False, validate_by_name=True)
+        name: str = Field(alias="old_name")
+
+    class Envelope(BaseModel):
+        tag: NamedTag
+
+    partial = _last(Envelope, '{"tag":{"name":"current","old_name":"old",')
+    assert partial.tag.name == "current"
