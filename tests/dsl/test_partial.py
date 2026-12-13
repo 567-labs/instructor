@@ -3,7 +3,7 @@ import json
 from collections.abc import Callable, AsyncGenerator, Generator, Iterable
 from copy import deepcopy
 from enum import Enum
-from typing import Any, Literal, Optional, Protocol, TypeVar, Union, cast
+from typing import Annotated, Any, Literal, Optional, Protocol, TypeVar, Union, cast
 
 import pytest
 from jiter import from_json
@@ -71,6 +71,48 @@ class UnionWithNested(BaseModel):
 
 class PEP604UnionField(BaseModel):
     value: str | int
+
+
+class AnnotatedStep(BaseModel):
+    value: int
+
+
+class PartialWithAnnotatedNestedModels(BaseModel):
+    steps: list[Annotated[AnnotatedStep, Field(description="A step")]]
+    optional_step: Optional[
+        Annotated[AnnotatedStep, Field(description="An optional step")]
+    ] = None
+    steps_by_name: dict[
+        str, Annotated[AnnotatedStep, Field(description="A named step")]
+    ]
+    wrapped_steps: Annotated[
+        list[AnnotatedStep], Field(description="A wrapped list of steps")
+    ]
+    summary: str
+
+
+def test_partial_hydrates_annotated_nested_models() -> None:
+    chunks = [
+        '{"steps": [{"value": 7}], "optional_step": {"value": 9}, '
+        '"steps_by_name": {"first": {"value": 11}}, "wrapped_steps": [{"value": 13}], '
+        '"summary": "in prog'
+    ]
+
+    models = list(
+        _partial_api(Partial[PartialWithAnnotatedNestedModels]).model_from_chunks(
+            chunks
+        )
+    )
+    last = models[-1]
+
+    assert isinstance(last.steps[0], AnnotatedStep)
+    assert last.steps[0].value == 7
+    assert isinstance(last.optional_step, AnnotatedStep)
+    assert last.optional_step.value == 9
+    assert isinstance(last.steps_by_name["first"], AnnotatedStep)
+    assert last.steps_by_name["first"].value == 11
+    assert isinstance(last.wrapped_steps[0], AnnotatedStep)
+    assert last.wrapped_steps[0].value == 13
 
 
 def test_partial():
