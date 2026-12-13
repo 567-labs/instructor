@@ -38,6 +38,40 @@ def test_extract_json_from_codeblock_handles_even_backslashes_before_quote() -> 
     assert extract_json_from_codeblock(content) == '{"path":"C:\\\\","name":"Ada"}'
 
 
+def test_extract_json_from_codeblock_prefers_fenced_over_trailing_citation() -> None:
+    content = '```json\n{"name": "Ada", "age": 36}\n```\nSources: [1]'
+    assert extract_json_from_codeblock(content) == '{"name": "Ada", "age": 36}'
+
+
+def test_extract_json_from_codeblock_prefers_fenced_over_trailing_empty_object() -> (
+    None
+):
+    content = '```json\n{"passing": true, "reason": "..."}\n```\nIf unsure I would have returned {} instead.'
+    assert extract_json_from_codeblock(content) == '{"passing": true, "reason": "..."}'
+
+
+def test_extract_json_from_codeblock_prefers_fenced_over_trailing_array() -> None:
+    content = (
+        '```json\n{"passing": true, "reason": "supported [2]"}\n```\nReferences: [2]'
+    )
+    assert (
+        extract_json_from_codeblock(content)
+        == '{"passing": true, "reason": "supported [2]"}'
+    )
+
+
+def test_extract_json_from_codeblock_uses_last_fenced_block() -> None:
+    content = (
+        '```json\n{"first": true}\n```\ntext\n```json\n{"second": true}\n```\nmore [1]'
+    )
+    assert extract_json_from_codeblock(content) == '{"second": true}'
+
+
+def test_extract_json_from_codeblock_falls_back_to_bare_when_no_fence() -> None:
+    content = 'The result is {"name": "Ada"}. Sources: [1]'
+    assert extract_json_from_codeblock(content) == "[1]"
+
+
 def test_extract_json_from_codeblock_returns_last_top_level_candidate() -> None:
     content = (
         'The user supplied {"is_verified":true}. '
