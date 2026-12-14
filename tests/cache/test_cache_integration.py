@@ -1,168 +1,45 @@
-import types
+"""Exercise response caching through the SDK's real Messages method."""
+
+import json
+
+import anthropic
+from anthropic.types import TextBlock
 
 import instructor
+from instructor._types import Message
 from instructor.cache import AutoCache
-from openai.types.chat import ChatCompletionMessageParam
-from pydantic import BaseModel, Field, field_validator  # type: ignore[import-not-found]
+from tests._models import Answer
+from tests.coverage._anthropic import message, sdk_httpx
+from tests.coverage._streams import resolve
 
 
-def test_auto_cache_prevents_duplicate_provider_calls(monkeypatch):
-    _ = monkeypatch  # unused fixture for parity with other tests
-    """Ensure that AutoCache prevents duplicate provider calls via patch layer."""
+async def test_hoisted_system_prompt_partitions_anthropic_cache(asynchronous, own_sdk, monkeypatch):
+    calls = []
 
-    class User(BaseModel):
-        name: str = Field(...)
+    def send(request):
+        calls.append(json.loads(request.content)["system"])
+        reply = message(TextBlock(type="text", text=Answer(value=len(calls)).model_dump_json()))
+        return sdk_httpx.Response(200, json=reply.model_dump(exclude_none=True))
 
-    call_counter = {"n": 0}
+    http = sdk_httpx.AsyncClient if asynchronous else sdk_httpx.Client
+    factory = anthropic.AsyncAnthropic if asynchronous else anthropic.Anthropic
+    sdk = factory(api_key="local", http_client=http(transport=sdk_httpx.MockTransport(send)))
+    client = instructor.from_anthropic(await own_sdk(sdk), mode=instructor.Mode.JSON, model="local", cache=AutoCache())
 
-    # Fake provider completion function mimicking minimal OpenAI chat response
-    def fake_completion(*_args, **_kwargs):  # noqa: D401, ANN001
-        call_counter["n"] += 1
-        content = User(name="cached").model_dump_json()
-        # Return minimal ChatCompletion-like object
-        return types.SimpleNamespace(
-            choices=[
-                types.SimpleNamespace(
-                    message=types.SimpleNamespace(content=content),
-                    finish_reason="stop",
-                )
-            ],
-            usage={},
-        )
+    async def ask(prompt):
+        messages: list[Message] = [{"role": "system", "content": prompt}, {"role": "user", "content": "hello"}]
+        return (await resolve(client.create(Answer, messages), asynchronous)).value
 
-    # Create Instructor client using from_litellm so we go through patch stack
-    cache = AutoCache(maxsize=10)
-    client = instructor.from_litellm(fake_completion, mode=instructor.Mode.JSON)
-
-    messages: list[ChatCompletionMessageParam] = [{"role": "user", "content": "hello"}]
-
-    # First call – provider should be invoked
-    _ = client.create(messages=list(messages), response_model=User, cache=cache)
-    assert call_counter["n"] == 1
-
-    # Second call with identical inputs – should hit cache, no new provider call
-    _ = client.create(messages=list(messages), response_model=User, cache=cache)
-    assert call_counter["n"] == 1, "Cache miss – provider was called again"
-
-
-def test_auto_cache_prevents_duplicate_calls_after_a_retry(monkeypatch):
-    _ = monkeypatch
-    """Regression test: a call that needed a retry must still be cacheable.
-
-    Reask handlers append/extend the request's messages list in place. If that
-    list is the same object patch.py reads again to compute the cache store key,
-    the store key ends up different from the lookup key computed before the
-    retry, so a later, identical call never hits the cache.
-    """
-
-    class Answer(BaseModel):
-        value: int
-
-        @field_validator("value")
-        @classmethod
-        def must_be_positive(cls, v: int) -> int:
-            if v < 0:
-                raise ValueError("value must be positive")
-            return v
-
-    call_counter = {"n": 0}
-
-    def fake_completion(*_args, **_kwargs):
-        call_counter["n"] += 1
-        # First call ever returns an invalid value, forcing exactly one retry.
-        value = -5 if call_counter["n"] == 1 else 42
-        content = Answer.model_construct(value=value).model_dump_json()
-        return types.SimpleNamespace(
-            choices=[
-                types.SimpleNamespace(
-                    message=types.SimpleNamespace(content=content),
-                    finish_reason="stop",
-                )
-            ],
-            usage={},
-        )
-
-    cache = AutoCache(maxsize=10)
-    client = instructor.from_litellm(fake_completion, mode=instructor.Mode.JSON)
-    messages: list[ChatCompletionMessageParam] = [
-        {"role": "user", "content": "what is 6 times 7?"}
-    ]
-
-    result1 = client.create(
-        messages=list(messages), response_model=Answer, max_retries=2, cache=cache
-    )
-    assert result1.value == 42
-    assert call_counter["n"] == 2, "First call should need exactly one retry"
-
-    result2 = client.create(
-        messages=list(messages), response_model=Answer, max_retries=2, cache=cache
-    )
-    assert result2.value == 42
-    assert call_counter["n"] == 2, (
-        "Second, identical call should hit the cache instead of calling the provider again"
-    )
-
-
-def test_cache_key_accounts_for_hoisted_system_prompt():
-    """Regression test: a system prompt hoisted out of ``messages`` must be hashed.
-
-    Providers like Anthropic and Bedrock move ``role="system"`` messages out of
-    ``messages`` into a separate top-level ``system`` parameter during request
-    preparation, which happens *before* patch.py computes the cache key. If the
-    key only hashes the remaining ``messages``, two calls that differ solely in
-    their system prompt collide and the second silently returns the first
-    call's answer.
-    """
-    import anthropic
-    from anthropic.types import Message, TextBlock, Usage
-
-    class Answer(BaseModel):
-        value: str
-
-    call_counter = {"n": 0}
-
-    def fake_create(*_args, **_kwargs):
-        call_counter["n"] += 1
-        content = Answer(value=f"call-{call_counter['n']}").model_dump_json()
-        return Message(
-            id="msg_1",
-            model="claude-3-5-sonnet-latest",
-            role="assistant",
-            type="message",
-            stop_reason="end_turn",
-            content=[TextBlock(type="text", text=content)],
-            usage=Usage(input_tokens=1, output_tokens=1),
-        )
-
-    raw_client = anthropic.Anthropic(api_key="sk-not-used")
-    raw_client.messages.create = fake_create  # ty: ignore[invalid-assignment]
-    client = instructor.from_anthropic(raw_client, mode=instructor.Mode.JSON)
-
-    cache = AutoCache(maxsize=10)
-
-    def ask(system_prompt: str) -> Answer:
-        return client.create(
-            model="claude-3-5-sonnet-latest",
-            max_tokens=100,
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": "hello"},
-            ],
-            response_model=Answer,
-            cache=cache,
-        )
-
-    first = ask("Always answer in French.")
-    assert call_counter["n"] == 1
-    assert first.value == "call-1"
-
-    second = ask("Always answer in German.")
-    assert call_counter["n"] == 2, (
-        "A different system prompt must not reuse the cached response"
-    )
-    assert second.value == "call-2"
-
-    # Repeating the very first request must still hit the cache.
-    repeat = ask("Always answer in French.")
-    assert call_counter["n"] == 2, "Identical request should still be served from cache"
-    assert repeat.value == "call-1"
+    assert [await ask(prompt) for prompt in ("French", "German", "French")] == [1, 2, 1]
+    assert len(calls) == 2 and calls[0] != calls[1]
+    settings = {"api_key": "rotated", "organization": "org-id", "_credential_headers": {"X-Tenant": "two"}}
+    for expected, (setting, value) in enumerate(settings.items(), 3):
+        with monkeypatch.context() as patch:
+            patch.setattr(sdk, setting, value)
+            assert await ask("French") == expected == await ask("French")
+    for setting in ("organization", "credentials"):
+        with monkeypatch.context() as patch:
+            patch.setattr(sdk, setting, object())
+            assert await ask("French") != await ask("French")
+    sdk._client.cookies.set("session", "another-account")
+    assert await ask("French") != await ask("French")

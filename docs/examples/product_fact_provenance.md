@@ -9,11 +9,15 @@ Structured output proves that an LLM returned the right data shape. It does not
 prove that a material, capacity, certification, or product claim is true.
 
 This example adds a conservative check after generation. Each product fact keeps
-a stable source ID and an exact quote. Local validation then checks that:
+a stable source ID and an exact quote. Local validation checks three things.
 
 1. The source ID exists.
 2. The quote appears exactly in that source.
-3. The extracted value appears in the quote after case and whitespace normalization.
+3. The value is nonblank and appears in the quote after case and whitespace normalization.
+
+A match cannot split a word or a decimal number. For example, a source that
+says `750 ml` cannot verify `50 ml`, even if the extracted quote omits the
+first digit. Revalidate with the source documents each time you import a record.
 
 Unsupported facts stay in the result with an `unverified` status. This makes them
 easy to send to a human reviewer instead of silently dropping them.
@@ -104,8 +108,8 @@ The complete runnable example is in
 
 ## Limits
 
-This check is intentionally strict. It catches missing sources, invented quotes,
-and values that do not appear in the cited text. It does not prove that a source
+Verification is a lexical check. It can miss implied or negated claims and
+accept the right number for the wrong field. It does not prove that a source
 document is correct, resolve conflicting supplier documents, or verify a
 paraphrase. Those cases should stay unverified until a human or a separate
 domain-specific check reviews them.

@@ -5,16 +5,12 @@ repo_name: instructor
 repo_url: https://github.com/567-labs/instructor/
 site_url: https://python.useinstructor.com/
 edit_uri: edit/main/docs/
+validation:
+  links:
+    anchors: warn
 exclude_docs: |
   /AGENT.md
-  /api-docstring-assessment.md
-  /jobs.md
   /templates/
-draft_docs: |
-  /prompting/few_shot/exemplar_selection/vote_k.md
-  /prompting/thought_generation/chain_of_thought_few_shot/memory_of_thought.md
-  /prompting/decomposition/recurs_of_thought.md
-  /prompting/decomposition/tree-of-thought.md
 copyright: Copyright &copy; 2024 Jason Liu
 theme:
   name: material
@@ -175,6 +171,7 @@ nav:
   - Integrations:
     - Overview: 'integrations/index.md'
     - Model IDs by Provider: 'integrations/model-selection.md'
+    - Deprecated APIs: "integrations/deprecations.md"
     # Major cloud providers
     - OpenAI: 'integrations/openai.md'
     - OpenAI-compatible gateways: 'integrations/openai-compatible-gateways.md'
@@ -285,9 +282,7 @@ nav:
     - Caching: 'concepts/caching.md'
     - Prompt Caching: 'concepts/prompt_caching.md'
     - Logging: 'concepts/logging.md'
-    - Distillation: "concepts/distillation.md"
     - Dictionary Operations: 'concepts/dictionary_operations.md'
-    - Union: 'concepts/union.md'
     - Unions: 'concepts/unions.md'
     - Validation: 'concepts/validation.md'
     - Semantic Validation: 'concepts/semantic_validation.md'
@@ -348,12 +343,12 @@ nav:
       - Break Down Complex Tasks: 'prompting/decomposition/decomp.md'
       - Leverage Task Specific Systems: 'prompting/decomposition/faithful_cot.md'
       - Solve simpler subproblems: 'prompting/decomposition/least_to_most.md'
-      - Ditch Vanilla Chain Of Thought: 'prompting/decomposition/plan_and_solve.md'
-      - Generate Python for Intermediate Steps: 'prompting/decomposition/program_of_thought.md'
+      - Plan and solve a task: 'prompting/decomposition/plan_and_solve.md'
+      - Calculate intermediate results: 'prompting/decomposition/program_of_thought.md'
       - Generate in Parallel: 'prompting/decomposition/skeleton_of_thought.md'
   - CLI Reference:
       - "CLI Reference": "cli/index.md"
-      - "Finetuning GPT-3.5": "cli/finetune.md"
+      - "OpenAI Files": "cli/files.md"
       - "Usage Tracking": "cli/usage.md"
       - "Batch Jobs": "cli/batch.md"
   - Find Jobs (External):
@@ -363,21 +358,28 @@ nav:
 plugins:
   - llmstxt:
       markdown_description: >
-        Instructor is a Python library that makes it easy to work with structured outputs 
-        from large language models (LLMs). Built on top of Pydantic, it provides a simple, 
-        type-safe way to extract structured data from LLM responses across multiple providers 
-        including OpenAI, Anthropic, Google, and many others.
+        Instructor 2.0 validates structured model outputs against Python types.
+        Use Python 3.10 or later and install the SDKs you need, such as
+        `instructor[openai]`, `instructor[anthropic]` or `instructor[openai,anthropic]`.
+        The base package installs no provider SDK. Use `instructor[legacy]` to
+        restore the 1.x default dependencies.
       sections:
         Getting Started:
           - index.md: Introduction to structured outputs with LLMs
           - getting-started.md: Quick start guide
-          - installation.md: Installation instructions
+          - installation.md: Installation and optional features
+          - api.md: Sync and async client methods
+          - modes-comparison.md: Choose an output mode
+          - learning/getting_started/installation.md: SDKs and credentials
         Core Concepts:
           - concepts/*.md
         Integrations:
           - integrations/*.md
+        Command Line:
+          - cli/*.md
   - redirects:
       redirect_maps:
+         concepts/union.md: concepts/unions.md
          # Keep links to unfinished guides pointed at their technique summaries.
          prompting/few_shot/exemplar_selection/vote_k.md: 'prompting/index.md#few-shot'
          prompting/thought_generation/chain_of_thought_few_shot/memory_of_thought.md: 'prompting/index.md#thought-generation'
@@ -449,7 +451,8 @@ plugins:
           options:
             members_order: alphabetical
             allow_inspection: true
-            show_bases: true
+            show_source: false
+            show_signature_annotations: true
   - blog:
       enabled: !ENV CI
       blog_dir: "blog"

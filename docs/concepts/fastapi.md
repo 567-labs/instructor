@@ -1,107 +1,96 @@
 ---
-title: FastAPI Integration with Instructor - API Development Guide
-description: Build production-ready APIs with FastAPI and Instructor. Create type-safe endpoints for structured LLM outputs with automatic validation and documentation.
+title: Use Instructor in FastAPI
+description: Share a client across requests, return validated records and stream complete records as server-sent events.
 ---
 
 # Integrating Pydantic Models with FastAPI
 
-[FastAPI](https://fastapi.tiangolo.com/) is an enjoyable tool for building web applications in Python. It is well known for its integration with `Pydantic` models, which makes defining and validating data structures straightforward and efficient. In this guide, we explore how simple functions that return `Pydantic` models can seamlessly integrate with `FastAPI`.
+FastAPI can use the same return type that Instructor validates. A shared
+async SDK client lets concurrent requests reuse its connections.
 
-## Why Choose FastAPI and Pydantic?
+## Create the Application
 
-- FastAPI is a modern, high-performance web framework for building APIs with Python.
-- Supports OpenAPI and JSON Schema for automatic documentation and validation.
-- Supports AsyncIO for asynchronous programming leveraging the AsyncOpenAI() client
-
-## Code Example: Starting a FastAPI App with a POST Request
-
-The following code snippet demonstrates how to start a `FastAPI` app with a POST endpoint. This endpoint accepts and returns data defined by a `Pydantic` model.
+Install `instructor[openai]`, `fastapi` and `uvicorn`, then set
+`OPENAI_API_KEY`. Save this example as `main.py`. FastAPI's lifespan
+opens the SDK client on startup and closes it on shutdown.
 
 ```python
+from collections.abc import AsyncIterator
+from contextlib import aclosing, asynccontextmanager
+
 import instructor
-
-from fastapi import FastAPI
-from pydantic import BaseModel
-
-# Enables response_model
-client = instructor.from_provider(
-    "openai/gpt-6-luna",
-    async_client=True,
-)
-app = FastAPI()
+from fastapi import FastAPI, Request
+from fastapi.responses import StreamingResponse
+from openai import AsyncOpenAI
+from pydantic import BaseModel, Field
 
 
 class UserData(BaseModel):
-    # This can be the model for the input data
-    query: str
+    query: str = Field(min_length=1, max_length=4000)
 
 
 class UserDetail(BaseModel):
     name: str
     age: int
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    async with AsyncOpenAI(max_retries=0) as sdk:
+        app.state.client = instructor.from_openai(sdk, model="gpt-6-luna")
+        yield
+
+
+app = FastAPI(lifespan=lifespan)
 
 
 @app.post("/endpoint", response_model=UserDetail)
-async def endpoint_function(data: UserData) -> UserDetail:
-    user_detail = await client.create(
+async def extract_one(data: UserData, request: Request) -> UserDetail:
+    client: instructor.AsyncInstructor = request.app.state.client
+    return await client.create(
         response_model=UserDetail,
-        messages=[
-            {"role": "user", "content": f"Extract: `{data.query}`"},
-        ],
+        messages=[{"role": "user", "content": data.query}],
+        max_retries=1,
     )
-    return user_detail
+
+
+@app.post("/extract")
+async def extract_many(data: UserData, request: Request) -> StreamingResponse:
+    client: instructor.AsyncInstructor = request.app.state.client
+
+    async def events() -> AsyncIterator[str]:
+        records = client.create_iterable(
+            response_model=UserDetail,
+            messages=[{"role": "user", "content": data.query}],
+            max_retries=0,
+        )
+        async with aclosing(records):
+            async for user in records:
+                yield f"data: {user.model_dump_json()}\n\n"
+        yield "data: [DONE]\n\n"
+
+    return StreamingResponse(events(), media_type="text/event-stream")
 ```
+
+This application [wraps an existing SDK client](patching.md) so its
+lifetime is explicit. To let Instructor create the SDK client, see
+[async client setup](from_provider.md#async-clients).
 
 ## Streaming Responses with FastAPI
 
-`FastAPI` supports streaming responses, which is useful for returning large amounts of data. This feature is particularly useful when working with large language models (LLMs) that generate a large amount of data.
+`/endpoint` accepts a JSON request such as
+`{"query": "John is 30 years old."}` and returns one record.
+`/extract` accepts the same shape and streams each validated record
+as an event. The blank line terminates each event. This example emits
+`[DONE]` only when iteration finishes normally.
 
-```python hl_lines="6-7"
-from fastapi import FastAPI
-from fastapi.responses import StreamingResponse
-from typing import Iterable
-from pydantic import BaseModel
-
-app = FastAPI()
-
-
-class UserData(BaseModel):
-    query: str
-
-
-class UserDetail(BaseModel):
-    name: str
-    age: int
-
-
-# Route to handle SSE events and return users
-@app.post("/extract", response_class=StreamingResponse)
-async def extract(data: UserData):
-    users = await client.create(
-        response_model=Iterable[UserDetail],
-        stream=True,
-        messages=[
-            {"role": "user", "content": data.query},
-        ],
-    )
-
-    async def generate():
-        async for user in users:
-            resp_json = user.model_dump_json()
-            yield f"data: {resp_json}"
-        yield "data: [DONE]"
-
-    return StreamingResponse(generate(), media_type="text/event-stream")
-```
+Handle an interrupted connection or a missing final event as an
+incomplete response. Review [stream cleanup](iterable.md#stopping-iteration-early)
+and [request budgets](retrying.md) before serving real traffic.
 
 ## Automatic Documentation with FastAPI
 
-FastAPI leverages the OpenAPI specification to automatically generate a dynamic and interactive documentation page, commonly referred to as the `/docs` page. This feature is incredibly useful for developers, as it offers a live environment to test API endpoints directly through the browser.
-
-To explore the capabilities of your API, follow these steps:
-
-1. Run the API using the Uvicorn command: `uvicorn main:app --reload`.
-2. Open your web browser and navigate to `http://127.0.0.1:8000/docs`.
-3. You will find an interactive UI where you can send different requests to your API and see the responses in real-time.
-
-![Screenshot of FastAPI /docs page](response.png)
+Run `uvicorn main:app` locally and open `http://127.0.0.1:8000/docs` to
+inspect the input and output schemas. Calling either endpoint sends data
+to the provider. Add authentication, rate limits and error handling
+before exposing the application to other users.

@@ -1,30 +1,29 @@
-"""
-Utility functions for batch processing.
+"""Utility functions for batch processing."""
 
-This module contains helper functions for filtering, extracting, and manipulating
-batch results.
-"""
+from __future__ import annotations
 
-from typing import cast
+from collections.abc import Iterable
 
-from .models import BatchResult, BatchSuccess, BatchError, T
+from .models import BatchError, BatchSuccess, T
 
 
-def filter_successful(results: list[BatchResult]) -> list[BatchSuccess[T]]:
+def filter_successful(results: Iterable[BatchSuccess[T] | BatchError]) -> list[BatchSuccess[T]]:
     """Filter to only successful results"""
-    return cast(list[BatchSuccess[T]], [r for r in results if r.success])
+    return [r for r in results if r.success]
 
 
-def filter_errors(results: list[BatchResult]) -> list[BatchError]:
+def filter_errors(results: Iterable[BatchSuccess[T] | BatchError]) -> list[BatchError]:
     """Filter to only error results"""
-    return cast(list[BatchError], [r for r in results if not r.success])
+    return [r for r in results if not r.success]
 
 
-def extract_results(results: list[BatchResult]) -> list[T]:
+def extract_results(results: Iterable[BatchSuccess[T] | BatchError]) -> list[T]:
     """Extract just the result objects from successful results"""
-    return [cast(BatchSuccess[T], r).result for r in results if r.success]
+    return [r.result for r in results if r.success]
 
 
-def get_results_by_custom_id(results: list[BatchResult]) -> dict[str, BatchResult]:
+def get_results_by_custom_id(
+    results: Iterable[BatchSuccess[T] | BatchError],
+) -> dict[str, BatchSuccess[T] | BatchError]:
     """Create a dictionary mapping custom_id to results"""
     return {r.custom_id: r for r in results}

@@ -1,47 +1,49 @@
 ---
-title: Working with Decimal Types in Instructor
-description: Learn how to use Python Decimal types for precise financial calculations and numeric data extraction with Instructor.
+title: Extract prices as decimals
+description: Keep the precision of quoted prices and let Pydantic report invalid values to Instructor.
 ---
 
-## See Also
+# Using decimals
 
-- [Types](../concepts/types.md) - Working with different data types
-- [Fields](../concepts/fields.md) - Customizing field validation
-- [Field Validation](../learning/patterns/field_validation.md) - Field-level validation patterns
-- [Validation](../concepts/validation.md) - Core validation concepts
+Declare the field as `Decimal`. Pydantic accepts decimal strings and
+preserves their precision, including trailing zeros. Ask for the digits
+without a currency symbol.
 
-# Using Decimals
-
-Extract precise decimal values for financial calculations using Python's `Decimal` type.
+Install `instructor[openai]` and set `OPENAI_API_KEY` to run the example.
 
 ```python
 from decimal import Decimal
-from pydantic import BaseModel, field_validator
+
 import instructor
+from pydantic import BaseModel
 
 
 class Receipt(BaseModel):
     item: str
     price: Decimal
 
-    @field_validator('price', mode='before')
-    @classmethod
-    def parse_price(cls, v):
-        if isinstance(v, str):
-            return Decimal(v)
-        return v
 
-
-client = instructor.from_provider("openai/gpt-6-luna")
-
-receipt = client.create(
-    messages=[{"role": "user", "content": "Coffee costs $4.99"}],
-    response_model=Receipt,
-)
-
-print(f"Item: {receipt.item}")
-print(f"Price: {receipt.price}")  # Decimal('4.99')
-print(f"Type: {type(receipt.price)}")  # <class 'decimal.Decimal'>
+if __name__ == "__main__":
+    client = instructor.from_provider("openai/gpt-6-luna")
+    receipt = client.create(
+        response_model=Receipt,
+        messages=[
+            {
+                "role": "user",
+                "content": "Coffee costs $4.99. Return the price as a decimal string.",
+            }
+        ],
+    )
+    print(receipt.price)  # 4.99
 ```
 
-The `field_validator` ensures string values from LLM responses are properly converted to Decimal objects for precise financial calculations.
+For example, the JSON string `"4.9900"` becomes `Decimal("4.9900")`.
+A string like `"$4.99"` raises a Pydantic `ValidationError`, so Instructor
+can [retry](../concepts/retrying.md) with feedback. Manually calling
+`Decimal(value)` in a validator can raise `decimal.InvalidOperation`
+before Pydantic can report the field error.
+
+## See also
+
+- [Check a receipt total](extracting_receipts.md)
+- [Field constraints](../concepts/fields.md)

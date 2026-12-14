@@ -1,6 +1,9 @@
 ---
+title: Request more examples when answers disagree
 description: "Uncertainty Routed Chain Of Thought is a technique used in the Gemini Paper to improve upon the conventional Chain Of Thought approach"
 ---
+
+# Request more examples when answers disagree
 
 Uncertainty-Routed Chain Of Thought<sup><a href="https://storage.googleapis.com/deepmind-media/gemini/gemini_1_report.pdf">1</a></sup> prompting generates multiple chain of thought reasoning chains ( This is either 8 or 32 in the original paper ).
 
@@ -8,13 +11,14 @@ It then takes the majority answer out of these chains as the final solution only
 
 We can implement this using `instructor` as seen below.
 
-```python hl_lines="74-87"
+```python hl_lines="73-86"
 from pydantic import BaseModel
 import instructor
 from textwrap import dedent
 from typing import Literal
 import asyncio
 from collections import Counter
+
 client = instructor.from_provider("openai/gpt-6-luna", async_client=True)
 
 
@@ -33,8 +37,7 @@ async def generate_response(query: str, options: dict[str, str]):
         messages=[
             {
                 "role": "system",
-                "content": dedent(
-                    f"""
+                "content": dedent(f"""
                 You are a world class AI who excels at answering
                 complex questions. Choose one of the options below
                 that best answers the question you are about to be
@@ -46,8 +49,7 @@ async def generate_response(query: str, options: dict[str, str]):
                 <options>
                 {formatted_options}
                 </options>
-                """
-                ),
+                """),
             }
         ],
     )
@@ -98,6 +100,6 @@ if __name__ == "__main__":
     #> A
 ```
 
-### References
+## References
 
 <sup id="ref-1">1</sup>: [Gemini: A Family of Highly Capable Multimodal Models](https://storage.googleapis.com/deepmind-media/gemini/gemini_1_report.pdf)

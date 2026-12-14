@@ -1,249 +1,117 @@
 ---
-title: Validate responses
-description: Use Pydantic field constraints and validators to check extracted data, retry invalid responses, and handle exhausted retries in Instructor.
+title: Validate structured responses
+description: Use Pydantic field constraints, cross-field checks and validation context to accept or reject an extraction.
 ---
 
 # Validate LLM responses with Pydantic {#validation}
 
-Put constraints on your response model to reject invalid values, such as a negative age. For ordinary non-streaming extractions, Instructor can send validation errors back to the model and retry. Set [`max_retries`](retrying.md) to control how many additional attempts it makes.
+Validation checks whether an answer meets the rules in your Python
+type. It cannot verify facts you haven't supplied. Use
+[validation context](reask_validation.md#using-context-for-dynamic-validation)
+to compare an answer with a known source.
 
-With [`create_iterable`](iterable.md), each item passes validation before you receive it. With [`create_partial`](partial.md), you can see fields before validation finishes.
+## Field validation
 
-## Validation Flow
-
-```mermaid
-flowchart TD
-    A[Define Pydantic Model] --> B[Send Request to LLM]
-    B --> C[LLM Generates Response]
-    C --> D{Validate Response}
-
-    D -->|Valid| E[Return Pydantic Object]
-    D -->|Invalid| F{Auto-Retry Enabled?}
-
-    F -->|Yes| G[Send Error Context to LLM]
-    F -->|No| H[Raise InstructorRetryException]
-
-    G --> I[LLM Generates New Response]
-    I --> J{Validate Again}
-
-    J -->|Valid| E
-    J -->|Invalid| K{Max Retries Reached?}
-
-    K -->|No| G
-    K -->|Yes| H
-```
-
-## Basic Validation
-
-Define models with type hints and field constraints:
+Use `Field()` for standard constraints. Pydantic checks them locally
+even when the provider accepts only a subset of JSON Schema.
 
 ```python
-from typing import List
-from pydantic import BaseModel, Field, field_validator
+from decimal import Decimal
 
-
-class User(BaseModel):
-    name: str = Field(..., min_length=2, description="User's full name")
-    age: int = Field(..., ge=0, le=150, description="User's age")
-    emails: List[str] = Field(description="List of email addresses")
-
-    @field_validator('emails')
-    @classmethod
-    def validate_emails(cls, v):
-        if not all('@' in email for email in v):
-            raise ValueError('Invalid email format')
-        return v
-```
-
-## Field Validation
-
-Use `Field()` for basic constraints:
-
-```python
 from pydantic import BaseModel, Field
 
 
-class Product(BaseModel):
-    name: str = Field(..., min_length=1, max_length=100)
-    price: float = Field(..., gt=0)
-    quantity: int = Field(..., ge=0)
-```
-
-## Custom Validators
-
-Use `@field_validator` for complex validation:
-
-```python
-from pydantic import BaseModel, Field, field_validator
+class Item(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    price: Decimal = Field(ge=0)
+    quantity: int = Field(gt=0)
 
 
 class Order(BaseModel):
-    items: list[str] = Field(description="List of item names")
-    total: float = Field(description="Total order amount")
-
-    @field_validator('total')
-    @classmethod
-    def validate_total(cls, v):
-        if v < 0:
-            raise ValueError('Total cannot be negative')
-        return v
+    items: list[Item] = Field(min_length=1)
 ```
 
-## Async Validators
+Nested records follow the same rules. Here, an order without items or
+a line with quantity zero fails validation.
 
-Instructor rejects response models containing `@async_field_validator` or
-`@async_model_validator`, including nested models, before provider calls and
-cache lookups. Automatic async-validator execution is not supported.
+## Custom validators
 
-For asynchronous policy checks, use an ordinary response model and explicitly
-await your application-level check before consuming the result. These checks run
-outside Instructor's retry loop and must also run on cached results.
+Use `field_validator` to normalize one value and `model_validator` to
+check relationships across fields. Raise `ValueError` with a short,
+actionable message. During a [validation retry](reask_validation.md),
+the provider may see that message.
 
 ```python
-import asyncio
+from datetime import date
 
-from openai import AsyncOpenAI
-from pydantic import BaseModel
-
-import instructor
+from pydantic import BaseModel, model_validator
 
 
-class Answer(BaseModel):
-    value: int
+class DateRange(BaseModel):
+    start: date
+    end: date
 
-
-async def check_policy(answer: Answer, limit: int) -> Answer:
-    if answer.value > limit:
-        raise ValueError("Value exceeds the current limit")
-    return answer
-
-
-async def main() -> None:
-    async with AsyncOpenAI() as sdk:
-        client = instructor.from_openai(sdk)
-        answer = await client.create(
-            model="gpt-6-luna",
-            response_model=Answer,
-            messages=[{"role": "user", "content": "Return the number 42"}],
-        )
-        validated = await check_policy(answer, limit=100)
-        print(validated.value)
-
-
-asyncio.run(main())
+    @model_validator(mode="after")
+    def check_order(self) -> "DateRange":
+        if self.end < self.start:
+            raise ValueError("The end date must be on or after the start date.")
+        return self
 ```
 
-## Pre-validation Transformation
+Pass `response_model=DateRange` to request these fields and apply the
+rule. Test validators on known inputs locally. A model's schema
+cannot express every check a custom validator performs.
 
-Transform data before validation:
+## Pre-validation transformation
 
-```python
-from pydantic import BaseModel, field_validator
-
-
-class UserProfile(BaseModel):
-    username: str
-
-    @field_validator('username', mode='before')
-    @classmethod
-    def lowercase_username(cls, v):
-        return v.lower() if isinstance(v, str) else v
-```
-
-## Semantic Validation
-
-Use `llm_validator` for validations that are hard to express programmatically:
+To trim strings or standardize case, use a built-in constraint.
+This saves a corrective request for deterministic formatting changes.
 
 ```python
 from typing import Annotated
-from pydantic import BaseModel, BeforeValidator
-import instructor
-from instructor import llm_validator
 
-client = instructor.from_provider("openai/gpt-6-luna")
+from pydantic import BaseModel, StringConstraints
 
 
-class ContentReview(BaseModel):
-    title: str
-    content: Annotated[
-        str,
-        BeforeValidator(
-            llm_validator(
-                "Content must be family-friendly and not contain profanity",
-                client=client,
-            )
-        ),
+class Account(BaseModel):
+    username: Annotated[
+        str, StringConstraints(strip_whitespace=True, to_lower=True, min_length=1)
     ]
+
+
+assert Account(username=" Alice ").username == "alice"
 ```
 
-Semantic validation works well for content moderation, tone validation, consistency checks, and complex relationships. For more patterns and details, see the [Semantic Validation](./semantic_validation.md) guide.
+## Validation flow
 
-## Nested Validation
+- Ordinary extractions return the first validated answer. On failure,
+  the [retry policy](retrying.md) determines whether to request a
+  correction.
+- [Cached answers](caching.md) run through validation again.
+- [Streamed records](iterable.md) pass validation before they are
+  yielded. [Partial snapshots](partial.md) can contain unvalidated
+  fields.
 
-Validate nested structures:
+## Async validators
 
-```python
-from pydantic import BaseModel, Field
+Instructor rejects `@async_field_validator` and `@async_model_validator`
+on response models, including nested models, before provider calls and
+cache lookups. Synchronous Pydantic validators work with async clients.
 
+For checks that need async I/O, await your own check after extraction
+and before using the result. It runs outside Instructor's retry loop.
+Apply the check to cached results too.
 
-class Address(BaseModel):
-    street: str
-    city: str
-    country: str
+## Semantic validation
 
+An [LLM validator](semantic_validation.md) can help with judgments such
+as whether a ticket summary describes a problem clearly. It can make
+another model request each time validation runs. Put inexpensive local
+checks first.
 
-class User(BaseModel):
-    name: str
-    addresses: list[Address] = Field(description="User's addresses")
-```
+## Error handling
 
-## Error Handling
-
-Catch `InstructorRetryException` when the client exhausts its attempts.
-
-```python
-import instructor
-from instructor.core import InstructorRetryException
-from pydantic import BaseModel, field_validator
-
-
-class User(BaseModel):
-    name: str
-    age: int
-
-    @field_validator("age")
-    @classmethod
-    def validate_age(cls, v):
-        if v < 0:
-            raise ValueError("Age cannot be negative")
-        return v
-
-
-client = instructor.from_provider("openai/gpt-6-luna")
-
-try:
-    user = client.create(
-        response_model=User,
-        messages=[
-            {"role": "user", "content": "Extract: John, age: -5"},
-        ],
-    )
-except InstructorRetryException as e:
-    print(f"Extraction failed after {e.n_attempts} attempts")
-```
-
-## Best Practices
-
-1. **Start simple**: Begin with basic type validation before adding complex rules
-2. **Use type hints**: Always specify types for clarity
-3. **Document constraints**: Add descriptions to Field() definitions
-4. **Choose the right validation type**: Rule-based for objective criteria, semantic for subjective
-5. **Handle errors**: Implement proper error handling for validation failures
-6. **Consider costs**: Semantic validation with LLMs incurs API costs and latency
-
-## See Also
-
-- [Semantic Validation](./semantic_validation.md) - LLM-based validation patterns
-- [Reask Validation](./reask_validation.md) - Automatic retry with validation feedback
-- [Retrying](./retrying.md) - Configure retry behavior
-- [Error Handling](./error_handling.md) - Handle validation failures
+The shared retry loop reports exhausted attempts through
+`InstructorRetryException`. A refusal or interrupted answer can raise
+`IncompleteOutputException`. Learn how to inspect [failed attempts](error_handling.md)
+and [limit their cost](retrying.md#limit-validation-retry-cost).

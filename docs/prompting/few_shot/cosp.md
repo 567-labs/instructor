@@ -30,24 +30,25 @@ For each potential example in your dataset:
 3. Measure the repetitiveness across responses
 
 ```python
-from typing import List
 from pydantic import BaseModel, Field
 import instructor
-from openai import OpenAI
+
 
 class Response(BaseModel):
     content: str = Field(description="The model's response to the prompt")
     confidence: float = Field(description="Confidence score between 0 and 1")
 
+
 client = instructor.from_provider("openai/gpt-6-luna")
 
-def generate_responses(prompt: str, n: int = 3) -> List[Response]:
+
+def generate_responses(prompt: str, n: int = 3) -> list[Response]:
     responses = []
     for _ in range(n):
         response = client.create(
             model="gpt-6-luna",
             messages=[{"role": "user", "content": prompt}],
-            response_model=Response
+            response_model=Response,
         )
         responses.append(response)
     return responses
@@ -61,10 +62,10 @@ Calculate metrics for each example:
 2. **Repetitiveness**: Check response consistency
 
 ```python
-import numpy as np
 from scipy.stats import entropy
 
-def calculate_metrics(responses: List[Response]) -> tuple[float, float]:
+
+def calculate_metrics(responses: list[Response]) -> tuple[float, float]:
     # Calculate entropy
     confidences = [r.confidence for r in responses]
     entropy_score = entropy(confidences)
@@ -81,12 +82,11 @@ def calculate_metrics(responses: List[Response]) -> tuple[float, float]:
 Here's a complete example of COSP implementation:
 
 ```python
-from typing import List, Tuple
 from pydantic import BaseModel, Field
 import instructor
 from openai import OpenAI
-import numpy as np
 from scipy.stats import entropy
+
 
 class Example(BaseModel):
     text: str
@@ -94,22 +94,23 @@ class Example(BaseModel):
     entropy: float = Field(description="Entropy of responses")
     repetitiveness: float = Field(description="Repetitiveness of responses")
 
+
 class COSPSelector:
     def __init__(self, client: OpenAI, n_samples: int = 3):
-        self.client = instructor.from_provider("openai/gpt-6-luna")
+        self.client = instructor.from_openai(client)
         self.n_samples = n_samples
 
-    def generate_responses(self, prompt: str) -> List[Response]:
+    def generate_responses(self, prompt: str) -> list[Response]:
         return [
             self.client.create(
                 model="gpt-6-luna",
                 messages=[{"role": "user", "content": prompt}],
-                response_model=Response
+                response_model=Response,
             )
             for _ in range(self.n_samples)
         ]
 
-    def calculate_metrics(self, responses: List[Response]) -> Tuple[float, float]:
+    def calculate_metrics(self, responses: list[Response]) -> tuple[float, float]:
         confidences = [r.confidence for r in responses]
         entropy_score = entropy(confidences)
 
@@ -118,7 +119,7 @@ class COSPSelector:
 
         return entropy_score, repetitiveness
 
-    def select_examples(self, candidates: List[str], k: int) -> List[Example]:
+    def select_examples(self, candidates: list[str], k: int) -> list[Example]:
         examples = []
 
         for text in candidates:
@@ -128,12 +129,14 @@ class COSPSelector:
             # Combined score (lower is better)
             score = entropy_score - repetitiveness
 
-            examples.append(Example(
-                text=text,
-                score=score,
-                entropy=entropy_score,
-                repetitiveness=repetitiveness
-            ))
+            examples.append(
+                Example(
+                    text=text,
+                    score=score,
+                    entropy=entropy_score,
+                    repetitiveness=repetitiveness,
+                )
+            )
 
         # Sort by score (lower is better) and select top k
         return sorted(examples, key=lambda x: x.score)[:k]

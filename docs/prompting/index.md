@@ -194,7 +194,7 @@ Techniques for breaking down complex problems:
 | [Faithful CoT](decomposition/faithful_cot.md) | Use natural and symbolic language | Mathematical reasoning |
 | [Least-to-Most](decomposition/least_to_most.md) | Solve increasingly complex subproblems | Educational applications |
 | [Plan and Solve](decomposition/plan_and_solve.md) | Generate a structured plan | Project planning |
-| [Program of Thought](decomposition/program_of_thought.md) | Use code for reasoning | Algorithmic problems |
+| [Program of Thought](decomposition/program_of_thought.md) | Compute a bounded sequence of operations | Arithmetic problems |
 | Recursive Thought | Recursively solve subproblems | Hierarchical problems |
 | [Skeleton of Thought](decomposition/skeleton_of_thought.md) | Generate outline structure | Writing, planning |
 | Tree of Thought | Search through possible paths | Decision trees, exploration |
@@ -210,6 +210,8 @@ All these prompting techniques can be implemented with Instructor by:
 ```python
 import instructor
 from pydantic import BaseModel, Field
+
+
 # Example implementing Chain of Thought with a field
 class ReasonedAnswer(BaseModel):
     """Answer the following question with detailed reasoning."""
@@ -217,18 +219,15 @@ class ReasonedAnswer(BaseModel):
     chain_of_thought: str = Field(
         description="Step-by-step reasoning process to solve the problem"
     )
-    final_answer: str = Field(
-        description="The final conclusion after reasoning"
-    )
+    final_answer: str = Field(description="The final conclusion after reasoning")
+
 
 client = instructor.from_provider("openai/gpt-6-luna")
 
 response = client.create(
     model="gpt-6-luna",
     response_model=ReasonedAnswer,
-    messages=[
-        {"role": "user", "content": "What is the cube root of 27?"}
-    ]
+    messages=[{"role": "user", "content": "What is the cube root of 27?"}],
 )
 
 print(f"Reasoning: {response.chain_of_thought}")

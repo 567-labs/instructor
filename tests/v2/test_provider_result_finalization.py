@@ -1,86 +1,70 @@
 """Shared handler finalization preserves result shapes and response identity."""
 
-from typing import Any, Callable, cast
-
 import pytest
-from pydantic import BaseModel
+from hypothesis import given, strategies as st
 
 from instructor.v2.core.handler import ModeHandler
+from instructor.v2.core.retry import _finalize_parsed_response
 from instructor.v2.dsl.iterable import IterableModel
 from instructor.v2.dsl.parallel import ParallelBase
+from instructor.v2.dsl.response_list import ListResponse, ResponseList
 from instructor.v2.dsl.simple_type import ModelAdapter
-from instructor.v2.providers.anthropic.handlers import AnthropicToolsHandler
-from instructor.v2.providers.mistral.handlers import MistralToolsHandler
-from instructor.v2.providers.openai.handlers import OpenAIToolsHandler
-from instructor.v2.providers.xai.handlers import XAIToolsHandler
+from tests.v2._answers import Value as Item
+
+item_tasks = IterableModel(Item)
+integer_tasks = IterableModel(ModelAdapter.__class_getitem__(int))
 
 
-class Item(BaseModel):
-    value: int
-
-
-@pytest.fixture(
-    params=[
-        OpenAIToolsHandler,
-        AnthropicToolsHandler,
-        MistralToolsHandler,
-        XAIToolsHandler,
-    ],
-    ids=["openai", "anthropic", "mistral", "xai"],
-)
-def handler(request: pytest.FixtureRequest) -> ModeHandler:
-    return request.param()
-
-
-def test_model_keeps_original_raw_response(handler: ModeHandler) -> None:
-    raw = {"provider_metadata": {"opaque": "retained"}}
-    parsed = Item(value=1)
-
-    result = handler._finalize_parsed_result(Item, raw, parsed)
-
-    assert result is parsed
-    assert result._raw_response is raw
-
-
-def test_iterable_unwraps_tasks_without_changing_items(handler: ModeHandler) -> None:
-    model = IterableModel(Item)
-    item = Item(value=1)
-    parsed = model.model_validate({"tasks": [item]})
-
-    result = handler._finalize_parsed_result(model, {}, parsed)
-
+@given(st.lists(st.integers(), max_size=8))
+def test_finalization_preserves_model_identity_and_parallel_laziness(values: list[int]):
+    """7ca00738. Returning a task list never copies its models or consumes a parallel iterator."""
+    finish = ModeHandler._finalize_parsed_result
+    raw = {"metadata": values}
+    assert finish(Item, raw, raw) is raw
+    items = [Item(value=n) for n in values]
+    for item in items:
+        assert finish(Item, raw, item) is item
+        assert item._raw_response is raw
+    result = finish(item_tasks, raw, item_tasks.model_validate({"tasks": items}))
     assert isinstance(result, list)
-    assert result == [item]
-    assert result[0] is item
+    assert all(a is b for a, b in zip(result, items, strict=True))
+    iterator = iter(items)
+    assert finish(ParallelBase(Item), raw, iterator) is iterator
+    assert list(iterator) == items
 
 
 @pytest.mark.parametrize("value", [0, False, ""])
-def test_adapter_keeps_falsey_contents(handler: ModeHandler, value: Any) -> None:
-    adapter_factory = cast(
-        Callable[[type[Any]], type[BaseModel]], ModelAdapter.__class_getitem__
-    )
-    model = adapter_factory(type(value))
-    parsed = model.model_validate({"content": value})
-
-    assert handler._finalize_parsed_result(model, {}, parsed) == value
+def test_falsey_values_are_unwrapped_with_their_type(value):
+    adapter = ModelAdapter.__class_getitem__(type(value))
+    result = ModeHandler._finalize_parsed_result(adapter, {}, adapter.model_validate({"content": value}))
+    assert type(result) is type(value) and result == value
 
 
-def test_parallel_keeps_iterator_identity_and_laziness(handler: ModeHandler) -> None:
-    visited = []
+@given(st.lists(st.integers(), min_size=1, max_size=20), st.data())
+def test_slices_keep_usage_and_custom_iterable_parsers_unwrap_items(values: list[int], data: st.DataObject) -> None:
+    """96ca9fe8, f8cd6d1a, f9389c18, cea534fd. List results and their slices retain completion and usage."""
+    raw = object()
+    usage = object()
+    parsed = integer_tasks.model_validate({"tasks": [{"content": n} for n in values]})
+    result = _finalize_parsed_response(parsed, raw, usage, owned=True)
+    assert ResponseList is ListResponse and ListResponse().get_raw_response() is None
+    wrapped = ListResponse.from_list(values, raw_response=raw, total_usage=usage)
+    assert wrapped == result == values and result._raw_response is raw
+    assert wrapped[0] == values[0] and wrapped.get_raw_response() is raw
+    selection = data.draw(st.slices(len(values)))
+    window = result[selection]
+    assert window == values[selection]
+    assert window.get_raw_response() is raw
+    assert window.get_total_usage() is usage
+    assert _finalize_parsed_response(result, raw) is result
+    assert result.get_total_usage() is None
+    assert window.get_total_usage() is usage
 
-    def results():
-        visited.append(True)
-        yield Item(value=1)
 
-    parsed = results()
-    result = handler._finalize_parsed_result(ParallelBase(Item), {}, parsed)
-
-    assert result is parsed
-    assert not visited
-    assert list(result) == [Item(value=1)]
-    assert visited == [True]
-
-
-def test_non_model_result_is_unchanged(handler: ModeHandler) -> None:
-    parsed = {"unchanged": True}
-    assert handler._finalize_parsed_result(Item, {}, parsed) is parsed
+@given(st.integers())
+def test_reused_parser_models_cannot_report_a_previous_requests_usage(value):
+    item = Item(value=value)
+    _finalize_parsed_response(item, object(), {"tokens": 7})
+    raw = object()
+    assert _finalize_parsed_response(item, raw) is item
+    assert item._raw_response is raw and getattr(item, "_total_usage", None) is None

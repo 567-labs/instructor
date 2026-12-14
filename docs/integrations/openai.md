@@ -1,92 +1,31 @@
 ---
 title: OpenAI structured outputs
-description: Extract validated Pydantic models from OpenAI Chat Completions in Python. Configure tool calling, stream results, and connect compatible endpoints.
+description: Extract typed records with OpenAI, choose Chat Completions or Responses, and connect a compatible endpoint.
 ---
 
 # OpenAI structured outputs with Pydantic in Python {#structured-outputs-with-openai-a-complete-guide-with-instructor}
 
-Use this guide to extract fields from text with Chat Completions. To classify
-an input or assign it a score, see the [OpenAI Decisions API guide](../concepts/decisions.md).
-For reasoning with tools, see the [Responses API guide](openai-responses.md).
-
-These examples use [GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna). Chat Completions tool calls require `reasoning_effort="none"`. Use the Responses API when you need reasoning with tools. Set Chat Completions output limits with `max_completion_tokens`.
+Choose a Python response type and a [model](model-selection.md#openai-request-defaults).
+Instructor prepares the request and validates the answer. You can keep using
+`client.create()` or `client.chat.completions.create()`. To use OpenAI's
+[Responses API](openai-responses.md) explicitly, call `client.responses.create()`.
 
 ## Quick Start
 
-See [current provider model IDs](model-selection.md) for other integrations and
-the distinction between current examples and compatibility tests.
-
-Instructor comes with support for OpenAI out of the box, so you don't need to install anything extra.
+Install the OpenAI extra and set `OPENAI_API_KEY` in your environment.
 
 ```bash
-pip install "instructor"
+uv add "instructor[openai]"
 ```
 
-⚠️ **Important**: You must set your OpenAI API key before using the client. You can do this in two ways:
+With pip, run `python -m pip install "instructor[openai]"`. See the
+[installation guide](../installation.md) to combine extras.
 
-1. Set the environment variable:
-
-```bash
-export OPENAI_API_KEY='your-api-key-here'
-```
-
-2. Or provide it directly to the client:
-
-```python
-import instructor
-
-client = instructor.from_provider(
-    "openai/gpt-6-luna",
-    api_key='your-api-key-here',
-)
-```
-
-## OpenAI-compatible Chat Completions endpoints
-
-For a server that exposes an OpenAI-compatible Chat Completions API, pass the
-server's `/v1` URL through `base_url`. Choose a mode the server supports. For
-example, use `Mode.JSON` when the server supports JSON mode but not OpenAI tool
-calling:
-
-```python
-import os
-
-import instructor
-
-client = instructor.from_provider(
-    "openai/your-model-name",
-    api_key=os.environ["OPENAI_COMPATIBLE_API_KEY"],
-    base_url="https://your-server.example/v1",
-    mode=instructor.Mode.JSON,
-)
-```
-
-If you already have a configured OpenAI client, wrap it directly instead:
-
-```python
-import os
-
-import instructor
-from openai import OpenAI
-
-openai_client = OpenAI(
-    api_key=os.environ["OPENAI_COMPATIBLE_API_KEY"],
-    base_url="https://your-server.example/v1",
-)
-client = instructor.from_openai(openai_client, mode=instructor.Mode.JSON)
-```
-
-`Mode.RESPONSES_TOOLS` uses OpenAI's Responses API. Do not select it unless the
-compatible server implements that API as well as Chat Completions.
-
-## Simple User Example (Sync)
+## Sync Example {#simple-user-example-sync}
 
 ```python
 import instructor
 from pydantic import BaseModel
-
-# Initialize client using provider string
-client = instructor.from_provider("openai/gpt-6-luna")
 
 
 class User(BaseModel):
@@ -94,430 +33,182 @@ class User(BaseModel):
     age: int
 
 
-# Create structured output
+client = instructor.from_provider("openai/gpt-6-luna")
 user = client.create(
-    messages=[
-        {"role": "user", "content": "Extract: Jason is 25 years old"},
-    ],
     response_model=User,
-    reasoning_effort="none",
+    messages=[{"role": "user", "content": "Jason is 25 years old."}],
 )
-
-print(user)
-#> User(name='Jason', age=25)
+print(user)  # name='Jason' age=25
 ```
 
-## Simple User Example (Async)
+The remaining examples reuse `User` and `client`. For Luna Chat tool calls,
+Instructor sets `reasoning_effort="none"` unless you choose an effort. Use `max_completion_tokens`
+to set an output limit. To use reasoning with tools, call Responses.
+
+## Async Example {#simple-user-example-async}
 
 ```python
-import instructor
-from pydantic import BaseModel
 import asyncio
 
-# Initialize async client using provider string
-client = instructor.from_provider("openai/gpt-6-luna", async_client=True)
 
-
-class User(BaseModel):
-    name: str
-    age: int
-
-
-async def extract_user():
-    user = await client.create(
-        messages=[
-            {"role": "user", "content": "Extract: Jason is 25 years old"},
-        ],
+async def extract() -> User:
+    async_client = instructor.from_provider("openai/gpt-6-luna", async_client=True)
+    return await async_client.create(
         response_model=User,
-        reasoning_effort="none",
+        messages=[{"role": "user", "content": "Jason is 25 years old."}],
     )
-    return user
 
 
-# Run async function
-user = asyncio.run(extract_user())
-print(user)
-#> User(name='Jason', age=25)
+user = asyncio.run(extract())
 ```
 
 ## Responses API Mode
 
-OpenAI now recommends the Responses API for new builds. Instructor exposes this API through two modes so you can keep the same interface while gaining better caching, stateful context, and optional built-in tools. Pass `mode=instructor.Mode.RESPONSES_TOOLS` when you want Instructor to call the Responses API instead of Chat Completions. Use `instructor.Mode.RESPONSES_TOOLS_WITH_INBUILT_TOOLS` if you plan to use OpenAI-managed tools like web search or file search.
-
 ```python
-import asyncio
-from pydantic import BaseModel
-import instructor
-
-
-class SupportTicket(BaseModel):
-    issue: str
-    priority: str
-
-
-client = instructor.from_provider(
-    "openai/gpt-6-luna",
-    mode=instructor.Mode.RESPONSES_TOOLS,
-    async_client=True,
+user = client.responses.create(
+    input="Jason is 25 years old.",
+    response_model=User,
+    store=False,
 )
-
-
-async def create_ticket() -> SupportTicket:
-    return await client.create(
-        messages=[
-            {
-                "role": "user",
-                "content": "Log a high priority bug about failed password resets.",
-            }
-        ],
-        response_model=SupportTicket,
-    )
-
-
-ticket = asyncio.run(create_ticket())
-print(ticket)
 ```
 
-See the [OpenAI Responses API guide](./openai-responses.md) for a deeper walkthrough that includes built-in tool usage, streaming, and best practices.
+For [specific models](model-selection.md#openai-request-defaults) on OpenAI
+hosts, structured `Mode.TOOLS` calls switch to Responses and default to
+`store=False`. Explicit Responses calls use the SDK default if you omit `store`.
+
+## OpenAI-compatible Chat Completions endpoints
+
+For a [registered gateway](openai-compatible-gateways.md), use its prefix
+or SDK wrapper, such as [`from_openrouter`](openrouter.md).
+For an [unlisted service](openai-compatible-gateways.md#configure-a-gateway-with-the-openai-sdk),
+use a trusted URL and that service's key. Both `openai/` and
+[`from_openai(sdk)`](../concepts/from_provider.md#wrap-an-existing-sdk-client)
+keep the OpenAI adapter and [SDK settings](openai-compatible-gateways.md#which-openai-settings-carry-over).
 
 ## Nested Example
 
+Nested models become schema fields. A nullable type lets a caller distinguish
+missing data from a valid value.
+
 ```python
-from pydantic import BaseModel
-from typing import List
-import os
-import instructor
-from pydantic import BaseModel
+class Household(BaseModel):
+    residents: list[User]
+    city: str | None
 
 
-class Address(BaseModel):
-    street: str
-    city: str
-    country: str
-
-
-class User(BaseModel):
-    name: str
-    age: int
-    addresses: List[Address]
-
-
-# Initialize client
-client = instructor.from_provider(
-    "openai/gpt-6-luna",
-    api_key=os.getenv('OPENAI_API_KEY'),
-)
-# Create structured output with nested objects
-user = client.create(
+household = client.create(
+    response_model=Household,
     messages=[
-        {
-            "role": "user",
-            "content": """
-            Extract: Jason is 25 years old.
-            He lives at 123 Main St, New York, USA
-            and has a summer house at 456 Beach Rd, Miami, USA
-        """,
-        },
+        {"role": "user", "content": "Jason is 25. Use null for an unknown city."}
     ],
-    response_model=User,
-    reasoning_effort="none",
 )
-
-print(user)
-#> {
-#>     'name': 'Jason',
-#>     'age': 25,
-#>     'addresses': [
-#>         {
-#>             'street': '123 Main St',
-#>             'city': 'New York',
-#>             'country': 'USA'
-#>         },
-#>         {
-#>             'street': '456 Beach Rd',
-#>             'city': 'Miami',
-#>             'country': 'USA'
-#>         }
-#>     ]
-#> }
 ```
 
 ## Multimodal
 
-> We've provided a few different sample files for you to use to test out these new features. All examples below use these files.
->
-> - (Audio) : A Recording of the Original Gettysburg Address : [gettysburg.wav](https://raw.githubusercontent.com/instructor-ai/instructor/main/tests/assets/gettysburg.wav)
-> - (Image) : An image of some blueberry plants [image.jpg](https://raw.githubusercontent.com/instructor-ai/instructor/main/tests/assets/image.jpg)
-> - (PDF) : A sample PDF file which contains a fake invoice [invoice.pdf](https://raw.githubusercontent.com/instructor-ai/instructor/main/tests/assets/invoice.pdf)
-
-Instructor provides a unified, provider-agnostic interface for working with multimodal inputs like images, PDFs, and audio files. With Instructor's multimodal objects, you can easily load media from URLs, local files, or base64 strings using a consistent API that works across different AI providers (OpenAI, Anthropic, Mistral, etc.).
-
-Instructor handles all the provider-specific formatting requirements behind the scenes, ensuring your code remains clean and future-proof as provider APIs evolve.
-
-Let's see how to use the Image, Audio and PDF classes.
+Local files and encoded data work with the OpenAI extra. To download or
+probe remote media, install `instructor[openai,media]`. Use a model that
+supports your input format.
 
 ### Image
 
-> For a more in-depth walkthrough of the Image component, check out the [docs here](../concepts/multimodal.md)
-
-Use GPT-6 Luna to extract structured data from images.
-
-Let's see an example below with the sample image above where we'll load it in using our `from_url` method.
-
-Note that we support local files and base64 strings too with the `from_path` and the `from_base64` class methods.
-
 ```python
-from instructor.processing.multimodal import Image
-from pydantic import BaseModel, Field
-import instructor
-
-
-class ImageDescription(BaseModel):
-    objects: list[str] = Field(..., description="The objects in the image")
-    scene: str = Field(..., description="The scene of the image")
-    colors: list[str] = Field(..., description="The colors in the image")
-
-
-client = instructor.from_provider("openai/gpt-6-luna")
-url = "https://raw.githubusercontent.com/instructor-ai/instructor/main/tests/assets/image.jpg"
-# Multiple ways to load an image:
-response = client.create(
-    response_model=ImageDescription,
-    reasoning_effort="none",
-    messages=[
-        {
-            "role": "user",
-            "content": [
-                "What is in this image?",
-                # Option 1: Direct URL with autodetection
-                Image.from_url(url),
-                # Option 2: Local file
-                # Image.from_path("path/to/local/image.jpg")
-                # Option 3: Base64 string
-                # Image.from_base64("base64_encoded_string_here")
-                # Option 4: Autodetect
-                # Image.autodetect(<url|path|base64>)
-            ],
-        },
-    ],
+image = instructor.Image.from_path("profile.png")
+user = client.create(
+    response_model=User,
+    messages=[{"role": "user", "content": ["Read this profile.", image]}],
 )
-
-print(response)
-# Example output:
-# ImageDescription(
-#     objects=['blueberries', 'leaves'],
-#     scene='A blueberry bush with clusters of ripe blueberries and some unripe ones against a cloudy sky',
-#     colors=['green', 'blue', 'purple', 'white']
-# )
 ```
 
 ### PDF
 
-Use GPT-6 Luna to extract structured data from PDFs.
-
-Let's see an example below with the sample PDF above where we'll load it in using our `from_url` method.
-
-Note that we support local files and base64 strings too with the `from_path` and the `from_base64` class methods.
-
 ```python
-from instructor.processing.multimodal import PDF
-from pydantic import BaseModel
-import instructor
-
-
-class Receipt(BaseModel):
-    total: int
-    items: list[str]
-
-
-client = instructor.from_provider("openai/gpt-6-luna")
-url = "https://raw.githubusercontent.com/instructor-ai/instructor/main/tests/assets/invoice.pdf"
-# Multiple ways to load an PDF:
-response = client.create(
-    response_model=Receipt,
-    reasoning_effort="none",
-    messages=[
-        {
-            "role": "user",
-            "content": [
-                "Extract out the total and line items from the invoice",
-                # Option 1: Direct URL
-                PDF.from_url(url),
-                # Option 2: Local file
-                # PDF.from_path("path/to/local/invoice.pdf"),
-                # Option 3: Base64 string
-                # PDF.from_base64("base64_encoded_string_here")
-                # Option 4: Autodetect
-                # PDF.autodetect(<url|path|base64>)
-            ],
-        },
-    ],
+pdf = instructor.PDF.from_path("profile.pdf")
+user = client.create(
+    response_model=User,
+    messages=[{"role": "user", "content": ["Read this profile.", pdf]}],
 )
-
-print(response)
-#> Receipt(total=220, items=['English Tea', 'Tofu'])
 ```
 
 ### Audio
 
-Luna does not accept audio input. First transcribe a local recording with [GPT-Transcribe](https://developers.openai.com/api/docs/models/gpt-transcribe), then extract structured data from its text.
+Luna does not accept audio input. Transcribe the recording and extract fields
+from the resulting text.
 
 ```python
-from pydantic import BaseModel
-import instructor
 from openai import OpenAI
 
+with OpenAI() as sdk, open("recording.wav", "rb") as audio:
+    transcript = sdk.audio.transcriptions.create(model="gpt-transcribe", file=audio)
 
-class AudioDescription(BaseModel):
-    transcript: str
-    summary: str
-    speakers: list[str]
-    key_points: list[str]
-
-
-sdk = OpenAI()
-with open("recording.wav", "rb") as audio_file:
-    transcription = sdk.audio.transcriptions.create(
-        model="gpt-transcribe", file=audio_file
-    )
-
-client = instructor.from_provider("openai/gpt-6-luna")
-
-response = client.create(
-    response_model=AudioDescription,
-    reasoning_effort="none",
-    messages=[
-        {
-            "role": "user",
-            "content": transcription.text,
-        },
-    ],
+user = client.create(
+    response_model=User,
+    messages=[{"role": "user", "content": transcript.text}],
 )
-
-print(response)
-#> transcript='Four score and seven years ago our fathers..."]
 ```
 
 ## Streaming Support
 
-Instructor has two main ways that you can use to stream responses out
-
-1. **Iterables**: These are useful when you'd like to stream a list of objects of the same type (Eg. use structured outputs to extract multiple users)
-2. **Partial Streaming**: This is useful when you'd like to stream a single object and you'd like to immediately start processing the response as it comes in.
-
 ### Partials
 
+Snapshots are provisional. Display them as they arrive and handle errors
+while consuming the stream.
+
 ```python
-from pydantic import BaseModel
-
-client = instructor.from_provider("openai/gpt-6-luna")
-
-
-class User(BaseModel):
-    name: str
-    age: int
-    bio: str
-
-
-user = client.create_partial(
-    messages=[
-        {"role": "user", "content": "Create a user profile for Jason, age 25"},
-    ],
+for snapshot in client.create_partial(
     response_model=User,
-    reasoning_effort="none",
-)
-
-for user_partial in user:
-    print(user_partial)
-
-#> name='Jason' age=None bio='None'
-#> name='Jason' age=25 bio='A tech'
-#> name='Jason' age=25 bio='A tech enthusiast'
-#> name='Jason' age=25 bio='A tech enthusiast who loves coding, gaming, and exploring new'
-#> name='Jason' age=25 bio='A tech enthusiast who loves coding, gaming, and exploring new technologies'
+    messages=[{"role": "user", "content": "Jason is 25."}],
+):
+    print(snapshot)
 ```
 
 ### Iterable Example
 
+Pass one element type to receive complete records as they arrive.
+
 ```python
-from pydantic import BaseModel
-
-
-class User(BaseModel):
-    name: str
-    age: int
-
-
-# Extract multiple users from text
-users = client.create_iterable(
-    messages=[
-        {
-            "role": "user",
-            "content": """
-            Extract users:
-            1. Jason is 25 years old
-            2. Sarah is 30 years old
-            3. Mike is 28 years old
-        """,
-        },
-    ],
+for user in client.create_iterable(
     response_model=User,
-    reasoning_effort="none",
-)
-
-for user in users:
+    messages=[{"role": "user", "content": "Jason is 25. Sarah is 30."}],
+):
     print(user)
-    #> name='Jason' age=25
-    #> name='Sarah' age=30
-    #> name='Mike' age=28
 ```
 
 ## Instructor Modes
 
-We provide several modes to make it easy to work with the different response models that OpenAI supports
-
-1. `instructor.Mode.RESPONSES_TOOLS` : Calls the OpenAI Responses API while keeping Instructor's familiar API. Best for new builds that want lower latency, better caching, and the new stateful context features.
-2. `instructor.Mode.RESPONSES_TOOLS_WITH_INBUILT_TOOLS` : Same as above, but automatically enables OpenAI's built-in tools (web search, file search, etc.) inside the Responses API.
-3. `instructor.Mode.TOOLS` : This uses the [tool calling API](https://platform.openai.com/docs/guides/function-calling) to return structured outputs to the client.
-4. `instructor.Mode.JSON` : This forces the model to return JSON by using [OpenAI's JSON mode](https://platform.openai.com/docs/guides/structured-outputs#json-mode).
-5. `instructor.Mode.FUNCTIONS` : This uses OpenAI's function calling API to return structured outputs and will be deprecated in the future.
-6. `instructor.Mode.PARALLEL_TOOLS` : This uses the [parallel tool calling API](https://platform.openai.com/docs/guides/function-calling#configuring-parallel-function-calling) to return structured outputs to the client. This allows the model to generate multiple calls in a single response.
-7. `instructor.Mode.MD_JSON` : This makes a simple call to the OpenAI chat completion API and parses the raw response as JSON.
-8. `instructor.Mode.TOOLS_STRICT` : This uses the new Open AI structured outputs API to return structured outputs to the client using constrained grammar sampling. This restricts users to a subset of the JSON schema.
-9. `instructor.Mode.JSON_O1` : This is a mode for the `O1` model. We created a new mode because `O1` doesn't support any system messages, tool calling or streaming so you need to use this mode to use Instructor with `O1`.
-
-In general, choose `Mode.RESPONSES_TOOLS` (or the built-in tools variant) when you're targeting the Responses API, and stick with `Mode.TOOLS` for classic Chat Completions integrations. Both modes keep schema handling identical, so switching between them is a single-line change.
+The default, `Mode.TOOLS`, adapts structured calls to the selected OpenAI
+model. Use `Mode.JSON_SCHEMA` to request a Chat schema explicitly.
+`Mode.RESPONSES_TOOLS` keeps the existing Responses function protocol.
+Search and other built-in tools are opt-in. See the
+[mode comparison](../modes-comparison.md) for JSON, parallel calls and
+legacy aliases.
 
 ## Batch API
 
-We also support batching requests using the `create_batch` method. This is helpful if your request is not time sensitive because you'll get a 50% discount on the token cost.
-
-Read more about how to use it [here](../examples/batch_job_oai.md)
+[BatchProcessor](../concepts/batch.md) writes requests as JSONL and submits
+a job to the appropriate endpoint. Check that the model supports batch jobs.
 
 ## Best Practices
 
-1. **Model Selection**: These examples use `gpt-6-luna`. Evaluate extraction accuracy and latency on your own data before choosing a model for production.
-
-2. **Performance Optimization** : Streaming a response model is faster and should be done from the get-go. This is especially true if you're using a simple response model.
+Evaluate extraction accuracy and total latency on your own inputs. Stream when
+you need early results. [Disable SDK and Instructor retries](../concepts/from_provider.md#limit-provider-calls)
+for a single attempt, or set a [token budget](../concepts/usage.md)
+to limit validation retries.
 
 ## Common Use Cases
 
-- Data Extraction
-- Form Parsing
-- API Response Structuring
-- Document Analysis
-- Configuration Generation
+For classification, predicates or numeric scoring, see
+[OpenAI Decisions](../concepts/decisions.md). For document extraction, see
+[multimodal inputs](../concepts/multimodal.md).
 
 ## Related Resources
 
-- [OpenAI Documentation](https://platform.openai.com/docs)
-- [Instructor Core Concepts](../concepts/index.md)
-- [Type Validation Guide](../concepts/validation.md)
-- [Advanced Usage Examples](../examples/index.md)
-- [OpenAI Responses API Guide](./openai-responses.md)
+- [OpenAI models and request defaults](model-selection.md#openai-request-defaults)
+- [OpenAI Responses](openai-responses.md)
+- [Validation and retries](../concepts/validation.md)
+- [OpenAI Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs)
 
 ## Updates and Compatibility
 
-Instructor maintains compatibility with the latest OpenAI API versions and models. Check the [changelog](https://github.com/jxnl/instructor/blob/main/CHANGELOG.md) for updates.
-
-For Runcrate, AI Stupid Level, or Tsubasa, use the [OpenAI-compatible gateway examples](./openai-compatible-gateways.md).
+The OpenAI extra accepts SDK 2.x and 3.x. A model's availability and
+supported options depend on your account and endpoint.

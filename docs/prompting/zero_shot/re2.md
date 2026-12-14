@@ -1,6 +1,9 @@
 ---
+title: Read the question twice
 description: "Re2 (Re-Reading) is a technique that asks the model to read the question again."
 ---
+
+# Read the question twice
 
 How can we enhance a model's understanding of a query?
 

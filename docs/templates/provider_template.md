@@ -1,176 +1,72 @@
 ---
-title: [Provider Name]
-description: Guide to using instructor with [Provider Name]
+title: Writing a provider guide
+description: Use the public client, generated mode reference and offline tests to document a provider.
 ---
 
-# Structured outputs with [Provider Name], a complete guide w/ instructor
+# Writing a provider guide
 
-[Brief introduction to the provider, what models they offer, and why someone would use them]
+Use the provider's name as the page title. Start with the short installation
+command for its [extra](../installation.md), the required credential names
+and a current model ID. Never put a real key in an example.
 
-## Quick Start
+## Basic example
 
-First, install the required packages:
-
-```bash
-pip install "instructor[provider-specific-extras]"
-```
-
-You'll need to set up authentication:
-
-```bash
-export PROVIDER_API_KEY=your_api_key_here
-# Add any other environment variables needed
-```
-
-## Basic Example
-
-Here's how to extract structured data using [Provider Name]:
+In a provider-specific guide, replace `os.environ["INSTRUCTOR_MODEL"]` with
+a [registered prefix](../concepts/from_provider.md#supported-providers)
+and a model ID. Prefixes are case-sensitive. Preserve any further slashes
+in the ID. If the service has no prefix, show the supported SDK or
+[custom endpoint](../integrations/openai-compatible-gateways.md) setup. Leave the mode unset to exercise
+the provider default. If a reader needs a custom SDK client, show the
+provider's dedicated factory separately.
 
 ```python
-# Standard library imports
 import os
-from typing import Optional
 
-# Third-party imports
 import instructor
-from provider_sdk import ClientClass
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
-# Set up environment (typically handled before script execution)
-# os.environ["PROVIDER_API_KEY"] = "your-api-key"  # Uncomment and replace with your API key if not set
 
-# Initialize the client with explicit mode
-client = instructor.from_provider(
-    ClientClass(
-        api_key=os.environ.get("PROVIDER_API_KEY", "your_api_key_here"),
-        # Other configuration options
-    ),
-    mode=instructor.Mode.PROVIDER_SPECIFIC_MODE,
+class Person(BaseModel):
+    name: str
+    age: int
+
+
+client = instructor.from_provider(os.environ["INSTRUCTOR_MODEL"])
+person = client.create(
+    response_model=Person,
+    messages=[{"role": "user", "content": "Mina is 32 years old."}],
 )
+print(person.name)
+```
 
-# Define your data structure with proper annotations
-class UserExtract(BaseModel):
-    """Model for extracting user information from text."""
-    name: str = Field(description="The user's full name")
-    age: int = Field(description="The user's age in years")
+## Async example
 
-# Extract structured data
-try:
-    user = client.create(
-        model="provider-model-name",  # Use latest stable model version
-        response_model=UserExtract,
-        messages=[
-            {"role": "system", "content": "Extract structured user information from the text."},
-            {"role": "user", "content": "Extract jason is 25 years old"},
-        ],
+Include this section if the adapter supports async calls. Use the same
+model ID and response model as the synchronous example.
+
+```python
+import asyncio
+
+
+async def extract() -> Person:
+    client = instructor.from_provider(os.environ["INSTRUCTOR_MODEL"], async_client=True)
+    return await client.create(
+        response_model=Person,
+        messages=[{"role": "user", "content": "Mina is 32 years old."}],
     )
 
-    print(user.model_dump_json(indent=2))
-    # Expected output:
-    # {
-    #   "name": "Jason",
-    #   "age": 25
-    # }
-except Exception as e:
-    print(f"Error: {e}")
+
+person = asyncio.run(extract())
 ```
 
-## Async Example
+## Provider-specific behavior
 
-For asynchronous use cases:
-
-```python
-# Standard library imports
-import os
-import asyncio
-from typing import Optional
-
-# Third-party imports
-import instructor
-from provider_sdk import AsyncClientClass
-from pydantic import BaseModel, Field
-
-# Set up environment (typically handled before script execution)
-# os.environ["PROVIDER_API_KEY"] = "your-api-key"  # Uncomment and replace with your API key if not set
-
-# Define your data structure with proper annotations
-class UserExtract(BaseModel):
-    """Model for extracting user information from text."""
-    name: str = Field(description="The user's full name")
-    age: int = Field(description="The user's age in years")
-
-# Initialize the async client with explicit mode
-client = instructor.from_provider(
-    AsyncClientClass(
-        api_key=os.environ.get("PROVIDER_API_KEY", "your_api_key_here"),
-    ),
-    mode=instructor.Mode.PROVIDER_SPECIFIC_MODE,
-)
-
-async def extract_data(text: str) -> UserExtract:
-    """
-    Asynchronously extract structured data from text.
-
-    Args:
-        text: The input text to extract from
-
-    Returns:
-        A structured UserExtract object
-    """
-    try:
-        user = await client.create(
-            model="provider-model-name",  # Use latest stable model version
-            response_model=UserExtract,
-            messages=[
-                {"role": "system", "content": "Extract structured user information from the text."},
-                {"role": "user", "content": text},
-            ],
-        )
-        return user
-    except Exception as e:
-        print(f"Error during extraction: {e}")
-        raise
-
-# Example usage
-async def main():
-    result = await extract_data("Extract jason is 25 years old")
-    print(result.model_dump_json(indent=2))
-
-# Run the async function
-if __name__ == "__main__":
-    asyncio.run(main())
-
-# Expected output:
-# {
-#   "name": "Jason",
-#   "age": 25
-# }
-```
-
-## Supported Modes
-
-[Provider Name] supports the following instructor modes:
-
-- `Mode.MODE_1` - Description of when to use this mode
-- `Mode.MODE_2` - Description of when to use this mode
-- [Additional modes as needed]
-
-## Streaming Support
-
-You can stream results with [Provider Name]:
-
-```python
-# Streaming partial results example code
-```
-
-## Provider-Specific Features
-
-[Describe any special features or considerations specific to this provider]
-
-## Models
-
-[Provider Name] offers the following models:
-
-- `model-1` - Description of capabilities
-- `model-2` - Description of capabilities
-- [More models as appropriate]
+- Link to the [supported modes](../modes-comparison.md) and
+  [model defaults](../integrations/model-selection.md).
+- Explain additional credentials, endpoint settings and limitations that
+  affect a real request. Link to the provider's model availability page.
+- For streaming, state whether the adapter yields [partial snapshots](../concepts/partial.md),
+  [validated records](../concepts/iterable.md) or both.
+- Test the quickstart with a mock SDK transport. Assert the destination,
+  credentials, model ID, schema and number of requests. Check the [contribution guide](../contributing.md)
+  before adding a new example to the live suite.

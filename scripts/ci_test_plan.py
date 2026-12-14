@@ -3,139 +3,149 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import os
 import re
 import sqlite3
 import subprocess
+from collections.abc import Iterator, Mapping
 from contextlib import closing
 from dataclasses import dataclass
+from itertools import chain
 from pathlib import Path
-from typing import NamedTuple
 
 from scripts.run_unit_tests import UNIT_GROUPS, group_for_path
 
 
-class Provider(NamedTuple):
-    name: str
-    env_key: str
-    test_path: str
-    family: str
-
-
-PROVIDERS = (
-    Provider("OpenAI", "OPENAI_API_KEY", "tests/llm/test_openai", "openai"),
-    Provider("Anthropic", "ANTHROPIC_API_KEY", "tests/llm/test_anthropic", "anthropic"),
-    Provider("Gemini", "GOOGLE_API_KEY", "tests/llm/test_gemini", "google"),
-    Provider("Google GenAI", "GOOGLE_API_KEY", "tests/llm/test_genai", "google"),
-    Provider("Vertex AI", "GOOGLE_API_KEY", "tests/llm/test_vertexai", "google"),
-    Provider("Writer", "WRITER_API_KEY", "tests/llm/test_writer", "other"),
-)
-SHARDS = set(UNIT_GROUPS)
-LIVE_JOBS = {
-    "core-openai",
-    "core-anthropic",
-    "core-google",
-    "core-other",
-    "auto-client-test",
-}
-VERSIONS = ["3.10", "3.11", "3.12", "3.13"]
-PROVIDER_FAMILY = {
+# Planning runs before installation. Only key presence, never credentials, enters this process.
+SDK_EXTRAS = {
+    "openai": "openai",
     "anthropic": "anthropic",
-    "gemini": "google",
-    "genai": "google",
-    "vertexai": "google",
-    "cerebras": "other",
-    "cohere": "other",
-    "fireworks": "other",
-    "mistral": "other",
-    "perplexity": "other",
-    "writer": "other",
-    "xai": "other",
+    "google": "google-genai",
+    "openrouter": "openai",
+    "cerebras": "cerebras-cloud-sdk",
+    "fireworks": "fireworks-ai",
+    "perplexity": "openai",
+    "deepseek": "openai",
+    "together": "openai",
+    **{p: p for p in ("cohere", "groq", "mistral", "writer", "xai")},
 }
+DECISIONS = ("openai", "openrouter", "typesafe")
+CORE = set(SDK_EXTRAS)
+LIVE_JOBS = CORE | {"decisions"}
+SHARDS = set(UNIT_GROUPS)
+VERSIONS = ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
 
 
 @dataclass
 class TestPlan:
     shards: set[str]
     live_jobs: set[str]
-    providers: set[str]
+
+    def matrix(
+        self, flags: Mapping[str, str]
+    ) -> tuple[list[dict[str, str]], list[str]]:
+        selected, skipped = [], []
+        routes = [(p, SDK_EXTRAS[p]) for p in sorted(CORE & self.live_jobs)]
+        if "decisions" in self.live_jobs:
+            if flags.get("INSTRUCTOR_RUN_DECISIONS_LIVE") == "true":
+                routes.extend((p, "decisions") for p in DECISIONS)
+            else:
+                skipped.append("Paid Decisions tests are disabled")
+        for prefix, extra in routes:
+            suite = "Decisions" if extra == "decisions" else "Core Provider Tests"
+            label = {
+                "openai": "OpenAI",
+                "openrouter": "OpenRouter",
+                "typesafe": "TypeSafe",
+                "xai": "xAI",
+            }.get(prefix, prefix.title())
+            name = f"{suite} ({label})"
+            key = prefix.upper() + "_API_KEY"
+            if flags.get("HAS_" + key) == "true":
+                selected.append(dict(name=name, prefix=prefix, extra=extra))
+            else:
+                skipped.append(f"{name} skipped because {key} is missing")
+        return selected, skipped
 
 
 def full_plan() -> TestPlan:
-    return TestPlan(SHARDS.copy(), LIVE_JOBS.copy(), {p.name for p in PROVIDERS})
+    return TestPlan(SHARDS.copy(), LIVE_JOBS.copy())
 
 
 def select_tests(paths: list[str]) -> TestPlan:
-    plan = TestPlan(set(), set(), set())
-    for path in paths:
+    plan = TestPlan(set(), set())
+    for path in chain(paths, _test_consumers(paths)):
         if (
             path.startswith(("docs/", "tests/docs/"))
             or path == "mkdocs.yml"
-            or ("/" not in path and path.endswith(".md"))
+            or path.endswith(".md")
         ):
             continue
-        provider = next(
-            (p for p in PROVIDERS if path.startswith(p.test_path + "/")), None
-        )
-        if provider:
-            plan.providers.add(provider.name)
+        if path.startswith("examples/"):
+            # Example regression tests live in core and the separate documentation job.
+            plan.shards.add("core")
             continue
-        if path.startswith("tests/llm/test_decisions/"):
-            plan.live_jobs.add("core-openai")
+        if path.startswith(("tests/llm/test_decisions/", "instructor/decisions/")):
+            plan.live_jobs.add("decisions")
+            if path.startswith("instructor/"):
+                plan.shards.update(SHARDS)
             continue
-        if path == "tests/llm/test_current_doc_models.py":
-            plan.live_jobs.add("core-other")
+        if path.startswith("tests/llm/"):
+            plan.live_jobs.update(
+                CORE if Path(path).name.startswith("test_") else LIVE_JOBS
+            )
             continue
-        if path.startswith("tests/llm/test_core_providers/"):
-            plan.live_jobs.update(LIVE_JOBS - {"auto-client-test"})
-            continue
-        if path.startswith("tests/") and not path.startswith("tests/llm/"):
+        if path.startswith("tests/"):
             if not re.fullmatch(r"test_.*\.py|.*_test\.py", Path(path).name):
                 return full_plan()
             plan.shards.add(group_for_path(path))
-            if path == "tests/v2/test_provider_modes.py":
-                plan.live_jobs.update(LIVE_JOBS - {"auto-client-test"})
-            if path == "tests/providers/test_auto_client.py":
-                plan.live_jobs.add("auto-client-test")
             continue
         match = re.match(
             r"^instructor/(?:(?:v2/)?providers/([^/]+)/|batch/providers/([^/.]+)\.py$)",
             path,
         )
-        family = PROVIDER_FAMILY.get((match[1] or match[2]) if match else "")
-        if not family:
+        prefix = (match[1] or match[2]) if match else ""
+        family = "google" if prefix in ("genai", "gemini", "vertexai") else prefix
+        if family not in CORE or family == "openai":
             return full_plan()
         plan.shards.update(SHARDS)
-        plan.live_jobs.update(("core-" + family, "auto-client-test"))
-        plan.providers.update(p.name for p in PROVIDERS if p.family == family)
+        plan.live_jobs.add(family)
     return plan
 
 
-def shared_test_dependency(paths: list[str], root: Path) -> bool:
-    def area(path: str) -> str:
-        if path.startswith("tests/llm/"):
-            return "/".join(path.split("/")[:3])
-        if path.startswith("tests/docs/"):
-            return "docs"
-        return group_for_path(path)
-
-    owners: dict[str, set[str]] = {}
-    for path in paths:
-        if path.startswith("tests/") and path.endswith(".py"):
-            owners.setdefault(Path(path).stem, set()).add(area(path))
-    if not owners:
-        return False
-    pattern = re.compile(r"\b(?:" + "|".join(map(re.escape, owners)) + r")\b")
-    for source in (root / "tests").rglob("*.py"):
-        relative = source.relative_to(root).as_posix()
-        for match in pattern.finditer(source.read_text(encoding="utf-8")):
-            if (
-                not re.fullmatch(r"test_.*\.py|.*_test\.py", source.name)
-                or area(relative) not in owners[match[0]]
-            ):
-                return True
-    return False
+def _test_consumers(paths: list[str]) -> Iterator[str]:
+    """Follow imports so each affected suite selects its own jobs."""
+    seen = {Path(p) for p in paths if p.startswith("tests/") and p.endswith(".py")}
+    names = {path.stem for path in seen}
+    loaders = {
+        "__import__",
+        "import_module",
+        "importorskip",
+        "run_module",
+        "run_path",
+        "spec_from_file_location",
+    }
+    while names:
+        pattern = re.compile(r"\b(?:" + "|".join(map(re.escape, names)) + r")\b")
+        names.clear()
+        for source in Path("tests").rglob("*.py"):
+            if source in seen:
+                continue
+            text = source.read_text(encoding="utf-8")
+            if not pattern.search(text):
+                continue
+            for node in ast.walk(ast.parse(text)):
+                if isinstance(node, (ast.Import, ast.ImportFrom)) or (
+                    isinstance(node, ast.Call)
+                    and ast.unparse(node.func).split(".")[-1] in loaders
+                ):
+                    if pattern.search(ast.unparse(node)):
+                        seen.add(source)
+                        names.add(source.stem)
+                        yield source.as_posix()
+                        break
 
 
 def verified_baseline(repository: str, sha: str) -> str:
@@ -237,23 +247,19 @@ def main() -> None:
             )
             paths = [os.fsdecode(p) for p in raw.split(b"\0") if p]
             plan = select_tests(paths)
-            if plan != full_plan() and shared_test_dependency(paths, Path.cwd()):
-                plan = full_plan()
-            elif plan.shards and plan.shards != SHARDS:
+            if plan.shards and plan.shards != SHARDS:
                 baseline = verified_baseline(os.environ["GITHUB_REPOSITORY"], base)
         except (OSError, subprocess.SubprocessError, UnicodeError):
             plan = full_plan()
 
     reuse = sorted(SHARDS - plan.shards) if baseline else []
+    selected, skipped = plan.matrix(os.environ)
     outputs = {
         "unit": str(bool(plan.shards)).lower(),
         "reuse": json.dumps(reuse),
         "baseline": baseline,
         "versions": json.dumps(VERSIONS if "focused" in plan.shards else ["3.11"]),
-        "live_jobs": json.dumps(sorted(plan.live_jobs)),
-        "providers": json.dumps(
-            [p._asdict() for p in PROVIDERS if p.name in plan.providers]
-        ),
+        "providers": json.dumps(selected),
     }
     with Path(os.environ["GITHUB_OUTPUT"]).open("a") as out:
         for key, value in outputs.items():
@@ -268,9 +274,12 @@ def main() -> None:
             )
         print(
             "Live jobs selected:",
-            ", ".join(sorted(plan.live_jobs | plan.providers)) or "none",
+            ", ".join(row["name"] for row in selected) or "none",
             file=out,
         )
+
+        for reason in skipped:
+            print("-", reason, file=out)
 
 
 if __name__ == "__main__":

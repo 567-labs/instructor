@@ -1,12 +1,12 @@
 # Local performance baseline
 
-Run from a checkout with Instructor's core dependencies installed:
+Install `instructor[openai]` for the SDK fixtures and run from a checkout.
 
 ```sh
 python scripts/benchmark_local.py --output /tmp/instructor-benchmark.json
 ```
 
-This uses only the standard library and existing core dependencies. No credentials,
+No credentials,
 clients, provider requests, network transport, or paid APIs are used. The script
 forces child processes to import this checkout, even when the Python environment
 has another editable Instructor installation. Installed distribution versions are

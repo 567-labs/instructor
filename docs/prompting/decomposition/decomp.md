@@ -1,6 +1,9 @@
 ---
+title: Break a task into smaller prompts
 description: "DECOMP involves using a LLM to break down a complicated task into sub tasks that it has been provided with"
 ---
+
+# Break a task into smaller prompts
 
 Decomposed Prompting<sup><a href="https://arxiv.org/pdf/2210.02406">1</a></sup> leverages a Language Model (LLM) to deconstruct a complex task into a series of manageable sub-tasks. Each sub-task is then processed by specific functions, enabling the LLM to handle intricate problems more effectively and systematically.
 
@@ -15,49 +18,41 @@ The `derive_action_plan` function generates an action plan using the LLM, which 
 
 We can implement this using `instructor` as seen below.
 
-```python hl_lines="57-58"
+```python hl_lines="49-50"
 import instructor
 from pydantic import BaseModel, Field
-from typing import Union
+
 client = instructor.from_provider("openai/gpt-6-luna")
 
 
 class Split(BaseModel):
-    split_char: str = Field(
-        description="""This is the character to split
-        the string with"""
-    )
+    split_char: str = Field(description="""This is the character to split
+        the string with""")
 
     def split_chars(self, s: str, c: str):
         return s.split(c)
 
 
 class StrPos(BaseModel):
-    index: int = Field(
-        description="""This is the index of the character
-        we wish to return"""
-    )
+    index: int = Field(description="""This is the index of the character
+        we wish to return""")
 
     def get_char(self, s: list[str], i: int):
         return [c[i] for c in s]
 
 
 class Merge(BaseModel):
-    merge_char: str = Field(
-        description="""This is the character to merge the
-        inputs we plan to pass to this function with"""
-    )
+    merge_char: str = Field(description="""This is the character to merge the
+        inputs we plan to pass to this function with""")
 
     def merge_string(self, s: list[str]):
         return self.merge_char.join(s)
 
 
 class Action(BaseModel):
-    id: int = Field(
-        description="""Unique Incremental id to identify
-        this action with"""
-    )
-    action: Union[Split, StrPos, Merge]
+    id: int = Field(description="""Unique Incremental id to identify
+        this action with""")
+    action: Split | StrPos | Merge
 
 
 class ActionPlan(BaseModel):
@@ -134,6 +129,6 @@ if __name__ == "__main__":
     #> ay
 ```
 
-### References
+## References
 
 <sup id="ref-1">1</sup>: [Decomposed Prompting: A Modular Approach for Solving Complex Tasks](https://arxiv.org/pdf/2210.02406)

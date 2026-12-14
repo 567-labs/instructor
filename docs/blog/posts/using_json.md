@@ -35,6 +35,8 @@ It stands out for its simplicity, transparency, and user-centric design, built o
 
 <!-- more -->
 
+*Examples updated for [Instructor 2.0](../../concepts/migration.md) in December 2026.*
+
 ## The Simple Patch for JSON LLM Outputs
 
 Instructor works as a lightweight patch over the OpenAI Python SDK. To use it, you simply apply the patch to your OpenAI client:
@@ -42,7 +44,7 @@ Instructor works as a lightweight patch over the OpenAI Python SDK. To use it, y
 ```python
 import instructor
 
-client = instructor.from_provider("openai/gpt-5-nano")
+client = instructor.from_provider("openai/gpt-6-luna")
 ```
 
 Then, you can pass a `response_model` parameter to the `completions.create` or `chat.completions.create` methods. This parameter takes in a Pydantic model class that defines the JSON structure you want the LLM output mapped to. Just like `response_model` when using FastAPI.
@@ -59,10 +61,9 @@ class User(BaseModel):
     email: str
 
 
-client = instructor.from_provider("openai/gpt-5-nano")
+client = instructor.from_provider("openai/gpt-6-luna")
 
 user = client.create(
-    model="gpt-5.4-mini",
     response_model=User,
     messages=[
         {

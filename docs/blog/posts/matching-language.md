@@ -25,6 +25,12 @@ In this post, we explore techniques to ensure the language of the generated summ
 
 <!-- more -->
 
+*Examples updated for [Instructor 2.0](../../concepts/migration.md) in December 2026.*
+
+Install `instructor[openai]` and `langdetect`, then set `OPENAI_API_KEY`.
+The code uses a current model. The printed language comparisons come
+from the original experiment and will vary.
+
 ## The Problem
 
 Consider the following example where we ask a language model to summarize text in various languages:
@@ -84,19 +90,17 @@ If we use a simple instructor prompt, even when we ask for the language to be co
     近年、言語モデルは非常に洗練され、自然で流暢なテキストを生成できるようになり、機械翻訳、質問応答、クリエイティブなテキスト生成など、様々なタスクで優れたパフォーマンスを発揮しています。これらのモデルは膨大なテキストデータセットで学習され、自然言語の構造とニュアンスを捉えることができます。言語モデルの改善により、コンピューターと人間のコミュニケーションに革命が起こる可能性があり、将来のさらなる進歩が期待されています。
 
 
-In this example, we'll do something very simple, asking for the language to be correct. And generating a base model that only asks for a summary. To test we will use the library `langdetect` to detect the language of the text. To challenge us even more, we'll limit ourselves using 3.5 rather than 4 in order to use a 'dumber' model.
+In this example, we'll do something very simple, asking for the language to be correct. And generating a base model that only asks for a summary. To test we will use the library `langdetect` to detect the language of the text. The original experiment used GPT-3.5.
 
 ```python
 from pydantic import BaseModel
-from instructor import patch
-from openai import AsyncOpenAI
+import instructor
 from langdetect import detect
 
 # Use the translated passages from the notes above.
 docs = ["Les modeles de langage peuvent resumer des textes dans plusieurs langues."]
 
-# Patch the OpenAI client to enable response_model
-client = patch(AsyncOpenAI())
+client = instructor.from_provider("openai/gpt-6-luna", async_client=True)
 
 
 class GeneratedSummary(BaseModel):
@@ -105,7 +109,6 @@ class GeneratedSummary(BaseModel):
 
 async def summarize_text(text: str):
     response = await client.create(
-        model="gpt-5.4-mini",
         response_model=GeneratedSummary,
         messages=[
             {
@@ -117,7 +120,7 @@ async def summarize_text(text: str):
                 "content": f"Summarize the following text in a concise way:\n{text}",
             },
         ],
-    )  # type: ignore
+    )
     return response.summary, text
 
 
@@ -166,8 +169,7 @@ Just by adding this single attribute, we end up getting 100% correctness on lang
 
 ```python
 from pydantic import BaseModel, Field
-from instructor import patch
-from openai import AsyncOpenAI
+import instructor
 from langdetect import detect
 
 docs = map(
@@ -213,8 +215,7 @@ In den letzten Jahren sind Sprachmodelle immer ausgefeilter geworden und können
 """.split("---"),
 )
 
-# Patch the OpenAI client to enable response_model
-client = patch(AsyncOpenAI())
+client = instructor.from_provider("openai/gpt-6-luna", async_client=True)
 
 
 class GeneratedSummary(BaseModel):
@@ -226,7 +227,6 @@ class GeneratedSummary(BaseModel):
 
 async def summarize_text(text: str):
     response = await client.create(
-        model="gpt-5.4-mini",
         response_model=GeneratedSummary,
         messages=[
             {
@@ -238,7 +238,7 @@ async def summarize_text(text: str):
                 "content": f"Summarize the following text in a concise way:\n{text}",
             },
         ],
-    )  # type: ignore
+    )
     return response.summary, text
 
 

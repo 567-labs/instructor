@@ -14,7 +14,6 @@ We should refactor the schema generation logic into standalone, provider-agnosti
 - `instructor/utils/` (12 calls across cerebras.py, writer.py, fireworks.py, openai.py, mistral.py)
 - `instructor/process_response.py` (11 calls)
 - `instructor/dsl/parallel.py` (3 calls - handles parallel tools)
-- `instructor/distil.py` (1 call)
 - `instructor/function_calls.py` (13 calls - method definitions and internal usage)
 - `instructor/utils/core.py` (1 call - decorator application)
 - `instructor/utils/anthropic.py` (1 call - anthropic_schema)
@@ -96,7 +95,6 @@ class OpenAISchema(BaseModel):
 - [ ] Update internal usage in utils/ (12 locations)
 - [ ] Update process_response.py (11 locations)
 - [ ] Update parallel tools handling in dsl/parallel.py
-- [ ] Update distil.py usage
 - [ ] Mark decorator as deprecated with warning
 - [ ] Update documentation and examples
 - [ ] Run full test suite to ensure no regressions

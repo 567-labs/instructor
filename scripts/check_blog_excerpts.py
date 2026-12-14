@@ -67,7 +67,7 @@ def check_blog_excerpts(blog_posts_dir: str = "docs/blog/posts") -> bool:
         for file in missing_tag_files:
             print(f"  - {file}")
         print(
-            f"\nPlease add <!-- more --> tag to these files for proper excerpt handling."
+            "\nPlease add <!-- more --> tag to these files for proper excerpt handling."
         )
         return False
     else:

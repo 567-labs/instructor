@@ -1,6 +1,9 @@
+import json
 from typing import Any
+from unittest.mock import patch
 
 import pytest
+from hypothesis import given, strategies as st
 
 from instructor.v2.dsl import json_tracker
 
@@ -21,10 +24,7 @@ from instructor.v2.dsl import json_tracker
     ],
 )
 def test_tracker_only_skips_provably_incomplete_containers(
-    monkeypatch: pytest.MonkeyPatch,
-    value: str,
-    strict_attempted: bool,
-    complete_paths: set[str],
+    monkeypatch: pytest.MonkeyPatch, value: str, strict_attempted: bool, complete_paths: set[str]
 ) -> None:
     original_parse = json_tracker.from_json
     calls: list[dict[str, Any]] = []
@@ -43,32 +43,21 @@ def test_tracker_only_skips_provably_incomplete_containers(
     assert ({} in calls) is strict_attempted
 
 
-def test_partial_tracker_defers_private_parse_until_descendant_lookup(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    document = '{"records":[{"n":1},{"n":2},{"n":'
-    parse = json_tracker.from_json
-    shared = parse(document.encode(), partial_mode="trailing-strings")
-    calls = 0
-
-    def capture_parse(data: bytes, **kwargs: Any) -> Any:
-        nonlocal calls
-        calls += 1
-        return parse(data, **kwargs)
-
-    monkeypatch.setattr(json_tracker, "from_json", capture_parse)
+@pytest.mark.parametrize("path", ["records[0].n", ("records", 0, "n")])
+@given(st.lists(st.integers(), min_size=2, max_size=25))
+def test_partial_tracker_defers_private_parse_until_descendant_lookup(path, values):
+    """8c322895. Reuse an incoming partial parse without trusting later validator mutations."""
+    document = '{"records":' + json.dumps([{"n": n} for n in values])[:-1] + ',{"n":'
+    shared = json_tracker.from_json(document.encode(), partial_mode="trailing-strings")
     tracker = json_tracker.JsonCompleteness()
-    tracker._analyze(document, shared)
-    assert tracker.is_path_complete("records[0]")
-    assert tracker.is_path_complete("records[1]")
-    assert not tracker.is_path_complete("records[2]")
-    assert calls == 0
-
-    # Validators can change multiple completed objects before an alias
-    # requests a descendant. Completeness must still reflect the wire data.
-    shared["records"][0].clear()
-    shared["records"][1]["added"] = 3
-    assert tracker.is_path_complete("records[0].n")
-    assert not tracker.is_path_complete("records[1].added")
-    assert tracker.is_path_complete("records[1].n")
-    assert calls == 1
+    with patch.object(json_tracker, "from_json", wraps=json_tracker.from_json) as parse:
+        tracker._analyze(document, shared)
+        assert all(tracker.is_path_complete(f"records[{i}]") for i in range(len(values)))
+        assert not tracker.is_path_complete(f"records[{len(values)}]")
+        parse.assert_not_called()
+        shared["records"][0].clear()
+        shared["records"][1]["added"] = 3
+        assert tracker.is_path_complete(path)
+        assert not tracker.is_path_complete("records[1].added")
+        assert tracker.is_path_complete("records[1].n")
+        parse.assert_called_once()

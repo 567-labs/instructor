@@ -1,49 +1,47 @@
 ---
-title: Using TypedDicts with OpenAI API
-description: Learn how to utilize TypedDicts in Python with the OpenAI API for structured data responses.
----
-
----
-title: TypedDict Support in Instructor - Dictionary Validation
-description: Use Python TypedDict for type-safe dictionary structures with Instructor. Validate dictionary schemas without Pydantic models for lightweight structured outputs.
+title: Using TypedDicts with Instructor
+description: Extract typed fields with optional keys, constraints, and dictionary access.
 ---
 
 # TypedDicts
 
-We also support typed dicts.
+Use a `TypedDict` as your response model to describe the keys you expect.
+Instructor validates the fields with Pydantic. The result supports dictionary
+reads, including `[]`, `get()`, and `in`.
 
-Fields can use `Required`, `NotRequired`, and `ReadOnly` from `typing_extensions`,
-including combinations such as `ReadOnly[NotRequired[int]]`. Instructor preserves
-whether each key is required and any `Annotated` field constraints when building
-the response schema. `ReadOnly` describes static typing; the generated response
-model follows the usual Pydantic mutation behavior.
+Install `instructor[openai]` and set `OPENAI_API_KEY` to run this example.
 
 ```python
-from typing_extensions import TypedDict
+from typing_extensions import NotRequired, ReadOnly, TypedDict
+
 import instructor
 
 
 class User(TypedDict):
     name: str
-    age: int
+    age: NotRequired[ReadOnly[int]]
 
 
 client = instructor.from_provider("openai/gpt-6-luna")
-
-
-response = client.create(
+user = client.create(
     response_model=User,
-    messages=[
-        {
-            "role": "user",
-            "content": "Timothy is a man from New York who is turning 32 this year",
-        }
-    ],
+    messages=[{"role": "user", "content": "Timothy is 32 years old."}],
 )
+print(user["name"], user.get("age"))
 ```
 
-Instructor converts a `TypedDict` into a Pydantic model. Keys starting with an
-underscore or `model_`, and keys that match model methods such as `schema` or
-`model_dump`, use field aliases to keep the model's methods available. Use
-`response.model_dump(by_alias=True)` to export the original keys. Required keys
-must still be present, and `NotRequired` keys may be omitted.
+`Required` and `NotRequired` control whether a key must be present.
+`Annotated` field constraints still apply. `ReadOnly` guides static type
+checkers. The underlying Pydantic fields retain their normal mutation rules.
+
+## Reading results in 2.0
+
+Iteration still yields Pydantic field-value pairs. Regular fields are also
+available as attributes. A field named `get`, `keys`, `items`, or `values`
+keeps its attribute name. When your record defines a field named `get`,
+use `key in user` and `user[key]` for optional lookups.
+
+Use brackets for keys that start with an underscore or match a model method
+such as `schema`. An omitted key raises `KeyError`. To get a plain dictionary
+with the original keys and no omitted fields, use
+`user.model_dump(round_trip=True)`. This also serializes nested model values.

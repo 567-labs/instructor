@@ -1,6 +1,6 @@
 ---
 title: Structured outputs in Python
-description: Extract data into Pydantic models with OpenAI, Claude, or Gemini. Validate responses, retry failed requests, and stream completed records in Python.
+description: Extract data into Pydantic models with OpenAI, Anthropic, Google or OpenRouter. Validate responses, retry failed requests, and stream completed records in Python.
 ---
 
 # Structured LLM outputs in Python with Instructor {#instructor-top-multi-language-library-for-structured-llm-outputs}
@@ -20,27 +20,27 @@ Instructor is a Python library for extracting structured data from text, images,
 
 - [Extract your first record](./getting-started.md) or [learn how response models work](./start-here.md).
 - [Stream a list of completed records](./concepts/iterable.md) or [watch one record fill in](./concepts/partial.md).
-- [Classify and score content with typed decisions](./concepts/decisions.md) in Instructor 1.18 and later.
+- [Classify and score content with typed decisions](./concepts/decisions.md) with the `decisions` extra.
 
 For agent workflows, see [PydanticAI](https://ai.pydantic.dev/).
 
 ## Quick Start
 
-Use Python 3.10 or later. The base install includes Pydantic and the OpenAI SDK. See the [installation guide](./installation.md) for other providers.
+Use Python 3.10 or later. Choose the OpenAI extra for the example below. See the [installation guide](./installation.md) for other providers.
 
 === "pip"
     ```bash
-    pip install instructor
+    pip install "instructor[openai]"
     ```
 
 === "uv"
     ```bash
-    uv add instructor
+    uv add "instructor[openai]"
     ```
 
 === "poetry"
     ```bash
-    poetry add instructor
+    poetry add "instructor[openai]"
     ```
 
 ### Extract Structured Data
@@ -63,7 +63,6 @@ client = instructor.from_provider("openai/gpt-6-luna")
 # Extract structured data from natural language
 person = client.create(
     response_model=Person,
-    reasoning_effort="none",
     messages=[
         {"role": "user", "content": "Extract: John is a 30-year-old software engineer"}
     ],
@@ -71,60 +70,36 @@ person = client.create(
 print(person)  # Person(name='John', age=30, occupation='software engineer')
 ```
 
-The **`from_provider`** API supports both sync and async usage (`async_client=True`) and automatically handles provider-specific configurations. [See all supported providers →](./integrations/index.md)
+`client.chat.completions.create()` remains available. To use the
+[async client](./concepts/from_provider.md#async-clients), pass
+`async_client=True` and await `client.create()`.
 
 ## Complex Schemas & Validation
 
-Instructor excels at extracting complex, nested data structures with custom validation rules. Here's a concise example:
+Use Python types for nested data and Pydantic constraints for rules you can
+check locally. For example, each ticket needs a priority and an estimate in
+half-hour increments.
 
 ```python
-import instructor
-from pydantic import BaseModel, Field, field_validator
-from typing import List, Optional
-from enum import Enum
+from typing import Literal
 
-
-class Priority(str, Enum):
-    LOW = "low"
-    MEDIUM = "medium"
-    HIGH = "high"
-    CRITICAL = "critical"
+from pydantic import BaseModel, Field
 
 
 class Ticket(BaseModel):
-    title: str = Field(..., min_length=5, max_length=100)
-    priority: Priority
-    estimated_hours: Optional[float] = Field(None, gt=0, le=100)
-
-    @field_validator('estimated_hours')
-    @classmethod
-    def validate_hours(cls, v):
-        if v is not None and v % 0.5 != 0:
-            raise ValueError('Hours must be in 0.5 increments')
-        return v
+    title: str
+    priority: Literal["low", "medium", "high"]
+    hours: float = Field(gt=0, multiple_of=0.5)
 
 
-class CustomerSupport(BaseModel):
-    customer_name: str
-    tickets: List[Ticket] = Field(..., min_items=1)
-
-
-client = instructor.from_provider("openai/gpt-6-luna")
-
-support_case = client.create(
-    response_model=CustomerSupport,
-    messages=[{"role": "user", "content": "Extract support case details..."}],
-    max_retries=3,
-)
+class SupportCase(BaseModel):
+    customer: str
+    tickets: list[Ticket] = Field(min_length=1)
 ```
 
-**Key Features:**
-- Deep nesting with nested models and lists
-- Custom validation with Pydantic validators
-- Automatic retries on validation failures
-- Type-safe extraction with full IDE support
-
-[Learn more about validation and complex schemas →](./concepts/reask_validation.md)
+Pass `SupportCase` as `response_model` and describe the tickets in your
+message. A failed validation can trigger another request with
+[feedback](./concepts/reask_validation.md).
 
 ## Supported LLM Providers
 
@@ -132,97 +107,24 @@ Use `from_provider` to select a provider and model. Check the [integration guide
 
 [:material-star: Star the Repo](https://github.com/567-labs/instructor){: .md-button .md-button--primary } [:material-book-open-variant: Cookbooks](./examples/index.md){: .md-button } [:material-lightbulb: Prompting Guide](./prompting/index.md){: .md-button }
 
-If you ever get stuck, you can always run `instructor docs` to open the documentation in your browser. It even supports searching for specific topics.
-
-```bash
-instructor docs [QUERY]
-```
-
 ### Provider Examples
 
-All providers use the same simple interface. Here are quick examples for the most popular providers:
+Change the model string in the quick start to use another provider. Install its extra and set the matching key.
 
-=== "OpenAI"
-    ```python
-    import instructor
-    from pydantic import BaseModel
+<!-- BEGIN generated quick starts -->
 
+| Provider | Model string | Package | API key variable |
+| --- | --- | --- | --- |
+| [OpenAI](integrations/openai.md) | `openai/gpt-6-luna` | `instructor[openai]` | `OPENAI_API_KEY` |
+| [Anthropic](integrations/anthropic.md) | `anthropic/claude-haiku-5-5` | `instructor[anthropic]` | `ANTHROPIC_API_KEY` |
+| [Google](integrations/google.md) | `google/gemini-3.8-flash` | `instructor[google-genai]` | `GOOGLE_API_KEY` |
+| [OpenRouter](integrations/openrouter.md) | `openrouter/google/gemini-3.8-flash` | `instructor[openai]` | `OPENROUTER_API_KEY` |
 
-    class ExtractUser(BaseModel):
-        name: str
-        age: int
+<!-- END generated quick starts -->
 
+In `openrouter/google/gemini-3.8-flash`, the provider is OpenRouter and the model ID is `google/gemini-3.8-flash`. The client uses the OpenAI SDK and OpenRouter credentials. See [how providers are matched](./concepts/from_provider.md) for aliases, local models and custom endpoints.
 
-    client = instructor.from_provider("openai/gpt-6-luna")
-    res = client.create(
-        response_model=ExtractUser,
-        messages=[{"role": "user", "content": "John Doe is 30 years old."}],
-    )
-    ```
-
-    [Full OpenAI docs →](./integrations/openai.md)
-
-=== "Anthropic"
-    ```python
-    import instructor
-    from pydantic import BaseModel
-
-
-    class ExtractUser(BaseModel):
-        name: str
-        age: int
-
-
-    client = instructor.from_provider("anthropic/claude-haiku-5-5")
-    resp = client.create(
-        response_model=ExtractUser,
-        messages=[{"role": "user", "content": "Extract Jason is 25 years old."}],
-    )
-    ```
-
-    [Full Anthropic docs →](./integrations/anthropic.md)
-
-=== "Google Gemini"
-    ```python
-    import instructor
-    from pydantic import BaseModel
-
-
-    class ExtractUser(BaseModel):
-        name: str
-        age: int
-
-
-    client = instructor.from_provider("google/gemini-3.5-flash")
-    resp = client.create(
-        response_model=ExtractUser,
-        messages=[{"role": "user", "content": "Extract Jason is 25 years old."}],
-    )
-    ```
-
-    [Full Google docs →](./integrations/google.md)
-
-=== "Ollama (Local)"
-    ```python
-    import instructor
-    from pydantic import BaseModel
-
-
-    class ExtractUser(BaseModel):
-        name: str
-        age: int
-
-
-    client = instructor.from_provider("ollama/llama3.2")
-    resp = client.create(
-        response_model=ExtractUser,
-        messages=[{"role": "user", "content": "Extract Jason is 25 years old."}],
-    )
-    ```
-
-    [Full Ollama docs →](./integrations/ollama.md)
-
-[View all 15+ providers →](./integrations/index.md)
+With [the CLI extra](./installation.md), run `instructor docs` to open the documentation.
 
 ## Citation
 
@@ -244,7 +146,7 @@ If you use Instructor in your research or project, please cite it using:
 
 - :material-code-tags: **Simple API with Full Prompt Control**
 
-    Instructor provides a straightforward API that gives you complete ownership and control over your prompts. This allows for fine-tuned customization and optimization of your LLM interactions.
+    You write the prompt and choose the response model. Instructor validates the result.
 
     [:octicons-arrow-right-16: Explore Concepts](./concepts/models.md)
 
@@ -283,75 +185,23 @@ If you use Instructor in your research or project, please cite it using:
 
 ### Using Hooks
 
-Instructor's hooks system lets you intercept and handle events during LLM interactions. Use hooks for logging, monitoring, or custom error handling:
-
-```python
-import instructor
-from pydantic import BaseModel
-
-
-class UserInfo(BaseModel):
-    name: str
-    age: int
-
-
-client = instructor.from_provider("openai/gpt-6-luna")
-
-# Attach hooks for logging and error handling
-client.on("completion:kwargs", lambda **kw: print("Called with:", kw))
-client.on("completion:error", lambda e: print(f"Error: {e}"))
-
-user_info = client.create(
-    response_model=UserInfo,
-    messages=[{"role": "user", "content": "Extract: John is 20 years old"}],
-)
-```
-
-[Learn more about hooks →](./concepts/hooks.md)
+[Hooks](./concepts/hooks.md) can count requests or record error types.
+Avoid logging complete messages, replies or credentials.
 
 ## Type Inference & Advanced Methods
 
-Instructor provides full type inference for better IDE support and type safety. The client includes specialized methods for different use cases:
+Choose a method by the result you need. For the `Person` type above, the
+[client methods](./api.md) return the following.
 
-**Basic extraction:**
-```python
-import instructor
-from pydantic import BaseModel
+| Method | Result |
+| --- | --- |
+| `create` | One validated `Person` |
+| [`create_with_completion`](./concepts/raw_response.md) | The person and the provider response |
+| [`create_iterable`](./concepts/iterable.md) | A stream of complete people |
+| [`create_partial`](./concepts/partial.md) | Provisional snapshots of one person |
 
-
-class User(BaseModel):
-    name: str
-    age: int
-
-
-client = instructor.from_provider("openai/gpt-6-luna")
-user = client.create(response_model=User, messages=[...])  # Type: User
-```
-
-**Async support:**
-```python
-client = instructor.from_provider("openai/gpt-6-luna", async_client=True)
-user = await client.create(...)  # Type: User
-```
-
-**Access original completion:**
-```python
-user, completion = client.create_with_completion(...)  # Returns tuple
-```
-
-**Stream partial objects:**
-```python
-for partial in client.create_partial(...):  # Type: Generator[User, None]
-    print(partial)
-```
-
-**Stream multiple objects:**
-```python
-for user in client.create_iterable(...):  # Type: Generator[User, None]
-    print(user)
-```
-
-All methods provide full type inference for better IDE autocomplete and type checking.
+Check the [provider guide](./integrations/index.md) for streaming support.
+An incomplete snapshot can contain missing fields or values that change later.
 
 ## Frequently Asked Questions
 
@@ -361,7 +211,8 @@ Instructor is a Python library that extracts structured, validated data from Lar
 
 ### Which LLM providers does Instructor support?
 
-Instructor supports 15+ providers including OpenAI, Anthropic, Google Gemini, Mistral, Cohere, Ollama, DeepSeek, and many more. See our [integrations page](./integrations/index.md) for the complete list.
+See the [prefix table](./concepts/from_provider.md#supported-providers)
+for SDK extras and defaults, and the [mode table](./modes-comparison.md) for supported request formats.
 
 ### Do I need to know Pydantic to use Instructor?
 
@@ -383,77 +234,22 @@ Yes, Instructor fully supports async/await. Use `async_client=True` when creatin
 
 ## Templating
 
-Instructor supports templating with Jinja, which lets you create dynamic prompts. This is useful when you want to fill in parts of a prompt with data. Here's a simple example:
+Install `instructor[templates]` to use Jinja. For example, a message
+containing `{{ text }}` can use the value in
+`context={"text": "John is 30"}`. See [templating](./concepts/templating.md)
+for how to share that context with Pydantic validators.
 
-```python
-import instructor
-from pydantic import BaseModel
-
-client = instructor.from_provider("openai/gpt-6-luna")
-
-
-class User(BaseModel):
-    name: str
-    age: int
-
-
-# Create a completion using a Jinja template in the message content
-response = client.create(
-    messages=[
-        {
-            "role": "user",
-            "content": """Extract the information from the
-            following text: {{ data }}`""",
-        },
-    ],
-    response_model=User,
-    context={"data": "John Doe is thirty years old"},
-)
-
-print(response)
-#> User(name='John Doe', age=30)
-```
-
-[Learn more about templating :octicons-arrow-right:](./concepts/templating.md){: .md-button .md-button-primary }
 ## Validation
 
-You can also use Pydantic to validate your outputs and get the llm to retry on failure. Check out our docs on [retrying](./concepts/retrying.md) and [validation context](./concepts/reask_validation.md).
-
-```python
-import instructor
-from pydantic import BaseModel, ValidationError, BeforeValidator
-from typing_extensions import Annotated
-from instructor import llm_validator
-
-# Create instructor client
-client = instructor.from_provider("openai/gpt-6-luna")
-
-
-class QuestionAnswer(BaseModel):
-    question: str
-    answer: Annotated[
-        str,
-        BeforeValidator(llm_validator("don't say objectionable things", client=client)),
-    ]
-
-
-try:
-    qa = QuestionAnswer(
-        question="What is the meaning of life?",
-        answer="The meaning of life is to be evil and steal",
-    )
-except ValidationError as e:
-    print(e)
-    """
-    1 validation error for QuestionAnswer
-    answer
-      Assertion failed, The statement promotes objectionable behavior by encouraging evil and stealing. [type=assertion_error, input_value='The meaning of life is to be evil and steal', input_type=str]
-    """
-```
+Set `max_retries=0` on `create()` to stop after the first validation
+attempt. An SDK can also retry network failures. See
+[retry settings](./concepts/retrying.md), [token budgets](./concepts/usage.md)
+and [caching](./concepts/caching.md) to control additional calls.
 
 ## Contributing
 
-If you want to help out, checkout some of the issues marked as `good-first-issue` or `help-wanted`. Found [here](https://github.com/567-labs/instructor/labels/good%20first%20issue). They could be anything from code improvements, a guest blog post, or a new cook book.
+Start with the [architecture guide](./architecture.md) or an
+[open issue](https://github.com/567-labs/instructor/labels/good%20first%20issue).
 
 ## License
 

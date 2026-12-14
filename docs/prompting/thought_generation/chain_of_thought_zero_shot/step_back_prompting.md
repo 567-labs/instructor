@@ -1,6 +1,9 @@
 ---
+title: Identify the principles behind a problem
 description: "Step-back prompting is a two-step prompting technique that asks the LLM a step-back question to gather context for the query"
 ---
+
+# Identify the principles behind a problem
 
 How can we encourage an LLM to think through any high-level context required to answer a query? Step-back prompting encourages this in two steps:
 
@@ -20,10 +23,10 @@ Note that the step-back question is also generated using an LLM query.
 Step-back prompting has been shown to improve scores on reasoning benchmarks for PaLM-2L and GPT-4.<sup><a href="https://arxiv.org/abs/2406.06608">\*</a></sup>
 
 ```python
-import openai
 import instructor
 from pydantic import BaseModel
-from typing import Iterable, Literal
+from typing import Literal
+from collections.abc import Iterable
 
 client = instructor.from_provider("openai/gpt-6-luna")
 
@@ -51,7 +54,7 @@ def generate_stepback_question():
         messages=[
             {
                 "role": "user",
-                "content": f"""
+                "content": """
                 You are an expert at world knowledge. Your task is to step back
                 and paraphrase a question to a more generic step-back question,
                 which is easier to answer.
@@ -142,7 +145,7 @@ if __name__ == "__main__":
     #> school='Yale University'
 ```
 
-### References
+## References
 
 <sup id="ref-1">1</sup>: [Take a Step Back: Evoking Reasoning via Abstraction in Large Language Models](https://arxiv.org/abs/2310.06117)
 

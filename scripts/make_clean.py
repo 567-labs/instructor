@@ -93,7 +93,7 @@ def process_markdown_files(docs_dir: str = "docs", dry_run: bool = False) -> Non
                     original_lines = original_content.split("\n")
                     cleaned_lines = cleaned_content.split("\n")
                     for i, (orig, clean) in enumerate(
-                        zip(original_lines, cleaned_lines)
+                        zip(original_lines, cleaned_lines, strict=False)
                     ):
                         if orig != clean:
                             print(f"  Line {i + 1}:")
@@ -117,7 +117,7 @@ def process_markdown_files(docs_dir: str = "docs", dry_run: bool = False) -> Non
             print(f"Error processing {md_file}: {e}")
 
     action_text = "would be" if dry_run else "were"
-    print(f"\nProcessing complete!")
+    print("\nProcessing complete!")
     print(f"Total files processed: {processed_count}")
     print(f"Files {action_text} modified: {modified_count}")
 

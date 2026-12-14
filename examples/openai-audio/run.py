@@ -1,35 +1,35 @@
+"""Extract a name and age from spoken audio."""
+
+from pathlib import Path
+
 from openai import OpenAI
 from pydantic import BaseModel
-import instructor
-from instructor.processing.multimodal import Audio
-import base64
 
-client = instructor.from_openai(OpenAI())
+from instructor import Audio, from_openai
 
 
 class Person(BaseModel):
-    name: str
-    age: int
+    name: str | None
+    age: int | None
 
 
-with open("./output.wav", "rb") as f:
-    encoded_string = base64.b64encode(f.read()).decode("utf-8")
-
-resp = client.chat.completions.create(
-    model="gpt-audio-1.5",
-    response_model=Person,
-    modalities=["text"],
-    audio={"voice": "alloy", "format": "wav"},
-    messages=[
-        {
-            "role": "user",
-            "content": [
-                "Extract the following information from the audio",
-                Audio.from_path("./output.wav"),
+def extract(path: Path) -> Person:
+    audio = Audio.from_path(path)
+    with OpenAI() as sdk:
+        return from_openai(sdk, model="gpt-audio-1.5").create(
+            response_model=Person,
+            modalities=["text"],
+            messages=[
+                {
+                    "role": "user",
+                    "content": [
+                        "Extract the name and age. Use null for missing details.",
+                        audio,
+                    ],
+                }
             ],
-        },
-    ],
-)  # type: ignore
+        )
 
-print(resp)
-# > Person(name='Jason', age=20)
+
+if __name__ == "__main__":
+    print(extract(Path(__file__).with_name("output.wav")))

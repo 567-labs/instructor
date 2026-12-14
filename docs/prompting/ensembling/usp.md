@@ -1,6 +1,9 @@
 ---
+title: Universal self-prompting
 description: "Universal Self Prompting is a technique that aims to use unlabeled data to generate exemplars and a more complicated scoring function to select them."
 ---
+
+# Universal self-prompting
 
 Universal Self Prompting is a two stage process similar to [Consistency Based Self Adaptive Prompting (COSP)](../few_shot/cosp.md). Here is a breakdown of the two stages.
 

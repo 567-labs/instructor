@@ -185,3 +185,6 @@ check_zero_width_chars.py
 *_SUGGESTIONS.md
 ORGANIZED_SUGGESTIONS.md
 *.orig
+
+# Local documentation metadata cache
+/sitemap.yaml

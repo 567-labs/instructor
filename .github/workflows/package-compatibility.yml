@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   installed-package:
-    name: Wheel / Python ${{ matrix.python }} / ${{ matrix.sdk }} / ${{ matrix.extras || 'core' }}
+    name: Wheel / Python ${{ matrix.python }} / ${{ matrix.sdk }} / ${{ matrix.extras || 'legacy' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -23,11 +23,15 @@ jobs:
             sdk: latest
           - python: "3.11"
             sdk: latest
+            extras: profiles
           - python: "3.14"
             sdk: latest
+          - python: "3.15"
+            sdk: latest
+            extras: typing
           - python: "3.11"
             sdk: latest
-            extras: google-genai
+            extras: legacy,google-genai
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

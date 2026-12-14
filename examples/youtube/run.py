@@ -6,8 +6,6 @@ from rich.console import Console
 from rich.table import Table
 from rich.live import Live
 
-client = instructor.from_openai(OpenAI())
-
 
 class Chapter(BaseModel):
     start_ts: float = Field(
@@ -28,21 +26,15 @@ class Chapter(BaseModel):
 
 
 def get_youtube_transcript(video_id: str) -> str:
-    try:
-        transcript = YouTubeTranscriptApi.get_transcript(video_id)
-        return " ".join(
-            [f"ts={entry['start']} - {entry['text']}" for entry in transcript]
-        )
-    except Exception as e:
-        print(f"Error fetching transcript: {e}")
-        return ""
+    transcript = YouTubeTranscriptApi().fetch(video_id)
+    return "\n".join(f"ts={entry.start} - {entry.text}" for entry in transcript)
 
 
-def extract_chapters(transcript: str):
+def extract_chapters(transcript: str, sdk: OpenAI):
     class Chapters(BaseModel):
         chapters: list[Chapter]
 
-    return client.chat.completions.create_partial(
+    return instructor.from_openai(sdk).create_partial(
         model="gpt-6-luna",  # You can experiment with different models
         response_model=Chapters,
         messages=[
@@ -56,20 +48,16 @@ def extract_chapters(transcript: str):
 
 
 if __name__ == "__main__":
-    video_id = input("Enter a Youtube Url: ")
-    video_id = video_id.split("v=")[1]
+    video_id = input("YouTube video ID: ").strip()
     console = Console()
 
-    with console.status("[bold green]Processing YouTube URL...") as status:
+    with (
+        OpenAI() as sdk,
+        console.status("[bold green]Processing YouTube URL...") as status,
+    ):
         transcripts = get_youtube_transcript(video_id)
         status.update("[bold blue]Generating Clips...")
-        chapters = extract_chapters(transcripts)
-
-        table = Table(title="Video Chapters")
-        table.add_column("Title", style="magenta")
-        table.add_column("Description", style="green")
-        table.add_column("Start", style="cyan")
-        table.add_column("End", style="cyan")
+        chapters = extract_chapters(transcripts, sdk)
 
         with Live(refresh_per_second=4) as live:
             for extraction in chapters:
@@ -86,8 +74,10 @@ if __name__ == "__main__":
                     new_table.add_row(
                         chapter.title,
                         chapter.summary,
-                        f"{chapter.start_ts:.2f}" if chapter.start_ts else "",
-                        f"{chapter.end_ts:.2f}" if chapter.end_ts else "",
+                        f"{chapter.start_ts:.2f}"
+                        if chapter.start_ts is not None
+                        else "",
+                        f"{chapter.end_ts:.2f}" if chapter.end_ts is not None else "",
                     )
                     new_table.add_row("", "", "", "")  # Add an empty row for spacing
 

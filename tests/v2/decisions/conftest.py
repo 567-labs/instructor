@@ -2,32 +2,40 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import json
-import threading
 from typing import Any
 
+import httpx
 import pytest
+
+from tests._http_server import QuietHandler, serve
+from tests.v2.decisions._routes import ROUTES, TYPESAFE, Route
 
 
 @dataclass
 class DecisionEndpoint:
     url: str = ""
     response: Any = field(default_factory=dict)
-    response_body: bytes | None = None
     status: int = 200
     calls: list[dict[str, Any]] = field(default_factory=list)
+
+    def connect(self, route: Route, transport, key="local-only", **options):
+        return route.connect(transport, key, endpoint=self.url + route.path, **options)
+
+
+@pytest.fixture(scope="session", params=ROUTES, ids=lambda r: r.provider)
+def route(request) -> Route:
+    return request.param
 
 
 @pytest.fixture
 def decision_endpoint() -> Iterator[DecisionEndpoint]:
     endpoint = DecisionEndpoint()
 
-    class Handler(BaseHTTPRequestHandler):
+    class Handler(QuietHandler):
         def parse_request(self) -> bool:
             if not super().parse_request():
                 return False
-            self.record = {
+            self.record: dict[str, Any] = {
                 "method": self.command,
                 "path": self.path,
                 "authorization": self.headers.get("Authorization"),
@@ -37,32 +45,21 @@ def decision_endpoint() -> Iterator[DecisionEndpoint]:
             return True
 
         def do_POST(self) -> None:
-            self.record["body"] = json.loads(
-                self.rfile.read(int(self.headers["Content-Length"]))
-            )
-            body = (
-                json.dumps(endpoint.response).encode()
-                if endpoint.response_body is None
-                else endpoint.response_body
-            )
-            self.send_response(endpoint.status)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            self.record["body"] = self.read_json()
+            self.send_json(endpoint.response, endpoint.status)
 
-        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002, ARG002
-            pass
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(
-        target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
-    )
-    thread.start()
-    endpoint.url = f"http://127.0.0.1:{server.server_port}"
-    try:
+    with serve(Handler) as url:
+        endpoint.url = url
         yield endpoint
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join()
+
+
+@pytest.fixture
+async def http_client(asynchronous, own_sdk):
+    factory = httpx.AsyncClient if asynchronous else httpx.Client
+    return await own_sdk(factory(trust_env=False, timeout=60))
+
+
+@pytest.fixture
+def jev(decision_endpoint):
+    with httpx.Client(trust_env=False) as http, decision_endpoint.connect(TYPESAFE, http) as client:
+        yield client

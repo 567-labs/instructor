@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import subprocess
 import sys
@@ -20,9 +21,12 @@ class UnitGroup(NamedTuple):
 UNIT_GROUPS = {
     "focused": UnitGroup(
         (
+            "tests/cli",
             "tests/coverage",
             "tests/test_batch_processor_coverage.py",
             "tests/v2/decisions",
+            "tests/v2/test_responses_native.py",
+            "tests/v2/test_handlers_parametrized.py",
         ),
         2,
     ),
@@ -50,16 +54,21 @@ def pytest_arguments(name: str) -> list[str]:
         for path in separate
         if any(path.startswith(root + "/") for root in roots)
     )
-    args.extend(
-        ["--asyncio-mode=auto", "--strict-config", "--strict-markers", "-m", "not llm"]
-    )
+    args.extend(["--strict-config", "--strict-markers", "-m", "not llm"])
+    categories = ["DeprecationWarning", "PendingDeprecationWarning", "FutureWarning"]
     if name == "focused":
+        categories += [
+            "pytest.PytestUnraisableExceptionWarning",
+            "pytest.PytestUnhandledThreadExceptionWarning",
+        ]
+    for category in categories:
+        args.extend(["-W", f"error::{category}"])
+    if name == "focused" and sys.version_info[:2] in ((3, 14), (3, 15)):
+        # Show Cohere 7.3.2's two constructor warnings. All other deprecations still fail.
         args.extend(
             [
                 "-W",
-                "error::pytest.PytestUnraisableExceptionWarning",
-                "-W",
-                "error::pytest.PytestUnhandledThreadExceptionWarning",
+                "default:'asyncio.iscoroutinefunction' is deprecated:DeprecationWarning:cohere.client",
             ]
         )
     return args
@@ -83,6 +92,7 @@ def main() -> None:
         env = {
             **os.environ,
             "COVERAGE_FILE": str(data),
+            "INSTRUCTOR_CI_WORKERS": str(workers),
             "COVERAGE_RCFILE": str(Path(".coveragerc").resolve()),
             "INSTRUCTOR_CI_BRANCH_COVERAGE": str(
                 int(args.group != "focused" or sys.version_info[:2] == (3, 11))
@@ -102,18 +112,15 @@ def main() -> None:
         subprocess.run([sys.executable, *pytest], env=env, check=True)
         subprocess.run([*coverage, "combine", str(directory)], env=env, check=True)
         if args.group == "focused":
-            report = directory / "coverage.json"
-            subprocess.run([*coverage, "json", "-o", str(report)], env=env, check=True)
-            subprocess.run(
-                [
-                    sys.executable,
-                    "scripts/check_statement_coverage.py",
-                    str(report),
-                    "90",
-                ],
-                env=env,
-                check=True,
+            report = subprocess.check_output([*coverage, "json", "-o", "-"], env=env)
+            totals = json.loads(report)["totals"]
+            covered, total = totals["covered_lines"], totals["num_statements"]
+            percent = 100 * covered / total if total else 0
+            print(
+                f"Statement coverage {percent:.2f}% with {total - covered} missing lines"
             )
+            if percent < 90:
+                raise SystemExit("Focused tests must cover at least 90% of statements")
         data.replace(destination)
 
 

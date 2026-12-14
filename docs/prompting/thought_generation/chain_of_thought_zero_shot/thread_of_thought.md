@@ -1,6 +1,9 @@
 ---
+title: Work through a long source in sections
 description: "Thread of Thought helps models ignore irrelevant context in their prompt, improving overall response quality and relevance"
 ---
+
+# Work through a long source in sections
 
 By encouraging our model to examine each source in the provided context, we can help mitigate the impact of irrelevant context. This improves reasoning performance and the final output. This is known as Thread Of Thought <sup><a href="https://arxiv.org/pdf/2311.08734">1</a></sup>.
 
@@ -14,10 +17,11 @@ We can implement Thread Of Thought using the following template.
 
 We can implement this using `instructor` as seen below.
 
-```python hl_lines="42-43"
+```python hl_lines="40-41"
 import instructor
 from pydantic import BaseModel, Field
 from textwrap import dedent
+
 client = instructor.from_provider("openai/gpt-6-luna")
 
 
@@ -30,21 +34,20 @@ class ThreadOfThoughtResponse(BaseModel):
 
 
 def analyze_context_and_generate_response(query: str, context: list[str]):
+    sources = "\n".join(context)
     return client.create(
         model="gpt-6-luna",
         response_model=ThreadOfThoughtResponse,
         messages=[
             {
                 "role": "system",
-                "content": dedent(
-                    f"""
+                "content": dedent(f"""
                     You are an expert Question Answerer.
 
                     Here are all of the sources that you should refer to
                     for context:
-                    {'\n'.join(context)}
-                """
-                ),
+                    {sources}
+                """),
             },
             {
                 "role": "user",
@@ -52,12 +55,10 @@ def analyze_context_and_generate_response(query: str, context: list[str]):
             },
             {
                 "role": "assistant",
-                "content": dedent(
-                    """
+                "content": dedent("""
                     Navigate through the context incrementally,
                     identifying and summarizing relevant portions.
-                    """
-                ),
+                    """),
             },
         ],
     )

@@ -1,5 +1,3 @@
-"""Legacy Mistral provider path backed by v2."""
+from instructor.providers._compat import legacy_paths
 
-from instructor.providers._compat import make_getattr
-
-__getattr__ = make_getattr("mistral", ("client", "handlers", "multimodal"))
+__getattr__, _helpers = legacy_paths("mistral", "handlers", "multimodal")

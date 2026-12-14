@@ -1,14 +1,19 @@
 ---
-title: Logging and Monitoring with Instructor - Debug Guide
-description: Implement comprehensive logging for Instructor LLM calls. Track API usage, debug issues, and monitor performance with DEBUG level logging.
+title: Inspect requests with logging
+description: Check the chosen provider and mode, inspect response processing and control logging of private data.
 ---
 
-Enable DEBUG on the Instructor logger to inspect request preparation and response processing. The request helper logs the mode and response model. Provider SDKs and HTTP clients have their own loggers. Enabling DEBUG on the root logger can also capture their HTTP headers and payloads.
+# Inspect requests with logging
+
+Enable DEBUG on the `instructor` logger to inspect the mode and
+response model. Provider SDKs and HTTP clients have their own loggers.
+Enabling DEBUG on the root logger can also capture HTTP headers and
+payloads. For per-attempt metrics, use [hooks](hooks.md).
 
 ```python
-import instructor
 import logging
 
+import instructor
 from pydantic import BaseModel
 
 # Set logging to DEBUG
@@ -28,7 +33,7 @@ user = client.create(
     messages=[
         {"role": "user", "content": "Extract Jason is 25 years old"},
     ],
-)  # type: ignore
+)
 ```
 
 ## Inspecting raw responses
@@ -41,8 +46,9 @@ loggers have separate settings.
 
 ## Provider initialization logs
 
-`from_provider()` now emits structured logs at the `INFO` level when a provider
-is initialized. Enable logging to see which provider and model are being used.
+`from_provider()` logs the supplied prefix and model at the `INFO` level.
+This identifies the requested provider. For the selected adapter and mode,
+inspect `client.provider` and `client.mode`. See [how providers are matched](from_provider.md).
 
 ```python
 import logging
@@ -53,7 +59,7 @@ logging.basicConfig(level=logging.INFO)
 instructor.from_provider("openai/gpt-6-luna")
 ```
 
-Example output:
+Look for these entries in the log.
 
 ```
 INFO:instructor.auto_client:Initializing openai provider with model gpt-6-luna

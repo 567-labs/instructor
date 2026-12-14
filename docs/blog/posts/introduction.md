@@ -22,15 +22,19 @@ Language models have seen significant growth. Using them effectively often requi
 
 <!-- more -->
 
+*Examples updated for [Instructor 2.0](../../concepts/migration.md) in December 2026.*
+
 ## The Problem with Existing LLM Frameworks
 
-Current frameworks for Language Learning Models (LLMs) have complex setups. Developers find it hard to control interactions with language models. Some frameworks require complex JSON Schema setups.
+Current frameworks for large language models (LLMs) have complex setups. Developers find it hard to control interactions with language models. Some frameworks require complex JSON Schema setups.
 
 ## The OpenAI Function Calling Game-Changer
 
 OpenAI's Function Calling feature provides a constrained interaction model. However, it has its own complexities, mostly around JSON Schema.
 
 ## Why Pydantic?
+
+Install `instructor[openai]` and set `OPENAI_API_KEY` to try the example.
 
 Instructor uses Pydantic to simplify the interaction between the programmer and the language model.
 
@@ -43,7 +47,7 @@ import pydantic
 import instructor
 
 # Enables the response_model
-client = instructor.from_provider("openai/gpt-5-nano")
+client = instructor.from_provider("openai/gpt-6-luna")
 
 
 class UserDetail(pydantic.BaseModel):
@@ -55,7 +59,6 @@ class UserDetail(pydantic.BaseModel):
 
 
 user: UserDetail = client.create(
-    model="gpt-5.4-mini",
     response_model=UserDetail,
     messages=[
         {"role": "user", "content": "Extract Jason is 25 years old"},
@@ -65,19 +68,20 @@ user: UserDetail = client.create(
 
 ## Simplifying Validation Flow with Pydantic
 
-Pydantic validators simplify features like re-asking or self-critique. This makes these tasks less complex compared to other frameworks.
+A [semantic check](../../concepts/semantic_validation.md) calls the model
+again to judge one field. Use the same client configured above.
 
 ```python
-from typing_extensions import Annotated
-from pydantic import BaseModel, BeforeValidator
+from typing import Annotated
+from pydantic import BaseModel, AfterValidator
 from instructor import llm_validator
 
 
-class QuestionAnswerNoEvil(BaseModel):
+class QuestionAnswer(BaseModel):
     question: str
     answer: Annotated[
         str,
-        BeforeValidator(llm_validator("don't say objectionable things")),
+        AfterValidator(llm_validator("Use respectful language", client=client)),
     ]
 ```
 
@@ -104,11 +108,11 @@ class UserDetail(BaseModel):
     id: int
     age: int
     name: str
-    friends: List[int]
+    friends: list[int]
 
 
 class UserRelationships(BaseModel):
-    users: List[UserDetail]
+    users: list[UserDetail]
 ```
 
 ### Using Enums
@@ -133,9 +137,6 @@ class UserDetail(BaseModel):
 ### Flexible Schemas
 
 ```python
-from typing import List
-
-
 class Property(BaseModel):
     key: str
     value: str
@@ -144,14 +145,14 @@ class Property(BaseModel):
 class UserDetail(BaseModel):
     age: int
     name: str
-    properties: List[Property]
+    properties: list[Property]
 ```
 
-### Chain of Thought
+### Source evidence {#chain-of-thought}
 
 ```python
 class TimeRange(BaseModel):
-    chain_of_thought: str
+    source_quote: str
     start_time: int
     end_time: int
 
@@ -193,7 +194,6 @@ async def get_user(user_id: int) -> UserDetails:
 ```python
 def extract_user(text: str) -> UserDetails:
     return client.chat.completions.create(
-        model="gpt-4.1-mini",
         response_model=UserDetails,
         messages=[{"role": "user", "content": text}],
     )
@@ -202,10 +202,8 @@ def extract_user(text: str) -> UserDetails:
 ### Response Modeling
 
 ```python
-class MaybeUser(BaseModel):
-    result: Optional[UserDetail]
-    error: bool
-    message: Optional[str]
+class LookupResult(BaseModel):
+    user: UserDetails | None
 ```
 
 ## Conclusion

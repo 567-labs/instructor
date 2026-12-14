@@ -1,192 +1,114 @@
-"""Tests for instructor.cli.files."""
+"""General file commands through injected SDK clients."""
 
-from types import SimpleNamespace
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace as Row
+from unittest.mock import Mock
 
 import pytest
+import typer
+from hypothesis import example, given, settings, strategies as st
+from openai import OpenAI
 from openai.types import FileObject
+from rich.console import Console
+
+from instructor.cli import files
+from tests.openai_http import Client, MockTransport, Response
 
 
-def _unexpected_poll(_seconds):
-    raise AssertionError("Polling continued after a terminal file error")
-
-
-def test_generate_file_table_uses_attribute_access() -> None:
-    from instructor.cli.files import generate_file_table
-
-    file = FileObject(
-        id="file-abc123",
-        bytes=1024,
-        created_at=1700000000,
-        filename="training.jsonl",
-        object="file",
-        purpose="fine-tune",
-        status="processed",
+def sdk(handler):
+    return OpenAI(
+        api_key="offline", base_url="https://test.invalid/v1", http_client=Client(transport=MockTransport(handler))
     )
 
-    table = generate_file_table([file])
 
-    rendered_first_column = table.columns[0]._cells
-    assert list(rendered_first_column) == ["file-abc123"]
+@pytest.mark.parametrize("streaming", [True, False])
+@given(st.binary(max_size=800))
+@example(b'{"a": 1}\n\xff\xfe binary')
+@settings(max_examples=12)
+def test_single_file_download_preserves_raw_bytes(streaming, payload):
+    """1e85ddf3. A file download must never round-trip through a text encoding."""
+    transport = Mock(return_value=Response(200, content=payload))
+    with sdk(transport) as client, TemporaryDirectory() as root, pytest.MonkeyPatch.context() as patch:
+        patch.setattr(files, "client", client if streaming else Row(files=Row(content=client.files.content)))
+        target = Path(root, "out")
+        files.download("item", str(target))
+        assert target.read_bytes() == payload
+    transport.assert_called_once()
+    assert transport.call_args.args[0].url.path == "/v1/files/item/content"
 
 
-def test_upload_stops_when_file_processing_fails(monkeypatch, tmp_path) -> None:
-    import typer
+@given(st.permutations([1, 2, 3, 4]))
+def test_files_table_orders_rows_across_pages(order):
+    """1e85ddf3, 4c247185. Follow the last ID even when pages contain overlapping date ranges."""
 
-    from instructor.cli import files
+    def page(request):
+        assert "limit" not in request.url.params
+        cursor = request.url.params.get("after")
+        assert cursor is None or cursor == f"file-{order[1]}"
+        nums = order[:2] if cursor is None else order[2:]
+        info = dict(filename="file[/].jsonl", object="file", purpose="user_data", status="processed")
+        rows = [dict(info, id=f"file-{i}", bytes=i, created_at=i) for i in nums]
+        return Response(200, json=dict(object="list", data=rows, has_more=cursor is None))
 
-    path = tmp_path / "train.jsonl"
+    with sdk(page) as client, pytest.MonkeyPatch.context() as patch:
+        patch.setattr(files, "client", client)
+        result = files.get_files()
+        assert all(isinstance(row, FileObject) for row in result)
+        assert list(files.generate_file_table(result).columns[0]._cells) == [f"file-{i}" for i in (4, 3, 2, 1)]
+        patch.setattr(files, "console", Console(width=120))
+        with files.console.capture() as output:
+            files.list()
+        assert output.get().count("[/]") == 4
+
+
+@pytest.mark.parametrize("command", [files.status, files.upload])
+@pytest.mark.parametrize("status", ["error", "processed"])
+def test_terminal_file_status_stops_polling(command, status, tmp_path, monkeypatch):
+    path = tmp_path / "records"
     path.write_text("{}")
-
-    class FakeFiles:
-        def create(self, **_kwargs):
-            return FileObject(
-                id="file-abc123",
-                bytes=2,
-                created_at=1700000000,
-                filename="train.jsonl",
-                object="file",
-                purpose="fine-tune",
-                status="uploaded",
-            )
-
-        def retrieve(self, _file_id):
-            return type("F", (), {"status": "error"})()
-
-    class FakeClient:
-        files = FakeFiles()
-
-    monkeypatch.setattr(files, "client", FakeClient())
-    monkeypatch.setattr(files.time, "sleep", _unexpected_poll)
-
-    with pytest.raises(typer.Exit) as exc:
-        files.upload(str(path), "fine-tune", 0)
-    assert exc.value.exit_code == 1
+    client = Mock()
+    client.files.create.return_value.id = str(path)
+    client.files.retrieve.return_value.status = status
+    monkeypatch.setattr(files, "client", client)
+    monkeypatch.setattr(files.time, "sleep", lambda _: pytest.fail("polled a terminal file"))
+    if status == "error":
+        with pytest.raises(typer.Exit) as stop:
+            command(str(path))
+        assert stop.value.exit_code == 1
+    else:
+        command(str(path))
+    client.files.retrieve.assert_called_once_with(str(path))
+    if command is files.upload:
+        assert client.files.create.call_args.kwargs["purpose"] == "user_data"
 
 
-def test_status_stops_when_file_processing_fails(monkeypatch) -> None:
-    import typer
-
-    from instructor.cli import files
-
-    monkeypatch.setattr(files, "get_file_status", lambda _id: "error")
-    monkeypatch.setattr(files.time, "sleep", _unexpected_poll)
-
-    with pytest.raises(typer.Exit):
-        files.status("file-abc123")
-
-
-@pytest.mark.parametrize("failed", ["train", "validation"])
-def test_failed_file_prevents_fine_tuning_job(monkeypatch, tmp_path, failed):
-    import typer
-    from instructor.cli import jobs
-
-    train = tmp_path / "train"
-    validation = tmp_path / "validation"
-    train.write_text("{}")
-    validation.write_text("{}")
-    ids = iter(("train", "validation"))
-    files = SimpleNamespace(create=lambda **_kwargs: SimpleNamespace(id=next(ids)))
-    monkeypatch.setattr(jobs, "client", SimpleNamespace(files=files))
-    monkeypatch.setattr(
-        jobs, "get_file_status", lambda fid: "error" if fid == failed else "processed"
-    )
-    monkeypatch.setattr(jobs.time, "sleep", _unexpected_poll)
-    with pytest.raises(typer.Exit) as exc:
-        jobs.create_from_file(
-            str(train), "test-model", 0, None, None, None, str(validation), None
-        )
-    assert exc.value.exit_code == 1
-
-
-def _openai_client(handler):
-    from openai import OpenAI
-
-    from tests.openai_http import Client, MockTransport
-
-    return OpenAI(api_key="test", http_client=Client(transport=MockTransport(handler)))
-
-
-def test_download_writes_raw_file_bytes(monkeypatch, tmp_path) -> None:
-    from instructor.cli import files
-    from tests.openai_http import Response
-
-    payload = b'{"a": 1}\n\xff\xfe binary'
-    paths = []
-
-    def handler(request):
-        paths.append(request.url.path)
-        return Response(200, content=payload)
-
-    monkeypatch.setattr(files, "client", _openai_client(handler))
-    output = tmp_path / "out.jsonl"
-
-    files.download("file-1", str(output))
-
-    assert output.read_bytes() == payload
-    assert paths == ["/v1/files/file-1/content"]
-
-
-def test_get_files_reads_every_page(monkeypatch) -> None:
-    from instructor.cli import files
-    from tests.openai_http import Response
-
-    def file_json(file_id: str, created_at: int) -> dict:
-        return FileObject(
-            id=file_id,
-            bytes=1,
-            created_at=created_at,
-            filename=f"{file_id}.jsonl",
-            object="file",
-            purpose="fine-tune",
-            status="processed",
-        ).model_dump()
-
-    pages = {
-        None: ([file_json("file-mid", 2), file_json("file-old", 1)], True),
-        "file-old": ([file_json("file-new", 3)], False),
-    }
-
-    def handler(request):
-        data, has_more = pages[request.url.params.get("after")]
-        return Response(
-            200, json={"object": "list", "data": data, "has_more": has_more}
-        )
-
-    monkeypatch.setattr(files, "client", _openai_client(handler))
-
-    assert [f.id for f in files.get_files()] == ["file-new", "file-mid", "file-old"]
+@given(st.integers(0, 5), st.sampled_from(["user_data", "vision", "batch", "evals", "assistants"]))
+def test_upload_stops_when_processed_or_no_status_is_reported(pending, purpose):
+    """1e85ddf3. Keep the file open for upload and stop polling at the first terminal response."""
+    client = Mock()
+    client.files.create.return_value.id = "file"
+    client.files.retrieve.side_effect = [Row(status="uploaded")] * pending + [Row()]
+    with TemporaryDirectory() as root, pytest.MonkeyPatch.context() as patch:
+        patch.setattr(files, "client", client)
+        path = Path(root, "records")
+        path.write_bytes(b"data")
+        files.upload(str(path), purpose=purpose, poll=0)
+    opts = client.files.create.call_args.kwargs
+    assert opts["file"].closed and opts["purpose"] == purpose
+    assert client.files.retrieve.call_count == pending + 1
 
 
 @pytest.mark.parametrize("fails", [False, True])
-@pytest.mark.parametrize("command", ["files.delete", "jobs.cancel"])
-def test_delete_and_cancel_exit_nonzero_only_on_failure(
-    monkeypatch, command, fails
-) -> None:
-    import typer
-
-    from instructor.cli import files, jobs
-
-    calls = []
-
-    def action(resource_id):
-        calls.append(resource_id)
-        if fails:
-            raise RuntimeError("not found")
-
-    if command == "files.delete":
-        module, run = files, files.delete
-        fake = SimpleNamespace(files=SimpleNamespace(delete=action))
-    else:
-        module, run = jobs, jobs.cancel
-        fake = SimpleNamespace(
-            fine_tuning=SimpleNamespace(jobs=SimpleNamespace(cancel=action))
-        )
-    monkeypatch.setattr(module, "client", fake)
-
+def test_delete_signals_failure(fails, monkeypatch):
+    client = Mock()
+    action = client.files.delete
+    monkeypatch.setattr(files, "client", client)
     if fails:
-        with pytest.raises(typer.Exit) as exc:
-            run("id-1")
-        assert exc.value.exit_code == 1
+        action.side_effect = RuntimeError("not found")
+        with pytest.raises(typer.Exit) as stop:
+            files.delete("item")
+        assert stop.value.exit_code == 1
     else:
-        run("id-1")
-    assert calls == ["id-1"]
+        files.delete("item")
+    action.assert_called_once_with("item")

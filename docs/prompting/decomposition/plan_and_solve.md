@@ -1,6 +1,9 @@
 ---
+title: Plan and solve a task
 description: "Plan and Solve involves the use of an improved zero-shot CoT prompt. This generates more robust reasoning processes than standard Zero-Shot CoT on multiple reasoning datasets"
 ---
+
+# Plan and solve a task
 
 Plan and Solve<sup><a href="https://arxiv.org/pdf/2305.04091">1</a></sup> improves the use of an improved Zero-Shot Chain Of Thought (CoT) prompt which adds more detailed instructions to the prompt given to these large language models.
 
@@ -23,9 +26,10 @@ This is a two step process which guides the LLM to pay more attention to calcula
 
 We can implement this using `instructor` as seen below.
 
-```python hl_lines="26-34 67"
+```python hl_lines="27-35 68"
 import instructor
 from pydantic import BaseModel
+
 client = instructor.from_provider("openai/gpt-6-luna")
 
 
@@ -146,6 +150,6 @@ if __name__ == "__main__":
     """
 ```
 
-### References
+## References
 
 <sup id="ref-1">1</sup>: [Plan-and-Solve Prompting: Improving Zero-Shot Chain-of-Thought Reasoning by Large Language Models](https://arxiv.org/pdf/2305.04091)

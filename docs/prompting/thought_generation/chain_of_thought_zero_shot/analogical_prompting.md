@@ -1,6 +1,9 @@
 ---
+title: Generate analogous examples
 description: "Analogical Prompting aims to help improve model accuracy by getting a model to generate relevant exemplars before solving the problem"
 ---
+
+# Generate analogous examples
 
 Analogical Prompting<sup><a href="https://arxiv.org/pdf/2310.01714">1</a></sup> is a method that aims to get LLMs to generate examples that are relevant to the problem before starting to address the user's query.
 
@@ -18,10 +21,11 @@ This takes advantage of the various forms of knowledge that the LLM has acquired
 
 We can implement this using `instructor` as seen below with some slight modifications.
 
-```python hl_lines="33-36"
+```python hl_lines="33-35"
 from pydantic import BaseModel, Field
 import instructor
 from textwrap import dedent
+
 client = instructor.from_provider("openai/gpt-6-luna")
 
 
@@ -43,8 +47,7 @@ def analogical_prompting(query: str):
         messages=[
             {
                 "role": "user",
-                "content": dedent(
-                    f"""
+                "content": dedent(f"""
                 <problem>
                 {query}
                 </problem>
@@ -53,8 +56,7 @@ def analogical_prompting(query: str):
                 distinct problems. For each problem, describe
                 it and explain the solution before solving
                 the problem
-                """
-                ),
+                """),
             }
         ],
         model="gpt-6-luna",
@@ -119,6 +121,6 @@ if __name__ == "__main__":
     """
 ```
 
-### References
+## References
 
 <sup id="ref-1">1</sup>: [Large Language Models As Analogical Reasoners](https://arxiv.org/pdf/2310.01714)

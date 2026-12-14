@@ -4,15 +4,14 @@ import argparse
 import asyncio
 import gc
 import importlib.util
-from pathlib import Path
 import tracemalloc
 import weakref
+from pathlib import Path
 
 import pytest
 
 SPEC = importlib.util.spec_from_file_location(
-    "benchmark_local",
-    Path(__file__).resolve().parents[2] / "scripts/benchmark_local.py",
+    "benchmark_local", Path(__file__).resolve().parents[2] / "scripts/benchmark_local.py"
 )
 assert SPEC is not None and SPEC.loader is not None
 bench = importlib.util.module_from_spec(SPEC)

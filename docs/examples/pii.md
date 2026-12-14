@@ -1,221 +1,83 @@
 ---
-title: Extracting and Scrubbing PII Data with OpenAI
-description: Learn to extract and sanitize Personally Identifiable Information (PII) from documents using OpenAI's ChatCompletion model and Python.
+title: Find and replace personal information
+description: Extract exact text spans and replace repeated values in a single pass.
 ---
 
-# PII Data Extraction and Scrubbing
+# PII data extraction and scrubbing
 
 ## Overview
 
-This example demonstrates the usage of OpenAI's ChatCompletion model for the extraction and scrubbing of Personally Identifiable Information (PII) from a document. The code defines Pydantic models to manage the PII data and offers methods for both extraction and sanitation.
+The model sees the original document. Use synthetic data for this example.
+Before sending real records, check who may receive the data and what your
+provider, logs and caches retain. **A model can miss personal information.**
+Review the result before sharing it.
 
-## Defining the Structures
+## Defining the structures
 
-First, Pydantic models are defined to represent the PII data and the overall structure for PII data extraction.
+Ask for each distinct value exactly as written. Limit the placeholder
+labels to known categories so the model cannot put arbitrary text in a label.
 
-```python
-from typing import List
-from pydantic import BaseModel
+## Extracting PII data
 
-
-# Define Schemas for PII data
-class Data(BaseModel):
-    index: int
-    data_type: str
-    pii_value: str
-
-
-class PIIDataExtraction(BaseModel):
-    """
-    Extracted PII data from a document, all data_types should try to have consistent property names
-    """
-
-    private_data: List[Data]
-
-    def scrub_data(self, content: str) -> str:
-        """
-        Iterates over the private data and replaces the value with a placeholder in the form of
-        <{data_type}_{i}>
-        """
-        for i, data in enumerate(self.private_data):
-            content = content.replace(data.pii_value, f"<{data.data_type}_{i}>")
-        return content
-```
-
-## Extracting PII Data
-
-The OpenAI API is utilized to extract PII information from a given document.
+Install `instructor[openai]` and set `OPENAI_API_KEY` to run the example.
 
 ```python
+import re
+from typing import Literal
+
 import instructor
-
-# <%hide%>
-from typing import List
 from pydantic import BaseModel
 
 
-# Define Schemas for PII data
 class Data(BaseModel):
-    index: int
-    data_type: str
+    data_type: Literal["name", "email", "phone", "address", "date", "id", "other"]
     pii_value: str
 
 
 class PIIDataExtraction(BaseModel):
-    """
-    Extracted PII data from a document, all data_types should try to have consistent property names
-    """
-
-    private_data: List[Data]
+    private_data: list[Data]
 
     def scrub_data(self, content: str) -> str:
-        """
-        Iterates over the private data and replaces the value with a placeholder in the form of
-        <{data_type}_{i}>
-        """
+        replacements: dict[str, str] = {}
         for i, data in enumerate(self.private_data):
-            content = content.replace(data.pii_value, f"<{data.data_type}_{i}>")
-        return content
+            if data.pii_value.strip():
+                replacements.setdefault(data.pii_value, f"<{data.data_type}_{i}>")
+        if not replacements:
+            return content
+
+        values = sorted(replacements, key=len, reverse=True)
+        pattern = "|".join(re.escape(value) for value in values)
+        return re.sub(pattern, lambda match: replacements[match[0]], content)
 
 
-# <%hide%>
-
-client = instructor.from_provider("openai/gpt-6-luna")
-
-EXAMPLE_DOCUMENT = """
-# Fake Document with PII for Testing PII Scrubbing Model
-# (The content here)
-"""
-
-pii_data = client.create(
-    model="gpt-6-luna",
-    response_model=PIIDataExtraction,
-    messages=[
-        {
-            "role": "system",
-            "content": "You are a world class PII scrubbing model, Extract the PII data from the following document",
-        },
-        {
-            "role": "user",
-            "content": EXAMPLE_DOCUMENT,
-        },
-    ],
-)  # type: ignore
-
-print("Extracted PII Data:")
-#> Extracted PII Data:
-print(pii_data.model_dump_json())
-"""
-{"private_data":[{"index":1,"data_type":"Name","pii_value":"John Doe"},{"index":2,"data_type":"Email","pii_value":"john.doe@example.com"},{"index":3,"data_type":"Phone","pii_value":"+1234567890"},{"index":4,"data_type":"Address","pii_value":"1234 Elm Street, Springfield, IL 62704"},{"index":5,"data_type":"SSN","pii_value":"123-45-6789"}]}
-"""
+if __name__ == "__main__":
+    text = "Contact Mina Hart at mina@example.org. Ask for Mina."
+    client = instructor.from_provider("openai/gpt-6-luna")
+    result = client.create(
+        response_model=PIIDataExtraction,
+        messages=[
+            {
+                "role": "system",
+                "content": "Copy each distinct piece of personal information verbatim.",
+            },
+            {"role": "user", "content": text},
+        ],
+    )
+    print(result.scrub_data(text))
 ```
 
-### Output of Extracted PII Data
+## Scrubbing PII data
 
-```json
-{
-  "private_data": [
-    {
-      "index": 0,
-      "data_type": "date",
-      "pii_value": "01/02/1980"
-    },
-    {
-      "index": 1,
-      "data_type": "ssn",
-      "pii_value": "123-45-6789"
-    },
-    {
-      "index": 2,
-      "data_type": "email",
-      "pii_value": "john.doe@email.com"
-    },
-    {
-      "index": 3,
-      "data_type": "phone",
-      "pii_value": "555-123-4567"
-    },
-    {
-      "index": 4,
-      "data_type": "address",
-      "pii_value": "123 Main St, Springfield, IL, 62704"
-    }
-  ]
-}
+Suppose the model returns `Mina`, `Mina Hart` and `mina@example.org`,
+in that order. The scrubbed text looks like this.
+
+```text
+Contact <name_1> at <email_2>. Ask for <name_0>.
 ```
 
-## Scrubbing PII Data
-
-After extracting the PII data, the `scrub_data` method is used to sanitize the document.
-
-```python
-# <%hide%>
-from typing import List
-from pydantic import BaseModel
-
-
-# Define Schemas for PII data
-class Data(BaseModel):
-    index: int
-    data_type: str
-    pii_value: str
-
-
-class PIIDataExtraction(BaseModel):
-    """
-    Extracted PII data from a document, all data_types should try to have consistent property names
-    """
-
-    private_data: List[Data]
-
-    def scrub_data(self, content: str) -> str:
-        """
-        Iterates over the private data and replaces the value with a placeholder in the form of
-        <{data_type}_{i}>
-        """
-        for i, data in enumerate(self.private_data):
-            content = content.replace(data.pii_value, f"<{data.data_type}_{i}>")
-        return content
-
-
-pii_data = PIIDataExtraction(
-    private_data=[
-        {"index": 0, "data_type": "date", "pii_value": "01/02/1980"},
-        {"index": 1, "data_type": "ssn", "pii_value": "123-45-6789"},
-        {"index": 2, "data_type": "email", "pii_value": "john.doe@email.com"},
-        {"index": 3, "data_type": "phone", "pii_value": "555-123-4567"},
-        {
-            "index": 4,
-            "data_type": "address",
-            "pii_value": "123 Main St, Springfield, IL, 62704",
-        },
-    ]
-)
-
-EXAMPLE_DOCUMENT = """
-# Fake Document with PII for Testing PII Scrubbing Model
-# He was born on 01/02/1980. His social security number is 123-45-6789. He has been using the email address john.doe@email.com for years, and he can always be reached at 555-123-4567.
-"""
-# <%hide%>
-print("Scrubbed Document:")
-#> Scrubbed Document:
-print(pii_data.scrub_data(EXAMPLE_DOCUMENT))
-"""
-# Fake Document with PII for Testing PII Scrubbing Model
-# He was born on <date_0>. His social security number is <ssn_1>. He has been using the email address <email_2> for years, and he can always be reached at <phone_3>.
-"""
-```
-
-### Output of Scrubbed Document
-
-```plaintext
-# Fake Document with PII for Testing PII Scrubbing Model
-
-## Personal Story
-
-John Doe was born on <date_0>. His social security number is <ssn_1>. He has been using the email address <email_2> for years, and he can always be reached at <phone_3>.
-
-## Residence
-
-John currently resides at <address_4>. He's been living there for about 5 years now.
-```
+At any position, the longest literal match wins. Repeated values keep the
+first label, blank values are ignored, and inserted labels are never
+scanned again. Matching is case-sensitive and can replace substrings.
+A differently formatted phone number or a name the model missed may remain
+visible. Even the placeholders can reveal that two records refer to the
+same person.

@@ -1,290 +1,131 @@
 ---
 title: Stream records
-description: Use create_iterable to stream Pydantic models or unions from one LLM response, handle truncation, and close sync or async streams.
+description: Use create_iterable to stream Pydantic models or unions from one response. Handle truncation and close sync or async streams.
 ---
 
 # Stream records with create_iterable {#multi-task-and-streaming}
 
-Pass the type of **one item** to `client.create_iterable`. Instructor yields each validated item from a single response. Use a union when the stream can contain more than one type of record.
+Pass the type of **one item** to `client.create_iterable`. Instructor
+validates each complete record as it arrives. A single response can
+contain many records.
 
-To get the whole collection at once, see [list extraction with `Iterable[T]`](lists.md). To watch fields fill in on one object, use [`create_partial`](partial.md).
+Use [list extraction](lists.md) when you need the whole collection before
+you act. Use [`create_partial`](partial.md) to watch fields appear on one
+object.
 
-Both examples below stream one `User` per person mentioned in the sentence.
+## Synchronous usage
 
-=== "Using `create_iterable` (recommended)"
-    ```python
-    import instructor
-    from pydantic import BaseModel
+Install `instructor[openai]` and set `OPENAI_API_KEY` for this example.
 
-    client = instructor.from_provider("openai/gpt-6-luna")
+```python
+from contextlib import closing
 
-
-    class User(BaseModel):
-        name: str
-        age: int
+import instructor
+from pydantic import BaseModel
 
 
-    resp = client.create_iterable(
+class User(BaseModel):
+    name: str
+    age: int
+
+
+client = instructor.from_provider("openai/gpt-6-luna")
+records = client.create_iterable(
+    response_model=User,
+    messages=[{"role": "user", "content": "John is 30. Mary is 27."}],
+)
+with closing(records):
+    for user in records:
+        print(user.name, user.age)
+```
+
+The equivalent lower-level call uses `client.create(..., stream=True,
+response_model=Iterable[User])` with `Iterable` from `collections.abc`.
+
+## Asynchronous usage
+
+Use a union when the response can contain different kinds of records.
+Check that the provider and mode support the generated `anyOf` schema.
+The async `create_iterable` method returns an async generator directly.
+
+```python
+import asyncio
+from contextlib import aclosing
+from typing import Literal
+
+import instructor
+from pydantic import BaseModel
+
+
+class Weather(BaseModel):
+    city: str
+    units: Literal["imperial", "metric"]
+
+
+class Search(BaseModel):
+    query: str
+
+
+async def main():
+    client = instructor.from_provider("openai/gpt-6-luna", async_client=True)
+    records = client.create_iterable(
+        response_model=Weather | Search,
         messages=[
             {
                 "role": "user",
-                "content": "Ivan is 28, lives in Moscow and his friends are Alex, John and Mary who are 25, 30 and 27 respectively",
+                "content": "Get the temperature in Toronto in Celsius and search for train times.",
             }
         ],
-        response_model=User,
     )
+    async with aclosing(records):
+        async for record in records:
+            print(record)
 
-    for user in resp:
-        print(user)
-        #> name='Ivan' age=28
-        #> name='Alex' age=25
-        #> name='John' age=30
-        #> name='Mary' age=27
-    ```
-    _Recommended for most use cases. Handles streaming and iteration for you._
 
-=== "Using `create` with `Iterable[User]`"
-    ```python
-    import instructor
-    from pydantic import BaseModel
-    from typing import Iterable
+asyncio.run(main())
+```
 
-    client = instructor.from_provider("openai/gpt-6-luna")
+If you use `client.create(..., stream=True, response_model=Iterable[T])`
+on an async client, **await** that call to get the async iterator.
 
+## Stopping iteration early
 
-    class User(BaseModel):
-        name: str
-        age: int
+The synchronous `create_iterable` can open a response before the first
+`next()`. Close it even if you decide to read nothing. With the shared
+parser, `close()` releases a closable provider stream without reading it.
+The async `create_iterable` starts the request when iteration begins.
 
+Use `closing` or `aclosing` as shown above to release a stream on
+`break`, an exception or an early return. A `break` alone does not close
+a Python generator.
 
-    resp = client.create(
-        messages=[
-            {
-                "role": "user",
-                "content": "Ivan is 28, lives in Moscow and his friends are Alex, John and Mary who are 25, 30 and 27 respectively",
-            }
-        ],
-        response_model=Iterable[User],
-        stream=True,
-    )
-
-    for user in resp:
-        print(user)
-        #> name='Ivan' age=28
-        #> name='Alex' age=25
-        #> name='John' age=30
-        #> name='Mary' age=27
-    ```
-    _Use this if you need more manual control or compatibility with legacy code._
-
----
-
-
-The next example accepts weather requests and search queries in the same response.
-
-???+ warning
-
-    Check that your provider and mode support the `anyOf` schema generated for unions.
-
-## Synchronous Usage
-
-=== "Using `create`"
-
-    ```python
-    import instructor
-    from typing import Iterable, Union, Literal
-    from pydantic import BaseModel
-
-
-    class Weather(BaseModel):
-        location: str
-        units: Literal["imperial", "metric"]
-
-
-    class GoogleSearch(BaseModel):
-        query: str
-
-
-    client = instructor.from_provider("openai/gpt-6-luna", mode=instructor.Mode.TOOLS)
-
-    results = client.create(
-        messages=[
-            {"role": "system", "content": "You must always use tools"},
-            {
-                "role": "user",
-                "content": "What is the weather in toronto and dallas and who won the super bowl?",
-            },
-        ],
-        response_model=Iterable[Union[Weather, GoogleSearch]],
-        stream=True,
-    )
-
-    for item in results:
-        print(item)
-        #> location='Toronto' units='metric'
-        #> location='Dallas' units='imperial'
-        #> query='Super Bowl winner'
-    ```
-
-=== "Using `create_iterable` (recommended)"
-
-    ```python
-    import instructor
-    from typing import Union, Literal
-    from pydantic import BaseModel
-
-
-    class Weather(BaseModel):
-        location: str
-        units: Literal["imperial", "metric"]
-
-
-    class GoogleSearch(BaseModel):
-        query: str
-
-
-    client = instructor.from_provider("openai/gpt-6-luna", mode=instructor.Mode.TOOLS)
-
-    results = client.create_iterable(
-        messages=[
-            {"role": "system", "content": "You must always use tools"},
-            {
-                "role": "user",
-                "content": "What is the weather in toronto and dallas and who won the super bowl?",
-            },
-        ],
-        response_model=Union[Weather, GoogleSearch],
-    )
-
-    for item in results:
-        print(item)
-        #> location='Toronto' units='metric'
-        #> location='Dallas' units='imperial'
-        #> query='Super Bowl winner'
-    ```
-
----
-
-## Stopping Iteration Early
-
-Catch `IncompleteOutputException` around the loop. If an OpenAI tool stream hits the token limit after emitting three valid records, the loop yields those three before raising. The shared parser also raises this error if the stream ends halfway through a record.
-
-Once iteration has started, close the iterable if you stop before consuming all
-results. Put synchronous iteration in a `try`/`finally` block and call
-`resp.close()` in `finally`. For asynchronous iteration, use
-`await resp.aclose()` instead. A `break` statement alone does not close a Python
-generator.
-
-The shared iterable parser releases a closable upstream source when parsing ends,
-including validation failures. OpenAI chat-completion and Responses modes use this
-path. This cleanup does not cover partial-model streaming or providers with their
-own iterable parsers.
-
-## See Also
-
-- [Streaming Lists](./lists.md) - Collect records with `client.create`
-- [Streaming Partial](./partial.md) - Stream partially completed objects
-- [List Extraction Tutorial](../learning/patterns/list_extraction.md) - Step-by-step guide
-- [Streaming Basics](../learning/streaming/basics.md) - Introduction to streaming
-
-## Asynchronous Usage
-
-=== "Using `create`"
-
-    ```python
-    import instructor
-    from typing import Iterable, Union, Literal
-    from pydantic import BaseModel
-    import asyncio
-
-
-    class Weather(BaseModel):
-        location: str
-        units: Literal["imperial", "metric"]
-
-
-    class GoogleSearch(BaseModel):
-        query: str
-
-
-    aclient = instructor.from_provider(
-        "openai/gpt-6-luna", async_client=True, mode=instructor.Mode.TOOLS
-    )
-
-
-    async def main():
-        results = await aclient.create(
-            messages=[
-                {"role": "system", "content": "You must always use tools"},
-                {
-                    "role": "user",
-                    "content": "What is the weather in toronto and dallas and who won the super bowl?",
-                },
-            ],
-            response_model=Iterable[Union[Weather, GoogleSearch]],
-            stream=True,
-        )
-        async for item in results:
-            print(item)
-            #> location='Toronto' units='metric'
-            #> location='Dallas' units='imperial'
-            #> query='Super Bowl winner'
-
-
-    asyncio.run(main())
-    ```
-
-=== "Using `create_iterable` (recommended)"
-
-    ```python
-    import asyncio
-    from typing import Literal, Union
-
-    import instructor
-    from pydantic import BaseModel
-
-
-    class Weather(BaseModel):
-        location: str
-        units: Literal["imperial", "metric"]
-
-
-    class GoogleSearch(BaseModel):
-        query: str
-
-
-    aclient = instructor.from_provider(
-        "openai/gpt-6-luna", async_client=True, mode=instructor.Mode.TOOLS
-    )
-
-
-    async def iter_results():
-        async for item in aclient.create_iterable(
-            messages=[
-                {"role": "system", "content": "You must always use tools"},
-                {
-                    "role": "user",
-                    "content": "What is the weather in toronto and dallas and who won the super bowl?",
-                },
-            ],
-            response_model=Union[Weather, GoogleSearch],
-        ):
-            yield item
-
-
-    async def main():
-        async for item in iter_results():
-            print(item)
-            #> location='Toronto' units='metric'
-            #> location='Dallas' units='imperial'
-            #> query='Super Bowl winner'
-
-
-    asyncio.run(main())
-    ```
+Catch `IncompleteOutputException` around iteration. A token limit or an
+unfinished record can raise after earlier validated records have been
+yielded. Those records remain usable, but the collection may be incomplete.
+Restarting the extraction can repeat them.
 
 ### Markdown output and multiple tool calls
 
-Native tool streams yield complete items as they arrive. Interleaved OpenAI tool calls are assembled by call index. In Markdown mode, a fenced JSON block takes precedence over JSON quoted in the surrounding prose. A fenced JSON value is available once its outer object or array closes. When the response has no fence, Instructor emits all bare JSON candidates in order at the end of the stream.
+The shared parser treats fields beside a top-level `tasks` array as
+metadata. A nested `tasks` field inside an item belongs to that item.
+Interleaved OpenAI tool calls are assembled by call index.
 
-Code that calls `extract_json_from_stream` or its async counterpart directly with a known bare JSON stream can pass `prefer_fenced=False` to consume each completed value immediately.
+In Markdown mode, a fenced JSON block takes precedence over JSON in
+surrounding prose. A fenced value becomes available when its outer object
+or array closes. With no fence, bare candidates are emitted in order at
+the end of the stream.
+
+### Parsing chunks directly
+
+When reading saved JSON chunks with `tasks_from_chunks` or
+`tasks_from_chunks_async`, set `require_closed_list=True` to reject a
+stream that ends after a complete item but before its array or enclosing
+object closes. By default, the parser accepts a stop between complete
+items. It always rejects an unfinished item.
+
+When calling `extract_json_from_stream` or its async counterpart on
+known bare JSON, set `prefer_fenced=False` to consume each completed
+value immediately.
+
+See [streaming basics](../learning/streaming/basics.md) and
+[list extraction](../learning/patterns/list_extraction.md) for tutorials.

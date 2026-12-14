@@ -7,25 +7,29 @@ description: Learn the fundamental pattern of extracting simple objects from tex
 
 Learn how to extract structured objects from text using LLMs in this comprehensive tutorial. We'll cover the fundamental pattern of transforming unstructured text into validated Python objects using Instructor with GPT-6 Luna, Claude, and other language models.
 
+[Install the OpenAI extra](../getting_started/installation.md) and set `OPENAI_API_KEY` to try the requests. Later examples reuse the client from the first example.
+
 ## Basic LLM Object Extraction Tutorial
 
 ```python
 from pydantic import BaseModel
 import instructor
+
+
 # Define your LLM extraction schema
 class Person(BaseModel):
     name: str
     age: int
     occupation: str
 
+
 # Extract structured data from LLM
 client = instructor.from_provider("openai/gpt-6-luna")
 person = client.create(
-    model="gpt-6-luna",  # Works with GPT-6 Luna, Claude, Gemini
     messages=[
         {"role": "user", "content": "John Smith is a 35-year-old software engineer."}
     ],
-    response_model=Person  # Type-safe LLM extraction
+    response_model=Person,  # Type-safe LLM extraction
 )
 
 print(f"Name: {person.name}")
@@ -50,6 +54,7 @@ Guide your LLM with clear field descriptions for more accurate extraction:
 ```python
 from pydantic import BaseModel, Field
 
+
 class Book(BaseModel):
     title: str = Field(description="The full title of the book")
     author: str = Field(description="The author's full name")
@@ -63,12 +68,12 @@ Field descriptions serve as prompts for the LLM, improving extraction accuracy a
 Real-world LLM extractions often encounter missing information. Here's how to handle it gracefully:
 
 ```python
-from typing import Optional
 from pydantic import BaseModel
+
 
 class MovieReview(BaseModel):
     title: str
-    director: Optional[str] = None  # Optional field
+    director: str | None = None  # Optional field
     rating: float
 ```
 
@@ -80,6 +85,7 @@ Ensure LLM outputs meet your requirements with built-in validation:
 
 ```python
 from pydantic import BaseModel, Field
+
 
 class Product(BaseModel):
     name: str
@@ -95,7 +101,7 @@ Here's a complete example showing nested object extraction from LLMs:
 
 ```python
 from pydantic import BaseModel
-from typing import Optional
+
 
 class Address(BaseModel):
     street: str
@@ -103,26 +109,29 @@ class Address(BaseModel):
     state: str
     zip_code: str
 
+
 class ContactInfo(BaseModel):
     name: str
     email: str
-    phone: Optional[str] = None
-    address: Optional[Address] = None
+    phone: str | None = None
+    address: Address | None = None
+
 
 # Extract structured data
-client = instructor.from_provider("openai/gpt-6-luna")
 contact = client.create(
-    model="gpt-6-luna",
     messages=[
-        {"role": "user", "content": """
+        {
+            "role": "user",
+            "content": """
         Contact information:
         Name: Sarah Johnson
         Email: sarah.j@example.com
         Phone: (555) 123-4567
         Address: 123 Main St, Boston, MA 02108
-        """}
+        """,
+        }
     ],
-    response_model=ContactInfo
+    response_model=ContactInfo,
 )
 
 print(f"Name: {contact.name}")

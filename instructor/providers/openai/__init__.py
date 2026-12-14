@@ -1,7 +1,3 @@
-"""Legacy OpenAI provider path backed by v2."""
+from instructor.providers._compat import legacy_paths
 
-from instructor.providers._compat import make_getattr
-
-__getattr__ = make_getattr(
-    "openai", ("client", "handlers", "schema", "multimodal", "templating")
-)
+__getattr__, _helpers = legacy_paths("openai", "handlers", "schema", "multimodal", "templating")

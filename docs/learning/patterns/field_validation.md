@@ -7,6 +7,8 @@ description: Use Pydantic constraints and custom validators to check fields, lis
 
 This guide covers how to add validation to fields when extracting structured data with Instructor. Field validation ensures that your extracted data meets specific criteria and constraints.
 
+[Install the OpenAI extra](../getting_started/installation.md) and set `OPENAI_API_KEY` to try the requests. Later examples reuse the client from the first example.
+
 ## Why Field Validation Matters
 
 Field validation helps you:
@@ -25,22 +27,27 @@ You can add basic constraints to fields using Pydantic's `Field` function:
 ```python
 from pydantic import BaseModel, Field
 import instructor
-from openai import OpenAI
 
 client = instructor.from_provider("openai/gpt-6-luna")
 
+
 class User(BaseModel):
     name: str = Field(..., min_length=2, max_length=50)
-    age: int = Field(..., ge=0, le=120)  # greater than or equal to 0, less than or equal to 120
+    age: int = Field(
+        ..., ge=0, le=120
+    )  # greater than or equal to 0, less than or equal to 120
     email: str = Field(..., pattern=r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$')
+
 
 # Extract with validation
 response = client.create(
-    model="gpt-6-luna",
     messages=[
-        {"role": "user", "content": "I'm John Smith, 35 years old, with email john@example.com"}
+        {
+            "role": "user",
+            "content": "I'm John Smith, 35 years old, with email john@example.com",
+        }
     ],
-    response_model=User
+    response_model=User,
 )
 ```
 
@@ -48,15 +55,13 @@ Common Field constraints include:
 
 | Constraint | Description | Example |
 |------------|-------------|---------|
-| `min_length` | Minimum string length | `min_length=2` |
-| `max_length` | Maximum string length | `max_length=50` |
+| `min_length` | Minimum string or collection length | `min_length=2` |
+| `max_length` | Maximum string or collection length | `max_length=50` |
 | `pattern` | Regex pattern to match | `pattern=r'^[0-9]+$'` |
 | `gt` | Greater than | `gt=0` (for numbers) |
 | `ge` | Greater than or equal | `ge=18` |
 | `lt` | Less than | `lt=100` |
 | `le` | Less than or equal | `le=120` |
-| `min_items` | Minimum list items | `min_items=1` |
-| `max_items` | Maximum list items | `max_items=10` |
 
 For more information on field definitions, see the [Fields](../../concepts/fields.md) concepts page.
 
@@ -65,12 +70,9 @@ For more information on field definitions, see the [Fields](../../concepts/field
 For more complex validation logic, use Pydantic's `field_validator` decorator:
 
 ```python
-from pydantic import BaseModel, Field, field_validator
-import instructor
-from openai import OpenAI
+from pydantic import BaseModel, field_validator
 import re
 
-client = instructor.from_provider("openai/gpt-6-luna")
 
 class Product(BaseModel):
     name: str
@@ -100,13 +102,16 @@ class Product(BaseModel):
             raise ValueError("Price exceeds maximum allowed value")
         return v
 
+
 # Extract validated data
 response = client.create(
-    model="gpt-6-luna",
     messages=[
-        {"role": "user", "content": "Product: Wireless Headphones, SKU: ABC-1234, Price: $79.99"}
+        {
+            "role": "user",
+            "content": "Product: Wireless Headphones, SKU: ABC-1234, Price: $79.99",
+        }
     ],
-    response_model=Product
+    response_model=Product,
 )
 ```
 
@@ -123,12 +128,9 @@ For more on custom validators, see the [Custom Validators](../validation/custom_
 Sometimes validation needs to check relationships between fields. For this, use `model_validator`:
 
 ```python
-from pydantic import BaseModel, Field, model_validator
-import instructor
-from openai import OpenAI
+from pydantic import BaseModel, model_validator
 from datetime import date
 
-client = instructor.from_provider("openai/gpt-6-luna")
 
 class DateRange(BaseModel):
     start_date: date
@@ -146,12 +148,8 @@ class DateRange(BaseModel):
 You can apply validation at any level in nested structures:
 
 ```python
-from pydantic import BaseModel, Field, field_validator
-import instructor
-from openai import OpenAI
-from typing import List
+from pydantic import BaseModel, field_validator
 
-client = instructor.from_provider("openai/gpt-6-luna")
 
 class Address(BaseModel):
     street: str
@@ -174,9 +172,10 @@ class Address(BaseModel):
             raise ValueError("ZIP code must be 5 digits")
         return v
 
+
 class Person(BaseModel):
     name: str
-    addresses: List[Address]  # Nested structure with validation
+    addresses: list[Address]  # Nested structure with validation
 ```
 
 For more on nested structures, see the [Nested Structure](nested_structure.md) guide.
@@ -186,15 +185,11 @@ For more on nested structures, see the [Nested Structure](nested_structure.md) g
 You can validate items in a list:
 
 ```python
-from typing import List
 from pydantic import BaseModel, Field, field_validator
-import instructor
-from openai import OpenAI
 
-client = instructor.from_provider("openai/gpt-6-luna")
 
 class TagList(BaseModel):
-    tags: List[str] = Field(..., min_items=1, max_items=5)
+    tags: list[str] = Field(..., min_length=1, max_length=5)
 
     @field_validator('tags')
     @classmethod
@@ -223,20 +218,19 @@ Enums provide a way to validate fields against a predefined set of values:
 ```python
 from enum import Enum
 from pydantic import BaseModel
-import instructor
-from openai import OpenAI
 
-client = instructor.from_provider("openai/gpt-6-luna")
 
 class Status(str, Enum):
     PENDING = "pending"
     APPROVED = "approved"
     REJECTED = "rejected"
 
+
 class Priority(str, Enum):
     LOW = "low"
     MEDIUM = "medium"
     HIGH = "high"
+
 
 class Task(BaseModel):
     title: str
@@ -244,13 +238,16 @@ class Task(BaseModel):
     status: Status  # Must be one of the enum values
     priority: Priority  # Must be one of the enum values
 
+
 # Extract with enum validation
 response = client.create(
-    model="gpt-6-luna",
     messages=[
-        {"role": "user", "content": "Task: Update website, Description: Refresh content on homepage, Status: pending, Priority: high"}
+        {
+            "role": "user",
+            "content": "Task: Update website, Description: Refresh content on homepage, Status: pending, Priority: high",
+        }
     ],
-    response_model=Task
+    response_model=Task,
 )
 ```
 
@@ -258,71 +255,21 @@ For more information on enums, see the [Enums](../../concepts/enums.md) concepts
 
 ## Custom Error Messages
 
-You can customize validation error messages for better feedback:
-
-```python
-from pydantic import BaseModel, Field
-import instructor
-from openai import OpenAI
-
-client = instructor.from_provider("openai/gpt-6-luna")
-
-class CreditCard(BaseModel):
-    number: str = Field(
-        ...,
-        pattern=r'^\d{16}$',
-        json_schema_extra={"error_msg": "Credit card number must be exactly 16 digits"}
-    )
-    expiry_month: int = Field(
-        ...,
-        ge=1,
-        le=12,
-        json_schema_extra={"error_msg": "Expiry month must be between 1 and 12"}
-    )
-    expiry_year: int = Field(
-        ...,
-        ge=2023,
-        le=2030,
-        json_schema_extra={"error_msg": "Expiry year must be between 2023 and 2030"}
-    )
-    cvv: str = Field(
-        ...,
-        pattern=r'^\d{3,4}$',
-        json_schema_extra={"error_msg": "CVV must be 3 or 4 digits"}
-    )
-```
+Raise `ValueError` in a field validator to explain how to correct a value. In the `Product` example, the SKU validator names the expected format. A field's `description` appears in the schema and can guide the first answer. Arbitrary JSON Schema metadata does not change Pydantic's error messages.
 
 ## Handling Validation Failures
 
-When validation fails, Instructor will:
-
-1. Capture the validation error
-2. Add the error message to the context
-3. Retry the request with this feedback (if retries are enabled)
-
-To control retry behavior:
-
-```python
-client = instructor.from_provider(
-    "openai/gpt-6-luna",
-    max_retries=2,  # Number of retries after the initial attempt
-    throw_error=True  # Whether to raise an exception on validation failure
-)
-```
-
-For more on retries, see the [Retry Mechanisms](../validation/retry_mechanisms.md) guide.
+Pass `max_retries=2` to `client.create` to allow up to two corrections after a failed validation. For OpenAI and Anthropic, `max_retries` on `from_provider` sets the SDK's transport limit. See [Retry Mechanisms](../validation/retry_mechanisms.md) for an example and error handling.
 
 ## Real-world Example: Form Data Validation
 
-Here's a more complete example validating form inputs:
+Run password checks locally. This Pydantic example validates a submitted form without sending credentials to an LLM.
 
 ```python
 from pydantic import BaseModel, Field, field_validator, model_validator
-import instructor
 import re
-from datetime import date, datetime
-from typing import Optional
-client = instructor.from_provider("openai/gpt-6-luna")
+from datetime import date
+
 
 class RegistrationForm(BaseModel):
     username: str = Field(..., min_length=3, max_length=20)
@@ -335,7 +282,9 @@ class RegistrationForm(BaseModel):
     @classmethod
     def validate_username(cls, v):
         if not re.match(r'^[a-zA-Z0-9_]+$', v):
-            raise ValueError("Username can only contain letters, numbers, and underscores")
+            raise ValueError(
+                "Username can only contain letters, numbers, and underscores"
+            )
         return v
 
     @field_validator('email')

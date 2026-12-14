@@ -28,16 +28,31 @@ jobs:
     outputs:
       artifact_id: ${{ steps.verified.outputs.artifact-id }}
     steps:
+      - name: Load only the publication policy from main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+          sparse-checkout: scripts/prepare_release.py
+          sparse-checkout-cone-mode: false
       - name: Verify the published tag and its tested distributions
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          ENABLE_V1: ${{ vars.INSTRUCTOR_RELEASE_1X }}
         run: |
           set -euo pipefail
-          [[ "$TAG" =~ ^v[0-9][0-9A-Za-z.+!-]*$ ]]
+          policy=$(python3 -I scripts/prepare_release.py --public-tag="$TAG")
+          read -r source_ref prerelease <<< "$policy"
+          if [[ "$source_ref" == refs/heads/release/1.x ]]; then
+            [[ "$ENABLE_V1" == true ]] || { echo "::error::V1 releases are disabled."; exit 1; }
+            gh api "repos/$GITHUB_REPOSITORY/branches/release%2F1.x" --jq .protected | grep -Fxq true ||
+              { echo "::error::Protect release/1.x before uploading a V1 release."; exit 1; }
+          fi
           version="${TAG#v}"
           gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" \
-            --jq 'select(.draft == false and .published_at != null) | .id' | grep -Eq '^[0-9]+$'
+            --jq 'select(.draft == false and .published_at != null) | .prerelease' | grep -Fxq "$prerelease" ||
+            { echo "::error::$TAG must be published with prerelease=$prerelease."; exit 1; }
           read -r kind commit < <(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '[.object.type, .object.sha] | @tsv')
           while [[ "$kind" == tag ]]; do
             read -r kind commit < <(gh api "repos/$GITHUB_REPOSITORY/git/tags/$commit" --jq '[.object.type, .object.sha] | @tsv')
@@ -54,7 +69,7 @@ jobs:
           for artifact in "dist/$wheel" "dist/$sdist"; do
             gh attestation verify "$artifact" --repo "$GITHUB_REPOSITORY" \
               --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/scheduled-release.yml" \
-              --source-ref refs/heads/main --source-digest "$commit" --deny-self-hosted-runners
+              --source-ref "$source_ref" --source-digest "$commit" --deny-self-hosted-runners
           done
       - name: Preserve verified distributions for upload
         id: verified
@@ -79,7 +94,11 @@ jobs:
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           artifact-ids: ${{ needs.verify.outputs.artifact_id }}
-          merge-multiple: true
-          path: dist
+          skip-decompress: true
+          path: ${{ runner.temp }}/verified
+      - name: Unpack the verified wheel and sdist
+        run: |
+          test ! -e dist
+          python3 -I -m zipfile -e "$RUNNER_TEMP"/verified/* dist
       - name: Publish using PyPI Trusted Publishing
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

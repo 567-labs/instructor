@@ -1,6 +1,9 @@
 ---
+title: Choose examples by complexity
 description: "Complexity Based Prompting involves choosing examples based on their reasoning steps. If reasoning length isn't available, then we can use proxies such as response length"
 ---
+
+# Choose examples by complexity
 
 We can improve the performance of our language models by choosing more complex examples. This refers to examples that have either more reasoning steps or a longer response ( when reasoning steps are not available ).
 
@@ -9,7 +12,7 @@ In the event that no examples are available, we can sample multiple responses an
 
 We can implement Complexity Based Consistency using `instructor` as seen below.
 
-```python hl_lines="40-42"
+```python hl_lines="39-41"
 import instructor
 from pydantic import BaseModel, Field
 from textwrap import dedent
@@ -45,8 +48,7 @@ async def generate_single_response(query: str, context: str) -> Response:
         messages=[
             {
                 "role": "system",
-                "content": dedent(
-                    f"""
+                "content": dedent(f"""
                 You are an expert Question Answering system. Make sure
                 to output your reasoning in structured reasoning steps
                 before generating a response to the user's query.
@@ -57,8 +59,7 @@ async def generate_single_response(query: str, context: str) -> Response:
 
                 Query:
                 {query}
-                """
-                ),
+                """),
             },
         ],
     )
@@ -106,6 +107,6 @@ if __name__ == "__main__":
     #> 74
 ```
 
-### References
+## References
 
 <sup id="ref-1">1</sup>: [Complexity-based prompting for multi-step reasoning](https://arxiv.org/pdf/2210.00720)

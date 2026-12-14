@@ -1,6 +1,9 @@
 ---
+title: Select prompts with mutual information
 description: "Max Mutual Information creates multiple prompt templates and then selects the optimal template as the one which maximises mutual information between the prompt and the LLM's outputs"
 ---
+
+# Select prompts with mutual information
 
 ## What's Max Mutual Information?
 
@@ -61,7 +64,8 @@ Next we'll compare the Mutual Information value for different prompts before cho
 ```python
 import instructor
 from pydantic import BaseModel
-from typing import Callable, Literal
+from typing import Literal
+from collections.abc import Callable
 from textwrap import dedent
 import math
 import asyncio
@@ -96,8 +100,7 @@ def prompt_template_1(question: str, options: list[str]):
     assert len(options) == 2
     a, b = options
 
-    return dedent(
-        f"""
+    return dedent(f"""
     You are a world class AI System which excels at understanding complex user stories and generating responses. Output your prediction and also quantify your confidence in your prediction with the following scale.
 
     - Very High Confidence: The model is highly confident in its prediction, displaying deep understanding, flawless execution, and no noticeable errors.
@@ -113,16 +116,14 @@ def prompt_template_1(question: str, options: list[str]):
     Options
     A. {a}
     B. {b}
-    """
-    )
+    """)
 
 
 def prompt_template_2(question: str, options: list[str]):
     assert len(options) == 2
     a, b = options
 
-    return dedent(
-        f"""
+    return dedent(f"""
     <prompt>
         <Task>
         You are about to be passed a story. You are to select the correct response from the options provided.
@@ -160,8 +161,7 @@ def prompt_template_2(question: str, options: list[str]):
         <option>B: {b}</option>
         </Options>
     </prompt>
-    """
-    )
+    """)
 
 
 async def generate_response(

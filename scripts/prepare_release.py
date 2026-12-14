@@ -10,28 +10,32 @@ import sys
 from pathlib import Path
 from typing import Any
 
-try:
+if sys.version_info >= (3, 11):
     import tomllib
-except ModuleNotFoundError:  # pragma: no cover - Python 3.10 compatibility
-    import tomli as tomllib  # type: ignore[no-redef]
+else:
+    import tomli as tomllib
 
 
 REPOSITORY = "567-labs/instructor"
+NUMBER = r"(?:0|[1-9][0-9]*)"
+VERSION = rf"({NUMBER})\.{NUMBER}\.{NUMBER}((?:a|b|rc){NUMBER})?"
+
+
+def publication_target(tag: str) -> tuple[str, bool]:
+    """Return the required source ref and GitHub prerelease flag for a public tag."""
+    match = re.fullmatch("v" + VERSION, tag)
+    if match and match[1] == "2":
+        return "refs/heads/main", bool(match[2])
+    if match and match[1] == "1" and not match[2]:
+        return "refs/heads/release/1.x", False
+    raise ValueError(
+        f"Cannot publish {tag!r}. Expected a stable 1.x or stable/alpha/beta/RC 2.x tag."
+    )
 
 
 def _load_toml(path: Path) -> dict[str, Any]:
     with path.open("rb") as file:
         return tomllib.load(file)
-
-
-def _project_version(root: Path) -> str:
-    data = _load_toml(root / "pyproject.toml")
-    return str(data["project"]["version"])
-
-
-def _repository_url(root: Path) -> str:
-    data = _load_toml(root / "pyproject.toml")
-    return str(data["project"]["urls"]["repository"])
 
 
 def _runtime_version(root: Path) -> str:
@@ -96,7 +100,7 @@ def _release_notes(changelog: str, version: str) -> str:
     comparison = re.compile(
         rf"^\[{re.escape(version)}\]: "
         rf"https://github\.com/{re.escape(REPOSITORY)}/compare/"
-        rf"v\d+\.\d+\.\d+\.\.\.v{re.escape(version)}$",
+        rf"v{VERSION}\.\.\.v{re.escape(version)}$",
         re.MULTILINE,
     )
     if not comparison.search(changelog):
@@ -111,10 +115,13 @@ def prepare_release(
     expected_version: str | None = None,
 ) -> str:
     """Validate version metadata and write the matching changelog section."""
-    version = _project_version(root)
+    project = _load_toml(root / "pyproject.toml")["project"]
+    version = str(project["version"])
+    if not re.fullmatch(rf"{VERSION}(?:\.dev{NUMBER})?", version):
+        raise ValueError(f"Invalid release version {version!r}")
     runtime_version = _runtime_version(root)
     lock_version = _lock_version(root)
-    repository_url = _repository_url(root)
+    repository_url = project["urls"]["repository"]
     if runtime_version != version:
         raise ValueError(
             "version mismatch: "
@@ -147,9 +154,17 @@ def main() -> int:
     parser.add_argument("--project-root", type=Path, default=Path.cwd())
     parser.add_argument("--output", type=Path, default=Path("dist/release-notes.md"))
     parser.add_argument("--expected-version")
+    parser.add_argument(
+        "--public-tag",
+        help="Check a public tag and print its source ref and prerelease flag",
+    )
     args = parser.parse_args()
 
     try:
+        if args.public_tag is not None:
+            ref, prerelease = publication_target(args.public_tag)
+            print(ref, str(prerelease).lower())
+            return 0
         version = prepare_release(
             args.project_root.resolve(),
             args.output,

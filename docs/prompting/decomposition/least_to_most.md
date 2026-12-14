@@ -3,6 +3,8 @@ title: "Solve simpler subproblems"
 description: "Least-to-Most is a prompting technique that breaks a complex problem down into a series of increasingly complex subproblems."
 ---
 
+# Least-to-most prompting
+
 Given a complex problem, how can we encourage an LLM to solve simpler subproblems?
 
 Least-to-Most is a prompting technique that breaks a complex problem down into a series of increasingly complex subproblems.
@@ -17,7 +19,8 @@ These subproblems are solved sequentially, allowing the answers from earlier (si
 ```python
 import instructor
 from pydantic import BaseModel
-from typing import Iterable
+from collections.abc import Iterable
+
 
 class Subquestion(BaseModel):
     question: str
@@ -96,7 +99,7 @@ if __name__ == "__main__":
         #> How old is Kody currently? 32
 ```
 
-### References
+## References
 
 <sup id="ref-1">1</sup>: [Least-to-Most Prompting Enables Complex Reasoning in Large Language Models](https://arxiv.org/abs/2205.10625)
 

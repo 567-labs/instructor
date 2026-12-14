@@ -5,14 +5,16 @@ from __future__ import annotations
 import importlib
 from typing import Any
 
+from instructor._optional import _check_import_error
+
 
 def load_mistral_client_type() -> type[Any] | None:
     for name in ("mistralai.client", "mistralai"):
         try:
             module = importlib.import_module(name)
-        except ImportError:
+        except ImportError as exc:
+            _check_import_error(name, exc)
             continue
-        client = getattr(module, "Mistral", None)
-        if isinstance(client, type):
+        if isinstance(client := getattr(module, "Mistral", None), type):
             return client
     return None

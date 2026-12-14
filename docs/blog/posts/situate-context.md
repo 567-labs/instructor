@@ -27,6 +27,8 @@ This post examines the method and demonstrates an efficient implementation using
 
 <!-- more -->
 
+*Revised for [Instructor 2.0](../../concepts/migration.md) in December 2026.*
+
 ## Background: The Context Problem in RAG
 
 Anthropic identifies a key issue in traditional RAG systems: loss of context when documents are split into chunks. They provide an example:
@@ -70,124 +72,76 @@ Anthropic reports significant improvements:
 
 ## Instructor implementation of Contextual Retrieval with Async Processing
 
-We can implement Anthropic's technique using async processing for improved efficiency:
+Use Python 3.11 or later. Install `instructor[anthropic]` and set `ANTHROPIC_API_KEY`. The
+example sends the same source document with each chunk. Each request
+uses the standard Messages API and marks the document as a cacheable
+prefix. Check the [prompt caching requirements](anthropic-prompt-caching.md)
+for your model. The short sample below may be too small to cache.
 
 ```python
-from instructor import AsyncInstructor, Mode, patch
-from anthropic import AsyncAnthropic
-from pydantic import BaseModel, Field
 import asyncio
-from typing import List, Dict
+
+import instructor
+from anthropic import AsyncAnthropic
+from pydantic import BaseModel
 
 
 class SituatedContext(BaseModel):
-    title: str = Field(..., description="The title of the document.")
-    context: str = Field(
-        ..., description="The context to situate the chunk within the document."
-    )
+    title: str
+    context: str
 
 
-client = AsyncInstructor(
-    create=patch(
-        create=AsyncAnthropic().beta.prompt_caching.messages.create,
-        mode=Mode.TOOLS,
-    ),
-    mode=Mode.TOOLS,
-)
+async def process(doc: str, chunks: list[str]) -> list[SituatedContext]:
+    async with AsyncAnthropic() as sdk:
+        client = instructor.from_anthropic(sdk, model="claude-haiku-5-5")
 
-
-async def situate_context(doc: str, chunk: str) -> str:
-    response = await client.create(
-        model="claude-3-haiku-20240307",
-        max_tokens=1024,
-        temperature=0.0,
-        messages=[
-            {
-                "role": "user",
-                "content": [
+        async def explain(chunk: str) -> SituatedContext:
+            return await client.create(
+                response_model=SituatedContext,
+                max_tokens=1024,
+                messages=[
                     {
-                        "type": "text",
-                        "text": "<document>{{doc}}</document>",
-                        "cache_control": {"type": "ephemeral"},
-                    },
-                    {
-                        "type": "text",
-                        "text": "Here is the chunk we want to situate within the whole document\n<chunk>{{chunk}}</chunk>\nPlease give a short succinct context to situate this chunk within the overall document for the purposes of improving search retrieval of the chunk.\nAnswer only with the succinct context and nothing else.",
-                    },
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": doc,
+                                "cache_control": {"type": "ephemeral"},
+                            },
+                            {
+                                "type": "text",
+                                "text": (
+                                    "Give the document title and one sentence that "
+                                    "places this excerpt in context. " + chunk
+                                ),
+                            },
+                        ],
+                    }
                 ],
-            }
-        ],
-        response_model=SituatedContext,
-        context={"doc": doc, "chunk": chunk},
-    )
-    return response.context
+            )
 
-
-def chunking_function(doc: str) -> List[str]:
-    chunk_size = 1000
-    overlap = 200
-    chunks = []
-    start = 0
-    while start < len(doc):
-        end = start + chunk_size
-        chunks.append(doc[start:end])
-        start += chunk_size - overlap
-    return chunks
-
-
-async def process_chunk(doc: str, chunk: str) -> Dict[str, str]:
-    context = await situate_context(doc, chunk)
-    return {"chunk": chunk, "context": context}
-
-
-async def process(doc: str) -> List[Dict[str, str]]:
-    chunks = chunking_function(doc)
-    tasks = [process_chunk(doc, chunk) for chunk in chunks]
-    results = await asyncio.gather(*tasks)
-    return results
-
-
-# Example usage
-async def main():
-    document = "Your full document text here..."
-    processed_chunks = await process(document)
-    for i, item in enumerate(processed_chunks):
-        print(f"Chunk {i + 1}:")
-        print(f"Text: {item['chunk'][:50]}...")
-        print(f"Context: {item['context']}")
-        print()
+        results = []
+        for i in range(0, len(chunks), 4):
+            async with asyncio.TaskGroup() as group:
+                tasks = [group.create_task(explain(c)) for c in chunks[i : i + 4]]
+            results.extend(task.result() for task in tasks)
+        return results
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    chunks = ["Revenue rose 3%.", "Exports fell 1%."]
+    doc = "ACME quarterly report, April 2025. " + " ".join(chunks)
+    for chunk, result in zip(chunks, asyncio.run(process(doc, chunks))):
+        print(result.context, chunk)
 ```
 
-## Key Features of This Implementation
+## Considerations from Anthropic's article
 
-1. Async Processing: Uses `asyncio` for concurrent chunk processing.
-2. Structured Output: Uses Pydantic models for type-safe responses.
-3. Prompt Caching: Utilizes Anthropic's prompt caching for efficiency.
-4. Chunking: Implements a basic chunking strategy with overlap.
-5. Jinja2 templating: Uses Jinja2 templating to inject variables into the prompt.
+Choose chunk boundaries that preserve useful context, and measure retrieval
+quality on questions from your application. This example keeps the full
+document before each excerpt and runs up to four calls at a time.
+Concurrent requests may arrive before the first cache entry is written.
 
-## Considerations from Anthropic's Article
-
-Anthropic mentions several implementation considerations:
-
-1. Chunk boundaries: Experiment with chunk size, boundary, and overlap.
-2. Embedding model: They found Gemini and Voyage embeddings effective.
-3. Custom contextualizer prompts: Consider domain-specific prompts.
-4. Number of chunks: They found using 20 chunks most effective.
-5. Evaluation: Always run evaluations on your specific use case.
-
-## Further Enhancements
-
-Based on Anthropic's suggestions:
-
-1. Implement dynamic chunk sizing based on content complexity.
-2. Integrate with vector databases for efficient storage and retrieval.
-3. Add error handling and retry mechanisms.
-4. Experiment with different embedding models and prompts.
-5. Implement a reranking step for further performance improvements.
-
-This implementation provides a starting point for leveraging Anthropic's Contextual Retrieval technique with the added efficiency of async processing.
+Keep the generated context separate from the original text so citations
+can refer back to the source. See [document segmentation](../../examples/document_segmentation.md)
+for a way to split text by topic while preserving the original lines.

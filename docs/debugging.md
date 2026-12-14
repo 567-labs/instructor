@@ -28,6 +28,7 @@ To include debug messages from other libraries too, set the root logger to DEBUG
 
 ```python
 import logging
+
 logging.basicConfig(level=logging.DEBUG)
 logging.getLogger("instructor").setLevel(logging.DEBUG)
 ```
@@ -93,7 +94,9 @@ except InstructorRetryException as e:
     print("Attempts:", e.n_attempts)
     print("Last completion:", e.last_completion)
     print("Create kwargs:", e.create_kwargs)  # reproducible input
-    print("Failed attempts:", e.failed_attempts)  # list of (attempt, exception, completion)
+    print(
+        "Failed attempts:", e.failed_attempts
+    )  # list of (attempt, exception, completion)
     # If available, a compact trace packet to help debugging
     if hasattr(e, "trace_packet") and e.trace_packet:
         print("Trace packet:", e.trace_packet)
@@ -104,13 +107,14 @@ Use `e.create_kwargs` and `e.failed_attempts` to craft a minimal reproduction.
 ## Minimal Reproduction Template
 
 ```python
-import openai
 import instructor
 from pydantic import BaseModel
+
 
 class MyModel(BaseModel):
     # fields...
     pass
+
 
 client = instructor.from_provider("openai/gpt-6-luna")
 
@@ -118,11 +122,7 @@ create_kwargs = {
     # paste from InstructorRetryException.create_kwargs
 }
 
-try:
-    client.create(response_model=MyModel, **create_kwargs)
-except Exception as err:
-    # Inspect and iterate
-    raise
+client.create(response_model=MyModel, **create_kwargs)
 ```
 
 This pattern captures the exact inputs that triggered a failure.

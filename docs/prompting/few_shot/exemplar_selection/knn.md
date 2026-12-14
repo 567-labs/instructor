@@ -3,6 +3,8 @@ title: "Select Effective Examples"
 description: "KNN can be leveraged to choose the most effective examples to use for a given query."
 ---
 
+# Retrieve similar examples
+
 We can select effective in-context examples by choosing those that are semantically closer to the query using `KNN`.
 
 In the below implementation using `instructor`, we follow these steps:
@@ -34,7 +36,7 @@ client = instructor.from_provider("openai/gpt-6-luna")
 
 
 def distance(a: list[float], b: list[float]):
-    return 1 - sum(ai * bi for ai, bi in zip(a, b)) / (
+    return 1 - sum(ai * bi for ai, bi in zip(a, b, strict=False)) / (
         math.sqrt(sum(ai**2 for ai in a)) * math.sqrt(sum(bi**2 for bi in b))
     )
 
@@ -45,6 +47,7 @@ def embed_queries(queries: list[str]) -> list[tuple[list[float], str]]:
         for embedding_item, query in zip(
             oai.embeddings.create(input=queries, model="text-embedding-3-large").data,
             queries,
+            strict=False,
         )
     ]
 
@@ -70,8 +73,7 @@ def generate_response(examples: list[str], query: str):
         messages=[
             {
                 "role": "user",
-                "content": dedent(
-                    f"""
+                "content": dedent(f"""
                     Respond to the following query with the most accurate
                     and concise answer possible.
                     <examples>
@@ -80,8 +82,7 @@ def generate_response(examples: list[str], query: str):
                     <query>
                     {query}
                     </query>
-                """
-                ),
+                """),
             }
         ],
     )
@@ -95,17 +96,12 @@ def generate_question_and_answer_pair(
     for question in question_and_answers:
         question_to_answer[question["question"]] = question["answer"]
 
-    return [
-        dedent(
-            f"""
+    return [dedent(f"""
         <example>
         <question>{question}</question>
         <answer>{question_to_answer[question]}</answer>
         </example>
-        """
-        )
-        for question in questions
-    ]
+        """) for question in questions]
 
 
 if __name__ == "__main__":
@@ -140,7 +136,7 @@ if __name__ == "__main__":
     #> Rome
 ```
 
-### References
+## References
 
 <sup id="ref-1">1</sup>: [What Makes Good In-Context Examples for GPT-3?](https://arxiv.org/abs/2101.06804)
 

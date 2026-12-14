@@ -1,207 +1,85 @@
-"""
-Proof of Concept for a task planning and execution system using
-OpenAIs Functions and topological sort, based on the idea in
-query_planner_execution.py.py.
+"""Plan work in dependency order. Adapted from Jan Philipp Harries's example."""
 
-Additionally: There are also cases where the "pure" recursive approach has advantages;
-If subtasks for different parent tasks that start in parallel have different runtimes,
-we will wait unnecessarily with my current implementation.
+from __future__ import annotations
 
-Added by Jan Philipp Harries / @jpdus
-"""
+from collections.abc import Awaitable, Callable, Iterator
+from graphlib import TopologicalSorter
+from typing import TypeVar
 
-import asyncio
-from collections.abc import Generator
-
+from anyio import create_task_group
 from openai import OpenAI
-
-from pydantic import Field, BaseModel
+from pydantic import BaseModel, Field, model_validator
+from typing_extensions import Self
 
 import instructor
 
-client = instructor.from_openai(OpenAI())
+T = TypeVar("T")
 
 
-class TaskResult(BaseModel):
-    task_id: int
-    result: str
+class Task(BaseModel, frozen=True):
+    id: int
+    task: str
+    subtasks: tuple[int, ...] = Field(default=(), description="IDs of prerequisites")
 
 
-class TaskResults(BaseModel):
-    results: list[TaskResult]
+class TaskPlan(BaseModel, frozen=True):
+    task_graph: tuple[Task, ...] = Field(min_length=1, max_length=64)
 
+    def _sorter(self) -> TopologicalSorter[int]:
+        edges = {task.id: task.subtasks for task in self.task_graph}
+        if len(edges) != len(self.task_graph):
+            raise ValueError("Task IDs must be unique")
+        if any(dep not in edges for refs in edges.values() for dep in refs):
+            raise ValueError("Every dependency must refer to a task in this plan")
+        graph = TopologicalSorter(edges)
+        graph.prepare()
+        return graph
 
-class Task(BaseModel):
-    """
-    Class representing a single task in a task plan.
-    """
+    @model_validator(mode="after")
+    def check_dependencies(self) -> Self:
+        self._sorter()
+        return self
 
-    id: int = Field(..., description="Unique id of the task")
-    task: str = Field(
-        ...,
-        description="""Contains the task in text form. If there are multiple tasks,
-        this task can only be executed when all dependant subtasks have been answered.""",
-    )
-    subtasks: list[int] = Field(
-        default_factory=list,
-        description="""List of the IDs of subtasks that need to be answered before
-        we can answer the main question. Use a subtask when anything may be unknown
-        and we need to ask multiple questions to get the answer.
-        Dependencies must only be other tasks.""",
-    )
+    def stages(self) -> Iterator[tuple[Task, ...]]:
+        tasks = {item.id: item for item in self.task_graph}
+        graph = self._sorter()
+        while graph.is_active():
+            ready = graph.get_ready()
+            yield tuple(tasks[i] for i in ready)
+            graph.done(*ready)
 
-    async def aexecute(self, with_results: TaskResults) -> TaskResult:
-        """
-        Executes the task by asking the question and returning the answer.
-        """
+    async def execute(
+        self, solve: Callable[[Task, dict[int, T]], Awaitable[T]]
+    ) -> dict[int, T]:
+        results: dict[int, T] = {}
 
-        # We do nothing with the subtask answers, since this is an example however
-        # we could use intermediate results to compute the answer to the main task.
-        return TaskResult(task_id=self.id, result=f"`{self.task}`")
+        async def run(task: Task) -> None:
+            deps = {parent: results[parent] for parent in task.subtasks}
+            results[task.id] = await solve(task, deps)
 
-
-class TaskPlan(BaseModel):
-    """
-    Container class representing a tree of tasks and subtasks.
-    Make sure every task is in the tree, and every task is done only once.
-    """
-
-    task_graph: list[Task] = Field(
-        ...,
-        description="List of tasks and subtasks that need to be done to complete the main task. Consists of the main task and its dependencies.",
-    )
-
-    def _get_execution_order(self) -> list[int]:
-        """
-        Returns the order in which the tasks should be executed using topological sort.
-        Inspired by https://gitlab.com/ericvsmith/toposort/-/blob/master/src/toposort.py
-        """
-        tmp_dep_graph = {item.id: set(item.subtasks) for item in self.task_graph}
-
-        def topological_sort(
-            dep_graph: dict[int, set[int]],
-        ) -> Generator[set[int], None, None]:
-            while True:
-                ordered = set(item for item, dep in dep_graph.items() if len(dep) == 0)
-                if not ordered:
-                    break
-                yield ordered
-                dep_graph = {
-                    item: (dep - ordered)
-                    for item, dep in dep_graph.items()
-                    if item not in ordered
-                }
-            if len(dep_graph) != 0:
-                raise ValueError(
-                    f"Circular dependencies exist among these items: {{{', '.join(f'{key}:{value}' for key, value in dep_graph.items())}}}"
-                )
-
-        result = []
-        for d in topological_sort(tmp_dep_graph):
-            result.extend(sorted(d))
-        return result
-
-    async def execute(self) -> dict[int, TaskResult]:
-        """
-        Executes the tasks in the task plan in the correct order using asyncio and chunks with answered dependencies.
-        """
-        execution_order = self._get_execution_order()
-        tasks = {q.id: q for q in self.task_graph}
-        task_results = {}
-        while True:
-            ready_to_execute = [
-                tasks[task_id]
-                for task_id in execution_order
-                if task_id not in task_results
-                and all(
-                    subtask_id in task_results for subtask_id in tasks[task_id].subtasks
-                )
-            ]
-            # prints chunks to visualize execution order
-            print(ready_to_execute)
-            computed_answers = await asyncio.gather(
-                *[
-                    q.aexecute(
-                        with_results=TaskResults(
-                            results=[
-                                result
-                                for result in task_results.values()
-                                if result.task_id in q.subtasks
-                            ]
-                        )
-                    )
-                    for q in ready_to_execute
-                ]
-            )
-            for answer in computed_answers:
-                task_results[answer.task_id] = answer
-            if len(task_results) == len(execution_order):
-                break
-        return task_results
-
-
-Task.model_rebuild()
-TaskPlan.model_rebuild()
+        for stage in self.stages():
+            async with create_task_group() as group:
+                for task in stage:
+                    group.start_soon(run, task)
+        return results
 
 
 def task_planner(question: str) -> TaskPlan:
-    messages = [
-        {
-            "role": "system",
-            "content": "You are a world class task planning algorithm capable of breaking apart tasks into dependant subtasks, such that the answers can be used to enable the system completing the main task. Do not complete the user task, simply provide a correct compute graph with good specific tasks to ask and relevant subtasks. Before completing the list of tasks, think step by step to get a better understanding the problem.",
-        },
-        {
-            "role": "user",
-            "content": f"{question}",
-        },
-    ]
-
-    return client.chat.completions.create(
-        model="gpt-6-luna",
-        temperature=0,
-        response_model=TaskPlan,
-        messages=messages,
-        max_completion_tokens=1000,
-    )
+    with OpenAI() as sdk:
+        return instructor.from_openai(sdk).create(
+            model="gpt-6-luna",
+            response_model=TaskPlan,
+            messages=[
+                {
+                    "role": "system",
+                    "content": "Break the question into tasks. Give each a unique ID and list its prerequisites. Include a task that combines the results. Reuse shared prerequisites.",
+                },
+                {"role": "user", "content": question},
+            ],
+        )
 
 
 if __name__ == "__main__":
-    plan = task_planner(
-        "What is the difference in populations betweend the adjacent countries of Jan's home country and the adjacent countries of Jason's home country?"
-    )
-    print(plan.model_dump_json(indent=2))
-    {
-        "task_graph": [
-            {"id": 1, "subtasks": [], "task": "Identify Jan's home country"},
-            {
-                "id": 2,
-                "subtasks": [1],
-                "task": "Identify the adjacent countries of Jan's home country",
-            },
-            {
-                "id": 3,
-                "subtasks": [2],
-                "task": "Calculate the total population of the adjacent "
-                "countries of Jan's home country",
-            },
-            {"id": 4, "subtasks": [], "task": "Identify Jason's home country"},
-            {
-                "id": 5,
-                "subtasks": [4],
-                "task": "Identify the adjacent countries of Jason's home country",
-            },
-            {
-                "id": 6,
-                "subtasks": [5],
-                "task": "Calculate the total population of the adjacent "
-                "countries of Jason's home country",
-            },
-            {
-                "id": 7,
-                "subtasks": [3, 6],
-                "task": "Calculate the difference in populations between the "
-                "adjacent countries of Jan's home country and the "
-                "adjacent countries of Jason's home country",
-            },
-        ]
-    }
+    plan = task_planner("Compare the populations of London and Tokyo.")
+    for stage in plan.stages():
+        print([task.task for task in stage])

@@ -1,18 +1,20 @@
-"""Schema complexity pre-flight analyzer.
-
-Analyzes Pydantic model JSON schemas before API calls to detect complexity
-patterns that commonly cause LLM extraction failures. Provides actionable
-warnings and mode recommendations based on schema characteristics.
-"""
+"""Inspect schema shape and report potential extraction problems."""
 
 from __future__ import annotations
 
 import warnings
-from dataclasses import dataclass, field
+from collections.abc import Iterator
+from contextlib import suppress
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Any
 
 from pydantic import BaseModel
+
+from instructor._types import TypeForm
+
+from .utils import is_model
+from .wire_schema import Schema, _derived_schema, _local_ref
 
 
 class Severity(Enum):
@@ -46,6 +48,11 @@ class SchemaAnalysis:
     num_optional: int = 0
     estimated_token_overhead: int = 0
 
+    def _report(self, code: str, message: str, path: str = "", *, error: bool = False) -> None:
+        suggestion, severe = _FINDINGS[code]
+        level, code = (Severity.ERROR, severe) if error else (Severity.WARNING, code)
+        self.findings.append(SchemaFinding(level, code, message, path, suggestion))
+
     @property
     def has_errors(self) -> bool:
         return any(f.severity == Severity.ERROR for f in self.findings)
@@ -56,30 +63,25 @@ class SchemaAnalysis:
 
     @property
     def complexity_score(self) -> int:
-        """Score from 0-100 representing schema complexity.
-
-        This heuristic combines structural depth, unique fields and recursion.
-        """
-        score = 0
-        score += min(self.total_fields * 2, 30)
+        """Score from 0-100 representing schema complexity."""
+        score = min(self.total_fields * 2, 30)
         score += min(self.max_depth * 8, 32)
         score += 20 if self.has_recursion else 0
         score += min(self.estimated_token_overhead // 100, 18)
-        return min(score, 100)
+        return max(0, score)
 
     @property
     def recommended_mode(self) -> str | None:
         """Suggest a provider-independent starting point based on schema shape."""
         if self.has_recursion:
             return "MD_JSON"
-        if self.complexity_score > 70:
-            return "JSON_SCHEMA"
-        if self.max_depth > 4:
+        if self.max_depth > MAX_DEPTH_WARNING or self.complexity_score > MAX_SIMPLE_SCORE:
             return "JSON_SCHEMA"
         return None
 
 
 # Thresholds for warnings and errors
+MAX_SIMPLE_SCORE = 70
 MAX_DEPTH_WARNING = 4
 MAX_DEPTH_ERROR = 7
 MAX_FIELDS_WARNING = 20
@@ -90,197 +92,106 @@ MAX_REQUIRED_FIELDS_WARNING = 12
 MAX_PROPERTIES_PER_OBJECT_WARNING = 10
 ESTIMATED_TOKENS_PER_FIELD = 15
 
+_FINDINGS = {
+    "DEPTH_HIGH": ("Flatten nested objects or extract sub-models separately.", "DEPTH_EXCESSIVE"),
+    "MANY_FIELDS": ("Split the extraction into smaller calls.", "TOO_MANY_FIELDS"),
+    "MANY_REQUIRED": ("Supply defaults when possible.", ""),
+    "ENUM_LARGE": ("Review the size of the enumerated choice set.", "ENUM_TOO_LARGE"),
+    "WIDE_OBJECT": ("Consider grouping related properties.", ""),
+    "RECURSIVE_REF": ("Check support for recursion.", ""),
+}
 
-def analyze_schema(
-    response_model: type[BaseModel],
-    *,
-    warn: bool = False,
-) -> SchemaAnalysis:
-    """Analyze a Pydantic model's schema for complexity issues.
 
-    Inspects the JSON schema generated from a Pydantic model and identifies
-    patterns that commonly cause LLM extraction failures, including:
+def _analysis_for(model: TypeForm[Any]) -> SchemaAnalysis:
+    if model is None:
+        raise TypeError("Raw responses have no schema. Pass a response type to analyze.")
+    if not is_model(model):
+        from .response_model import prepare_response_model
 
-    - Deeply nested object hierarchies
-    - Recursive/self-referencing models
-    - Large enum value sets
-    - Too many required fields
-    - Excessively wide objects (many properties)
+        model = prepare_response_model(model)
+    return _derived_schema(model, _analyze)
 
-    Args:
-        response_model: The Pydantic model class to analyze.
-        warn: If True, emit Python warnings for findings at WARNING+ severity.
 
-    Returns:
-        SchemaAnalysis with findings and metrics.
-
-    Examples:
-        >>> from pydantic import BaseModel
-        >>> class Simple(BaseModel):
-        ...     name: str
-        ...     age: int
-        >>> result = analyze_schema(Simple)
-        >>> result.complexity_score < 20
-        True
-
-        >>> class Nested(BaseModel):
-        ...     child: "Nested | None" = None
-        >>> result = analyze_schema(Nested)
-        >>> result.has_recursion
-        True
-    """
-    schema = response_model.model_json_schema()
-    analysis = SchemaAnalysis()
-
-    analysis.max_depth = _schema_depth(schema, analysis)
-
-    analysis.estimated_token_overhead = (
-        analysis.total_fields * ESTIMATED_TOKENS_PER_FIELD
-    )
-
-    _check_global_thresholds(analysis)
-
+def analyze_schema(response_model: TypeForm[Any], *, warn: bool = False) -> SchemaAnalysis:
+    """Analyze the schema sent for a response annotation. The findings belong to the caller."""
+    analysis = _analysis_for(response_model)
     if warn:
         for finding in analysis.findings:
-            if finding.severity in (Severity.WARNING, Severity.ERROR):
-                msg = f"[instructor] {finding.code}: {finding.message}"
-                if finding.suggestion:
-                    msg += f" Suggestion: {finding.suggestion}"
-                warnings.warn(msg, stacklevel=2)
+            warnings.warn(
+                f"[instructor] {finding.code}: {finding.message} Suggestion: {finding.suggestion}", stacklevel=2
+            )
+    return replace(analysis, findings=[replace(f) for f in analysis.findings])
 
+
+def _analyze(response_model: type[BaseModel]) -> SchemaAnalysis:
+    analysis = SchemaAnalysis()
+    analysis.max_depth = _schema_depth(response_model.model_json_schema(), analysis)
+    analysis.estimated_token_overhead = analysis.total_fields * ESTIMATED_TOKENS_PER_FIELD
+    depth, count, required = analysis.max_depth, analysis.total_fields, analysis.num_required
+    if depth > MAX_DEPTH_WARNING:
+        analysis._report("DEPTH_HIGH", f"Schema depth is {depth}.", error=depth > MAX_DEPTH_ERROR)
+    if count > MAX_FIELDS_WARNING:
+        analysis._report("MANY_FIELDS", f"Schema has {count} fields.", error=count > MAX_FIELDS_ERROR)
+    if required > MAX_REQUIRED_FIELDS_WARNING:
+        analysis._report("MANY_REQUIRED", f"Schema requires {required} fields.")
     return analysis
 
 
-def _schema_depth(schema: dict[str, Any], analysis: SchemaAnalysis) -> int:
+def _children(
+    schema: Schema, analysis: SchemaAnalysis, node: Any, path: str, via: str
+) -> Iterator[tuple[int, Any, str, str]]:
+    """Only fields and collection elements increase depth. Constraints apply at the same level."""
+    if not isinstance(node, dict):
+        return
+    path = f"{path}.${via}" if via else path
+    if isinstance(ref := node.get("$ref"), str):
+        name = ref.removeprefix("#/$defs/").replace("~1", "/").replace("~0", "~")
+        with suppress(LookupError, TypeError, ValueError):  # Analysis is advisory.
+            yield 0, _local_ref(schema, ref), path, name
+    for key in ("anyOf", "oneOf", "allOf"):
+        for index, child in enumerate(node.get(key, ())):
+            yield 0, child, f"{path}.{key}[{index}]", ""
+    yield from ((1, child, path + suffix, "") for suffix, child in _members(node, analysis, path))
+
+
+def _schema_depth(schema: Schema, analysis: SchemaAnalysis) -> int:
     """Count declared fields once per definition and measure the deepest use."""
-    definitions = schema.get("$defs", {})
-    heights: dict[str, int] = {}
-    active: set[str] = set()
+    heights: dict[int, int | None] = {}  # None marks an active schema, regardless of the pointer spelling.
 
-    def walk(node: Any, path: str) -> int:
-        if not isinstance(node, dict):
+    def walk(node: Any, path: str, via: str = "") -> int:
+        key = id(node)
+        if (height := heights.get(key)) is not None:
+            return height
+        if key in heights:
+            analysis.has_recursion = True
+            analysis._report("RECURSIVE_REF", f"Recursive reference to {via or path}.", path)
             return 0
-        ref = node.get("$ref")
-        if isinstance(ref, str) and ref.startswith("#/$defs/"):
-            name = ref[len("#/$defs/") :].replace("~1", "/").replace("~0", "~")
-            if name in active:
-                analysis.has_recursion = True
-                analysis.findings.append(
-                    SchemaFinding(
-                        severity=Severity.WARNING,
-                        code="RECURSIVE_REF",
-                        message=f"Recursive reference detected: {name}",
-                        path=path,
-                        suggestion="Check whether the selected deployment accepts recursive schemas.",
-                    )
-                )
-                return 0
-            if name in definitions:
-                if name not in heights:
-                    active.add(name)
-                    heights[name] = walk(definitions[name], f"{path}.${name}")
-                    active.remove(name)
-                return heights[name]
-            return 0
-
-        children = []
-        for key in ("anyOf", "oneOf", "allOf"):
-            children.extend(
-                walk(variant, f"{path}.{key}[{index}]")
-                for index, variant in enumerate(node.get(key, ()))
-            )
-        if "enum" in node:
-            count = len(node["enum"])
-            if count > MAX_ENUM_VALUES_WARNING:
-                large = count > MAX_ENUM_VALUES_ERROR
-                analysis.findings.append(
-                    SchemaFinding(
-                        severity=Severity.ERROR if large else Severity.WARNING,
-                        code="ENUM_TOO_LARGE" if large else "ENUM_LARGE",
-                        message=f"Enum at {path} has {count} values.",
-                        path=path,
-                        suggestion="Review the size of the enumerated choice set.",
-                    )
-                )
-        properties = node.get("properties", {})
-        if properties or node.get("type") == "object":
-            required = set(node.get("required", ())).intersection(properties)
-            count = len(properties)
-            analysis.total_fields += count
-            analysis.num_required += len(required)
-            analysis.num_optional += count - len(required)
-            if count > MAX_PROPERTIES_PER_OBJECT_WARNING:
-                analysis.findings.append(
-                    SchemaFinding(
-                        severity=Severity.WARNING,
-                        code="WIDE_OBJECT",
-                        message=f"Object at {path} has {count} properties.",
-                        path=path,
-                        suggestion="Consider grouping related properties.",
-                    )
-                )
-            children.extend(
-                1 + walk(value, f"{path}.{key}") for key, value in properties.items()
-            )
-        if isinstance(node.get("additionalProperties"), dict):
-            children.append(1 + walk(node["additionalProperties"], f"{path}.*"))
-        if "items" in node:
-            children.append(1 + walk(node["items"], f"{path}[]"))
-        children.extend(
-            1 + walk(value, f"{path}[{index}]")
-            for index, value in enumerate(node.get("prefixItems", ()))
-        )
-        return max(children, default=0)
+        heights[key] = None
+        children = _children(schema, analysis, node, path, via)
+        depth = heights[key] = max((step + walk(child, loc, ref) for step, child, loc, ref in children), default=0)
+        return depth
 
     return walk(schema, "$")
 
 
-def _check_global_thresholds(analysis: SchemaAnalysis) -> None:
-    """Check global metrics against thresholds."""
-    if analysis.max_depth > MAX_DEPTH_ERROR:
-        analysis.findings.append(
-            SchemaFinding(
-                severity=Severity.ERROR,
-                code="DEPTH_EXCESSIVE",
-                message=f"Schema depth is {analysis.max_depth} (max recommended: {MAX_DEPTH_ERROR})",
-                suggestion="Flatten nested structures or extract sub-models into separate calls.",
-            )
+def _members(node: Schema, analysis: SchemaAnalysis, path: str) -> Iterator[tuple[str, Any]]:
+    """Report the current shape and visit children that add a level of nesting."""
+    choices = len(node.get("enum", ()))
+    if choices > MAX_ENUM_VALUES_WARNING:
+        analysis._report(
+            "ENUM_LARGE", f"Enum at {path} has {choices} values.", path, error=choices > MAX_ENUM_VALUES_ERROR
         )
-    elif analysis.max_depth > MAX_DEPTH_WARNING:
-        analysis.findings.append(
-            SchemaFinding(
-                severity=Severity.WARNING,
-                code="DEPTH_HIGH",
-                message=f"Schema depth is {analysis.max_depth} (>{MAX_DEPTH_WARNING})",
-                suggestion="Deep nesting increases extraction errors. Consider flattening.",
-            )
-        )
-
-    if analysis.total_fields > MAX_FIELDS_ERROR:
-        analysis.findings.append(
-            SchemaFinding(
-                severity=Severity.ERROR,
-                code="TOO_MANY_FIELDS",
-                message=f"Schema has {analysis.total_fields} total fields (max recommended: {MAX_FIELDS_ERROR})",
-                suggestion="Split into multiple extraction calls or reduce schema scope.",
-            )
-        )
-    elif analysis.total_fields > MAX_FIELDS_WARNING:
-        analysis.findings.append(
-            SchemaFinding(
-                severity=Severity.WARNING,
-                code="MANY_FIELDS",
-                message=f"Schema has {analysis.total_fields} total fields (>{MAX_FIELDS_WARNING})",
-                suggestion="Consider whether all fields are needed in a single extraction.",
-            )
-        )
-
-    if analysis.num_required > MAX_REQUIRED_FIELDS_WARNING:
-        analysis.findings.append(
-            SchemaFinding(
-                severity=Severity.WARNING,
-                code="MANY_REQUIRED",
-                message=f"Schema has {analysis.num_required} required fields (>{MAX_REQUIRED_FIELDS_WARNING})",
-                suggestion="Make some fields optional with defaults to reduce extraction pressure.",
-            )
-        )
+    if properties := node.get("properties"):
+        count = len(properties)
+        required = len(properties.keys() & set(node.get("required", ())))
+        analysis.total_fields += count
+        analysis.num_required += required
+        analysis.num_optional += count - required
+        if count > MAX_PROPERTIES_PER_OBJECT_WARNING:
+            analysis._report("WIDE_OBJECT", f"Object at {path} has {count} properties.", path)
+        yield from ((f".{key}", value) for key, value in properties.items())
+    if isinstance(node.get("additionalProperties"), dict):
+        yield ".*", node["additionalProperties"]
+    if "items" in node:
+        yield "[]", node["items"]
+    yield from ((f"[{i}]", child) for i, child in enumerate(node.get("prefixItems", ())))

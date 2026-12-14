@@ -1,230 +1,250 @@
-"""JSON extraction helpers owned by the v2 runtime."""
+"""Bounded JSON extraction from prose, Markdown and streamed chunks."""
 
 from __future__ import annotations
 
 import json
 import re
 from collections.abc import AsyncGenerator, Generator, Iterable
+from dataclasses import dataclass, field
+from itertools import chain
 
+from instructor.v2.dsl import _stream
 
 MAX_JSON_EXTRACTION_CHARS = 1024 * 1024
 MAX_JSON_DEPTH = 128
+# Every delimiter is a separate token. Other runs cannot change nesting or quoting.
+_JSON_RUNS = re.compile(r'[^"\\`{}\[\]]+|.', re.DOTALL)
+# A backslash only affects quote parity before a quote, another slash, or the end of a chunk.
+_BOUNDARY = re.compile(r'[,\[\]{}]|\\(?:["\\]|\Z)')
 _JSON_START = re.compile(r"[\[{]")
+_CHILD_OBJECT = re.compile(r":\s*\{")
+_CONTAINER_ENDS = {"{": "}", "[": "]"}
+
+_DECODE = json.JSONDecoder().raw_decode
+# Retain every child container, even under duplicate object keys.
+_SHAPE = json.JSONDecoder(object_pairs_hook=lambda pairs: [v for _, v in pairs if type(v) is list]).raw_decode
 
 
 def extract_json_from_codeblock(content: str) -> str:
-    """Extract the last JSON object- or array-like span from a text block.
-
-    Returns the LAST complete JSON object, not the first. The LLM's own
-    structured output is the authoritative JSON and appears last; JSON that
-    appeared earlier may have originated from user input embedded in the
-    prompt and was referenced in the model's reasoning. Returning the first
-    object allowed prompt-injection to hijack the parsed output.
-    """
+    """Select the last complete span so a quoted example cannot override the final answer."""
     return _last_json_span(content) or content
 
 
-def _last_json_span(content: str) -> str | None:
-    size = len(content)
+def _checked_size(size: int) -> int:
     if size > MAX_JSON_EXTRACTION_CHARS:
         raise ValueError("JSON extraction input exceeds the 1 MiB character limit")
-    decoder = json.JSONDecoder()
-    last_span: tuple[int, int] | None = None
+    return size
+
+
+def _check_depth(depth: int) -> None:
+    if depth > MAX_JSON_DEPTH:
+        raise ValueError("JSON extraction nesting exceeds the 128 level limit")
+
+
+def _decode_nested(content: str, index: int) -> tuple[object, int]:
+    try:
+        value, end = _SHAPE(content, index)
+    except RecursionError as exc:
+        raise ValueError("JSON extraction nesting limit exceeded") from exc
+    pending = [(value, 1)]
+    while pending:
+        node, depth = pending.pop()
+        _check_depth(depth)
+        pending.extend((child, depth + 1) for child in node if isinstance(child, list))
+    return value, end
+
+
+def _may_be_deep(content: str) -> bool:
+    # Level 129 is an array, a child of an array, or an object after a colon.
+    if len(content) <= 2 * MAX_JSON_DEPTH:
+        return False
+    start = MAX_JSON_DEPTH - 1
+    return content.find("[", start) >= 0 or _CHILD_OBJECT.search(content, start, content.rfind("{") + 1) is not None
+
+
+def _last_json_span(content: str) -> str | None:
+    size = _checked_size(len(content))
+    decode = _decode_nested if _may_be_deep(content) else _DECODE
+    last = None
     position = 0
-    # A failed decode may inspect the entire remaining suffix (including an
-    # unterminated string). Charge that upper bound, not the error position.
-    # Successful spans are disjoint. This bounds total decoding work linearly
-    # while retaining recovery after malformed brackets or quoted prose.
+    # Failed decodes may inspect the entire remaining suffix. Charging that and
+    # every successful span bounds recovery work linearly, even in malformed prose.
     remaining_work = 16 * size
     while match := _JSON_START.search(content, position):
         index = match.start()
         if remaining_work < size - index:
             raise ValueError("JSON extraction malformed-input work limit exceeded")
         try:
-            value, end = decoder.raw_decode(content, index)
+            _, end = decode(content, index)
         except json.JSONDecodeError:
             remaining_work -= size - index
             position = index + 1
             continue
-        except RecursionError as exc:
-            raise ValueError("JSON extraction nesting limit exceeded") from exc
-        # The opener guarantees a container root. Scalars cannot add depth.
-        pending = [(value, 1)]
-        while pending:
-            node, depth = pending.pop()
-            if depth > MAX_JSON_DEPTH:
-                raise ValueError("JSON extraction nesting exceeds the 128 level limit")
-            children = node.values() if isinstance(node, dict) else node
-            for child in children:
-                if type(child) is dict or type(child) is list:
-                    pending.append((child, depth + 1))
         remaining_work -= end - index
-        last_span = index, end
+        last = content[index:end]
         position = end
-    if last_span is None:
+    return last
+
+
+@dataclass(slots=True, kw_only=True)
+class _Delimiters:
+    quoted: bool = False
+    escaped: bool = False
+
+    def _quote(self, token: str) -> None:
+        if token == '"' and not self.escaped:
+            self.quoted = not self.quoted
+        self.escaped = token == "\\" and self.quoted and not self.escaped
+
+    def _boundaries(self, chunk: str) -> Generator[int]:
+        """Yield unquoted delimiters. An escape can span two chunks."""
+        pos = int(self.escaped)
+        self.escaped = False
+        for match in _BOUNDARY.finditer(chunk, pos):
+            i = match.start()
+            self.quoted ^= chunk.count('"', pos, i) % 2 == 1
+            pos = i + 1
+            if not self.quoted:
+                yield i
+            elif chunk[i] == "\\":
+                self.escaped = pos == len(chunk)
+                pos += 1
+        self.quoted ^= chunk.count('"', pos) % 2 == 1
+
+
+class _FencedRecord(_Delimiters):
+    """Emit a single optionally fenced record as it arrives."""
+
+    fenced: bool | None = None
+    depth = 0
+
+    def feed(self, part: str) -> str | None:
+        if self.fenced is None and (first := part.lstrip()):
+            self.fenced = first.startswith("`")
+        if not self.fenced:
+            return part
+        match self.depth:
+            case -1:
+                return None
+            case 0 if start := _JSON_START.search(part):
+                part = part[start.start() :]
+            case 0:
+                return None
+        return part[: self._end(part)]
+
+    def _end(self, part: str) -> int | None:
+        for i in self._boundaries(part):
+            self.depth += (part[i] in "{[") - (part[i] in "}]")
+            if not self.depth:
+                self.depth = -1  # Ignore the closing fence even if it arrives in another event.
+                return i + 1
         return None
-    start, end = last_span
-    return content[start:end]
 
 
-class _SingleModelStream:
-    """Buffer at most one bounded response so the final JSON span wins."""
+@dataclass(slots=True)
+class _JSONStream(_Delimiters):
+    """Select the final object or emit complete candidates while respecting Markdown fences."""
 
-    def __init__(self) -> None:
-        self.chunks: list[str] = []
-        self.size = 0
+    single_model: bool
+    prefer_fenced: bool
+    group_candidates: bool
+    in_fence: bool | None = None  # None until the first fence.
+    ticks: int = 0
+    size: int = 0
+    stack: list[str] = field(default_factory=list)
+    buffer: list[str] = field(default_factory=list)
+    deferred: list[Iterable[str]] = field(default_factory=list)
+    fallback: str | None = ""  # A valid candidate disables malformed-input recovery.
 
-    def append(self, chunk: str) -> None:
-        self.size += len(chunk)
-        if self.size > MAX_JSON_EXTRACTION_CHARS:
-            raise ValueError("JSON extraction input exceeds the 1 MiB character limit")
-        if chunk:
-            self.chunks.append(chunk)
+    def feed(self, chunk: str) -> Iterable[str]:
+        self.size = _checked_size(self.size + len(chunk))
+        if not chunk:
+            return ()
+        if self.single_model or (self.quoted and '"' not in chunk and "\\" not in chunk):
+            self.escaped = False
+            self.buffer.append(chunk)
+            return ()
+        return self._scan(chunk)
 
-    def result(self) -> Generator[str, None, None]:
-        content = "".join(self.chunks)
+    def _scan(self, chunk: str) -> Generator[str]:
+        tokens = chunk if len(chunk) < 64 else (m[0] for m in _JSON_RUNS.finditer(chunk))
+        for char in tokens:
+            if self.quoted:
+                self.buffer.append(char)
+                self._quote(char)
+            elif char == "`":
+                yield from self._tick()
+            elif self._closes_record(char):
+                yield from self._candidate()
+
+    def _closes_record(self, char: str) -> bool:
+        self.ticks = 0
+        if not self.stack and (char not in _CONTAINER_ENDS or self.prefer_fenced and self.in_fence is False):
+            return False
+        self.buffer.append(char)
+        self.quoted = char == '"'
+        if end := _CONTAINER_ENDS.get(char):
+            self.stack.append(end)
+            _check_depth(len(self.stack))
+        elif char == self.stack[-1]:
+            self.stack.pop()
+        return not self.stack
+
+    def _tick(self) -> Generator[str]:
+        self.ticks += 1
+        if self.ticks < 3:
+            return
+        if self.in_fence and self.buffer:
+            yield from "".join(self.buffer)
+        if self.prefer_fenced and self.in_fence is None:
+            self.deferred.clear()
+            self.fallback = ""
+        self.in_fence = not self.in_fence
+        self.ticks = 0
+        self.stack.clear()
+        self.buffer.clear()
+
+    def _candidate(self) -> Iterable[str]:
+        text = "".join(self.buffer)
+        self.buffer.clear()
+        try:
+            json.loads(text)
+        except ValueError:
+            if self.fallback is not None:
+                self.fallback = text
+            return ()
+        self.fallback = None
+        # Public extraction yields characters. Iterable parsing can consume the whole record.
+        parts = (text,) if self.group_candidates else text
+        if self.in_fence or not self.prefer_fenced:
+            return parts
+        self.deferred.append(parts)
+        return ()
+
+    def finish(self) -> Iterable[str]:
+        content = "".join(self.buffer)
+        if not self.single_model:
+            return chain(chain.from_iterable(self.deferred), content or self.fallback or "")
         span = _last_json_span(content)
         if span is None:
-            # Retain incomplete input so a truncated stream can produce a partial model.
-            yield from extract_json_from_stream(self.chunks)
-        elif span == content.strip():
-            # Preserve partial snapshots at the original chunk boundaries.
-            yield from self.chunks
-        else:
-            yield span
-
-
-class _MultiModelStream:
-    """Separate fenced output from prose while scanning each input character once."""
-
-    def __init__(self, prefer_fenced: bool, *, group_candidates: bool = False) -> None:
-        self.group_candidates = group_candidates
-        self.prefer_fenced = prefer_fenced
-        self.in_fence = False
-        self.saw_fence = False
-        self.ticks = 0
-        self.quoted = False
-        self.escaped = False
-        self.stack: list[str] = []
-        self.buffer: list[str] = []
-        self.deferred: list[str] = []
-        self.last_invalid: str | None = None
-        self.has_valid = False
-        self.size = 0
-
-    def _parts(self, candidate: str) -> Iterable[str]:
-        # The Iterable scanner can consume a whole candidate. Preserve the
-        # character-sized chunks returned by public extraction by default.
-        return (candidate,) if self.group_candidates else candidate
-
-    def feed(self, chunk: str) -> Generator[str, None, None]:
-        self.size += len(chunk)
-        if self.size > MAX_JSON_EXTRACTION_CHARS:
-            raise ValueError("JSON extraction input exceeds the 1 MiB character limit")
-        for char in chunk:
-            if not self.quoted and char == "`":
-                self.ticks += 1
-                if self.ticks == 3:
-                    self.ticks = 0
-                    if self.in_fence and self.buffer:
-                        yield from self.buffer
-                    if not self.in_fence and not self.saw_fence and self.prefer_fenced:
-                        self.deferred.clear()
-                        self.last_invalid = None
-                        self.has_valid = False
-                    self.in_fence = not self.in_fence
-                    self.saw_fence = True
-                    self.stack.clear()
-                    self.buffer.clear()
-                continue
-            self.ticks = 0
-            if self.prefer_fenced and self.saw_fence and not self.in_fence:
-                continue
-            if not self.stack and char not in "{[":
-                continue
-
-            self.buffer.append(char)
-            if self.escaped:
-                self.escaped = False
-            elif char == "\\" and self.quoted:
-                self.escaped = True
-            elif char == '"':
-                self.quoted = not self.quoted
-            elif not self.quoted:
-                if char in "{[":
-                    self.stack.append("}" if char == "{" else "]")
-                    if len(self.stack) > MAX_JSON_DEPTH:
-                        raise ValueError(
-                            "JSON extraction nesting exceeds the 128 level limit"
-                        )
-                elif char == self.stack[-1]:
-                    self.stack.pop()
-                    if not self.stack:
-                        candidate = "".join(self.buffer)
-                        self.buffer.clear()
-                        try:
-                            json.loads(candidate)
-                        except ValueError:
-                            self.last_invalid = candidate
-                            continue
-                        self.has_valid = True
-                        self.last_invalid = None
-                        if self.in_fence or not self.prefer_fenced:
-                            yield from self._parts(candidate)
-                        else:
-                            self.deferred.append(candidate)
-
-    def finish(self) -> Generator[str, None, None]:
-        for candidate in self.deferred:
-            yield from self._parts(candidate)
-        if self.buffer:
-            yield from self.buffer
-        elif not self.has_valid and self.last_invalid is not None:
-            yield from self.last_invalid
+            return extract_json_from_stream(self.buffer)
+        # Keep the original snapshot boundaries for an unambiguous answer.
+        return self.buffer if span == content.strip() else (span,)
 
 
 def extract_json_from_stream(
-    chunks: Iterable[str],
-    *,
-    single_model: bool = False,
-    prefer_fenced: bool = True,
-    _group_candidates: bool = False,
-) -> Generator[str, None, None]:
+    chunks: Iterable[str], *, single_model: bool = False, prefer_fenced: bool = True, _group_candidates: bool = False
+) -> Generator[str]:
     """Prefer fenced Markdown output; set prefer_fenced=False for eager bare JSON."""
-    if single_model:
-        selection = _SingleModelStream()
-        for chunk in chunks:
-            selection.append(chunk)
-        yield from selection.result()
-        return
-    selection_multi = _MultiModelStream(
-        prefer_fenced, group_candidates=_group_candidates
-    )
-    for chunk in chunks:
-        yield from selection_multi.feed(chunk)
-    yield from selection_multi.finish()
+    return _stream.decode(chunks, _JSONStream(single_model, prefer_fenced, _group_candidates))
 
 
-async def extract_json_from_stream_async(
-    chunks: AsyncGenerator[str, None],
+def extract_json_from_stream_async(
+    chunks: AsyncGenerator[str],
     *,
     single_model: bool = False,
     prefer_fenced: bool = True,
     _group_candidates: bool = False,
-) -> AsyncGenerator[str, None]:
+) -> AsyncGenerator[str]:
     """Asynchronous counterpart of extract_json_from_stream."""
-    if single_model:
-        selection = _SingleModelStream()
-        async for chunk in chunks:
-            selection.append(chunk)
-        for part in selection.result():
-            yield part
-        return
-    selection_multi = _MultiModelStream(
-        prefer_fenced, group_candidates=_group_candidates
-    )
-    async for chunk in chunks:
-        for part in selection_multi.feed(chunk):
-            yield part
-    for part in selection_multi.finish():
-        yield part
+    return _stream.decode_async(chunks, _JSONStream(single_model, prefer_fenced, _group_candidates))

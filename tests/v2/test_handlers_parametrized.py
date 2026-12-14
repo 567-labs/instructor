@@ -1,590 +1,335 @@
-"""Parameterized handler tests for all v2 providers.
-
-These tests exercise handler methods (prepare_request, parse_response, handle_reask)
-with shared scenarios and provider-specific mock responses.
-"""
+"""Check every binding and exercise the wire contract once per shared adapter and mode."""
 
 from __future__ import annotations
 
-import importlib.util
 import json
-from dataclasses import dataclass
-from pathlib import Path
-from types import SimpleNamespace
+from collections.abc import Iterable
+from copy import deepcopy
+from importlib import import_module
+from inspect import signature
+from operator import attrgetter
+from types import GenericAlias, SimpleNamespace as Reply
 from typing import Any
 
 import pytest
+from hypothesis import given, strategies as st
 from pydantic import ValidationError
 
 from instructor import Mode, Provider
-from instructor.processing.function_calls import ResponseSchema
-from instructor.v2.core.registry import mode_registry
-from tests.v2.provider_matrix import PROVIDER_HANDLER_MODES
+from instructor.processing import handle_reask_kwargs
+from instructor.processing.function_calls import response_schema
+from instructor.v2.core.errors import ConfigurationError, IncompleteOutputException, ResponseParsingError
+from instructor.v2.core.handler import ModeHandler
+from instructor.v2.core.provider_specs import PROVIDER_SPECS
+from instructor.v2.core.registry import mode_registry, normalize_mode
+from tests._models import turn
+from tests.coverage._openai import chat_completion, function_response
+from tests.v2._answers import Answer as DefaultAnswer, Person, sdk_response, wire_schema
 
-_PROJECT_ROOT = Path(__file__).resolve().parents[2]
-_HANDLER_MODULE_PATHS: dict[Provider, Path] = {
-    Provider.OPENAI: _PROJECT_ROOT / "instructor/v2/providers/openai/handlers.py",
-    Provider.ANYSCALE: _PROJECT_ROOT / "instructor/v2/providers/openai/handlers.py",
-    Provider.TOGETHER: _PROJECT_ROOT / "instructor/v2/providers/openai/handlers.py",
-    Provider.DATABRICKS: _PROJECT_ROOT / "instructor/v2/providers/openai/handlers.py",
-    Provider.DEEPSEEK: _PROJECT_ROOT / "instructor/v2/providers/openai/handlers.py",
-    Provider.ANTHROPIC: _PROJECT_ROOT / "instructor/v2/providers/anthropic/handlers.py",
-    Provider.GENAI: _PROJECT_ROOT / "instructor/v2/providers/genai/handlers.py",
-    Provider.GEMINI: _PROJECT_ROOT / "instructor/v2/providers/gemini/handlers.py",
-    Provider.VERTEXAI: _PROJECT_ROOT / "instructor/v2/providers/vertexai/handlers.py",
-    Provider.COHERE: _PROJECT_ROOT / "instructor/v2/providers/cohere/handlers.py",
-    Provider.PERPLEXITY: _PROJECT_ROOT
-    / "instructor/v2/providers/perplexity/handlers.py",
-    Provider.XAI: _PROJECT_ROOT / "instructor/v2/providers/xai/handlers.py",
-    Provider.GROQ: _PROJECT_ROOT / "instructor/v2/providers/openai/handlers.py",
-    Provider.MISTRAL: _PROJECT_ROOT / "instructor/v2/providers/mistral/handlers.py",
-    Provider.FIREWORKS: _PROJECT_ROOT / "instructor/v2/providers/openai/handlers.py",
-    Provider.BEDROCK: _PROJECT_ROOT / "instructor/v2/providers/bedrock/handlers.py",
-    Provider.CEREBRAS: _PROJECT_ROOT / "instructor/v2/providers/openai/handlers.py",
-    Provider.WRITER: _PROJECT_ROOT / "instructor/v2/providers/writer/handlers.py",
-    Provider.OPENROUTER: _PROJECT_ROOT
-    / "instructor/v2/providers/openrouter/handlers.py",
-}
-_HANDLERS_LOADED: set[Provider] = set()
+pytestmark = pytest.mark.filterwarnings("error::DeprecationWarning")
+PAIRS = [(p, m) for p, spec in PROVIDER_SPECS.items() for m in spec.supported_modes]
+SHARED = {PROVIDER_SPECS[p].handler_module: p for p in (Provider.OPENAI, Provider.GENAI)}
+WIRE = {p: SHARED.get(spec.handler_module, p) for p, spec in PROVIDER_SPECS.items()}
+wire_cases = pytest.mark.parametrize(
+    "provider,mode", [(p, m) for p, m in PAIRS if WIRE[p] is p], ids=attrgetter("value")
+)
+message_cases = pytest.mark.parametrize("messages", [[], turn("What is 2+2?")], ids=["empty", "user"])
+SDK_VARIANTS = [Provider.COHERE, Provider.MISTRAL, Provider.XAI]
 
 
-def _ensure_handlers_loaded(provider: Provider) -> None:
-    if provider in _HANDLERS_LOADED:
-        return
-    provider_modes = PROVIDER_HANDLER_MODES.get(provider, [])
-    if provider_modes and all(
-        mode_registry.is_registered(provider, mode) for mode in provider_modes
-    ):
-        _HANDLERS_LOADED.add(provider)
-        return
-    handler_path = _HANDLER_MODULE_PATHS.get(provider)
-    if handler_path is None:
-        return
-    spec = importlib.util.spec_from_file_location(
-        f"tests.v2.handlers_{provider.value}",
-        handler_path,
-    )
-    if spec is None or spec.loader is None:
-        raise ImportError(f"Could not load handler module for {provider}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    _HANDLERS_LOADED.add(provider)
+@pytest.mark.parametrize("provider,mode", PAIRS, ids=attrgetter("value"))
+def test_registered_handlers(provider, mode):
+    assert normalize_mode(provider, mode) is mode
+    assert mode_registry.is_registered(provider, mode)
+    assert provider in mode_registry.get_providers_for_mode(mode)
+    owner = mode_registry.get_handler_class(provider, mode)
+    assert owner is not None
+    assert issubclass(owner, ModeHandler)
+    assert getattr(owner, "mode", None) is mode
+    # Extensions may call the parent correction explicitly from an override.
+    signature(owner.handle_reask).bind(None, kwargs={}, response=None, exception=ValueError())
+    if provider in (Provider.COHERE, Provider.MISTRAL, Provider.WRITER):
+        # These named classes are also public imports.
+        suffix = {Mode.TOOLS: "Tools", Mode.JSON_SCHEMA: "JSONSchema", Mode.MD_JSON: "MDJSON"}[mode]
+        module = import_module(f"instructor.v2.providers.{provider.value}.handlers")
+        assert getattr(module, f"{provider.value.title()}{suffix}Handler") is owner
+    handlers = mode_registry.get_handlers(provider, mode)
+    assert all(map(callable, (handlers.request_handler, handlers.reask_handler, handlers.response_parser)))
+    # A shared module can omit a duplicate wire case only while every callback
+    # is the very same function bound to the same instance, including streams.
+    shared = mode_registry.get_handlers(WIRE[provider], mode)
+    assert type(shared) is type(handlers)
+    assert vars(shared).keys() == vars(handlers).keys()
+    for name, actual in vars(handlers).items():
+        expected = getattr(shared, name)
+        assert getattr(actual, "__func__", actual) is getattr(expected, "__func__", expected)
+        assert getattr(actual, "__self__", None) is getattr(expected, "__self__", None)
 
 
-def _get_handlers(provider: Provider, mode: Mode):
-    _ensure_handlers_loaded(provider)
+class Answer(DefaultAnswer, strict=True):
+    """Same wire name, opposite validation default."""
+
+
+_SCHEMA = response_schema(DefaultAnswer)
+
+
+@pytest.fixture
+def handlers(provider, mode):
+    match provider, mode:
+        case Provider.GENAI, _:
+            pytest.importorskip("google.genai")
+        case Provider.MISTRAL, Mode.JSON_SCHEMA:
+            pytest.importorskip("mistralai")
     return mode_registry.get_handlers(provider, mode)
 
 
-class Answer(ResponseSchema):
-    """Simple answer model for handler tests."""
-
-    answer: float
+def _response_model(mode: Mode, target: type[DefaultAnswer] = _SCHEMA) -> Any:
+    return GenericAlias(Iterable, target) if mode == Mode.PARALLEL_TOOLS else target
 
 
-PARSE_SCENARIOS: dict[Provider, dict[Mode, str]] = {
-    Provider.OPENAI: {
-        Mode.TOOLS: "tool_call",
-        Mode.JSON_SCHEMA: "text",
-        Mode.MD_JSON: "markdown",
-        Mode.RESPONSES_TOOLS: "responses_output",
-    },
-    Provider.ANYSCALE: {
-        Mode.TOOLS: "tool_call",
-        Mode.JSON_SCHEMA: "text",
-        Mode.MD_JSON: "markdown",
-    },
-    Provider.TOGETHER: {
-        Mode.TOOLS: "tool_call",
-        Mode.JSON_SCHEMA: "text",
-        Mode.MD_JSON: "markdown",
-    },
-    Provider.DATABRICKS: {
-        Mode.TOOLS: "tool_call",
-        Mode.JSON_SCHEMA: "text",
-        Mode.MD_JSON: "markdown",
-    },
-    Provider.DEEPSEEK: {
-        Mode.TOOLS: "tool_call",
-        Mode.JSON_SCHEMA: "text",
-        Mode.MD_JSON: "markdown",
-    },
-    Provider.OPENROUTER: {
-        Mode.TOOLS: "tool_call",
-        Mode.JSON_SCHEMA: "text",
-        Mode.MD_JSON: "markdown",
-    },
-    Provider.COHERE: {
-        Mode.TOOLS: "tool_call",
-        Mode.JSON_SCHEMA: "text",
-        Mode.MD_JSON: "markdown",
-    },
-    Provider.XAI: {
-        Mode.TOOLS: "tool_call",
-        Mode.JSON_SCHEMA: "text",
-        Mode.MD_JSON: "markdown",
-    },
-    Provider.PERPLEXITY: {
-        Mode.MD_JSON: "markdown",
-    },
-    Provider.GENAI: {
-        Mode.JSON: "text",
-    },
-    Provider.GEMINI: {
-        Mode.TOOLS: "tool_call",
-        Mode.MD_JSON: "markdown",
-    },
-    Provider.GROQ: {
-        Mode.TOOLS: "tool_call",
-        Mode.JSON_SCHEMA: "text",
-        Mode.MD_JSON: "markdown",
-    },
-    Provider.MISTRAL: {
-        Mode.TOOLS: "tool_call",
-        Mode.JSON_SCHEMA: "text",
-        Mode.MD_JSON: "markdown",
-    },
-    Provider.FIREWORKS: {
-        Mode.TOOLS: "tool_call",
-        Mode.JSON_SCHEMA: "text",
-        Mode.MD_JSON: "markdown",
-    },
-    Provider.BEDROCK: {
-        Mode.TOOLS: "tool_call",
-        Mode.TOOLS_STRICT: "tool_call",
-        Mode.JSON_SCHEMA: "text",
-        Mode.MD_JSON: "markdown",
-    },
-    Provider.CEREBRAS: {
-        Mode.TOOLS: "tool_call",
-        Mode.JSON_SCHEMA: "text",
-        Mode.MD_JSON: "markdown",
-    },
-    Provider.WRITER: {
-        Mode.TOOLS: "tool_call",
-        Mode.JSON_SCHEMA: "text",
-        Mode.MD_JSON: "markdown",
-    },
-    Provider.VERTEXAI: {
-        Mode.TOOLS: "tool_call",
-        Mode.MD_JSON: "text",
-    },
-}
+def _response(provider: Provider, mode: Mode, payload: dict[str, Any], *, limited=False, name="Answer") -> Any:
+    text = json.dumps(payload)
+    tool_text = text if provider is Provider.COHERE else None
+    status = "incomplete" if limited else "completed"
+    match mode:
+        case Mode.RESPONSES_TOOLS:
+            return function_response("test", name, text, status=status)
+        case Mode.TOOLS | Mode.TOOLS_STRICT | Mode.PARALLEL_TOOLS:
+            return sdk_response(provider, [(name, payload)], text=tool_text, limited=limited)
+        case Mode.MD_JSON:
+            text = f"```json\n{text}\n```"
+    return sdk_response(provider, [], text=text, limited=limited)
 
 
-def _dependency_missing(module: str) -> bool:
-    try:
-        return importlib.util.find_spec(module) is None
-    except ModuleNotFoundError:
-        return True
+@wire_cases
+@message_cases
+def test_prepare_raw_request(provider, mode, handlers, messages):
+    kwargs = {"messages": deepcopy(messages)}
+    if (provider, mode) == (Provider.ANTHROPIC, Mode.JSON_SCHEMA):
+        with pytest.raises(ConfigurationError, match="requires a `response_model`"):
+            handlers.request_handler(None, kwargs)
+        return
+    model, result = handlers.request_handler(None, kwargs)
+    assert (model, kwargs) == (None, {"messages": messages})
+    if provider not in (Provider.GENAI, Provider.BEDROCK):
+        assert result == kwargs
 
 
-def _skip_if_missing(module: str) -> None:
-    if _dependency_missing(module):
-        pytest.skip(f"{module} is not installed")
+@wire_cases
+@message_cases
+def test_prepare_request(provider, mode, handlers, messages):
+    options: dict[str, Any] = {}
+    match provider, mode:
+        case Provider.ANTHROPIC, Mode.TOOLS | Mode.PARALLEL_TOOLS:
+            options["tool_choice"] = {"type": "any"}
+        case _, Mode.TOOLS | Mode.PARALLEL_TOOLS if provider not in (Provider.GENAI, Provider.BEDROCK):
+            options["tool_choice"] = "none"
+    original = dict(messages=messages, **options)
+    kwargs = deepcopy(original)
+    model, result = handlers.request_handler(_response_model(mode), kwargs)
+    assert model is not None
+    assert kwargs == original
+    assert options.items() <= result.items()
+    if provider not in (Provider.GENAI, Provider.PERPLEXITY):
+        assert result["messages"] is not kwargs["messages"]
+    handlers.reask_handler(result, _response(provider, mode, {}), ValueError("answer is required"))
+    assert kwargs == original
 
 
-def _provider_mode_params():
-    params = []
-    for provider, modes in PROVIDER_HANDLER_MODES.items():
-        for mode in modes:
-            params.append(
-                pytest.param(provider, mode, id=f"{provider.value}-{mode.value}")
-            )
-    return params
+def check_cohere_schema(mode, request, history):
+    key, field = ("chat_history", "message") if history else ("messages", "content")
+    match mode:
+        case Mode.JSON_SCHEMA:
+            assert request["response_format"] == {"type": "json_object", "schema": Person.model_json_schema()}
+        case Mode.TOOLS:
+            prompt, _ = request[key]
+            assert all(p in prompt[field] for p in ("Extract a valid Person", "address", "age"))
+        case Mode.MD_JSON:
+            prompt = request["message"] if history else request["messages"][-1]["content"]
+            assert all(p in prompt for p in ("question", "markdown code block", "Schema:"))
 
 
-@dataclass(frozen=True)
-class MockResponseBuilder:
-    """Builds provider-specific mock responses."""
-
-    provider: Provider
-
-    def tool_response(self, args: dict[str, Any]) -> Any:
-        if self.provider == Provider.OPENAI:
-            tool_call = SimpleNamespace(
-                function=SimpleNamespace(
-                    name="Answer",
-                    arguments=json.dumps(args),
-                )
-            )
-            message = SimpleNamespace(content=None, tool_calls=[tool_call])
-            choice = SimpleNamespace(message=message, finish_reason="stop")
-            return SimpleNamespace(choices=[choice])
-        if self.provider == Provider.COHERE:
-            tool_call = SimpleNamespace(parameters=args)
-            return SimpleNamespace(tool_calls=[tool_call])
-        if self.provider == Provider.XAI:
-            tool_call = SimpleNamespace(
-                function=SimpleNamespace(arguments=json.dumps(args))
-            )
-            return SimpleNamespace(tool_calls=[tool_call])
-        if self.provider == Provider.BEDROCK:
-            return {
-                "output": {
-                    "message": {
-                        "content": [
-                            {
-                                "toolUse": {
-                                    "name": "Answer",
-                                    "input": args,
-                                }
-                            }
-                        ]
-                    }
-                }
-            }
-        if self.provider in {Provider.GEMINI, Provider.VERTEXAI}:
-            function_call = SimpleNamespace(name="Answer", args=args)
-            part = SimpleNamespace(function_call=function_call)
-            content = SimpleNamespace(parts=[part])
-            candidate = SimpleNamespace(content=content)
-            return SimpleNamespace(candidates=[candidate])
-        # Groq, Fireworks, Cerebras, and Writer use OpenAI-compatible format
-        if self.provider in {
-            Provider.GROQ,
-            Provider.FIREWORKS,
-            Provider.ANYSCALE,
-            Provider.TOGETHER,
-            Provider.DATABRICKS,
-            Provider.DEEPSEEK,
-            Provider.OPENROUTER,
-            Provider.PERPLEXITY,
-            Provider.CEREBRAS,
-            Provider.WRITER,
-        }:
-            tool_call = SimpleNamespace(
-                function=SimpleNamespace(
-                    name="Answer",
-                    arguments=json.dumps(args),
-                )
-            )
-            message = SimpleNamespace(content=None, tool_calls=[tool_call])
-            choice = SimpleNamespace(message=message, finish_reason="stop")
-            return SimpleNamespace(choices=[choice])
-        # Mistral uses OpenAI-compatible format but with different structure
-        if self.provider == Provider.MISTRAL:
-            tool_call = SimpleNamespace(
-                function=SimpleNamespace(
-                    name="Answer",
-                    arguments=json.dumps(args),
-                )
-            )
-            message = SimpleNamespace(content=None, tool_calls=[tool_call])
-            choice = SimpleNamespace(message=message, finish_reason="stop")
-            return SimpleNamespace(choices=[choice])
-        raise NotImplementedError(f"Tool response not supported for {self.provider}")
-
-    def text_response(self, text: str) -> Any:
-        if self.provider == Provider.OPENAI:
-            message = SimpleNamespace(content=text, tool_calls=[])
-            choice = SimpleNamespace(message=message, finish_reason="stop")
-            return SimpleNamespace(choices=[choice])
-        if self.provider in {
-            Provider.COHERE,
-            Provider.XAI,
-            Provider.GENAI,
-            Provider.GEMINI,
-            Provider.VERTEXAI,
-        }:
-            return SimpleNamespace(text=text)
-        if self.provider == Provider.BEDROCK:
-            return {
-                "output": {
-                    "message": {
-                        "content": [
-                            {
-                                "text": text,
-                            }
-                        ]
-                    }
-                }
-            }
-        # Groq, Fireworks, Mistral, Cerebras, and Writer use OpenAI-compatible format
-        if self.provider in {
-            Provider.GROQ,
-            Provider.FIREWORKS,
-            Provider.MISTRAL,
-            Provider.ANYSCALE,
-            Provider.TOGETHER,
-            Provider.DATABRICKS,
-            Provider.DEEPSEEK,
-            Provider.OPENROUTER,
-            Provider.PERPLEXITY,
-            Provider.CEREBRAS,
-            Provider.WRITER,
-        }:
-            message = SimpleNamespace(content=text, tool_calls=[])
-            choice = SimpleNamespace(message=message, finish_reason="stop")
-            return SimpleNamespace(choices=[choice])
-        raise NotImplementedError(f"Text response not supported for {self.provider}")
-
-    def markdown_response(self, text: str) -> Any:
-        return self.text_response(f"```json\n{text}\n```")
-
-    def responses_output_response(self, args: dict[str, Any]) -> Any:
-        if self.provider != Provider.OPENAI:
-            raise NotImplementedError("Responses output only applies to OpenAI")
-        item = SimpleNamespace(type="function_call", arguments=json.dumps(args))
-        return SimpleNamespace(output=[item])
-
-    def reask_response(self) -> Any:
-        if self.provider == Provider.ANTHROPIC:
-            return SimpleNamespace(
-                content=[_AnthropicContent(type="text", text="Invalid response")]
-            )
-        if self.provider == Provider.GENAI:
-            function_call = SimpleNamespace(name="Answer", args={"answer": "invalid"})
-            part = SimpleNamespace(function_call=function_call)
-            content = SimpleNamespace(parts=[part])
-            candidate = SimpleNamespace(content=content)
-            return SimpleNamespace(candidates=[candidate])
-        if self.provider == Provider.GEMINI:
-            function_call = SimpleNamespace(name="Answer", args={"answer": "invalid"})
-            part = SimpleNamespace(function_call=function_call)
-            return SimpleNamespace(parts=[part], text="Invalid response")
-        if self.provider == Provider.VERTEXAI:
-            function_call = SimpleNamespace(name="Answer", args={"answer": "invalid"})
-            part = SimpleNamespace(function_call=function_call)
-            content = SimpleNamespace(parts=[part])
-            candidate = SimpleNamespace(content=content)
-            return SimpleNamespace(candidates=[candidate], text="Invalid response")
-        # Mistral expects OpenAI-compatible format with choices
-        # For reask tests, we create a simple message without tool_calls
-        # to avoid issues with dump_message expecting Pydantic models
-        if self.provider == Provider.MISTRAL:
-            # Create a mock that works with dump_message
-            # dump_message expects a ChatCompletionMessage-like object
-            class MistralMockMessage:
-                def __init__(self):
-                    self.role = "assistant"
-                    self.content = "Invalid response"
-                    self.tool_calls = []
-
-                def model_dump(self):
-                    return {
-                        "role": self.role,
-                        "content": self.content,
-                        "tool_calls": self.tool_calls,
-                    }
-
-            message = MistralMockMessage()
-            choice = SimpleNamespace(message=message, finish_reason="stop")
-            return SimpleNamespace(choices=[choice])
-        if self.provider == Provider.WRITER:
-
-            class WriterMockMessage:
-                def __init__(self):
-                    self.role = "assistant"
-                    self.content = "Invalid response"
-                    self.tool_calls = []
-
-                def model_dump(self):
-                    return {
-                        "role": self.role,
-                        "content": self.content,
-                        "tool_calls": self.tool_calls,
-                    }
-
-            message = WriterMockMessage()
-            choice = SimpleNamespace(message=message, finish_reason="stop")
-            return SimpleNamespace(choices=[choice])
-        if self.provider == Provider.PERPLEXITY:
-
-            class PerplexityMockMessage:
-                def __init__(self):
-                    self.role = "assistant"
-                    self.content = "Invalid response"
-                    self.tool_calls = []
-
-                def model_dump(self):
-                    return {
-                        "role": self.role,
-                        "content": self.content,
-                        "tool_calls": self.tool_calls,
-                    }
-
-            message = PerplexityMockMessage()
-            choice = SimpleNamespace(message=message, finish_reason="stop")
-            return SimpleNamespace(choices=[choice])
-        if self.provider == Provider.BEDROCK:
-            return {
-                "output": {
-                    "message": {
-                        "content": [
-                            {
-                                "toolUse": {
-                                    "toolUseId": "tool-use-1",
-                                    "name": "Answer",
-                                    "input": {"answer": "invalid"},
-                                }
-                            }
-                        ]
-                    }
-                }
-            }
-        return SimpleNamespace(text="Invalid response")
+def check_nested_schema(provider, mode, model, request, history):
+    required = list(Person.model_fields) if provider is Provider.OPENAI else ["name", "address"]
+    match mode, provider:
+        case _, Provider.COHERE:
+            check_cohere_schema(mode, request, history)
+        case Mode.JSON_SCHEMA, Provider.XAI:
+            assert model is Person
+            assert request["_xai_json_schema"] == {"name": "Person", "schema": Person.model_json_schema()}
+        case Mode.JSON_SCHEMA, _:
+            _, schema = wire_schema(mode, request)
+            assert schema["$defs"]["Address"]["required"] == ["city"]
+            assert schema["required"] == required
+        case Mode.TOOLS, _:
+            spec = request["_xai_tool"] if provider is Provider.XAI else wire_schema(mode, request)[0]
+            assert spec["name"] == "Person"
+            assert sorted(spec["parameters"]["required"]) == ["address", "name"]
+            assert spec["parameters"]["properties"].keys() == {"name", "address", "tags", "age"}
+        case _:
+            system = request["messages"][0]
+            assert system["role"] == "system"
+            assert system["content"].startswith("Be helpful.\n\n") == history
+            assert all(p in system["content"] for p in ('"age"', "json_schema"))
 
 
-class _AnthropicContent:
-    def __init__(self, type: str, text: str | None = None, id: str | None = None):
-        self.type = type
-        self.text = text
-        self.id = id
+@pytest.mark.parametrize("provider", [Provider.OPENAI, Provider.WRITER, *SDK_VARIANTS])
+@pytest.mark.parametrize("mode", [Mode.TOOLS, Mode.MD_JSON, Mode.JSON_SCHEMA])
+@pytest.mark.parametrize("history", [False, True])
+def test_nested_request_and_validated_reply(provider, mode, history, handlers):
+    options: dict[str, Any] = dict(max_tokens=500, temperature=0.7)
+    match history, provider:
+        case True, Provider.COHERE:
+            options.update(message="question", chat_history=[{"role": "user", "message": "hello"}])
+        case True, _:
+            options["messages"] = [{"role": "system", "content": "Be helpful."}, *turn("question")]
+        case _:
+            options["messages"] = turn("question")
+    before = deepcopy(options)
+    assert handlers.request_handler(None, options) == (None, before)
+    model, request = handlers.request_handler(Person, options)
+    assert options == before
+    assert model is not None
+    assert issubclass(model, Person)
+    assert (request["max_tokens"], request["temperature"]) == (500, 0.7)
+    check_nested_schema(provider, mode, model, request, history)
+    answer = {"name": "Ada", "age": 37, "address": {"city": "London"}, "tags": None}
+    reply = _response(provider, mode, answer, name="Person")
+    result = handlers.response_parser(reply, model, strict=True)
+    assert isinstance(result, Person)
+    assert result.model_dump() == answer
 
-    def model_dump(self) -> dict[str, Any]:
-        return {"type": self.type, "text": self.text, "id": self.id}
 
-
-@pytest.mark.parametrize("provider,mode", _provider_mode_params())
-def test_prepare_request_with_none_model(provider: Provider, mode: Mode) -> None:
-    """prepare_request should handle None response_model."""
-    if provider == Provider.GENAI:
-        _skip_if_missing("google.genai")
-    if provider == Provider.GEMINI:
-        _skip_if_missing("google.genai")
-        _skip_if_missing("google.generativeai")
-    if provider == Provider.VERTEXAI:
-        _skip_if_missing("vertexai")
-    if provider == Provider.OPENAI and mode == Mode.RESPONSES_TOOLS:
-        _skip_if_missing("openai")
-    if provider == Provider.MISTRAL and mode == Mode.JSON_SCHEMA:
-        _skip_if_missing("mistralai")
+def parse(provider, mode, reply, target=_SCHEMA, **options):
+    model = _response_model(mode, target)
+    result = mode_registry.get_handlers(provider, mode).response_parser(reply, model, **options)
     if mode == Mode.PARALLEL_TOOLS:
-        pytest.skip("Parallel tools requires special response_model setup")
-    # Anthropic JSON_SCHEMA requires a response_model
-    if provider == Provider.ANTHROPIC and mode == Mode.JSON_SCHEMA:
-        pytest.skip("Anthropic JSON_SCHEMA mode requires a response_model")
-
-    handlers = _get_handlers(provider, mode)
-    kwargs = {"messages": [{"role": "user", "content": "Hello"}]}
-    result_model, result_kwargs = handlers.request_handler(None, kwargs)
-
-    assert result_model is None
-    assert isinstance(result_kwargs, dict)
+        (result,) = result
+    return result
 
 
-@pytest.mark.parametrize("provider,mode", _provider_mode_params())
-def test_prepare_request_with_model(provider: Provider, mode: Mode) -> None:
-    """prepare_request should return a model and kwargs when response_model is set."""
-    if provider == Provider.GENAI:
-        _skip_if_missing("google.genai")
-    if provider == Provider.GEMINI:
-        _skip_if_missing("google.genai")
-        _skip_if_missing("google.generativeai")
-    if provider == Provider.VERTEXAI:
-        _skip_if_missing("vertexai")
-    if provider == Provider.OPENAI and mode == Mode.RESPONSES_TOOLS:
-        _skip_if_missing("openai")
-    if provider == Provider.MISTRAL and mode == Mode.JSON_SCHEMA:
-        _skip_if_missing("mistralai")
-    if mode == Mode.PARALLEL_TOOLS:
-        pytest.skip("Parallel tools requires special response_model setup")
-
-    handlers = _get_handlers(provider, mode)
-    kwargs = {"messages": [{"role": "user", "content": "What is 2+2?"}]}
-    result_model, result_kwargs = handlers.request_handler(Answer, kwargs)
-
-    assert result_model is not None
-    assert isinstance(result_kwargs, dict)
-
-
-@pytest.mark.parametrize("provider,mode", _provider_mode_params())
-def test_parse_response(provider: Provider, mode: Mode) -> None:
-    """parse_response should return a validated model for supported scenarios."""
-    scenario = PARSE_SCENARIOS.get(provider, {}).get(mode)
-    if scenario is None:
-        pytest.skip("No parse_response scenario defined for this provider/mode")
-
-    handlers = _get_handlers(provider, mode)
-    builder = MockResponseBuilder(provider)
-    payload = {"answer": 4.0}
-
-    if scenario == "tool_call":
-        response = builder.tool_response(payload)
-    elif scenario == "text":
-        response = builder.text_response(json.dumps(payload))
-    elif scenario == "markdown":
-        response = builder.markdown_response(json.dumps(payload))
-    elif scenario == "responses_output":
-        response = builder.responses_output_response(payload)
-    else:
-        raise ValueError(f"Unsupported scenario {scenario}")
-
-    result = handlers.response_parser(
-        response=response,
-        response_model=Answer,
-        validation_context=None,
-        strict=None,
-        stream=False,
-        is_async=False,
-    )
-
-    assert isinstance(result, Answer)
-    assert result.answer == 4.0
-
-
-@pytest.mark.parametrize("provider,mode", _provider_mode_params())
-def test_parse_response_validation_error(provider: Provider, mode: Mode) -> None:
-    """parse_response should raise ValidationError on invalid payloads."""
-    scenario = PARSE_SCENARIOS.get(provider, {}).get(mode)
-    if scenario is None:
-        pytest.skip("No parse_response scenario defined for this provider/mode")
-
-    handlers = _get_handlers(provider, mode)
-    builder = MockResponseBuilder(provider)
-    invalid_payload = {"wrong": "field"}
-
-    if scenario == "tool_call":
-        response = builder.tool_response(invalid_payload)
-    elif scenario == "text":
-        response = builder.text_response(json.dumps(invalid_payload))
-    elif scenario == "markdown":
-        response = builder.markdown_response(json.dumps(invalid_payload))
-    elif scenario == "responses_output":
-        response = builder.responses_output_response(invalid_payload)
-    else:
-        raise ValueError(f"Unsupported scenario {scenario}")
-
+@wire_cases
+def test_parse_response(provider, mode):
+    reply = _response(provider, mode, {"answer": 4.0})
+    result = parse(provider, mode, reply, validation_context={"scale": 3}, strict=True)
+    assert isinstance(result, DefaultAnswer)
+    assert result.answer == 12.0
+    # A provider parser must carry both settings through to Pydantic.
+    text = _response(provider, mode, {"answer": "4"})
     with pytest.raises(ValidationError):
-        handlers.response_parser(
-            response=response,
-            response_model=Answer,
-            validation_context=None,
-            strict=None,
-            stream=False,
-            is_async=False,
-        )
+        parse(provider, mode, text, strict=True)
+    assert parse(provider, mode, text, target=Answer, strict=False).answer == 4.0
 
 
-@pytest.mark.parametrize("provider,mode", _provider_mode_params())
-def test_handle_reask_adds_message(provider: Provider, mode: Mode) -> None:
-    """handle_reask should return kwargs with messages."""
-    if provider == Provider.GENAI:
-        _skip_if_missing("google.genai")
-    if provider == Provider.GEMINI:
-        _skip_if_missing("google.genai")
-        _skip_if_missing("google.generativeai")
-        _skip_if_missing("google.ai.generativelanguage")
-    if provider == Provider.VERTEXAI:
-        _skip_if_missing("vertexai")
-    handlers = _get_handlers(provider, mode)
-    builder = MockResponseBuilder(provider)
-    if provider in {Provider.GENAI, Provider.GEMINI, Provider.VERTEXAI}:
-        kwargs = {"contents": []}
-        expected_key = "contents"
-    else:
-        kwargs = {"messages": [{"role": "user", "content": "Original"}]}
-        expected_key = "messages"
-    response = builder.reask_response()
-    exception = ValueError("Validation failed")
+@wire_cases
+@pytest.mark.usefixtures("handlers")
+def test_reask_after_actual_validation_error(provider, mode):
+    reply = _response(provider, mode, {"wrong": "field"})
+    with pytest.raises(ValidationError) as error:
+        parse(provider, mode, reply)
+    assert error.value.errors()[0]["loc"] == ("answer",)
+    key, history = ("contents", []) if provider is Provider.GENAI else ("messages", turn("Original"))
+    before = deepcopy(history)
+    result = handle_reask_kwargs({key: history}, mode, reply, error.value, provider=provider)
+    assert len(result[key]) > len(before)
+    assert result[key][: len(before)] == history == before
 
-    result = handlers.reask_handler(
-        kwargs=kwargs,
-        response=response,
-        exception=exception,
-    )
 
-    assert isinstance(result, dict)
-    assert expected_key in result
-    assert len(result[expected_key]) >= 1
+@wire_cases
+def test_length_limit_precedes_validation(provider, mode):
+    """Even a valid object cannot certify that the provider finished the response."""
+    reply = _response(provider, mode, {"answer": 4.0}, limited=True)
+    with pytest.raises(IncompleteOutputException) as error:
+        parse(provider, mode, reply)
+    assert error.value.last_completion is reply
+
+
+def alternate_replies(provider, mode, data):
+    text = json.dumps(data)
+    texts = [text]
+    match mode, provider:
+        case (Mode.MD_JSON, _) | (Mode.TOOLS, Provider.XAI):
+            texts.append(f"```json\n{text}\n```")
+    args = (data, text) if mode is Mode.TOOLS else ()
+    calls = [Reply(tool_calls=[Reply(function=Reply(name="Answer", arguments=a))]) for a in args]
+    match provider, mode:
+        case Provider.MISTRAL, Mode.TOOLS:
+            return [Reply(choices=[Reply(message=call)]) for call in calls]
+        case Provider.MISTRAL, _:
+            return [chat_completion(content=t) for t in texts]
+        case Provider.XAI, _:
+            return [item for t in texts for item in (Reply(text=t), Reply(content=t), Reply(content=[t]))] + calls
+    assert provider is Provider.COHERE
+    replies = [Reply(text=t) for t in texts]
+    replies.extend(Reply(message=Reply(content=[Reply(type="text", text=t)])) for t in texts)
+    if mode is Mode.TOOLS:
+        replies.append(Reply(tool_calls=[Reply(parameters=data)]))
+    return replies
+
+
+@pytest.mark.parametrize("provider", SDK_VARIANTS)
+@pytest.mark.parametrize("mode", [Mode.TOOLS, Mode.JSON_SCHEMA, Mode.MD_JSON])
+@given(st.integers(-(10**5), 10**5), st.booleans())
+def test_sdk_variants_preserve_context(provider, mode, value, strict):
+    for reply in alternate_replies(provider, mode, {"answer": value}):
+        result = parse(provider, mode, reply, DefaultAnswer, validation_context={"scale": 3}, strict=strict)
+        assert isinstance(result, DefaultAnswer)
+        assert result.answer == value * 3
+        # Cohere attaches the completion in the public retry loop.
+        assert (vars(result).get("_raw_response") is reply) == (provider is not Provider.COHERE)
+
+
+@pytest.mark.parametrize(
+    "mode,message",
+    [
+        (Mode.TOOLS, "No tool calls returned"),
+        (Mode.MD_JSON, "Could not extract JSON"),
+        (Mode.JSON_SCHEMA, "Could not parse"),
+    ],
+)
+def test_missing_payload(mode, message):
+    with pytest.raises(ValueError, match=message):
+        parse(Provider.XAI, mode, Reply(), DefaultAnswer)
+
+
+@pytest.mark.parametrize(
+    "provider,content,message,label",
+    [
+        (Provider.MISTRAL, '{"answer":"bad"}', "No tool calls found", Mode.TOOLS.name),
+        (Provider.WRITER, None, "No tool calls in Writer", Mode.TOOLS.value),
+    ],
+)
+def test_missing_tool_call(provider, content, message, label):
+    reply = chat_completion(content=content)
+    with pytest.raises(ResponseParsingError, match=message) as error:
+        parse(provider, Mode.TOOLS, reply, DefaultAnswer)
+    assert error.value.raw_response is reply
+    assert error.value.mode == label
+
+
+@pytest.mark.parametrize("provider", [Provider.MISTRAL, Provider.WRITER, Provider.XAI])
+@pytest.mark.parametrize(
+    "mode,calls",
+    [(Mode.TOOLS, []), (Mode.TOOLS, [("Answer", {"answer": "bad"})]), (Mode.MD_JSON, []), (Mode.JSON_SCHEMA, [])],
+)
+def test_direct_reask_with_and_without_tool_calls(provider, mode, calls):
+    handler = mode_registry.get_handlers(provider, mode)
+    turns = turn("extract")
+    kwargs = {"messages": turns}
+    raw = sdk_response(provider, calls, text='{"answer":"bad"}')
+    result = handler.reask_handler(kwargs, raw, ValueError("bad score"))
+    assert result is not kwargs
+    # Public retries isolate xAI's shared legacy list.
+    assert (result["messages"] is turns) == (provider is Provider.XAI)
+    assert turns[:1] == turn("extract")
+    assert (len(turns) == 1) == (provider is not Provider.XAI)
+    schema = mode is not Mode.TOOLS
+    roles = ["user", "assistant", "user"]
+    match provider, schema, bool(calls):
+        case Provider.XAI, True, _:
+            roles = ["user", "user"]
+        case Provider.MISTRAL | Provider.WRITER, False, True:
+            roles[-1] = "tool"
+    assert [row["role"] for row in result["messages"]] == roles
+    hint = "Correct your JSON" if (provider, schema) == (Provider.WRITER, True) else "Validation Error"
+    assert all(s in result["messages"][-1]["content"] for s in (hint, "bad score"))

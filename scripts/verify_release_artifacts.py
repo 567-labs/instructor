@@ -11,6 +11,7 @@ import io
 import sys
 import tarfile
 import zipfile
+from collections.abc import Iterator
 from email.parser import BytesParser
 from pathlib import Path, PurePosixPath
 
@@ -37,11 +38,30 @@ def require(condition: bool, message: str) -> None:
 
 
 def expected_requirements(project: dict) -> set[Requirement]:
+    # Hatch expands references such as instructor[legacy] in wheel metadata.
+    extras: dict[str, list[str]] = {
+        canonicalize_name(key): values
+        for key, values in project.get("optional-dependencies", {}).items()
+    }
+
+    def expand(extra: str, parents: tuple[str, ...] = ()) -> Iterator[Requirement]:
+        require(extra in extras and extra not in parents, f"Invalid extra: {extra}")
+        for value in extras[extra]:
+            dep = Requirement(value)
+            if canonicalize_name(dep.name) != canonicalize_name(project["name"]):
+                yield dep
+                continue
+            require(
+                bool(dep.extras) and not (dep.marker or dep.specifier or dep.url),
+                f"Expected an unconditional reference to project extras: {dep}",
+            )
+            for name in sorted(dep.extras):
+                yield from expand(canonicalize_name(name), (*parents, extra))
+
     requirements = {Requirement(value) for value in project.get("dependencies", [])}
-    for extra, values in project.get("optional-dependencies", {}).items():
-        for value in values:
-            requirement = Requirement(value)
-            extra_marker = f'extra == "{canonicalize_name(extra)}"'
+    for extra in extras:
+        extra_marker = f'extra == "{extra}"'
+        for requirement in expand(extra):
             requirement.marker = Marker(
                 f"({requirement.marker}) and {extra_marker}"
                 if requirement.marker
@@ -192,6 +212,21 @@ def verify_sdist(
     require(seen == expected, "Source archive is incomplete")
 
 
+def package_files(source: Path) -> dict[str, Path]:
+    """Keep the expected payload independent of the build backend's settings."""
+    root = source / "instructor"
+    return {
+        file.relative_to(source).as_posix(): file
+        for file in root.rglob("*")
+        if file.is_file()
+        and file.suffix != ".pyc"
+        and file != root / ".ruff.toml"
+        and not {"__pycache__", ".ruff_cache"}.intersection(
+            file.relative_to(root).parts
+        )
+    }
+
+
 def verify(source: Path, dist: Path) -> None:
     project = tomllib.loads((source / "pyproject.toml").read_text())["project"]
     version = project["version"]
@@ -202,11 +237,7 @@ def verify(source: Path, dist: Path) -> None:
         == {wheel, sdist},
         "Expected exactly one Instructor wheel and one source archive",
     )
-    package = {
-        file.relative_to(source).as_posix(): file
-        for file in (source / "instructor").rglob("*")
-        if file.is_file() and "__pycache__" not in file.parts and file.suffix != ".pyc"
-    }
+    package = package_files(source)
     require(
         not any(
             file.is_symlink()

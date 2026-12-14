@@ -1,11 +1,15 @@
-from pydantic import BaseModel
-from fastapi import FastAPI
-from openai import AsyncOpenAI
-import instructor
-import logfire
+"""Trace requests locally and share one async SDK client for the app's lifetime."""
+
 import asyncio
-from collections.abc import Iterable
+from contextlib import aclosing, asynccontextmanager
+
+import logfire
+from fastapi import FastAPI
 from fastapi.responses import StreamingResponse
+from openai import AsyncOpenAI
+from pydantic import BaseModel
+
+import instructor
 
 
 class UserData(BaseModel):
@@ -21,65 +25,50 @@ class UserDetail(BaseModel):
     age: int
 
 
-app = FastAPI()
-openai_client = AsyncOpenAI()
-logfire.configure()
-logfire.instrument_pydantic(record="all")
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    async with AsyncOpenAI() as sdk:
+        with logfire.instrument_openai(sdk, suppress_other_instrumentation=False):
+            app.state.client = instructor.from_openai(sdk, model="gpt-6-luna")
+            app.state.limit = asyncio.Semaphore(4)
+            yield
+
+
+app = FastAPI(lifespan=lifespan)
+logfire.configure(send_to_logfire=False)
 logfire.instrument_fastapi(app)
-logfire.instrument_openai(openai_client)
-client = instructor.from_openai(openai_client)
 
 
-@app.post("/user", response_model=UserDetail)
-async def endpoint_function(data: UserData) -> UserDetail:
-    user_detail = await client.chat.completions.create(
-        model="gpt-6-luna",
-        response_model=UserDetail,
-        messages=[
-            {"role": "user", "content": f"Extract: `{data.query}`"},
-        ],
-    )
-    logfire.info("/User returning", value=user_detail)
-    return user_detail
-
-
-@app.post("/many-users", response_model=list[UserDetail])
-async def extract_many_users(data: MultipleUserData):
-    async def extract_user(query: str):
-        user_detail = await client.chat.completions.create(
-            model="gpt-6-luna",
-            response_model=UserDetail,
-            messages=[
-                {"role": "user", "content": f"Extract: `{query}`"},
-            ],
+async def extract_user(query: str) -> UserDetail:
+    client: instructor.AsyncInstructor = app.state.client
+    async with app.state.limit:
+        return await client.create(
+            response_model=UserDetail, messages=[{"role": "user", "content": query}]
         )
-        logfire.info("/User returning", value=user_detail)
-        return user_detail
 
-    coros = [extract_user(query) for query in data.queries]
-    return await asyncio.gather(*coros)
+
+@app.post("/user")
+async def user(data: UserData) -> UserDetail:
+    return await extract_user(data.query)
+
+
+@app.post("/many-users")
+async def extract_many_users(data: MultipleUserData) -> list[UserDetail]:
+    return await asyncio.gather(*(extract_user(query) for query in data.queries))
 
 
 @app.post("/extract", response_class=StreamingResponse)
 async def extract(data: UserData):
-    supressed_client = AsyncOpenAI()
-    logfire.instrument_openai(supressed_client, suppress_other_instrumentation=False)
-    client = instructor.from_openai(supressed_client)
-    users = await client.chat.completions.create(
-        model="gpt-6-luna",
-        response_model=Iterable[UserDetail],
-        stream=True,
-        messages=[
-            {"role": "user", "content": data.query},
-        ],
-    )
+    client: instructor.AsyncInstructor = app.state.client
 
     async def generate():
-        with logfire.span("Generating User Response Objects"):
+        stream = client.create_iterable(
+            response_model=UserDetail,
+            messages=[{"role": "user", "content": data.query}],
+        )
+        async with app.state.limit, aclosing(stream) as users:
             async for user in users:
-                resp_json = user.model_dump_json()
-                logfire.info("Returning user object", value=resp_json)
-
-                yield resp_json
+                yield f"data: {user.model_dump_json()}\n\n"
+        yield "data: [DONE]\n\n"
 
     return StreamingResponse(generate(), media_type="text/event-stream")

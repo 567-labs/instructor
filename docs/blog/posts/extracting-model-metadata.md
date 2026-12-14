@@ -9,11 +9,15 @@ authors:
   - ivanleomk
 ---
 
+# Extract metadata with a multimodal model
+
 Multimodal Language Models like gpt-4o excel at processing multimodal, enabling us to extract rich, structured metadata from images.
 
 This is particularly valuable in areas like fashion where we can use these capabilities to understand user style preferences from images and even videos. In this post, we'll see how to use instructor to map images to a given product taxonomy so we can recommend similar products for users.
 
 <!-- more -->
+
+*Examples updated for [Instructor 2.0](../../concepts/migration.md) in December 2026.*
 
 ## Why Image Metadata is useful
 
@@ -169,10 +173,9 @@ With our inbuilt support for `jinja` formatting using the `context` keyword that
 ```python
 import instructor
 
-client = instructor.from_provider("openai/gpt-5-nano")
+client = instructor.from_provider("openai/gpt-6-luna")
 
 resp = client.create(
-    model="gpt-4o",
     messages=[
         {
             "role": "system",
@@ -235,4 +238,4 @@ PersonalStyle(
 
 The ability to extract structured metadata from images opens up exciting possibilities for personalization in e-commerce. The key is maintaining the bridge between unstructured visual inspiration and structured product data through well-defined taxonomies and robust validation.
 
-`instructor` makes working with multimodal data easy, and we're excited to see what you build with it. Give us a try today with `pip install instructor` and see how easy it is to work with language models using structured extraction.
+`instructor` makes working with multimodal data easy, and we're excited to see what you build with it. Give us a try today with `pip install "instructor[openai]"` and see how easy it is to work with language models using structured extraction.

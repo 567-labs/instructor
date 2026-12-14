@@ -15,8 +15,7 @@ def test_bedrock_bearer_token_is_scoped_to_each_client(monkeypatch):
     monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "ambient")
     model = "us.anthropic.claude-opus-5-5"
     clients = [
-        from_provider(f"bedrock/{model}", api_key=token, region="us-east-1").client
-        for token in ("first", "second")
+        from_provider(f"bedrock/{model}", api_key=token, region="us-east-1").client for token in ("first", "second")
     ]
     clients.append(from_provider(f"bedrock/{model}", region="us-east-1").client)
 
@@ -26,16 +25,11 @@ def test_bedrock_bearer_token_is_scoped_to_each_client(monkeypatch):
     def capture(request, **_kwargs):
         raise Captured(request.headers["Authorization"])
 
-    for client, token in zip(clients, ("first", "second", "ambient")):
+    for client, token in zip(clients, ("first", "second", "ambient"), strict=True):
         assert client is not None
-        client.meta.events.register_first(
-            "before-send.bedrock-runtime.Converse", capture
-        )
+        client.meta.events.register_first("before-send.bedrock-runtime.Converse", capture)
         with pytest.raises(Captured) as caught:
-            client.converse(
-                modelId=model,
-                messages=[{"role": "user", "content": [{"text": "hello"}]}],
-            )
+            client.converse(modelId=model, messages=[{"role": "user", "content": [{"text": "hello"}]}])
         assert caught.value.args == (f"Bearer {token}".encode(),)
         client.close()
     assert os.environ["AWS_BEARER_TOKEN_BEDROCK"] == "ambient"
@@ -48,8 +42,4 @@ def test_bedrock_bearer_reports_older_sdk(monkeypatch):
 
     monkeypatch.delattr(tokens, "ScopedEnvTokenProvider", raising=False)
     with pytest.raises(ConfigurationError, match=r"instructor\[bedrock\]"):
-        from_provider(
-            "bedrock/anthropic.claude-sonnet-4-5",
-            api_key="test-only",
-            region_name="us-east-1",
-        )
+        from_provider("bedrock/anthropic.claude-sonnet-4-5", api_key="test-only", region_name="us-east-1")

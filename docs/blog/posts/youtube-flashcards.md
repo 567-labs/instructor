@@ -29,15 +29,17 @@ a free, open-source, and local-first tool for observability, annotations, and mo
 
 <!-- more -->
 
+*Examples updated for [Instructor 2.0](../../concepts/migration.md) in December 2026.*
+
 ??? info
 
-    This post expands on an earlier one: [Analyzing Youtube Transcripts with Instructor](./youtube-transcripts.md/).
+    This post expands on an earlier one: [Analyzing Youtube Transcripts with Instructor](./youtube-transcripts.md).
 
 
 ## Generate flashcards using LLMs with Instructor
 
 ```bash
-pip install openai instructor pydantic youtube_transcript_api "burr[start]"
+pip install "instructor[openai]" "youtube-transcript-api>=1" "burr[start]"
 ```
 
 ### 1. Define the LLM response model
@@ -94,7 +96,7 @@ from youtube_transcript_api import YouTubeTranscriptApi
 
 youtube_url = "https://www.youtube.com/watch?v=hqutVJyd3TI"
 _, _, video_id = youtube_url.partition("?v=")
-segments = YouTubeTranscriptApi.get_transcript(video_id)
+segments = YouTubeTranscriptApi().fetch(video_id).to_raw_data()
 transcript = " ".join([s["text"] for s in segments])
 ```
 
@@ -102,7 +104,7 @@ transcript = " ".join([s["text"] for s in segments])
 
 Now, to produce question-answer pairs:
 
-1. Create an `instructor` client by wrapping the OpenAI client
+1. Set `OPENAI_API_KEY` and choose a model with `from_provider`
 2. Use `.create_iterable()` on the `instructor_client` to generate multiple outputs from
    the input
 3. Specify `response_model=QuestionAnswer` to ensure outputs are `QuestionAnswer` objects
@@ -112,14 +114,13 @@ Now, to produce question-answer pairs:
 ```python hl_lines="4 10 12"
 import instructor
 
-instructor_client = instructor.from_provider("openai/gpt-5-nano")
+instructor_client = instructor.from_provider("openai/gpt-6-luna")
 
 system_prompt = """Analyze the given YouTube transcript and generate question-answer pairs
 to help study and understand the topic better. Please rate all questions from 1 to 5
 based on their difficulty."""
 
 response = instructor_client.create_iterable(
-    model="gpt-4o-mini",
     response_model=QuestionAnswer,
     messages=[
         {"role": "system", "content": system_prompt},
@@ -196,7 +197,7 @@ def get_youtube_transcript(state: State) -> State:
     youtube_url = state["youtube_url"]
 
     _, _, video_id = youtube_url.partition("?v=")
-    transcript = YouTubeTranscriptApi.get_transcript(video_id)
+    transcript = YouTubeTranscriptApi().fetch(video_id).to_raw_data()
     full_transcript = " ".join([entry["text"] for entry in transcript])
 
     # store the transcript in state
@@ -211,14 +212,13 @@ def generate_question_and_answers(state: State) -> State:
     youtube_url = state["youtube_url"]
 
     # create the instructor client
-    instructor_client = instructor.from_provider("openai/gpt-5-nano")
+    instructor_client = instructor.from_provider("openai/gpt-6-luna")
     system_prompt = (
         "Analyze the given YouTube transcript and generate question-answer pairs"
         " to help study and understand the topic better. Please rate all questions from 1 to 5"
         " based on their difficulty."
     )
     response = instructor_client.create_iterable(
-        model="gpt-4o-mini",
         response_model=QuestionAnswer,
         messages=[
             {"role": "system", "content": system_prompt},

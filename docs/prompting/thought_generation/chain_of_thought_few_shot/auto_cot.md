@@ -1,6 +1,9 @@
 ---
+title: Generate diverse worked examples
 description: "Automate few-shot chain of thought to choose diverse examples"
 ---
+
+# Generate diverse worked examples
 
 How can we improve the performance of few-shot CoT?
 
@@ -18,10 +21,9 @@ Here, we automate CoT to choose diverse examples. Given a list of potential exam
 
     A sample selection criteria could be limiting the number of reasoning steps to a maximum of 5 steps to encourage sampling examples with simpler rationales.
 
-```python hl_lines="72 75 106"
+```python hl_lines="73 76 107"
 import instructor
 import numpy as np
-from openai import OpenAI
 from pydantic import BaseModel
 from sklearn.cluster import KMeans
 from sentence_transformers import SentenceTransformer
@@ -47,7 +49,9 @@ def cluster_and_sort(questions, n_clusters=NUM_CLUSTERS):
 
     # Sort
     sorted_clusters = [[] for _ in range(kmeans.n_clusters)]
-    for question, embedding, label in zip(questions, embeddings, kmeans.labels_):
+    for question, embedding, label in zip(
+        questions, embeddings, kmeans.labels_, strict=False
+    ):
         center = kmeans.cluster_centers_[label]
         distance = np.linalg.norm(embedding - center)
         sorted_clusters[label].append((distance, question))
@@ -143,7 +147,7 @@ if __name__ == "__main__":
     #> 2
 ```
 
-### References
+## References
 
 <sup id="ref-1">1</sup>: [Automatic Chain of Thought Prompting in Large Language Models](https://arxiv.org/abs/2210.03493)
 

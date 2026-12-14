@@ -1,31 +1,23 @@
-# Introduction
+# Chain of Density
 
-This is a simple example which shows how to perform Chain Of Density summarization using GPT-3.5 and utilise the generated output to fine-tune a 3.5 model for production usage. All of our data referenced in this file is located [here](https://huggingface.co/datasets/ivanleomk/gpt4-chain-of-density) on hugging face
+`summarize_article` returns the first summary and each successive rewrite.
+The validator uses spaCy for token counts and named entities. Density alone cannot establish factual accuracy.
+See the [technique and worked example](../../docs/blog/posts/chain-of-density.md).
 
-Check out our blog post [here](https://jxnl.github.io/instructor/blog/2023/11/05/implementing-chain-of-density/) where we have a detailed explanation of the code and a [colab notebook](https://colab.research.google.com/drive/1iBkrEh2G5U8yh8RmI8EkWxjLq6zIIuVm?usp=sharing) walking you through how we perform our calculations.
+In a virtual environment, install the requirements and English language data.
 
-## Instructions
-
-1. First, install all of the required dependencies by running the command below. We recommend using a virtual environment to install these so that it does not affect your system installation.
-
-> We use NLTK to ensure that our summaries are of a certain token length. In order to do so, you'll need to download the `punkt` package to compute the token metrics. You can do so by running the command `nltk.download('punkt')`
-
-```
-pip3 install -r requirements.txt
+```bash
+uv pip install -r requirements.txt
+python -m spacy download en_core_web_sm
 ```
 
-2. Download the `test.csv` file and the `summarization.jsonl` file that you want to use for finetuning. We provide one with `20` examples, `50` examples and `100` examples to be used for testing. Let's now run a simple finetuning job with the following command.
+Set `OPENAI_API_KEY`, then run the following code in this directory.
+Each summary step makes an OpenAI request and may incur charges.
 
-> Don't forget to set your `OPENAI_API_KEY` as an environment variable in your shell before running these commands
+```python
+from pathlib import Path
+from chain_of_density import summarize_article
 
-```
-instructor jobs create-from-file summarization.jsonl 
-```
-
-3. Once the job is complete, you'll end up with a new GPT 3.5 model that's capable of producing high quality summaries with a high entity density. You can run it by simply changing our `finetune.py` file's `instructions.distil` annotator as
-
-```
-@instructions.distil(model=<your finetuned model >,mode="dispatch")
-def distil_summarization(text: str) -> GeneratedSummary:
-// rest of code goes here
+article = Path("article.txt").read_text(encoding="utf-8")
+print(summarize_article(article)[-1])
 ```

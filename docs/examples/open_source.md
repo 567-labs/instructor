@@ -1,17 +1,41 @@
 ---
-title: Open Source Model Providers for Chat API
-description: Explore tested open source models compatible with the OpenAI chat API, including OpenRouter, Perplexity, and RunPod LLMs.
+title: Use an OpenAI-compatible endpoint
+description: Connect to a hosted gateway or your own deployment with the OpenAI client.
 ---
 
-# Instructor with open source models
-Instructor works with Open source model providers that support the [OpenAI API chat endpoint](https://platform.openai.com/docs/api-reference/chat)
+# Use an OpenAI-compatible endpoint
 
-See examples README [here](https://github.com/jxnl/instructor/tree/main/examples/open_source_examples)
+Install `instructor[openai]`. For a supported gateway, use its
+[provider prefix and credentials](../integrations/openai-compatible-gateways.md).
+See the [OpenRouter](../integrations/openrouter.md),
+[Perplexity](../integrations/perplexity.md) and [Ollama](ollama.md) guides.
 
-# Currently tested open source model providers
-- [OpenRouter](https://openrouter.ai/)
-- [Perplexity](https://www.perplexity.ai/)
-- [RunPod TheBloke LLMs](https://github.com/TheBlokeAI/dockerLLM/blob/main/README_Runpod_LocalLLMsUI.md) **
+For a private deployment, set `INFERENCE_BASE_URL` to an endpoint you trust,
+`INFERENCE_API_KEY` to that service's key and `INFERENCE_MODEL` to the model
+ID it exposes. The following example uses JSON in Markdown for a model that
+doesn't support tool calls.
+
+```python
+import os
+
+import instructor
+from openai import OpenAI
+from pydantic import BaseModel
 
 
-** This utilizes text-generation-webui w/ Openai plugin under the hood.
+class Place(BaseModel):
+    city: str
+
+
+with OpenAI(
+    base_url=os.environ["INFERENCE_BASE_URL"],
+    api_key=os.environ["INFERENCE_API_KEY"],
+) as sdk:
+    client = instructor.from_openai(sdk, mode=instructor.Mode.MD_JSON)
+    place = client.create(
+        model=os.environ["INFERENCE_MODEL"],
+        response_model=Place,
+        messages=[{"role": "user", "content": "The meeting is in Oslo."}],
+    )
+    print(place.city)
+```

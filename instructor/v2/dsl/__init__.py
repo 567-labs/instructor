@@ -1,17 +1,12 @@
-from .iterable import IterableModel
-from .maybe import Maybe
-from .partial import Partial
-from .citation import CitationMixin
-from .simple_type import is_simple_type, ModelAdapter
-from .response_list import ListResponse, ResponseList
+from instructor import _public
 
-__all__ = [  # noqa: F405
-    "CitationMixin",
-    "IterableModel",
-    "ListResponse",
-    "Maybe",
-    "Partial",
-    "ResponseList",
-    "is_simple_type",
-    "ModelAdapter",
-]
+__all__, __getattr__ = _public(
+    globals(),
+    (".citation", "CitationMixin"),
+    (".iterable", "IterableModel"),
+    (".response_list", "ListResponse"),
+    (".maybe", "Maybe"),
+    (".partial", "Partial"),
+    (".response_list", "ResponseList"),
+    (".simple_type", "is_simple_type", "ModelAdapter"),
+)

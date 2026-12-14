@@ -3,6 +3,8 @@ title: "System 2 Attention (S2A)"
 description: "The S2A (System 2 Attention) technique auto-refines a prompt by asking the model to rewrite the prompt to include only relevant information."
 ---
 
+# Filter irrelevant context
+
 How do we remove irrelevant information from the prompt?
 
 The S2A (System 2 Attention) technique auto-refines a prompt by asking the model to rewrite the prompt to include only *relevant* information. We implement this in two steps:
@@ -12,8 +14,7 @@ The S2A (System 2 Attention) technique auto-refines a prompt by asking the model
 
 ## Implementation
 
-```python hl_lines="25-28"
-import openai
+```python hl_lines="24-27"
 import instructor
 from pydantic import BaseModel, Field
 

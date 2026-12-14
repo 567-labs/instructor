@@ -1,77 +1,32 @@
 ---
-title: Entity Resolution and Visualization for Legal Documents
-description: Learn how to extract, resolve, and visualize entities from legal contracts for better understanding and analysis.
+title: Map dependencies in a legal document
+description: Extract entities with source quotes, validate references and render their dependencies in Graphviz.
 ---
 
-## See Also
+# Entity resolution and visualization for legal documents
 
-- [Knowledge Graph](./knowledge_graph.md) - Build knowledge graphs from entities
-- [Building Knowledge Graphs](./building_knowledge_graphs.md) - Advanced graph construction
-- [Document Segmentation](./document_segmentation.md) - Break down documents for analysis
-- [Response Models](../concepts/models.md) - Working with complex data structures
+A due date may depend on a delivery date elsewhere in a contract. Ask the
+model for both dates, the supporting quotes and the dependency. Keep the
+original wording next to each resolved value so a reviewer can check it.
 
-# Entity Resolution and Visualization for Legal Documents
+## Defining the data structures
 
-In this guide, we demonstrate how to extract and resolve entities from a sample legal contract. Then, we visualize these entities and their dependencies as an entity graph. This approach can be invaluable for legal tech applications, aiding in the understanding of complex documents.
+Each entity has a unique integer ID. The document validator checks that
+every dependency refers to an entity in the same response. Check the quotes
+and the interpretation against the contract before relying on them.
 
-!!! tips "Motivation"
+## Entity extraction and resolution
 
-    Legal contracts are full of intricate details and interconnected clauses. Automatically extracting and visualizing these elements can make it easier to understand the document's overall structure and terms.
-
-## Defining the Data Structures
-
-The **`Entity`** and **`Property`** classes model extracted entities and their attributes. **`DocumentExtraction`** encapsulates a list of these entities.
-
-```python
-from pydantic import BaseModel, Field
-from typing import List
-
-
-class Property(BaseModel):
-    key: str
-    value: str
-    resolved_absolute_value: str
-
-
-class Entity(BaseModel):
-    id: int = Field(
-        ...,
-        description="Unique identifier for the entity, used for deduplication, design a scheme allows multiple entities",
-    )
-    subquote_string: List[str] = Field(
-        ...,
-        description="Correctly resolved value of the entity, if the entity is a reference to another entity, this should be the id of the referenced entity, include a few more words before and after the value to allow for some context to be used in the resolution",
-    )
-    entity_title: str
-    properties: List[Property] = Field(
-        ..., description="List of properties of the entity"
-    )
-    dependencies: List[int] = Field(
-        ...,
-        description="List of entity ids that this entity depends  or relies on to resolve it",
-    )
-
-
-class DocumentExtraction(BaseModel):
-    entities: List[Entity] = Field(
-        ...,
-        description="Body of the answer, each fact should be a separate object with a body and a list of sources",
-    )
-```
-
-## Entity Extraction and Resolution
-
-The **`ask_ai`** function utilizes OpenAI's API to extract and resolve entities from the input content.
+Install `instructor[openai,graphviz]` and set `OPENAI_API_KEY`. To render
+an image, install the [Graphviz executable](https://graphviz.org/download/)
+as well. The example sends a fictional contract to OpenAI.
 
 ```python
+from html import escape
+
 import instructor
-
-# Apply the patch to the OpenAI client
-# enables response_model keyword
-client = instructor.from_provider("openai/gpt-6-luna")
-# <%hide%>
-from pydantic import BaseModel, Field
-from typing import List
+from graphviz import Digraph
+from pydantic import BaseModel, model_validator
 
 
 class Property(BaseModel):
@@ -81,236 +36,86 @@ class Property(BaseModel):
 
 
 class Entity(BaseModel):
-    id: int = Field(
-        ...,
-        description="Unique identifier for the entity, used for deduplication, design a scheme allows multiple entities",
-    )
-    subquote_string: List[str] = Field(
-        ...,
-        description="Correctly resolved value of the entity, if the entity is a reference to another entity, this should be the id of the referenced entity, include a few more words before and after the value to allow for some context to be used in the resolution",
-    )
+    id: int
     entity_title: str
-    properties: List[Property] = Field(
-        ..., description="List of properties of the entity"
-    )
-    dependencies: List[int] = Field(
-        ...,
-        description="List of entity ids that this entity depends  or relies on to resolve it",
-    )
+    subquote_string: list[str]
+    properties: list[Property]
+    dependencies: list[int]
 
 
 class DocumentExtraction(BaseModel):
-    entities: List[Entity] = Field(
-        ...,
-        description="Body of the answer, each fact should be a separate object with a body and a list of sources",
+    entities: list[Entity]
+
+    @model_validator(mode="after")
+    def check_references(self) -> "DocumentExtraction":
+        ids = {e.id for e in self.entities}
+        if len(ids) != len(self.entities):
+            raise ValueError("Give each entity a unique ID")
+        for entity in self.entities:
+            if not ids.issuperset(entity.dependencies):
+                raise ValueError("Use only IDs from this document as dependencies")
+        return self
+
+
+def generate_html_label(entity: Entity) -> str:
+    rows = "".join(
+        f"<tr><td>{escape(p.key)}</td><td>{escape(p.resolved_absolute_value)}</td></tr>"
+        for p in entity.properties
+    )
+    return (
+        '<<table border="0" cellborder="1" cellspacing="0">'
+        f'<tr><td colspan="2">{escape(entity.entity_title)}</td></tr>'
+        f"{rows}</table>>"
     )
 
 
-# <%hide%>
+def generate_graph(data: DocumentExtraction) -> Digraph:
+    dot = Digraph(node_attr={"shape": "plaintext"})
+    for entity in data.entities:
+        dot.node(str(entity.id), generate_html_label(entity))
+        for dependency in entity.dependencies:
+            dot.edge(str(entity.id), str(dependency))
+    return dot
 
 
-def ask_ai(content) -> DocumentExtraction:
-    return client.create(
-        model="gpt-6-luna",
+if __name__ == "__main__":
+    contract = (
+        "R&D delivered the software on January 1, 2025. "
+        "Final payment is due 30 days after delivery."
+    )
+    client = instructor.from_provider("openai/gpt-6-luna")
+    data = client.create(
         response_model=DocumentExtraction,
         messages=[
             {
                 "role": "system",
-                "content": "Extract and resolve a list of entities from the following document:",
+                "content": (
+                    "Extract events and dates. Quote the source of each event. "
+                    "Resolve relative dates and list the IDs each event depends on."
+                ),
             },
-            {
-                "role": "user",
-                "content": content,
-            },
+            {"role": "user", "content": contract},
         ],
-    )  # type: ignore
+    )
+    print(generate_graph(data).source)
 ```
 
-## Graph Visualization
+## Graph visualization
 
-**`generate_graph`** takes the extracted entities and visualizes them using Graphviz. It creates nodes for each entity and edges for their dependencies.
-
-```python
-from graphviz import Digraph
-
-# <%hide%>
-from pydantic import BaseModel, Field
-from typing import List
-
-
-class Property(BaseModel):
-    key: str
-    value: str
-    resolved_absolute_value: str
-
-
-class Entity(BaseModel):
-    id: int = Field(
-        ...,
-        description="Unique identifier for the entity, used for deduplication, design a scheme allows multiple entities",
-    )
-    subquote_string: List[str] = Field(
-        ...,
-        description="Correctly resolved value of the entity, if the entity is a reference to another entity, this should be the id of the referenced entity, include a few more words before and after the value to allow for some context to be used in the resolution",
-    )
-    entity_title: str
-    properties: List[Property] = Field(
-        ..., description="List of properties of the entity"
-    )
-    dependencies: List[int] = Field(
-        ...,
-        description="List of entity ids that this entity depends  or relies on to resolve it",
-    )
-
-
-class DocumentExtraction(BaseModel):
-    entities: List[Entity] = Field(
-        ...,
-        description="Body of the answer, each fact should be a separate object with a body and a list of sources",
-    )
-
-
-# <%hide%>
-def generate_html_label(entity: Entity) -> str:
-    rows = [
-        f"<tr><td>{prop.key}</td><td>{prop.resolved_absolute_value}</td></tr>"
-        for prop in entity.properties
-    ]
-    table_rows = "".join(rows)
-    return f"<<table border='0' cellborder='1' cellspacing='0'><tr><td colspan='2'><b>{entity.entity_title}</b></td></tr>{table_rows}</table>>"
-
-
-def generate_graph(data: DocumentExtraction):
-    dot = Digraph(comment="Entity Graph", node_attr={"shape": "plaintext"})
-
-    for entity in data.entities:
-        label = generate_html_label(entity)
-        dot.node(str(entity.id), label)
-
-    for entity in data.entities:
-        for dep_id in entity.dependencies:
-            dot.edge(str(entity.id), str(dep_id))
-
-    dot.render("entity.gv", view=True)
-```
+Graphviz treats a table label as markup. Escape each piece of model text
+before inserting it into a cell. For example, `R&D <Europe>` needs to appear
+as `R&amp;D &lt;Europe&gt;` in the label source.
 
 ## Execution
 
-Finally, execute the code to visualize the entity graph for the sample legal contract.
+The script prints the graph in DOT format. To write an SVG, replace the
+final line with `generate_graph(data).render("contract.gv", format="svg")`.
+An arrow points from an event to the event it depends on.
 
-```python
-# <%hide%>
-from pydantic import BaseModel, Field
-from typing import List
-from graphviz import Digraph
-import instructor
+![Example graph of dependencies in a longer contract](entity_resolution.png)
 
-# Apply the patch to the OpenAI client
-# enables response_model keyword
-client = instructor.from_provider("openai/gpt-6-luna")
+## See also
 
-
-class Property(BaseModel):
-    key: str
-    value: str
-    resolved_absolute_value: str
-
-
-class Entity(BaseModel):
-    id: int = Field(
-        ...,
-        description="Unique identifier for the entity, used for deduplication, design a scheme allows multiple entities",
-    )
-    subquote_string: List[str] = Field(
-        ...,
-        description="Correctly resolved value of the entity, if the entity is a reference to another entity, this should be the id of the referenced entity, include a few more words before and after the value to allow for some context to be used in the resolution",
-    )
-    entity_title: str
-    properties: List[Property] = Field(
-        ..., description="List of properties of the entity"
-    )
-    dependencies: List[int] = Field(
-        ...,
-        description="List of entity ids that this entity depends  or relies on to resolve it",
-    )
-
-
-class DocumentExtraction(BaseModel):
-    entities: List[Entity] = Field(
-        ...,
-        description="Body of the answer, each fact should be a separate object with a body and a list of sources",
-    )
-
-
-def ask_ai(content) -> DocumentExtraction:
-    return client.create(
-        model="gpt-6-luna",
-        response_model=DocumentExtraction,
-        messages=[
-            {
-                "role": "system",
-                "content": "Extract and resolve a list of entities from the following document:",
-            },
-            {
-                "role": "user",
-                "content": content,
-            },
-        ],
-    )  # type: ignore
-
-
-def generate_html_label(entity: Entity) -> str:
-    rows = [
-        f"<tr><td>{prop.key}</td><td>{prop.resolved_absolute_value}</td></tr>"
-        for prop in entity.properties
-    ]
-    table_rows = "".join(rows)
-    return f"<<table border='0' cellborder='1' cellspacing='0'><tr><td colspan='2'><b>{entity.entity_title}</b></td></tr>{table_rows}</table>>"
-
-
-def generate_graph(data: DocumentExtraction):
-    dot = Digraph(comment="Entity Graph", node_attr={"shape": "plaintext"})
-
-    for entity in data.entities:
-        label = generate_html_label(entity)
-        dot.node(str(entity.id), label)
-
-    for entity in data.entities:
-        for dep_id in entity.dependencies:
-            dot.edge(str(entity.id), str(dep_id))
-
-    dot.render("entity.gv", view=True)
-
-
-# <%hide%>
-content = """
-Sample Legal Contract
-Agreement Contract
-
-This Agreement is made and entered into on 2020-01-01 by and between Company A ("the Client") and Company B ("the Service Provider").
-
-Article 1: Scope of Work
-
-The Service Provider will deliver the software product to the Client 30 days after the agreement date.
-
-Article 2: Payment Terms
-
-The total payment for the service is $50,000.
-An initial payment of $10,000 will be made within 7 days of the signed date.
-The final payment will be due 45 days after [SignDate].
-
-Article 3: Confidentiality
-
-The parties agree not to disclose any confidential information received from the other party for 3 months after the final payment date.
-
-Article 4: Termination
-
-The contract can be terminated with a 30-day notice, unless there are outstanding obligations that must be fulfilled after the [DeliveryDate].
-"""  # Your legal contract here
-model = ask_ai(content)
-generate_graph(model)
-```
-
-This will produce a graphical representation of the entities and their dependencies, stored as "entity.gv".
-
-![Entity Graph visualization showing relationships between legal document entities](entity_resolution.png)
+- [Build knowledge graphs](building_knowledge_graphs.md)
+- [Validate source quotes](exact_citations.md)
+- [Segment a document](document_segmentation.md)

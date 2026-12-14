@@ -1,21 +1,68 @@
-"""Claude tool-choice rules shared by Anthropic and Bedrock Converse."""
+"""Claude system messages and tool selection, independent of the transport."""
 
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator, Mapping
+from typing import Any, Literal, TypedDict
+
+from instructor.models import _ClaudeAuto, _Haiku, _policies
+
+_Choice = Literal["auto", "tool"]
+_CHOICES: dict[str, _Choice] = _policies("anthropic", {"auto": _ClaudeAuto, "tool": _Haiku})
+_FAMILY = re.compile(r"(?:^|[./:])(claude-[a-z]+-\d+[.-]\d+)(?:$|[-:@])", re.IGNORECASE)
 
 
-def requires_auto_tool_choice(
-    model: object, thinking: dict[str, object] | None
-) -> bool:
-    if isinstance(thinking, dict) and thinking.get("type") in ("enabled", "adaptive"):
-        return True
-    return (
-        isinstance(model, str)
-        and re.search(
-            r"(?:^|[./:])claude-(?:(?:opus|sonnet)-5[.-]5|(?:fable|mythos)-5[.-]1)(?:$|[-:@])",
-            model,
-            flags=re.IGNORECASE,
-        )
-        is not None
-    )
+def adaptive_tool_choice(model: object) -> _Choice | None:
+    """Choose a tool policy for a supported family, including hosted and dated IDs."""
+    if isinstance(model, str) and (match := _FAMILY.search(model)):
+        return _CHOICES.get(match[1].lower().replace(".", "-"))
+    return None
+
+
+def requires_auto_tool_choice(model: object, thinking: Mapping[str, object] | None) -> bool:
+    """Read the same thinking flag from a native SDK TypedDict or Converse options."""
+    return (isinstance(thinking, Mapping) and thinking.get("type") in ("enabled", "adaptive")) or adaptive_tool_choice(
+        model
+    ) == "auto"
+
+
+class SystemMessage(TypedDict, total=False):
+    type: str
+    text: str
+    cache_control: dict[str, str]
+
+
+System = str | list[SystemMessage]
+
+
+def _blocks(system: System) -> list[SystemMessage]:
+    return [SystemMessage(type="text", text=system)] if isinstance(system, str) else system
+
+
+def combine_system_messages(existing_system: System | None, new_system: System) -> System:
+    """Keep string-only systems flat and preserve native blocks in mixed systems."""
+    match existing_system, new_system:
+        case None, str() | list():
+            return new_system
+        case str(), str():
+            return f"{existing_system}\n\n{new_system}"
+        case str() | list(), str() | list():
+            return _blocks(existing_system) + _blocks(new_system)
+    raise ValueError(f"System messages must be strings or lists, got {type(existing_system)} and {type(new_system)}")
+
+
+def extract_system_messages(messages: list[dict[str, Any]]) -> list[SystemMessage]:
+    return [block for m in messages if m.get("role") == "system" for block in _system_parts(m.get("content"))]
+
+
+def _system_parts(content: Any) -> Iterator[SystemMessage]:
+    parts = content if isinstance(content, list) else (content,)
+    for part in filter(None, parts):
+        match part:
+            case str():
+                yield {"type": "text", "text": part}
+            case dict():
+                yield SystemMessage(**part)
+            case _:
+                raise ValueError(f"Unsupported content type: {type(part)}")

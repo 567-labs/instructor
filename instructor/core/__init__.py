@@ -1,52 +1,24 @@
 """Core components of the instructor package."""
 
-from .client import Instructor, AsyncInstructor, Response, from_openai, from_litellm
-from .exceptions import (
-    InstructorRetryException,
-    InstructorError,
-    ConfigurationError,
-    IncompleteOutputException,
-    ValidationError,
-    ProviderError,
-    ModeError,
-    ClientError,
-    AsyncValidationError,
-    ResponseParsingError,
-    MultimodalError,
-    FailedAttempt,
-    TokenBudgetError,
-    TokenBudgetExceeded,
-    TokenUsageUnavailableError,
-)
-from .hooks import Hooks, HookName
-from .patch import patch, apatch
-from .retry import retry_sync, retry_async
+from typing import TYPE_CHECKING
 
-__all__ = [
-    "Instructor",
-    "AsyncInstructor",
-    "Response",
-    "InstructorRetryException",
-    "InstructorError",
-    "ConfigurationError",
-    "IncompleteOutputException",
-    "ValidationError",
-    "ProviderError",
-    "ModeError",
-    "ClientError",
-    "AsyncValidationError",
-    "ResponseParsingError",
-    "MultimodalError",
-    "FailedAttempt",
-    "TokenBudgetError",
-    "TokenBudgetExceeded",
-    "TokenUsageUnavailableError",
-    "Hooks",
-    "HookName",
-    "patch",
-    "apatch",
-    "from_openai",
-    "from_litellm",
-    "retry_sync",
-    "retry_async",
-]
+from instructor import _export
+
+from .exceptions import *  # noqa: F403
+from .exceptions import __all__ as _errors
+from .hooks import HookName, Hooks
+from .patch import apatch, patch  # ty: ignore[deprecated]
+
+if TYPE_CHECKING:
+    from .client import AsyncInstructor, Instructor, Response, from_litellm, from_openai
+    from .retry import retry_async, retry_sync
+
+__all__ = ["Instructor", "AsyncInstructor", "Response"] + _errors + ["Hooks", "HookName", "patch", "apatch"]
+__all__ += ["from_openai", "from_litellm", "retry_sync", "retry_async"]
+
+
+def __getattr__(name: str):
+    if name in ("client", "retry"):
+        return _export(globals(), name, "." + name, module=True)
+    module = ".retry" if name.startswith("retry_") else ".client"
+    return _export(globals(), name, module if name in __all__ else None)

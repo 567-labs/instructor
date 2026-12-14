@@ -7,7 +7,7 @@ from typing import Any, Protocol, TypeVar
 
 from pydantic import BaseModel
 
-from instructor import AsyncInstructor, Instructor
+from instructor import AsyncInstructor, Instructor, Message
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -41,7 +41,7 @@ def _validate_request(agent_id: str, message: str, remember_quote: str | None) -
 
 def _messages(
     agent_id: str, message: str, records: list[dict[str, Any]]
-) -> list[dict[str, str]]:
+) -> list[Message]:
     prior_statements = [
         record["content"]
         for record in records

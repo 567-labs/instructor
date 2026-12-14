@@ -27,11 +27,12 @@ If the LLM leaves out `city`, Pydantic reports the missing field. Instructor can
 
 ## A Simple Example
 
-[Install Instructor](./installation.md) and set `OPENAI_API_KEY` before running this example.
+[Install `instructor[openai]`](./installation.md) and set `OPENAI_API_KEY` before running this example.
 
 ```python
 import instructor
 from pydantic import BaseModel
+
 
 # Define the structure you want
 class Person(BaseModel):
@@ -39,21 +40,24 @@ class Person(BaseModel):
     age: int
     city: str
 
+
 # Connect to the LLM with Instructor
 client = instructor.from_provider("openai/gpt-6-luna")
 
 # Extract structured data
 person = client.create(
     response_model=Person,
-    reasoning_effort="none",
     messages=[
-        {"role": "user", "content": "Extract: John is 30 years old and lives in New York."}
-    ]
+        {
+            "role": "user",
+            "content": "Extract: John is 30 years old and lives in New York.",
+        }
+    ],
 )
 
 # Now you have a structured object
 print(f"Name: {person.name}")  # Name: John
-print(f"Age: {person.age}")    # Age: 30
+print(f"Age: {person.age}")  # Age: 30
 print(f"City: {person.city}")  # City: New York
 ```
 
@@ -70,6 +74,7 @@ Response models define the structure you want the LLM to return. They are built 
 ```python
 from pydantic import BaseModel, Field
 
+
 class User(BaseModel):
     name: str = Field(description="The user's full name")
     age: int = Field(description="The user's age in years")
@@ -78,22 +83,13 @@ class User(BaseModel):
 
 ### 2. Client Setup
 
-The `from_provider` function connects Instructor to your LLM provider. It automatically handles provider-specific configurations:
+`from_provider` matches the prefix before the first slash. Everything after it is the model ID. For example, `openrouter/google/gemini-3.8-flash` sends `google/gemini-3.8-flash` to [OpenRouter](integrations/openrouter.md). Calling `google/gemini-3.8-flash` connects to [Google](integrations/google.md) directly.
 
-```python
-# For OpenAI
-client = instructor.from_provider("openai/gpt-6-luna")
-
-# For Anthropic
-client = instructor.from_provider("anthropic/claude-haiku-5-5")
-
-# For Google Gemini
-client = instructor.from_provider("google/gemini-3.5-flash")
-```
+Choose one provider and configure its SDK and credentials. To try the example with [Claude](integrations/anthropic.md), change `openai/gpt-6-luna` to `anthropic/claude-haiku-5-5`. The model class and `create` call stay the same.
 
 ### 3. Modes
 
-Modes control how Instructor gets structured data from the LLM. Each provider has a default mode. You can [choose a supported mode](./modes-comparison.md) or use [typed decisions](./concepts/decisions.md) for classification and scoring.
+Modes control how Instructor gets structured data from the LLM. Leave `mode` unset for the [provider and model default](concepts/from_provider.md#default-modes). You can [choose a supported mode](./modes-comparison.md) or use [typed decisions](./concepts/decisions.md) for classification and scoring.
 
 [Learn more about client setup →](./concepts/from_provider.md)
 
@@ -125,7 +121,7 @@ While knowing Pydantic helps, you don't need to be an expert. The basic patterns
 
 ### Which LLM provider should I use?
 
-OpenAI is the most popular choice for beginners because of its reliability and wide support. As you grow more comfortable, you can explore other providers like Anthropic Claude, Gemini, or open-source models.
+Start with a [provider](integrations/index.md) and model your account can access. The [install guide](installation.md) lists the SDKs you need.
 
 ### Is Instructor hard to learn?
 
@@ -133,7 +129,7 @@ No! If you're familiar with Python classes and working with APIs, you'll find In
 
 ### How does Instructor compare to other libraries?
 
-Instructor focuses specifically on structured outputs with a simple, clean API. Unlike larger frameworks that try to do everything, Instructor does one thing very well: getting structured data from LLMs.
+Instructor focuses on typed outputs. It uses the provider SDK to send your request and Pydantic to validate the result. You can wrap an existing SDK client to keep its configuration.
 
 ## Getting Help
 

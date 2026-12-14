@@ -25,6 +25,8 @@ Instructor is a Python library that simplifies integrating large language models
 
 <!-- more -->
 
+*Examples updated for [Instructor 2.0](../../concepts/migration.md) in December 2026.*
+
 ## Modeling Time Filters
 
 To handle time filters, we can define a Pydantic model representing a time range:
@@ -57,10 +59,9 @@ Using Instructor, we can prompt the LLM to generate a `SearchQuery` object based
 ```python
 import instructor
 
-client = instructor.from_provider("openai/gpt-5-nano")
+client = instructor.from_provider("openai/gpt-6-luna")
 
 response = client.create(
-    model="gpt-4o",
     response_model=SearchQuery,
     messages=[
         {
@@ -74,8 +75,7 @@ response = client.create(
     ],
 )
 
-# Example response:
-{
+expected = {
     "query": "Show me customer support tickets opened in the past week.",
     "time_filter": {
         "start_date": "2024-02-10T00:00:00",

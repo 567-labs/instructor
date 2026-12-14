@@ -1,35 +1,18 @@
-"""
-Canonical OpenAI starter example for the instructor library.
+"""Set OPENAI_API_KEY before running this example."""
 
-Demonstrates how to use `instructor.from_provider()` with OpenAI to extract
-structured data from natural language into a Pydantic model.
-
-Usage:
-    export OPENAI_API_KEY=your-api-key
-    python examples/openai/run.py
-"""
+from pydantic import BaseModel
 
 import instructor
-from pydantic import BaseModel, Field
 
 
 class UserInfo(BaseModel):
-    """Extracted user information."""
-
-    name: str = Field(description="The user's full name")
-    age: int = Field(description="The user's age in years")
+    name: str
+    age: int
 
 
-client = instructor.from_provider("openai/gpt-6-luna")
-
-user = client.chat.completions.create(
-    response_model=UserInfo,
-    messages=[
-        {
-            "role": "user",
-            "content": "Extract: Jason is 25 years old.",
-        }
-    ],
-)
-
-print(user.model_dump_json(indent=2))
+if __name__ == "__main__":
+    client = instructor.from_provider("openai/gpt-6-luna")
+    user = client.create(
+        UserInfo, [{"role": "user", "content": "Jason is 25 years old."}]
+    )
+    print(user.model_dump_json(indent=2))

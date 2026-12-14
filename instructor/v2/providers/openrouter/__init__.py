@@ -1,6 +1,9 @@
-"""OpenRouter v2 provider handlers and client."""
+from typing import TYPE_CHECKING
 
-from .client import from_openrouter
-from .handlers import OpenRouterJSONSchemaHandler
+from instructor import _public
 
-__all__ = ["OpenRouterJSONSchemaHandler", "from_openrouter"]
+if TYPE_CHECKING:
+    from .client import from_openrouter as from_openrouter
+    from .handlers import OpenRouterJSONSchemaHandler as OpenRouterJSONSchemaHandler
+
+__all__, __getattr__ = _public(globals(), (".handlers", "OpenRouterJSONSchemaHandler"), (".client", "from_openrouter"))

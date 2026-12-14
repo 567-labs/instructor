@@ -5,61 +5,38 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
-from tests import openai_http as httpx
 import pytest
+from hypothesis import given, strategies as st
 from openai.types.chat import ChatCompletionMessage
-from pydantic import BaseModel, ValidationError
+from pydantic import ValidationError
 
 import instructor
 from instructor import Mode, Provider
 from instructor.v2.core.registry import mode_registry
+from tests import openai_http as httpx
 from tests.coverage._openai import chat_completion
-
-
-class User(BaseModel):
-    name: str
+from tests.coverage._streams import partition
+from tests.v2._answers import User
 
 
 @pytest.mark.parametrize("mode", [Mode.JSON, Mode.JSON_SCHEMA, Mode.MD_JSON])
-@pytest.mark.parametrize(
-    "content",
-    [
-        pytest.param('{"name":"Ada"}', id="string"),
-        pytest.param(
-            [{"type": "text", "text": '{"name":"Ada"}', "thoughtSignature": "sig"}],
-            id="text-block-with-metadata",
-        ),
-        pytest.param(
-            [
-                {"type": "text", "text": '{"name":"A'},
-                {"type": "text", "text": 'da"}'},
-            ],
-            id="multiple-text-blocks",
-        ),
-        pytest.param(
-            [
-                {"type": "reasoning", "text": '{"name":"Wrong"}'},
-                {"type": "text", "text": '{"name":"Ada"}'},
-            ],
-            id="ignore-non-text-blocks",
-        ),
-    ],
-)
-def test_json_response_content_blocks(mode: Mode, content: Any) -> None:
-    response = chat_completion()
-    # The SDK's permissive response construction retains provider-specific lists.
-    response.choices[0].message = ChatCompletionMessage.model_construct(
-        role="assistant", content=content
-    )
-    original = deepcopy(content)
-
-    result = mode_registry.get_handlers(Provider.DATABRICKS, mode).response_parser(
-        response, User, strict=True
-    )
-
-    assert result == User(name="Ada")
-    assert getattr(result, "_raw_response", None) is response
-    assert response.choices[0].message.content == original
+@given(st.text(max_size=60), st.lists(st.integers(0, 127), max_size=10), st.booleans())
+def test_json_response_content_blocks(mode, name, cuts, metadata):
+    """422d9f52. Compatible SDK text fragments yield exactly the same result as plain content."""
+    document = User(name=name).model_dump_json()
+    blocks = []
+    for part in partition(document, cuts):
+        if metadata:
+            blocks.append({"type": "reasoning", "text": '{"name":"decoy"}'})
+        blocks.append({"type": "text", "text": part, "thoughtSignature": "sig"})
+    original = deepcopy(blocks)
+    parse = mode_registry.get_handlers(Provider.DATABRICKS, mode).response_parser
+    for content in (document, blocks):
+        response = chat_completion()
+        response.choices[0].message = ChatCompletionMessage.model_construct(role="assistant", content=content)
+        result = parse(response, User, strict=True)
+        assert getattr(result, "_raw_response", None) is response and result == User(name=name)
+    assert blocks == original
 
 
 @pytest.mark.parametrize("mode", [Mode.JSON, Mode.JSON_SCHEMA, Mode.MD_JSON])
@@ -74,28 +51,16 @@ def test_json_response_content_blocks(mode: Mode, content: Any) -> None:
     ],
     ids=["null", "empty-string", "empty-list", "no-text-blocks", "invalid-blocks"],
 )
-def test_json_response_without_text_still_fails_validation(
-    mode: Mode, content: Any
-) -> None:
+def test_json_response_without_text_still_fails_validation(mode: Mode, content: Any) -> None:
     response = chat_completion()
-    response.choices[0].message = ChatCompletionMessage.model_construct(
-        role="assistant", content=content
-    )
+    response.choices[0].message = ChatCompletionMessage.model_construct(role="assistant", content=content)
 
     with pytest.raises(ValidationError):
-        mode_registry.get_handlers(Provider.DATABRICKS, mode).response_parser(
-            response, User
-        )
+        mode_registry.get_handlers(Provider.DATABRICKS, mode).response_parser(response, User)
 
 
 def test_databricks_md_json_text_blocks_through_sdk() -> None:
-    content = [
-        {
-            "type": "text",
-            "text": '```json\n{"tasks":[{"name":"Ada"}]}\n```',
-            "thoughtSignature": "sig",
-        }
-    ]
+    content = [{"type": "text", "text": '```json\n{"tasks":[{"name":"Ada"}]}\n```', "thoughtSignature": "sig"}]
     payload = chat_completion().model_dump()
     payload["choices"][0]["message"]["content"] = content
 
@@ -112,9 +77,7 @@ def test_databricks_md_json_text_blocks_through_sdk() -> None:
             http_client=http_client,
         )
         result = client.create(
-            response_model=list[User],
-            messages=[{"role": "user", "content": "Extract Ada"}],
-            max_retries=1,
+            response_model=list[User], messages=[{"role": "user", "content": "Extract Ada"}], max_retries=1
         )
 
     assert result == [User(name="Ada")]
