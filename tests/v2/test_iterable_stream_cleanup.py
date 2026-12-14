@@ -383,10 +383,10 @@ def test_closed_iterable_releases_single_connection_pool(
         client.client.close()
 
 
-@pytest.mark.parametrize("mode", [Mode.TOOLS])
+@pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("outcome", ["reuse"])
 def test_closed_unstarted_iterable_releases_single_connection_pool(
-    stream_endpoint: tuple[str, list[dict[str, Any]]],
+    stream_endpoint: tuple[str, list[dict[str, Any]]], mode: Mode
 ) -> None:
     url, calls = stream_endpoint
     transport = httpx.Client(
@@ -396,6 +396,7 @@ def test_closed_unstarted_iterable_releases_single_connection_pool(
     )
     client = instructor.from_provider(
         "openai/local-contract",
+        mode=mode,
         base_url=url,
         api_key="local-only",
         http_client=transport,
