@@ -634,8 +634,7 @@ def handle_genai_tools(
 def handle_vertexai_parallel_tools(
     response_model: type[Any], new_kwargs: dict[str, Any]
 ) -> tuple[Any, dict[str, Any]]:
-    from typing import get_args
-
+    from instructor.v2.dsl.parallel import get_types_array
     from instructor.v2.providers.vertexai.parallel import VertexAIParallelModel
     from instructor.v2.providers.vertexai.handlers import vertexai_process_response
 
@@ -644,7 +643,8 @@ def handle_vertexai_parallel_tools(
             "stream=True is not supported when using VERTEXAI_PARALLEL_TOOLS mode"
         )
 
-    model_types = list(get_args(response_model))
+    # Unpack Iterable[A | B] into its members; get_args alone yields the Union.
+    model_types = list(get_types_array(response_model))
     contents, tools, tool_config = vertexai_process_response(new_kwargs, model_types)
     new_kwargs["contents"] = contents
     new_kwargs["tools"] = tools
