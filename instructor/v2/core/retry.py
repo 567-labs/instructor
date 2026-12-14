@@ -119,6 +119,19 @@ def _replay_first_partial(
         stream.close()
 
 
+def _prime_stream_cleanup(
+    stream: Generator[Any, None, None],
+    response: Any = None,
+) -> Generator[Any, None, None]:
+    try:
+        yield None  # Enter cleanup even if closed before iteration.
+        yield from stream
+    finally:
+        stream.close()
+        if hasattr(response, "close"):
+            response.close()
+
+
 def _initialize_usage(provider: Provider | Mode) -> Any:
     from openai.types.completion_usage import (
         CompletionTokensDetails,
@@ -299,6 +312,15 @@ def retry_sync_v2(
                             # Enter cleanup even if closed before iteration.
                             next(replay)
                             parsed = replay
+                    elif (
+                        stream
+                        and isinstance(parsed, Generator)
+                        and isinstance(response_model, type)
+                        and issubclass(response_model, IterableBase)
+                    ):
+                        primed = _prime_stream_cleanup(parsed, response)
+                        next(primed)
+                        parsed = primed
                     logger.debug(
                         f"Successfully parsed response on attempt "
                         f"{attempt.retry_state.attempt_number}"
