@@ -31,11 +31,12 @@ def missing_providers() -> None:
 
     sdk_factories = ((name, spec) for name, spec in FACTORIES.items() if spec.sdk_module)
     for name, spec in sdk_factories:
-        factory = getattr(instructor.v2, name)
+        factory = getattr(instructor, name)
+        assert factory is getattr(instructor.v2, name)
         with TestCase().assertRaises((ImportError, ClientError), msg=name) as error:
             factory(object())
         hint = str(error.exception)
-        assert f"instructor[{spec.extra}]" in hint, (name, hint)
+        assert f'uv pip install "instructor[{spec.extra}]"' in hint, (name, hint)
         assert not spec.missing_sdk_message or spec.missing_sdk_message in hint, (name, hint)
 
 
@@ -49,6 +50,10 @@ def _installation(extras: list[str]) -> None:
     assert metadata.metadata("instructor")["License-Expression"] == "MIT"
 
     if not any(extras):
+        from instructor.v2.core.provider_specs import PROVIDER_SPECS
+
+        declared = metadata.metadata("instructor").get_all("Provides-Extra") or []
+        assert {s.extra for s in PROVIDER_SPECS.values() if s.sdk_module} <= set(declared)
         missing_providers()
     profiles = {
         "openai": {"openai"},

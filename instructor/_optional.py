@@ -66,6 +66,10 @@ def sdk_attribute(binding: str, *, required: str | None = None) -> Any:
     return value
 
 
+def install_hint(extra: str) -> str:
+    return f'Install it with `uv pip install "instructor[{extra}]"`.'
+
+
 def require(name: str, extra: str) -> ModuleType:
     try:
         return import_module(name)
@@ -73,7 +77,7 @@ def require(name: str, extra: str) -> ModuleType:
         if not exc.name:
             raise
         _check_import_error(name, exc)
-        raise ImportError(f"Install 'instructor[{extra}]' to use {name}.") from exc
+        raise ImportError(f"{name} is required. {install_hint(extra)}") from exc
 
 
 def _managed(resource: Any) -> AbstractContextManager[Any]:

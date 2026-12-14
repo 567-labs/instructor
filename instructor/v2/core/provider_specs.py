@@ -9,6 +9,7 @@ from functools import cache, partial
 from types import MappingProxyType
 
 from instructor import _export
+from instructor._optional import install_hint
 from instructor.models import _EXAMPLES
 from instructor.v2.core.mode import DEPRECATED_TO_CORE, Mode
 from instructor.v2.core.openai_endpoints import CHAT, OPENAI_ENDPOINTS, PARALLEL_CHAT, STRUCTURED_CHAT
@@ -48,7 +49,7 @@ class ProviderSpec:
     def sdk_hint(self, module: str | None = None) -> str:
         sdk = (module or self.sdk_module or self.provider.value).replace(".", "-").replace("_", "-")
         reason = self.missing_sdk_message or (f"The {sdk} package is required" if module else f"{sdk} is not installed")
-        return f'{reason}. Install it with `uv pip install "instructor[{self.extra}]"`.'
+        return f"{reason}. {install_hint(self.extra)}"
 
     def default_mode(self, model: str | None = None) -> Mode:
         """Choose the initial mode locally. No credentials or capability probes are needed."""
@@ -172,10 +173,10 @@ HANDLER_SPECS = MappingProxyType(
 def _factory_export(
     module: dict, name: str, core: Iterable[str], available: Callable[[str | None], bool] = lambda _: True
 ) -> object:
-    """V2 exposes every factory. The root checks only the SDKs needed for this lookup."""
+    """Filter star imports by SDK. Explicit wrappers report missing extras when called."""
     if name == "__all__":
         available = cache(available)
         module[name] = exports = [*core, *(n for n, s in FACTORIES.items() if available(s.sdk_module))]
         return exports
     spec = FACTORIES.get(name)
-    return _export(module, name, spec.client_module if spec and available(spec.sdk_module) else None)
+    return _export(module, name, spec.client_module if spec else None)

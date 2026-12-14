@@ -21,6 +21,13 @@ Check [the extra for your provider prefix](./concepts/from_provider.md#supported
 and [how to set the API key](./learning/getting_started/installation.md).
 To install from a checkout, run `python -m pip install ".[openai,anthropic]"` in the repository root.
 
+If a provider SDK is missing, calling `from_provider` or an explicit wrapper
+such as `from_anthropic` tells you which extra to install. In a uv project,
+add the extra to the existing Instructor requirement and keep its version pin.
+An explicit wrapper import succeeds without the SDK, so `hasattr` cannot
+tell you whether the SDK is installed. If you import the SDK first, Python
+can raise `ModuleNotFoundError` before Instructor runs.
+
 ## Upgrade from 1.x
 
 A bare `instructor` requirement now omits OpenAI and the features below.

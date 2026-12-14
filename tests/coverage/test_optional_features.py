@@ -137,7 +137,7 @@ def test_missing_sdk_transport_is_not_a_missing_provider(monkeypatch, provider, 
     assert caught.value is missing
 
 
-def test_exports_probe_only_the_required_sdk_and_each_sdk_once(monkeypatch):
+def test_only_star_exports_probe_sdk_availability(monkeypatch):
     calls = []
 
     def available(module):
@@ -148,8 +148,7 @@ def test_exports_probe_only_the_required_sdk_and_each_sdk_once(monkeypatch):
     monkeypatch.delattr(instructor, "__all__")
     monkeypatch.setattr("instructor._optional._available", available)
     assert instructor.from_anthropic is anthropic.from_anthropic
-    assert calls == ["anthropic"]
-    calls.clear()
+    assert not calls
     exports = instructor.__all__
     assert set(exports) & {"from_anthropic", "from_openai"} == {"from_anthropic"}
     assert len(calls) == len(set(calls))

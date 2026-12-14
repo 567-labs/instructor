@@ -79,6 +79,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 ### Breaking changes
 
 - [Instructor 2.0](https://github.com/567-labs/instructor/pull/3179) requires Python 3.10+ and Pydantic 2.8+ (2.12+ on Python 3.14 and later). The base install has no provider SDK. Choose `instructor[openai]`, `instructor[anthropic]` or both. [`legacy`](docs/installation.md) restores the former default dependencies.
+- Explicit provider imports such as `from instructor import from_anthropic` work without the SDK. Calling the wrapper gives an install command if the SDK is missing. `hasattr` no longer detects installed SDKs. Star imports still filter by availability.
 - Removed fine-tuning, dataset capture, `instructor jobs`, `instructor.cli.jobs`, `instructor.distil`, `Instructions` and `FinetuneFormat`. [Uploads](docs/cli/files.md) default to `user_data` and reject the training purpose. Existing provider resources and inference with fine-tuned model IDs are unaffected.
 - Retired the Fireworks 0.x adapter and private per-provider factory helpers. [Check SDK minimums and deprecated APIs](docs/integrations/deprecations.md) before upgrading. The [example index](examples/README.md) maps retired scripts to current guides.
 - Instructor rejects ambiguous or mismatched tool replies. Refusals and token limits can raise `IncompleteOutputException` during iteration. Partial streams emit fewer previews after 8,192 characters and reject input above 1,048,576 characters. ([#3185](https://github.com/567-labs/instructor/issues/3185))

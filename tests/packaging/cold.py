@@ -34,7 +34,7 @@ from instructor.v2.core.provider_specs import PROVIDER_SPECS, PUBLIC_FACTORY_ATT
 
 for name in PUBLIC_FACTORY_ATTRS:
     exported = getattr(instructor.v2, name)
-    assert callable(exported), name
+    assert callable(exported) and exported is getattr(instructor, name), name
     assert exported.__name__ == name
 
 sdk_modules = {s.sdk_module for s in PROVIDER_SPECS.values() if s.sdk_module}
