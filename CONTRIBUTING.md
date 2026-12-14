@@ -208,18 +208,32 @@ See the [workflow](.github/workflows/package-compatibility.yml) for Python versi
 
 ### GitHub release and PyPI publication are separate
 
-`scheduled-release.yml` creates a GitHub release only when explicitly dispatched
-with `publish=true`, using `github.token`. [GitHub suppresses downstream workflow
-runs for release events created with that token](https://docs.github.com/en/actions/concepts/security/github_token).
-Therefore it does **not** trigger `python-publish.yml`, which listens only for
-`release: published`. A successful GitHub release job is not evidence of a PyPI
-upload. Check both workflow runs and registry state.
+Before tagging, confirm that the [PyPI Trusted Publisher](https://docs.pypi.org/trusted-publishers/adding-a-publisher/)
+for `instructor` specifies `567-labs/instructor`, workflow `python-publish.yml` and environment `pypi`.
+Require a reviewer for the GitHub environment. See the [release checklist](https://github.com/567-labs/instructor/issues/3235).
 
-The handoff needs a separately reviewed change that preserves publication approval,
-tested artifact identity, and duplicate-publication protection. Do not create test
-tags/releases or broaden permissions to exercise it. Until then, an approved manual
-release process must explicitly account for event authentication and the tested
-attached artifacts.
+| Branch | Public versions | GitHub release |
+| --- | --- | --- |
+| `main` | `2.x.y`, including `aN`, `bN` and `rcN` previews | Previews are never Latest. |
+| `release/1.x` | Stable `1.x.y` | A backport cannot replace a newer stable release as Latest. |
+
+Development versions such as `2.0.0.dev1` are for checks only. To enable V1 backports,
+protect the maintenance branch, backport the release safeguards and set the repository
+variable `INSTRUCTOR_RELEASE_1X=true`. Keep that branch's SDK, build and test dependencies on V1.
+
+1. Match the version in `pyproject.toml`, `instructor/__init__.py` and `uv.lock`.
+   Add dated notes and a comparison link from a stable or preview tag in `CHANGELOG.md`.
+2. Run [Release Readiness](.github/workflows/scheduled-release.yml) on the source branch
+   with `expected_version` and `publish=false`. Review the commit and the separate live provider,
+   documentation and package checks. Weekly runs and pull requests never publish.
+3. After approval, repeat with the same version, the full reviewed `expected_sha` and
+   `publish=true`. The workflow retests, attests and attaches both distributions to `v<version>`.
+4. [GitHub suppresses the release event for this workflow token](https://docs.github.com/en/actions/concepts/security/github_token).
+   If no upload has run, dispatch [Upload Python Package](.github/workflows/python-publish.yml)
+   on `main` with that `tag`. It checks the release type, signing workflow, branch and commit.
+5. Compare the wheel and source archive hashes on [PyPI](https://pypi.org/project/instructor/)
+   with the GitHub assets and test a fresh install. Check for a partial upload before retrying.
+   Keep the signed files and tag unchanged. Publish corrections under a new version.
 
 ## Using Cursor for PR Creation
 

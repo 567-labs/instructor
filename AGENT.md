@@ -90,29 +90,8 @@ Do not add changelog entries for docs-only or example-only changes unless they f
 
 ## Release Process
 
-Check the [release and publication safeguards](CONTRIBUTING.md#github-release-and-pypi-publication-are-separate).
-A workflow-created release can suppress the downstream publication event.
-
-Steps to publish a new version (e.g. `v1.15.0`):
-
-1. **Ensure CI is green** on the staging PR before merging.
-
-2. **Merge staging → main** via the GitHub PR.
-
-3. **Bump version** in `pyproject.toml` (field `version = "X.Y.Z"`), then update the lockfile:
-   ```
-   uv lock
-   ```
-
-4. **Commit and tag** (tags use lowercase `v` prefix):
-   ```
-   git add pyproject.toml uv.lock
-   git commit -m "chore(release): vX.Y.Z"
-   git tag vX.Y.Z
-   git push origin main --tags
-   ```
-
-5. **Create a GitHub Release** for the tag — this triggers `.github/workflows/python-publish.yml`, which builds and publishes to PyPI automatically using the `PYPI_TOKEN` secret.
+Follow the [maintainer checklist](CONTRIBUTING.md#github-release-and-pypi-publication-are-separate).
+The approved workflow creates the tag. PyPI accepts the signed release files through a separate upload.
 
 Version bump rules (based on commits since last tag):
 - `feat!:` / `fix!:` / `BREAKING` → major

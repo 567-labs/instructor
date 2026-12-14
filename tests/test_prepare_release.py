@@ -66,11 +66,32 @@ CHANGELOG = """# Changelog
 """
 
 
-def test_prepare_release_validates_and_extracts_notes(root):
-    result = _run(root)
+@pytest.mark.parametrize(
+    "version,previous", [("1.2.3", "1.2.2"), ("2.0.0.dev1", "1.18.0"), ("2.0.0rc1", "2.0.0b1"), ("2.0.0", "2.0.0rc1")]
+)
+def test_prepare_release_validates_and_extracts_notes(root, version, previous):
+    for path in ("pyproject.toml", "uv.lock", "instructor/__init__.py", "CHANGELOG.md"):
+        file = root / path
+        file.write_text(file.read_text().replace("1.2.3", version).replace("1.2.2", previous))
+    result = _run(root, version)
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "1.2.3"
+    assert result.stdout.strip() == version
     assert (root / "release-notes.md").read_text() == "### Fixed\n- Correct retry accounting.\n"
+
+
+@pytest.mark.parametrize(
+    "tag,target",
+    [
+        ("v1.18.1", "refs/heads/release/1.x false"),
+        ("v2.0.0", "refs/heads/main false"),
+        *((f"v2.0.0{stage}1", "refs/heads/main true") for stage in ("a", "b", "rc")),
+        *((tag, "") for tag in ("v2.0.0.dev1", "v2.0.0+local", "v2.00.0", "v1.18.1rc1", "v3.0.0", "v2.0.0\n")),
+    ],
+)
+def test_public_tag_policy(tag, target):
+    result = subprocess.run([sys.executable, "-I", str(SCRIPT), "--public-tag", tag], capture_output=True, text=True)
+    assert result.returncode == (0 if target else 2), result.stderr
+    assert result.stdout.strip() == target
 
 
 def test_prepare_release_rejects_expected_version_mismatch(root):
