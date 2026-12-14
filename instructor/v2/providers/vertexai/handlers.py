@@ -21,6 +21,7 @@ from instructor.v2.dsl.iterable import IterableBase
 from instructor.v2.dsl.parallel import ParallelBase, get_types_array
 from instructor.v2.dsl.partial import PartialBase
 from instructor.v2.dsl.simple_type import AdapterBase
+from instructor.v2.providers.vertexai.parallel import VertexAIParallelModel
 from instructor.v2.providers.gemini.utils import (
     handle_vertexai_json,
     handle_vertexai_parallel_tools,
@@ -485,6 +486,10 @@ class VertexAIParallelToolsHandler(VertexAIHandlerBase):
         stream: bool = False,  # noqa: ARG002
         is_async: bool = False,  # noqa: ARG002
     ) -> Any:
+        # The client keeps the raw Iterable typehint for parallel modes, so build
+        # the parallel model here, as the other parallel handlers do.
+        if get_origin(response_model) is TypingIterable:
+            response_model = VertexAIParallelModel(cast(Any, response_model))
         if isinstance(response_model, ParallelBase):
             parallel_model = cast(ParallelBase[Any], response_model)
             return parallel_model.from_response(

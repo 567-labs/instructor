@@ -261,3 +261,43 @@ def test_vertexai_schema_helper_raises_helpful_error_when_jsonref_missing(
 
     with pytest.raises(ConfigurationError, match="instructor\\[vertexai\\]"):
         handlers._create_gemini_json_schema(Weather)
+
+
+def test_vertexai_parallel_tools_handler_accepts_raw_iterable_typehints(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # patch_v2 passes the raw Iterable typehint to both prepare_request and
+    # parse_response for parallel modes, so the handler must accept it there.
+    handlers = _install_fake_vertexai(monkeypatch)
+    handler = handlers.VertexAIParallelToolsHandler()
+    response_model = Iterable[Weather | Score]
+
+    _, request = handler.prepare_request(
+        response_model,  # type: ignore[arg-type]
+        {"messages": [{"role": "user", "content": "weather and score"}]},
+    )
+    declarations = request["tools"][0].function_declarations
+    assert [declaration.name for declaration in declarations] == ["Weather", "Score"]
+
+    response = SimpleNamespace(
+        candidates=[
+            SimpleNamespace(
+                content=SimpleNamespace(
+                    parts=[
+                        SimpleNamespace(
+                            function_call=SimpleNamespace(
+                                name="Weather", args={"city": "Paris"}
+                            )
+                        ),
+                        SimpleNamespace(
+                            function_call=SimpleNamespace(
+                                name="Score", args={"value": 3}
+                            )
+                        ),
+                    ]
+                )
+            )
+        ]
+    )
+    parsed = handler.parse_response(response, response_model)  # type: ignore[arg-type]
+    assert list(parsed) == [Weather(city="Paris"), Score(value=3)]
