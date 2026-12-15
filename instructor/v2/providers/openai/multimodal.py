@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from pathlib import Path
 from typing import Any
 
 from instructor.v2.core.mode import Mode
@@ -94,7 +95,10 @@ def pdf_to_openai(pdf: Any, mode: Mode) -> dict[str, Any]:
     is_data_uri = pdf.is_base64(source)
     if pdf.data or is_data_uri:
         data = pdf.data or source.split(",", 1)[1]
-        filename = "document.pdf" if is_data_uri or source == data else source
+        if is_data_uri or source == data:
+            filename = "document.pdf"
+        else:
+            filename = Path(source).name or "document.pdf"
         if mode in RESPONSES_MODES:
             return {
                 "type": input_file_type,

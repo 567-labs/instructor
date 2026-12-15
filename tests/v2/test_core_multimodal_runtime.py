@@ -267,6 +267,23 @@ def test_pdf_to_openai_uses_a_filename_for_embedded_data(
     assert file["file_data"] == data_uri
 
 
+@pytest.mark.parametrize("mode", [Mode.TOOLS, Mode.RESPONSES_TOOLS])
+@pytest.mark.parametrize(
+    "source", ["/tmp/reports/quarterly.pdf", Path("/tmp/reports/quarterly.pdf")]
+)
+def test_pdf_to_openai_uses_basename_for_file_path_with_embedded_data(
+    mode: Mode, source: str | Path
+) -> None:
+    encoded = base64.b64encode(b"%PDF-1.7 demo").decode("ascii")
+    pdf = PDF(source=source, data=encoded)
+
+    content = pdf.to_openai(mode)
+    file = content["file"] if mode == Mode.TOOLS else content
+
+    assert file["filename"] == "quarterly.pdf"
+    assert file["file_data"] == f"data:application/pdf;base64,{encoded}"
+
+
 @pytest.mark.parametrize("name", [None, "Invoice"])
 def test_pdf_to_bedrock_with_raw_base64_source(name: str | None) -> None:
     body = (Path(__file__).parents[1] / "assets" / "invoice.pdf").read_bytes()
