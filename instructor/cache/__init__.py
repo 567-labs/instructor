@@ -10,10 +10,12 @@ into the Instructor client via the ``cache=...`` keyword::
     cache = AutoCache(maxsize=10_000)
     client = from_provider("openai/gpt-6-luna", cache=cache)
 
-The cache object must implement :class:`BaseCache`.  A minimal
-requirement is to expose synchronous ``get`` / ``set`` methods (async
-wrappers currently call them directly).  The default implementation
-``AutoCache`` is an in-process LRU cache with a configurable size.
+The cache object must implement :class:`BaseCache` (synchronous ``get`` /
+``set``) or, for async clients, :class:`AsyncBaseCache` (awaitable ``get`` /
+``set``).  Async clients call a :class:`BaseCache` directly on the event loop;
+wrap a blocking cache in :class:`ThreadedCache` to run it in a worker thread.
+The default implementation ``AutoCache`` is an in-process LRU cache with a
+configurable size.
 
 This first iteration purposefully keeps the API narrow: no eviction
 hooks, no invalidation, no TTL for the LRU variant.  The objective is to
@@ -22,6 +24,7 @@ provide a safe foundation which we will extend in follow-up work.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import threading
@@ -33,7 +36,9 @@ from typing import Any
 from pydantic import BaseModel
 
 __all__ = [
+    "AsyncBaseCache",
     "BaseCache",
+    "ThreadedCache",
     "AutoCache",
     "DiskCache",
     "make_cache_key",
@@ -62,6 +67,60 @@ class BaseCache(ABC):
         ``ttl`` is time-to-live in **seconds**.  Implementations *may*
         ignore it (e.g. :class:`AutoCache`).
         """
+
+
+class AsyncBaseCache(ABC):
+    """Abstract cache contract for async clients.
+
+    Async Instructor clients await ``get`` and ``set``, so the event loop is
+    free while the backend works. Entries use the same keys and serialized
+    format as :class:`BaseCache`, so sync and async caches over one store share
+    results. Sync clients reject an ``AsyncBaseCache``.
+    """
+
+    @abstractmethod
+    async def get(self, key: str) -> Any | None:  # noqa: ANN401
+        """Return *None* to indicate a cache miss."""
+
+    @abstractmethod
+    async def set(
+        self,
+        key: str,
+        value: Any,
+        ttl: int | None = None,  # noqa: ARG002
+    ) -> None:  # noqa: ANN401
+        """Store *value* under *key*.
+
+        ``ttl`` is time-to-live in **seconds**.  Implementations *may*
+        ignore it.
+        """
+
+
+class ThreadedCache(AsyncBaseCache):
+    """Run a blocking :class:`BaseCache` in a worker thread for async clients.
+
+    Use it to keep ``DiskCache`` or a blocking Redis client off the event
+    loop::
+
+        cache = ThreadedCache(DiskCache("./responses"))
+        client = from_provider("openai/gpt-6-luna", async_client=True, cache=cache)
+    """
+
+    def __init__(self, cache: BaseCache):
+        if not isinstance(cache, BaseCache):
+            raise TypeError("ThreadedCache wraps a BaseCache instance")
+        self.cache = cache
+
+    async def get(self, key: str) -> Any | None:  # noqa: ANN401
+        return await asyncio.to_thread(self.cache.get, key)
+
+    async def set(
+        self,
+        key: str,
+        value: Any,
+        ttl: int | None = None,
+    ) -> None:  # noqa: ANN401
+        await asyncio.to_thread(self.cache.set, key, value, ttl)
 
 
 class AutoCache(BaseCache):

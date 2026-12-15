@@ -17,7 +17,7 @@ from instructor import __version__
 from instructor.v2.core.mode import Mode
 from instructor.v2.core.openai_endpoints import OPENAI_ENDPOINTS
 from instructor.models import KnownModelName
-from instructor.cache import BaseCache
+from instructor.cache import AsyncBaseCache, BaseCache
 from instructor.v2.core.provider_specs import ALIAS_TO_PROVIDER
 import warnings
 import logging
@@ -69,7 +69,7 @@ def from_provider(
 def from_provider(
     model: KnownModelName,
     async_client: Literal[True] = True,
-    cache: BaseCache | None = None,  # noqa: ARG001
+    cache: BaseCache | AsyncBaseCache | None = None,  # noqa: ARG001
     **kwargs: Any,
 ) -> AsyncInstructor: ...
 
@@ -87,7 +87,7 @@ def from_provider(
 def from_provider(
     model: str,
     async_client: Literal[True] = True,
-    cache: BaseCache | None = None,  # noqa: ARG001
+    cache: BaseCache | AsyncBaseCache | None = None,  # noqa: ARG001
     **kwargs: Any,
 ) -> AsyncInstructor: ...
 
@@ -95,7 +95,7 @@ def from_provider(
 def from_provider(
     model: Union[str, KnownModelName],  # noqa: UP007
     async_client: bool = False,
-    cache: Union[BaseCache, None] = None,  # noqa: UP007
+    cache: Union[BaseCache, AsyncBaseCache, None] = None,  # noqa: UP007
     mode: Union[Mode, None] = None,  # noqa: ARG001, UP007
     **kwargs: Any,
 ) -> Union[Instructor, AsyncInstructor, DecisionsClient, AsyncDecisionsClient]:  # noqa: UP007
@@ -105,9 +105,10 @@ def from_provider(
         model: String in format "provider/model-name"
               (e.g., "openai/gpt-6-luna", "anthropic/claude-haiku-5-5", "google/gemini-pro")
         async_client: Whether to return an async client
-        cache: Optional cache adapter (e.g., ``AutoCache`` or ``RedisCache``)
-               to enable transparent response caching. Automatically flows through
-               **kwargs to all provider implementations.
+        cache: Optional cache adapter (e.g., ``AutoCache`` or ``DiskCache``)
+               to enable transparent response caching. Async clients also accept
+               an ``AsyncBaseCache``. Automatically flows through **kwargs to all
+               provider implementations.
         mode: Override the default mode for the provider. If not specified, uses the
               recommended default mode for each provider.
         **kwargs: Additional arguments passed to the provider client functions.
