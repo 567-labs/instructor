@@ -254,6 +254,7 @@ nav:
     - "Table Extraction from Images": 'examples/tables_from_vision.md'
     - "Using Decimals": 'examples/using_decimals.md'
     - "YouTube Clip Analysis": 'examples/youtube_clips.md'
+    - "Structured Data from a Video or Audio URL": 'examples/importly_media_url.md'
   - Concepts:
     - Overview: 'concepts/index.md'
     - Error Handling: 'concepts/error_handling.md'
