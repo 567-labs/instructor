@@ -377,7 +377,20 @@ def make_request_cache_key(
     opts into sharing between clients and must identify the endpoint and tenant.
     """
 
-    def encode(value: Any) -> Any:
+    def encode(value: Any, *, validation_context: bool = False) -> Any:
+        if validation_context and type(value) not in (
+            dict,
+            list,
+            str,
+            int,
+            float,
+            bool,
+            type(None),
+        ):
+            # Validators receive Python objects, not their serialized forms.
+            # Model serializers can omit policy fields; tuples and subclasses
+            # can also carry semantics that JSON would silently erase.
+            raise TypeError("Cache validation context requires JSON-native values")
         if isinstance(value, BaseModel):
             return encode(value.model_dump(mode="json"))
         if isinstance(value, type) and issubclass(value, BaseModel):
@@ -385,16 +398,26 @@ def make_request_cache_key(
         if isinstance(value, dict):
             # JSON coerces mapping keys to strings, aliasing distinct policies
             # such as {1: "allowed"} and {"1": "allowed"} in validation context.
-            if any(not isinstance(key, str) for key in value):
+            if any(
+                not isinstance(key, str)
+                or (validation_context and type(key) is not str)
+                for key in value
+            ):
                 raise TypeError("Cache identity mappings require string keys")
-            return {key: encode(item) for key, item in value.items()}
+            return {
+                key: encode(item, validation_context=validation_context)
+                for key, item in value.items()
+            }
         if isinstance(value, (list, tuple)):
-            return [encode(item) for item in value]
+            return [
+                encode(item, validation_context=validation_context) for item in value
+            ]
         return value
 
     try:
         payload = {
-            "version": 2,
+            # Ignore older entries whose context identity may have been lossy.
+            "version": 3,
             "client": client_identity,
             "request": request,
             "args": args,
@@ -402,7 +425,7 @@ def make_request_cache_key(
             "provider": provider,
             "mode": mode,
             "namespace": namespace,
-            "context": context,
+            "context": encode(context, validation_context=True),
             "strict": strict,
         }
         data = json.dumps(encode(payload), sort_keys=True, allow_nan=False)

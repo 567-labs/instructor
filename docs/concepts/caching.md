@@ -32,6 +32,13 @@ arguments, validation context, and strictness contribute to cache keys.
 Cached models are revalidated using the current call's context and strictness.
 If request objects cannot be serialized reliably, the built-in cache is bypassed
 for that call instead of reusing an ambiguous key.
+Validation context must contain only JSON-native values (plain dictionaries with
+string keys, lists, strings, finite numbers, booleans, and `None`) to use the built-in
+cache. Context containing Pydantic objects, tuples, or custom subclasses bypasses
+caching because JSON conversion can erase policy fields or Python type information.
+The original context still reaches validators unchanged.
+The runtime key version has changed, so entries made with the previous key format
+are treated as misses and repopulated on demand.
 
 Instructor supports caching for every client. Pass a cache adapter when you create the client. The cache parameter flows through to all provider implementations via **kwargs:
 
