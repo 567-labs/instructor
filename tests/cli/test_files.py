@@ -172,6 +172,7 @@ def test_delete_and_cancel_exit_nonzero_only_on_failure(
         calls.append(resource_id)
         if fails:
             raise RuntimeError("not found")
+        return SimpleNamespace(deleted=True)
 
     if command == "files.delete":
         module, run = files, files.delete
@@ -190,3 +191,18 @@ def test_delete_and_cancel_exit_nonzero_only_on_failure(
     else:
         run("id-1")
     assert calls == ["id-1"]
+
+
+def test_delete_reports_unsuccessful_response(monkeypatch) -> None:
+    import typer
+    from instructor.cli import files
+    from tests.openai_http import Response
+
+    def handler(request):
+        return Response(200, json={"id": "file-1", "object": "file", "deleted": False})
+
+    monkeypatch.setattr(files, "client", _openai_client(handler))
+    with pytest.raises(typer.Exit) as exc:
+        files.delete("file-1")
+
+    assert exc.value.exit_code == 1
