@@ -54,9 +54,11 @@ class MockCohereV1Response:
         self,
         text: str | None = None,
         tool_calls: list[Any] | None = None,
+        finish_reason: str | None = None,
     ):
         self.text = text
         self.tool_calls = tool_calls
+        self.finish_reason = finish_reason
 
 
 class MockCohereV2ContentItem:
@@ -77,11 +79,16 @@ class MockCohereV2Message:
 class MockCohereV2Response:
     """Mock Cohere V2 response (has .message.content structure)."""
 
-    def __init__(self, text: str | None = None):
+    def __init__(
+        self,
+        text: str | None = None,
+        finish_reason: str | None = None,
+    ):
         content = []
         if text:
             content.append(MockCohereV2ContentItem("text", text))
         self.message = MockCohereV2Message(content)
+        self.finish_reason = finish_reason
 
 
 class MockCohereToolCall:
@@ -764,3 +771,72 @@ class TestCohereImports:
         assert _convert_messages_to_cohere_v1 is not None
         assert _convert_messages_to_cohere_v2 is not None
         assert _extract_text_from_response is not None
+
+
+class TestCohereMaxTokensTruncation:
+    """Tests for non-streaming MAX_TOKENS truncation handling."""
+
+    @pytest.mark.parametrize(
+        "mode",
+        [Mode.TOOLS, Mode.JSON_SCHEMA, Mode.MD_JSON],
+    )
+    def test_v2_max_tokens_raises_incomplete_output(self, mode: Mode):
+        """Truncated V2 responses must raise IncompleteOutputException across all modes."""
+        from instructor.v2.core.errors import IncompleteOutputException
+
+        handlers = mode_registry.get_handlers(Provider.COHERE, mode)
+        response = MockCohereV2Response(
+            text='{"answer":',
+            finish_reason="MAX_TOKENS",
+        )
+
+        with pytest.raises(IncompleteOutputException) as exc_info:
+            handlers.response_parser(response, Answer)
+
+        assert exc_info.value.last_completion is response
+
+    @pytest.mark.parametrize(
+        "mode",
+        [Mode.TOOLS, Mode.JSON_SCHEMA, Mode.MD_JSON],
+    )
+    def test_v1_max_tokens_raises_incomplete_output(self, mode: Mode):
+        """Truncated V1 responses must raise IncompleteOutputException across all modes."""
+        from instructor.v2.core.errors import IncompleteOutputException
+
+        handlers = mode_registry.get_handlers(Provider.COHERE, mode)
+        response = MockCohereV1Response(
+            text='{"answer":',
+            finish_reason="MAX_TOKENS",
+        )
+
+        with pytest.raises(IncompleteOutputException) as exc_info:
+            handlers.response_parser(response, Answer)
+
+        assert exc_info.value.last_completion is response
+
+    def test_retry_sync_does_not_retry_max_tokens(self):
+        """retry_sync_v2 must fail fast without retrying when Cohere returns MAX_TOKENS."""
+        from instructor.v2.core.errors import IncompleteOutputException
+        from instructor.v2.core.retry import retry_sync_v2
+
+        calls = 0
+
+        def fake_call(**_kwargs: Any) -> MockCohereV2Response:
+            nonlocal calls
+            calls += 1
+            return MockCohereV2Response(text='{"answer":', finish_reason="MAX_TOKENS")
+
+        with pytest.raises(IncompleteOutputException):
+            retry_sync_v2(
+                func=fake_call,
+                response_model=Answer,
+                provider=Provider.COHERE,
+                mode=Mode.JSON_SCHEMA,
+                context=None,
+                max_retries=2,
+                args=(),
+                kwargs={"messages": [{"role": "user", "content": "hi"}]},
+                strict=False,
+            )
+
+        assert calls == 1
