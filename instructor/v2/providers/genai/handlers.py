@@ -196,10 +196,11 @@ class GenAIHandlerBase(ModeHandler):
         return None
 
     def _extract_chunk_json(self, chunk: Any) -> str | None:
-        # `candidates` can be empty (e.g. a safety-blocked chunk), which
-        # raises IndexError; callers skip the chunk either way.
         if self.mode == Mode.TOOLS:
-            parts = chunk.candidates[0].content.parts or []
+            candidates = chunk.candidates
+            if not candidates:
+                return None
+            parts = candidates[0].content.parts or []
             # Skip thought parts that may share the chunk with the function call.
             part = next((p for p in parts if not p.thought and p.function_call), None)
             return json.dumps(part.function_call.args) if part is not None else None
