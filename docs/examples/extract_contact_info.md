@@ -1,101 +1,88 @@
 ---
 title: Contact Information Extraction - Lead Generation Automation
-description: Automate customer lead extraction from text using Instructor. Extract names, phone numbers, and contact details with automatic validation.
+description: Extract names and phone numbers with Instructor and check each number against the original message before formatting it.
 ---
 
 # Customer Information Extraction
 
-In this guide, we'll walk through how to extract customer lead information using OpenAI's API and Pydantic. This use case is essential for seamlessly automating the process of extracting specific information from a context.
-
 ## Motivation
 
-You could potentially integrate this into a chatbot to extract relevant user information from user messages. With the use of machine learning driven validation it would reduce the need for a human to verify the information.
+A customer types `9172234`. A model could fill in the missing digits and return a valid phone number that belongs to someone else. How can we catch that before saving the lead?
 
 ## Defining the Structure
 
-We'll model a customer lead as a Lead object, including attributes for the name and phone number. We'll use a Pydantic PhoneNumber type to validate the phone numbers entered and provide a Field to give the model more information on correctly populating the object.
+Use two checks in order. A Pydantic `before` validator checks the raw number against the customer's message. Then [`PhoneNumber`](https://docs.pydantic.dev/latest/api/pydantic_extra_types_phone_numbers/) validates the number and formats it as a `tel:` URI.
 
 ## Extracting Lead Information
 
-To extract lead information, we create the `parse_lead_from_message` function which integrates Instructor. It calls OpenAI's API, processes the text, and returns the extracted lead information as a Lead object.
+Install the phone number dependencies alongside Instructor.
 
-## Evaluating Lead Extraction
+```shell
+pip install instructor "pydantic-extra-types[phonenumbers]"
+```
 
-To showcase the `parse_lead_from_message` function we can provide sample user messages that may be obtained from a dialogue with a chatbot assistant. Also take note of the response model being set as `Iterable[Lead]` this allows for multiple leads being extracted from the same message.
+This example expects each international number as a separate word, such as `+14155550123`. Ask for the full number if the customer provides only a fragment. The model can return `null` for a missing or incomplete number.
 
 ```python
+from collections.abc import Iterable
+from typing import Any
+
 import instructor
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError, ValidationInfo, field_validator
 from pydantic_extra_types.phone_numbers import PhoneNumber
-from typing import Iterable
 
 
 class Lead(BaseModel):
     name: str
-    phone_number: PhoneNumber = Field(
-        description="Needs to be a phone number with a country code. If none, assume +1"
+    phone_number: PhoneNumber | None = Field(
+        description="Copy the complete international number exactly, or return null."
     )
 
-    # Can define some function here to send Lead information to a database using an API
+    @field_validator("phone_number", mode="before")
+    @classmethod
+    def check_source(cls, value: Any, info: ValidationInfo) -> Any:
+        """Check the original text before PhoneNumber formats the value."""
+        message = (info.context or {}).get("message", "")
+        tokens = {word.rstrip(".,!?") for word in message.split()}
+        if value is not None and (not isinstance(value, str) or value not in tokens):
+            raise ValueError("Copy a whole number from the message or return null")
+        return value
 
 
-client = instructor.from_provider("openai/gpt-6-luna")
-
-
-def parse_lead_from_message(user_message: str):
+def parse_lead_from_message(message: str) -> Iterable[Lead]:
+    """Extract contacts and check their phone numbers against the message."""
+    client = instructor.from_provider("openai/gpt-6-luna")
     return client.create(
-        model="gpt-6-luna",
         response_model=Iterable[Lead],
         messages=[
-            {
-                "role": "system",
-                "content": "You are a data extraction system that extracts a user's name and phone number from a message.",
-            },
-            {
-                "role": "user",
-                "content": f"Extract the user's lead information from this user's message: {user_message}",
-            },
+            {"role": "system", "content": "Extract each named lead and phone number."},
+            {"role": "user", "content": "{{ message }}"},
         ],
+        context={"message": message},
     )
 
 
-if __name__ == "__main__":
-    lead = parse_lead_from_message(
-        "Yes, that would be great if someone can reach out my name is Patrick King 9175554587"
+# Test the checks locally without calling a model.
+message = "Call Pat at +14155550123."
+lead = Lead.model_validate(
+    {"name": "Pat", "phone_number": "+14155550123"},
+    context={"message": message},
+)
+print(lead.phone_number)
+# Output: tel:+1-415-555-0123
+
+try:
+    Lead.model_validate(
+        {"name": "Pat", "phone_number": "+14155550123"},
+        context={"message": "Call Pat at 9172234"},
     )
-    assert all(isinstance(item, Lead) for item in lead)
-    for item in lead:
-        print(item.model_dump_json(indent=2))
-        """
-        {
-          "name": "Patrick King",
-          "phone_number": "tel:+1-917-555-4587"
-        }
-        """
-
-    # Invalid phone number example:
-    try:
-        lead2 = parse_lead_from_message(
-            "Yes, that would be great if someone can reach out my name is Patrick King 9172234"
-        )
-        assert all(isinstance(item, Lead) for item in lead2)
-        for item in lead2:
-            print(item.model_dump_json(indent=2))
-            """
-            {
-              "name": "Patrick King",
-              "phone_number": "tel:+1-917-223-4999"
-            }
-            """
-
-    except Exception as e:
-        print("ERROR:", e)
-        """
-        ERROR:
-        1 validation error for IterableLead
-        tasks.0.phone_number
-          value is not a valid phone number [type=value_error, input_value='+19172234', input_type=str]
-        """
+except ValidationError as exc:
+    print(exc.errors()[0]["msg"])
+    # Output: Value error, Copy a whole number from the message or return null
 ```
 
-In this example, the `parse_lead_from_message` function successfully extracts lead information from a user message, demonstrating how automation can enhance the efficiency of collecting accurate customer details. It also shows how the function successfully catches that the phone number is invalid so functionality can be implemented for the user to get prompted again to give a correct phone number.
+## Evaluating Lead Extraction
+
+To try the model, set `OPENAI_API_KEY` and call `parse_lead_from_message(message)`. [`Iterable[Lead]`](../concepts/lists.md) lets the model return multiple leads. Instructor uses the same [context](../concepts/templating.md) to render the prompt and validate the response. If the model invents digits, Instructor can [retry the extraction](../concepts/retrying.md).
+
+This check splits on whitespace and strips common trailing punctuation. Adapt it for numbers that contain spaces. When a message names several people, check which number belongs to each person before updating a contact.
