@@ -47,10 +47,9 @@ def get_signature_from_fn(fn: Callable[..., Any]) -> str:
     :Example:
 
     >>> def my_function(a: int, b: int) -> int:
-    >>>     return a + b
-    >>>
-    >>> get_signature_from_fn(my_function)
-    "def my_function(a: int, b: int) -> int"
+    ...     return a + b
+    >>> print(get_signature_from_fn(my_function), end="")
+    def my_function(a: int, b: int) -> int
 
     :param fn: Function to get the signature for.
     :return: Function signature as a string.
@@ -178,13 +177,18 @@ class Instructions:
 
         :Example:
 
-        >>> @distil
-        >>> def my_function() -> MyModel:
-        >>>     return MyModel()
-        >>>
-        >>> @distil(name="my_function")
-        >>> def my_function() -> MyModel:
-        >>>     return MyModel()
+        >>> from unittest.mock import Mock
+        >>> instructions = Instructions(openai_client=Mock(spec=OpenAI))
+        >>> class MyModel(BaseModel):
+        ...     value: int
+        >>> @instructions.distil
+        ... def my_function() -> MyModel:
+        ...     return MyModel(value=1)
+        >>> @instructions.distil(name="custom_name")
+        ... def another_function() -> MyModel:
+        ...     return MyModel(value=2)
+        >>> my_function.__name__, another_function.__name__
+        ('my_function', 'another_function')
 
         :param fn: Function to track.
         :param name: Name of the function to track. Defaults to the function name.
