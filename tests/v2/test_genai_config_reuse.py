@@ -56,3 +56,19 @@ def test_reusing_generation_config_preserves_caller_options(
         },
     )
     assert prepared["config"].temperature == 0.25
+
+
+def test_public_genai_config_helper_can_reuse_generation_options() -> None:
+    from instructor.utils import update_genai_kwargs
+
+    generation_config = {"max_tokens": 64, "temperature": 0.0, "stop": ["END"]}
+    original = deepcopy(generation_config)
+    options = {"generation_config": generation_config}
+
+    first = update_genai_kwargs(options, {})
+    second = update_genai_kwargs(options, {})
+
+    assert first["max_output_tokens"] == second["max_output_tokens"] == 64
+    assert first["temperature"] == second["temperature"] == 0.0
+    assert first["stop_sequences"] == second["stop_sequences"] == ["END"]
+    assert generation_config == original

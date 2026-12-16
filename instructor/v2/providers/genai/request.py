@@ -37,7 +37,7 @@ def update_genai_kwargs(
 
     new_kwargs = kwargs.copy()
 
-    generation_config = new_kwargs.pop("generation_config", {})
+    generation_config = new_kwargs.pop("generation_config", {}).copy()
     apply_openai_generation_config(generation_config, base_config)
 
     safety_settings = new_kwargs.pop("safety_settings", {})
