@@ -143,6 +143,12 @@ def _is_max_tokens_end(chunk: Any) -> bool:
     )
 
 
+def _raise_if_max_tokens(response: Any) -> None:
+    """Raise IncompleteOutputException when a non-streaming response is truncated."""
+    if getattr(response, "finish_reason", None) == "MAX_TOKENS":
+        raise IncompleteOutputException(last_completion=response)
+
+
 class CohereHandlerBase(ModeHandler):
     """Base class for Cohere handlers with shared utilities."""
 
@@ -310,6 +316,7 @@ Respond with JSON only. Do not include code fences, markdown, or extra text.
                 ),
                 **parse_kwargs,
             )
+        _raise_if_max_tokens(response)
         # Check for V1 native tool calls first
         if hasattr(response, "tool_calls") and response.tool_calls:
             tool_call = response.tool_calls[0]
@@ -378,6 +385,7 @@ class CohereJSONSchemaHandler(CohereHandlerBase):
             raise ConfigurationError(
                 "Streaming is not supported for Cohere in JSON_SCHEMA mode."
             )
+        _raise_if_max_tokens(response)
         text = _extract_text_from_response(response)
         return response_model.model_validate_json(
             text,
@@ -445,6 +453,7 @@ class CohereMDJSONHandler(CohereHandlerBase):
             raise ConfigurationError(
                 "Streaming is not supported for Cohere in MD_JSON mode."
             )
+        _raise_if_max_tokens(response)
         text = _extract_text_from_response(response)
         extra_text = extract_json_from_codeblock(text)
         return response_model.model_validate_json(
