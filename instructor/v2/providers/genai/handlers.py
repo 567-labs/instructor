@@ -188,7 +188,15 @@ class GenAIHandlerBase(ModeHandler):
 
     def _extract_system_instruction(self, kwargs: dict[str, Any]) -> str | None:
         if "system" in kwargs and kwargs["system"] is not None:
-            return cast(str, kwargs.pop("system"))
+            system = cast(str, kwargs.pop("system"))
+            history_system = None
+            if "messages" in kwargs:
+                history_system = gemini_utils.extract_genai_system_message(
+                    cast(list[dict[str, Any]], kwargs["messages"])
+                )
+            if not history_system:
+                return system
+            return f"{system}\n\n{history_system}".strip()
         if "messages" in kwargs:
             return gemini_utils.extract_genai_system_message(
                 cast(list[dict[str, Any]], kwargs["messages"])
