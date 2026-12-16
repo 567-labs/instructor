@@ -1,10 +1,10 @@
-# Instructor: Structured Outputs for LLMs
+# Structured LLM outputs in Python with Instructor
 
 <p align="center">
   <b>English</b> · <a href="https://github.com/567-labs/instructor/blob/main/README.zh.md">简体中文</a>
 </p>
 
-Get reliable JSON from any LLM. Built on Pydantic for validation, type safety, and IDE support.
+Define the data you need as a Pydantic model. Instructor asks your LLM for those fields and validates the response. [Install Instructor](https://python.useinstructor.com/installation/) and set `OPENAI_API_KEY` to run this example.
 
 ```python
 import instructor
@@ -18,16 +18,19 @@ class User(BaseModel):
 
 
 # Extract it from natural language
-client = instructor.from_provider("openai/gpt-4o-mini")
+client = instructor.from_provider("openai/gpt-6-luna")
 user = client.chat.completions.create(
     response_model=User,
+    reasoning_effort="none",
     messages=[{"role": "user", "content": "John is 25 years old"}],
 )
 
 print(user)  # User(name='John', age=25)
 ```
 
-**That's it.** No JSON parsing, no error handling, no retries. Just define a model and get structured data.
+If a response fails validation, Instructor can retry with feedback from Pydantic. [Extract your first record](https://python.useinstructor.com/getting-started/) or [stream a list of records](https://python.useinstructor.com/concepts/iterable/).
+
+Instructor 1.18 adds classification and scoring through the OpenAI Decisions API and Jev. [Define a decision model in Python](https://python.useinstructor.com/concepts/decisions/).
 
 [![PyPI](https://img.shields.io/pypi/v/instructor?style=flat-square)](https://pypi.org/project/instructor/)
 [![Downloads](https://img.shields.io/pypi/dm/instructor?style=flat-square)](https://pypi.org/project/instructor/)
@@ -59,7 +62,8 @@ Getting structured data from LLMs is hard. You need to:
 
 ```python
 response = openai.chat.completions.create(
-    model="gpt-5.4-mini",
+    model="gpt-6-luna",
+    reasoning_effort="none",
     messages=[{"role": "user", "content": "..."}],
     tools=[
         {
@@ -92,7 +96,7 @@ if "name" not in user_data:
 <td>
 
 ```python
-client = instructor.from_provider("openai/gpt-5.4-mini")
+client = instructor.from_provider("openai/gpt-6-luna")
 
 user = client.chat.completions.create(
     response_model=User,
@@ -126,10 +130,10 @@ Use the same code with any LLM provider:
 import os
 
 # OpenAI
-client = instructor.from_provider("openai/gpt-4o")
+client = instructor.from_provider("openai/gpt-6-luna")
 
 # Anthropic
-client = instructor.from_provider("anthropic/claude-sonnet-5")
+client = instructor.from_provider("anthropic/claude-haiku-5-5")
 
 # Google
 client = instructor.from_provider("google/gemini-3.8-flash")
@@ -138,9 +142,11 @@ client = instructor.from_provider("google/gemini-3.8-flash")
 client = instructor.from_provider("ollama/llama3.2")
 
 # With API keys directly (no environment variables needed)
-client = instructor.from_provider("openai/gpt-4o", api_key=os.environ["OPENAI_API_KEY"])
 client = instructor.from_provider(
-    "anthropic/claude-sonnet-5", api_key=os.environ["ANTHROPIC_API_KEY"]
+    "openai/gpt-6-luna", api_key=os.environ["OPENAI_API_KEY"]
+)
+client = instructor.from_provider(
+    "anthropic/claude-haiku-5-5", api_key=os.environ["ANTHROPIC_API_KEY"]
 )
 client = instructor.from_provider("groq/llama-3.1-8b-instant", api_key="gsk_...")
 
@@ -245,7 +251,7 @@ Extract structured data from any text:
 from pydantic import BaseModel
 import instructor
 
-client = instructor.from_provider("openai/gpt-4o-mini")
+client = instructor.from_provider("openai/gpt-6-luna")
 
 
 class Product(BaseModel):
