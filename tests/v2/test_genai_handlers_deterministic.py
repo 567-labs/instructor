@@ -263,3 +263,34 @@ def test_raw_request_keeps_generation_options(mode: Mode, case: str) -> None:
     assert isinstance(config, types.GenerateContentConfig)
     assert {key: getattr(config, key) for key in expected} == expected
     assert not (set(extra) - {"config"}) & set(request)
+
+
+def test_tools_handler_keeps_history_system_message_beside_system_kwarg(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_fake_genai_types(monkeypatch)
+    monkeypatch.setattr(
+        "instructor.v2.providers.gemini.utils.convert_to_genai_messages",
+        lambda messages: list(messages),
+    )
+    monkeypatch.setattr(
+        "instructor.v2.providers.genai.handlers.extract_genai_multimodal_content",
+        lambda contents, autodetect_images: contents,
+    )
+
+    handler = GenAIToolsHandler(mode=Mode.TOOLS)
+    _, kwargs = handler.prepare_request(
+        None,
+        {
+            "messages": [
+                {"role": "system", "content": "history rules"},
+                {"role": "user", "content": "hello"},
+            ],
+            "system": "system note",
+        },
+    )
+
+    assert (
+        kwargs["config"].kwargs["system_instruction"]
+        == "system note\n\nhistory rules"
+    )
