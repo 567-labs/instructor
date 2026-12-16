@@ -263,3 +263,52 @@ def test_raw_request_keeps_generation_options(mode: Mode, case: str) -> None:
     assert isinstance(config, types.GenerateContentConfig)
     assert {key: getattr(config, key) for key in expected} == expected
     assert not (set(extra) - {"config"}) & set(request)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_async", [False, True])
+async def test_genai_tools_stream_skips_chunks_without_candidates(
+    is_async: bool,
+) -> None:
+    types = pytest.importorskip("google.genai.types")
+
+    class Answer(BaseModel):
+        value: int
+
+    response = types.GenerateContentResponse(
+        candidates=[
+            types.Candidate(
+                content=types.ModelContent(
+                    parts=[
+                        types.Part.from_function_call(name="Answer", args={"value": 42})
+                    ]
+                )
+            )
+        ]
+    )
+    usage_only = types.GenerateContentResponse(
+        usage_metadata=types.GenerateContentResponseUsageMetadata(total_token_count=12)
+    )
+    chunks = [
+        types.GenerateContentResponse(candidates=[]),
+        usage_only,
+        response,
+        usage_only,
+    ]
+    handler = GenAIToolsHandler(mode=Mode.TOOLS)
+
+    async def async_chunks():
+        for chunk in chunks:
+            yield chunk
+
+    if is_async:
+        parsed = [
+            chunk
+            async for chunk in handler.extract_streaming_json_async(
+                async_chunks(), require_complete=True
+            )
+        ]
+    else:
+        parsed = list(handler.extract_streaming_json(chunks, require_complete=True))
+
+    assert [Answer.model_validate_json(chunk) for chunk in parsed] == [Answer(value=42)]
