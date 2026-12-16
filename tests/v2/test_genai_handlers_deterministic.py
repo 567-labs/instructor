@@ -152,6 +152,32 @@ def test_tools_handler_prepare_request_without_response_model(
     assert "temperature" not in kwargs
 
 
+@pytest.mark.parametrize("with_second_call", [False, True])
+def test_genai_tools_counts_only_function_calls(with_second_call: bool) -> None:
+    types = pytest.importorskip("google.genai.types")
+
+    class Answer(BaseModel):
+        value: int
+
+    parts = [
+        types.Part(text="Looking at the inputs", thought=True),
+        types.Part.from_text(text="I found the answer."),
+        types.Part.from_function_call(name="Answer", args={"value": 42}),
+    ]
+    if with_second_call:
+        parts.append(types.Part.from_function_call(name="Answer", args={"value": 43}))
+    response = types.GenerateContentResponse(
+        candidates=[types.Candidate(content=types.ModelContent(parts=parts))]
+    )
+    handler = GenAIToolsHandler(mode=Mode.TOOLS)
+
+    if with_second_call:
+        with pytest.raises(AssertionError, match="multiple function calls"):
+            handler.parse_response(response, Answer)
+    else:
+        assert handler.parse_response(response, Answer) == Answer(value=42)
+
+
 def test_structured_outputs_parse_response_unwraps_adapter(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

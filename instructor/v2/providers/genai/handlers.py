@@ -153,14 +153,16 @@ def parse_genai_tools(
     assert isinstance(completion, types.GenerateContentResponse)
     assert len(completion.candidates) == 1
     parts = completion.candidates[0].content.parts
-    non_thought_parts = [
-        part for part in parts if not (hasattr(part, "thought") and part.thought)
+    function_calls = [
+        part.function_call
+        for part in parts
+        if not part.thought and part.function_call is not None
     ]
-    assert len(non_thought_parts) == 1, (
+    assert function_calls, "Please return your response as a function call"
+    assert len(function_calls) == 1, (
         "Instructor does not support multiple function calls, use List[Model] instead"
     )
-    function_call = non_thought_parts[0].function_call
-    assert function_call is not None, "Please return your response as a function call"
+    function_call = function_calls[0]
     assert function_call.name == gemini_utils._get_model_name(response_model)
     return response_model.model_validate(
         obj=function_call.args,
