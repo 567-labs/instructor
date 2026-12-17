@@ -197,3 +197,31 @@ def test_short_quote_edit_budget(quote: str, source: str, expected: list[str]) -
         {"substring_quotes": [quote]}, context={"context": source}
     )
     assert answer.substring_quotes == expected
+
+
+def test_overlapping_chunks_do_not_duplicate_or_reorder_quotes() -> None:
+    chunks = [
+        "Jason was a student. Shared sentence here.",
+        "Betty was a student. Shared sentence here.",
+    ]
+    quotes = ["Betty was a student", "Jason was a student", "Shared sentence here"]
+    answer = Answer.model_validate(
+        {"substring_quotes": quotes},
+        context={"context": chunks},
+    )
+    assert answer.substring_quotes == quotes
+
+
+def test_duplicate_quotes_are_deduped_preserving_order() -> None:
+    chunks = ["Jason was a student.", "Betty was a student."]
+    answer = Answer.model_validate(
+        {
+            "substring_quotes": [
+                "Betty was a student",
+                "Jason was a student",
+                "Betty was a student",
+            ]
+        },
+        context={"context": chunks},
+    )
+    assert answer.substring_quotes == ["Betty was a student", "Jason was a student"]
