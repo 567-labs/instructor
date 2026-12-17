@@ -80,17 +80,44 @@ class CitationMixin(BaseModel):
                 "Citation context must be text or a list/tuple of text chunks"
             )
 
-        # Search each source independently; joined chunks can invent cross-source quotes.
-        self.substring_quotes = [
-            chunk[start:end] for chunk in chunks for start, end in self.get_spans(chunk)
-        ]
+        # Search each source independently; joined chunks can invent cross-source
+        # quotes. Resolve one best match per quote, in quote order, so a quote
+        # present in several chunks is neither duplicated nor reordered. The
+        # lowest-error match wins: a fuzzy hit in an earlier chunk must not
+        # shadow an exact hit in a later one.
+        validated: list[str] = []
+        seen: set[str] = set()
+        for quote in self.substring_quotes:
+            best: tuple[int, str] | None = None
+            for chunk in chunks:
+                match = self._search_span(quote, chunk)
+                if match is None:
+                    continue
+                errs_used, start, end = match
+                if best is None or errs_used < best[0]:
+                    best = (errs_used, chunk[start:end])
+                    if errs_used == 0:
+                        break
+            if best is not None and best[1] not in seen:
+                seen.add(best[1])
+                validated.append(best[1])
+        self.substring_quotes = validated
         return self
 
     def _get_span(
         self, quote: str, context: str, errs: int = 5
     ) -> Generator[tuple[int, int], None, None]:
+        match = self._search_span(quote, context, errs)
+        if match is not None:
+            _, start, end = match
+            yield (start, end)
+
+    def _search_span(
+        self, quote: str, context: str, errs: int = 5
+    ) -> tuple[int, int, int] | None:
+        """Return (errors used, start, end) for the best match, or None."""
         if not quote or not context:
-            return
+            return None
 
         import regex
 
@@ -113,7 +140,8 @@ class CitationMixin(BaseModel):
         if s is not None:
             for start, end in s.spans():
                 if start != end:
-                    yield (start, end)
+                    return (errs_, start, end)
+        return None
 
     def get_spans(self, context: str) -> Generator[tuple[int, int], None, None]:
         for quote in self.substring_quotes:
