@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import pytest
+from openai.types.chat import ChatCompletion
 from pydantic import BaseModel
 
 from instructor import Mode, Provider
+from instructor.v2.core.errors import ResponseParsingError
 from instructor.v2.core.registry import mode_registry
 from tests.coverage._openai import chat_completion, tool_call
 
@@ -49,3 +52,21 @@ def test_md_json_parses_nested_codeblock() -> None:
     )
 
     assert result == User(name="Bob", age=25)
+
+
+@pytest.mark.parametrize("mode", [Mode.TOOLS, Mode.MD_JSON, Mode.JSON_SCHEMA])
+def test_empty_choices_raise_response_parsing_error(mode: Mode) -> None:
+    response = ChatCompletion.model_validate(
+        {
+            "id": "chatcmpl-empty-choices",
+            "object": "chat.completion",
+            "created": 1,
+            "model": "gpt-test",
+            "choices": [],
+        }
+    )
+
+    with pytest.raises(ResponseParsingError, match="No choices in Writer response"):
+        mode_registry.get_handlers(Provider.WRITER, mode).response_parser(
+            response, User
+        )
