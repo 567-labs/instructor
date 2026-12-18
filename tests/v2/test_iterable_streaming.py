@@ -271,3 +271,51 @@ def test_tasks_wrapper_sibling_keys_are_ignored(
     chunks = list(payload) if split else [payload]
 
     assert [user.name for user in model.tasks_from_chunks(chunks)] == names
+
+
+# A stream can also be cut off between items: after a complete item but
+# before the tasks array (or its wrapper object) closes. That is the same
+# truncation as ending inside an item and must not look like a complete list.
+TRUNCATED_BETWEEN_ITEMS = [
+    '{"tasks": [{"name": "Alice", "bio": "first"}',
+    '{"tasks": [{"name": "Alice", "bio": "first"},',
+    '{"tasks": [',
+    '{"tasks": []',
+    '{"tasks": [{"name": "Alice", "bio": "first"}]',
+    '[{"name": "Alice", "bio": "first"}',
+    "[",
+]
+
+
+@pytest.mark.parametrize("payload", TRUNCATED_BETWEEN_ITEMS)
+@pytest.mark.parametrize("split", [False, True], ids=["whole", "per-char"])
+def test_tasks_from_chunks_raises_when_stream_ends_before_array_closes(
+    payload: str, split: bool
+) -> None:
+    from instructor.v2.core.errors import IncompleteOutputException
+
+    model = cast(Any, IterableModel(User))
+    chunks = list(payload) if split else [payload]
+    with pytest.raises(IncompleteOutputException):
+        list(model.tasks_from_chunks(chunks))
+
+
+def test_tasks_from_chunks_yields_complete_items_before_truncation_error() -> None:
+    from instructor.v2.core.errors import IncompleteOutputException
+
+    model = cast(Any, IterableModel(User))
+    received = []
+    with pytest.raises(IncompleteOutputException):
+        for user in model.tasks_from_chunks(
+            ['{"tasks": [{"name": "Alice", "bio": "first"}']
+        ):
+            received.append(user)
+
+    assert received == [User(name="Alice", bio="first")]
+
+
+@pytest.mark.asyncio
+async def test_tasks_from_chunks_async_raises_when_stream_ends_before_array_closes() -> (
+    None
+):
+    from instructor.v2.core.errors import IncompleteOutputException
