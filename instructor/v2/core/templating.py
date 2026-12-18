@@ -17,9 +17,13 @@ _TEXT_BLOCK_TYPES = {
 
 def apply_template(text: str, context: dict[str, Any]) -> str:
     """Apply Jinja2 template to the given text."""
-    return dedent(
+    # Dedent the template itself, not the rendered output. Dedenting after
+    # rendering also strips indentation that came from context values, and a
+    # multiline value with an unindented line stops the template's own
+    # indentation from being removed at all.
+    return (
         SandboxedEnvironment(undefined=StrictUndefined)
-        .from_string(text)
+        .from_string(dedent(text))
         .render(**context)
     )
 
