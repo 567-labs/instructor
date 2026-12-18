@@ -25,8 +25,10 @@ def _types() -> Any:
 
 def image_to_genai(image: Any) -> Any:
     types = _types()
-    if isinstance(image.source, str) and image.source.startswith(
-        ("http://", "https://")
+    if (
+        isinstance(image.source, str)
+        and image.source.startswith(("http://", "https://"))
+        and not image.data
     ):
         response = fetch_remote_content(
             image.source,

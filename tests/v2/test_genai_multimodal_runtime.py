@@ -56,6 +56,22 @@ def test_image_to_genai_fetches_url_bytes(monkeypatch: pytest.MonkeyPatch) -> No
     assert requests == [("https://example.com/image.png", 30)]
 
 
+def test_image_to_genai_reuses_bytes_loaded_for_anthropic(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_fake_genai(monkeypatch)
+    multimodal = importlib.import_module("instructor.v2.providers.genai.multimodal")
+    image = Image.from_url("https://example.com/image.png")
+    monkeypatch.setattr(Image, "url_to_base64", staticmethod(lambda _url: "QQ=="))
+    image.to_anthropic()
+
+    def fail_fetch(*_args: Any, **_kwargs: Any) -> None:
+        pytest.fail("GenAI tried to download an already loaded image")
+
+    monkeypatch.setattr(multimodal, "fetch_remote_content", fail_fetch)
+    assert image.to_genai().data == b"A"
+
+
 @pytest.mark.parametrize(
     "source", ["data:image/png;base64,QQ==", "gs://bucket/image.png"]
 )
