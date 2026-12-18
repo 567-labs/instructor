@@ -118,7 +118,7 @@ class _TaskObjects:
             self.buffer.append(chunk[start:])
 
     def finish(self) -> None:
-        if self.depth:
+        if self.depth or self.in_array or self.wrapper_depth:
             from instructor.v2.core.errors import IncompleteOutputException
 
             raise IncompleteOutputException(
