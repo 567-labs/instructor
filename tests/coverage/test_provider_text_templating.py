@@ -141,3 +141,166 @@ def test_top_level_system_renders_as_string_or_blocks(
 
     assert result["system"] == expected
     assert kwargs == original
+
+
+@pytest.mark.parametrize("mode", [Mode.TOOLS, Mode.JSON])
+def test_genai_templates_render_after_request_preparation(mode: Mode) -> None:
+    pytest.importorskip("google.genai.types")
+    from pydantic import BaseModel
+
+    import instructor.v2.providers.genai.handlers  # noqa: F401
+    from instructor.v2.core.registry import mode_registry
+
+    class Report(BaseModel):
+        summary: str
+
+    kwargs = {
+        "model": "gemini-2.5-flash",
+        "messages": [
+            {"role": "system", "content": "Classify {{ topic }}"},
+            {"role": "user", "content": "Report: {{ text }}"},
+        ],
+    }
+    original = deepcopy(kwargs)
+    handlers = mode_registry.get_handlers(Provider.GENAI, mode)
+    _, prepared = handlers.request_handler(response_model=Report, kwargs=kwargs)
+    prepared_system_before = prepared["config"].system_instruction
+
+    result = handle_templating(
+        prepared,
+        mode,
+        provider=Provider.GENAI,
+        context={"topic": "airports", "text": "snow"},
+    )
+
+    assert result["config"].system_instruction == "Classify airports\n"
+    assert result["contents"][0].parts[0].text == "Report: snow"
+    assert prepared["config"].system_instruction == prepared_system_before
+    assert kwargs == original
+
+
+def test_genai_system_instruction_renders_all_content_shapes() -> None:
+    types = pytest.importorskip("google.genai.types")
+
+    # String system_instruction without contents
+    str_config = types.GenerateContentConfig(system_instruction="You help {{ name }}.")
+    str_result = handle_templating(
+        {"config": str_config},
+        Mode.TOOLS,
+        provider=Provider.GENAI,
+        context={"name": "Ada"},
+    )
+    assert str_result["config"].system_instruction == "You help Ada."
+    assert str_config.system_instruction == "You help {{ name }}."
+
+    # Content system_instruction
+    content_config = types.GenerateContentConfig(
+        system_instruction=types.Content(
+            parts=[types.Part.from_text(text="You help {{ name }}.")]
+        )
+    )
+    content_result = handle_templating(
+        {"config": content_config},
+        Mode.GENAI_TOOLS,
+        context={"name": "Ada"},
+    )
+    assert content_result["config"].system_instruction.parts[0].text == "You help Ada."
+    assert content_config.system_instruction.parts[0].text == "You help {{ name }}."
+
+    # Part system_instruction
+    part_config = types.GenerateContentConfig(
+        system_instruction=types.Part.from_text(text="You help {{ name }}.")
+    )
+    part_result = handle_templating(
+        {"config": part_config},
+        Mode.GENAI_TOOLS,
+        context={"name": "Ada"},
+    )
+    assert part_result["config"].system_instruction.text == "You help Ada."
+    assert part_config.system_instruction.text == "You help {{ name }}."
+
+    # List system_instruction (including non-text Part left untouched)
+    binary_part = types.Part.from_bytes(
+        data=b"abc", mime_type="application/octet-stream"
+    )
+    list_config = types.GenerateContentConfig(
+        system_instruction=[
+            "Hello {{ name }}",
+            types.Part.from_text(text="Role: {{ role }}"),
+            binary_part,
+        ]
+    )
+    list_result = handle_templating(
+        {"config": list_config},
+        Mode.GENAI_TOOLS,
+        context={"name": "Ada", "role": "analyst"},
+    )
+    assert list_result["config"].system_instruction[0] == "Hello Ada"
+    assert list_result["config"].system_instruction[1].text == "Role: analyst"
+    assert list_result["config"].system_instruction[2] is binary_part
+    assert list_config.system_instruction[0] == "Hello {{ name }}"
+    assert list_config.system_instruction[1].text == "Role: {{ role }}"
+
+    # Dict config
+    dict_kwargs: dict[str, Any] = {
+        "config": {"system_instruction": "You help {{ name }}."}
+    }
+    dict_original = deepcopy(dict_kwargs)
+    dict_result = handle_templating(
+        dict_kwargs,
+        Mode.GENAI_TOOLS,
+        context={"name": "Ada"},
+    )
+    assert dict_result["config"]["system_instruction"] == "You help Ada."
+    assert dict_kwargs == dict_original
+
+
+@pytest.mark.parametrize("provider", [Provider.OPENAI, Provider.AZURE_OPENAI])
+@pytest.mark.parametrize(
+    "mode", [Mode.RESPONSES_TOOLS, Mode.RESPONSES_TOOLS_WITH_INBUILT_TOOLS]
+)
+def test_responses_instructions_render_with_templating(
+    provider: Provider, mode: Mode
+) -> None:
+    kwargs = {
+        "instructions": "Classify {{ topic }}.",
+        "messages": [{"role": "user", "content": "Report: {{ text }}"}],
+    }
+    original = deepcopy(kwargs)
+
+    result = handle_templating(
+        kwargs,
+        mode,
+        provider=provider,
+        context={"topic": "airports", "text": "snow"},
+    )
+
+    assert result["instructions"] == "Classify airports."
+    assert result["messages"][0]["content"] == "Report: snow"
+    assert kwargs == original
+
+
+def test_responses_instructions_render_without_messages() -> None:
+    kwargs = {"instructions": "You help {{ name }}."}
+    result = handle_templating(
+        kwargs,
+        Mode.RESPONSES_TOOLS,
+        provider=Provider.OPENAI,
+        context={"name": "Ada"},
+    )
+    assert result["instructions"] == "You help Ada."
+
+
+def test_non_responses_mode_leaves_instructions_untouched() -> None:
+    kwargs = {
+        "instructions": "Keep {{ untouched }}",
+        "messages": [{"role": "user", "content": "Hello {{ name }}"}],
+    }
+    result = handle_templating(
+        kwargs,
+        Mode.TOOLS,
+        provider=Provider.OPENAI,
+        context={"name": "Ada"},
+    )
+    assert result["instructions"] == "Keep {{ untouched }}"
+    assert result["messages"][0]["content"] == "Hello Ada"

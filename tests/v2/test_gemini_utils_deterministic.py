@@ -160,13 +160,15 @@ def test_extract_genai_system_message_validates_edge_cases() -> None:
     with pytest.raises(ValueError, match="At least one user message"):
         utils.extract_genai_system_message([{"role": "system", "content": "only"}])
 
-    with pytest.raises(ValueError, match="Jinja templating"):
+    assert (
         utils.extract_genai_system_message(
             [
                 {"role": "system", "content": "Hello {{ name }}"},
                 {"role": "user", "content": "hi"},
             ]
         )
+        == "Hello {{ name }}\n\n"
+    )
 
 
 def test_convert_to_genai_messages_supports_strings_existing_content_and_media(
