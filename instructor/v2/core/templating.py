@@ -175,6 +175,40 @@ def handle_templating(
         elif isinstance(system, str):
             new_kwargs["system"] = apply_template(system, context)
 
+    if provider == Provider.GENAI:
+        config = new_kwargs.get("config")
+        if isinstance(config, dict) and config.get("system_instruction") is not None:
+            from instructor.v2.providers.genai.templating import (
+                render_system_instruction as render_genai_system_instruction,
+            )
+
+            copied_config = config.copy()
+            copied_config["system_instruction"] = render_genai_system_instruction(
+                copied_config["system_instruction"], context, apply_template
+            )
+            new_kwargs["config"] = copied_config
+        elif (
+            config is not None
+            and getattr(config, "system_instruction", None) is not None
+        ):
+            from instructor.v2.providers.genai.templating import (
+                render_system_instruction as render_genai_system_instruction,
+            )
+
+            new_kwargs["config"] = config.model_copy(
+                update={
+                    "system_instruction": render_genai_system_instruction(
+                        config.system_instruction, context, apply_template
+                    )
+                }
+            )
+
+    if mode in (
+        Mode.RESPONSES_TOOLS,
+        Mode.RESPONSES_TOOLS_WITH_INBUILT_TOOLS,
+    ) and isinstance(new_kwargs.get("instructions"), str):
+        new_kwargs["instructions"] = apply_template(new_kwargs["instructions"], context)
+
     message_key = "messages" if new_kwargs.get("messages") else "contents"
     messages = new_kwargs.get(message_key)
 
