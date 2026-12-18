@@ -110,6 +110,7 @@ class _MultiModelStream:
         self.deferred: list[str] = []
         self.last_invalid: str | None = None
         self.has_valid = False
+        self.has_fenced_output = False
         self.size = 0
 
     def _parts(self, candidate: str) -> Iterable[str]:
@@ -127,6 +128,8 @@ class _MultiModelStream:
                 if self.ticks == 3:
                     self.ticks = 0
                     if self.in_fence and self.buffer:
+                        self.has_fenced_output = True
+                        self.deferred.clear()
                         yield from self.buffer
                     if not self.in_fence and not self.saw_fence and self.prefer_fenced:
                         self.deferred.clear()
@@ -138,7 +141,15 @@ class _MultiModelStream:
                     self.buffer.clear()
                 continue
             self.ticks = 0
-            if self.prefer_fenced and self.saw_fence and not self.in_fence:
+            # Only suppress bare JSON once a fence has actually produced
+            # output. An empty or invalid fence should not discard a valid
+            # bare answer that follows it.
+            if (
+                self.prefer_fenced
+                and self.saw_fence
+                and not self.in_fence
+                and self.has_fenced_output
+            ):
                 continue
             if not self.stack and char not in "{[":
                 continue
@@ -169,7 +180,11 @@ class _MultiModelStream:
                             continue
                         self.has_valid = True
                         self.last_invalid = None
-                        if self.in_fence or not self.prefer_fenced:
+                        if self.in_fence:
+                            self.has_fenced_output = True
+                            self.deferred.clear()
+                            yield from self._parts(candidate)
+                        elif not self.prefer_fenced:
                             yield from self._parts(candidate)
                         else:
                             self.deferred.append(candidate)

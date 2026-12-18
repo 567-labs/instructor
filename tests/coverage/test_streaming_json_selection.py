@@ -195,6 +195,30 @@ async def test_iterable_prefers_fenced_items_over_prose(prefix):
     ] == expected
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        '```json\nnot json\n```\n{"value":2}',
+        '```\n```\n{"value":2}',
+        '```json\n{"value": }\n```\n{"value":2}',
+    ],
+)
+def test_bare_json_after_an_empty_or_invalid_fence_is_kept(text: str) -> None:
+    # Preferring fenced output should not discard the only valid answer when
+    # the fence itself produced none.
+    assert "".join(extract_json_from_stream([text])) == '{"value":2}'
+
+
+def test_bare_json_after_a_valid_fence_is_still_ignored() -> None:
+    text = '```json\n{"value":1}\n```\nafter {"value":88}'
+    assert "".join(extract_json_from_stream([text])) == '{"value":1}'
+
+
+def test_valid_fence_after_invalid_fence_wins_over_bare_json_between() -> None:
+    text = '```json\nnot json\n```\n{"value":88}\n```json\n{"value":2}\n```'
+    assert "".join(extract_json_from_stream([text])) == '{"value":2}'
+
+
 def test_fenced_items_are_available_before_consuming_later_chunks():
     fence = "```"
     seen = []
