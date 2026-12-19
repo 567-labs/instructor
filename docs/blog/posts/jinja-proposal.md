@@ -117,6 +117,8 @@ Let's consider a scenario where we redact words from text. By using `ValidationI
 Here's an example demonstrating this concept using Pydantic validators:
 
 ```python
+import re
+
 from pydantic import BaseModel, ValidationInfo, field_validator
 
 

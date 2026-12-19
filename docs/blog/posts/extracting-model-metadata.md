@@ -75,6 +75,7 @@ While we're mapping these visual elements over to a taxonomy, this is really app
 With instructor, working with `multimodal` data is easy. We can use the `Image` class to load images from a URL or local file. We can see this below in action.
 
 ```python
+import os
 import instructor
 
 # Load images using instructor.Image.from_path

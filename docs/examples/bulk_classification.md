@@ -122,6 +122,7 @@ Now, let's implement the function to do the classification. This function will t
 
 ```python
 # <%hide%>
+import asyncio
 from typing import List
 from pydantic import BaseModel, ValidationInfo, model_validator
 
