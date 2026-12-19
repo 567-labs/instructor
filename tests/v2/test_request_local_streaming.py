@@ -42,6 +42,11 @@ from instructor.v2.providers.openai.handlers import (
     OpenAIResponsesToolsHandler,
     OpenAIJSONSchemaHandler,
 )
+from instructor.v2.providers.writer.handlers import (
+    WriterJSONSchemaHandler,
+    WriterMDJSONHandler,
+    WriterToolsHandler,
+)
 from instructor.v2.providers.xai.handlers import (
     XAIHandlerBase,
     XAIJSONSchemaHandler,
@@ -75,6 +80,9 @@ HANDLERS = [
     AnthropicStructuredOutputsHandler,
     MistralToolsHandler,
     MistralMDJSONHandler,
+    WriterJSONSchemaHandler,
+    WriterToolsHandler,
+    WriterMDJSONHandler,
     XAIToolsHandler,
     XAIMDJSONHandler,
 ]
