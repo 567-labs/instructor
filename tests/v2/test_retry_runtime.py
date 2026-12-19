@@ -15,7 +15,11 @@ from tenacity import (
 )
 
 from instructor import Mode, Provider
-from instructor.v2.core.errors import InstructorRetryException, ResponseParsingError
+from instructor.v2.core.errors import (
+    IncompleteOutputException,
+    InstructorRetryException,
+    ResponseParsingError,
+)
 from instructor.v2.core.hooks import Hooks
 from instructor.v2.core.retry import (
     _finalize_parsed_response,
@@ -1227,4 +1231,133 @@ async def test_retry_async_v2_reports_an_empty_retry_policy_without_losing_conte
     assert error.failed_attempts == []
     assert "Unexpected code path in retry_async_v2" in [
         record.getMessage() for record in caplog.records
+    ]
+
+
+@pytest.mark.parametrize("raise_in_api", [False, True])
+def test_retry_sync_v2_emits_error_and_last_attempt_on_incomplete_output(
+    monkeypatch: pytest.MonkeyPatch,
+    raise_in_api: bool,
+) -> None:
+    error = IncompleteOutputException(last_completion=None)
+    events: list[tuple[str, Exception, dict[str, Any]]] = []
+    calls = 0
+
+    def create(**_kwargs: Any) -> dict[str, str]:
+        nonlocal calls
+        calls += 1
+        if raise_in_api:
+            raise error
+        return {"id": "resp-1"}
+
+    def parse_response(**_kwargs: Any) -> Answer:
+        raise error
+
+    hooks = Hooks()
+    for name in ("completion:error", "parse:error", "completion:last_attempt"):
+        hooks.on(
+            name,
+            lambda err, _name=name, **metadata: events.append((_name, err, metadata)),
+        )
+    monkeypatch.setattr(
+        "instructor.v2.core.retry.RegistryValidationMixin.validate_mode_registration",
+        lambda _provider, _mode: None,
+    )
+    monkeypatch.setattr(
+        "instructor.v2.core.retry.mode_registry.get_handlers",
+        lambda _provider, _mode: SimpleNamespace(
+            response_parser=parse_response,
+            reask_handler=lambda **call: call["kwargs"],
+        ),
+    )
+
+    with pytest.raises(IncompleteOutputException) as exc_info:
+        retry_sync_v2(
+            func=create,
+            response_model=Answer,
+            provider=Provider.OPENAI,
+            mode=Mode.TOOLS,
+            context=None,
+            max_retries=2,
+            args=(),
+            kwargs={"messages": [{"role": "user", "content": "answer"}]},
+            strict=True,
+            hooks=hooks,
+        )
+
+    expected_metadata = {
+        "attempt_number": 1,
+        "max_attempts": 3,
+        "is_last_attempt": True,
+    }
+    assert exc_info.value is error
+    assert calls == 1
+    assert events == [
+        ("completion:error", error, expected_metadata),
+        ("completion:last_attempt", error, expected_metadata),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raise_in_api", [False, True])
+async def test_retry_async_v2_emits_error_and_last_attempt_on_incomplete_output(
+    monkeypatch: pytest.MonkeyPatch,
+    raise_in_api: bool,
+) -> None:
+    error = IncompleteOutputException(last_completion=None)
+    events: list[tuple[str, Exception, dict[str, Any]]] = []
+    calls = 0
+
+    async def create(**_kwargs: Any) -> dict[str, str]:
+        nonlocal calls
+        calls += 1
+        if raise_in_api:
+            raise error
+        return {"id": "resp-1"}
+
+    def parse_response(**_kwargs: Any) -> Answer:
+        raise error
+
+    hooks = Hooks()
+    for name in ("completion:error", "parse:error", "completion:last_attempt"):
+        hooks.on(
+            name,
+            lambda err, _name=name, **metadata: events.append((_name, err, metadata)),
+        )
+    monkeypatch.setattr(
+        "instructor.v2.core.retry.RegistryValidationMixin.validate_mode_registration",
+        lambda _provider, _mode: None,
+    )
+    monkeypatch.setattr(
+        "instructor.v2.core.retry.mode_registry.get_handlers",
+        lambda _provider, _mode: SimpleNamespace(
+            response_parser=parse_response,
+            reask_handler=lambda **call: call["kwargs"],
+        ),
+    )
+
+    with pytest.raises(IncompleteOutputException) as exc_info:
+        await retry_async_v2(
+            func=create,
+            response_model=Answer,
+            provider=Provider.OPENAI,
+            mode=Mode.TOOLS,
+            context=None,
+            max_retries=2,
+            args=(),
+            kwargs={"messages": [{"role": "user", "content": "answer"}]},
+            strict=True,
+            hooks=hooks,
+        )
+
+    expected_metadata = {
+        "attempt_number": 1,
+        "max_attempts": 3,
+        "is_last_attempt": True,
+    }
+    assert exc_info.value is error
+    assert calls == 1
+    assert events == [
+        ("completion:error", error, expected_metadata),
+        ("completion:last_attempt", error, expected_metadata),
     ]
