@@ -203,6 +203,8 @@ What we want is an output of the combined numbers as seen below
 This is relatively simple with Pydantic. What we need to do is to define a custom type which will handle the conversion process as seen below
 
 ```python
+import pandas as pd
+
 from pydantic import BeforeValidator, InstanceOf, WithJsonSchema
 
 
