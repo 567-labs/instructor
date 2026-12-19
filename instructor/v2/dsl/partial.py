@@ -35,7 +35,7 @@ from pydantic import AliasChoices, AliasPath, BaseModel, create_model
 from pydantic.fields import FieldInfo
 from pydantic_core import PydanticUndefined
 
-from instructor.v2.dsl.json_tracker import JsonCompleteness, is_json_complete
+from instructor.v2.dsl.json_tracker import JsonCompleteness
 
 T_Model = TypeVar("T_Model", bound=BaseModel)
 
@@ -546,7 +546,6 @@ class PartialBase(Generic[T_Model]):
         # Always use trailing-strings mode to preserve incomplete data during streaming
         # PartialLiteralMixin is deprecated - completeness-based validation handles Literals
         partial_mode = "trailing-strings"
-        final_obj = None
         for chunk in json_chunks:
             if chunk is None:
                 continue
@@ -556,26 +555,9 @@ class PartialBase(Generic[T_Model]):
                 except Exception:
                     continue
             potential_object += sanitize(chunk)
-            obj = process_potential_object(
+            yield process_potential_object(
                 potential_object, partial_mode, partial_model, **kwargs
             )
-            final_obj = obj
-            yield obj
-
-        # Final validation: only validate if the JSON is structurally complete
-        # If JSON is incomplete (stream ended mid-object), skip validation.
-        # Validate the accumulated JSON itself rather than a
-        # model_dump(exclude_none=True) round-trip, which would strip fields
-        # the model legitimately returned as null and make required-but-nullable
-        # fields fail re-validation as "missing".
-        if final_obj is not None:
-            original_model = getattr(cls, "_original_model", None)
-            if original_model is not None:
-                json_str = potential_object.strip() or "{}"
-                if is_json_complete(json_str):
-                    original_model.model_validate(
-                        from_json(json_str.encode()), **kwargs
-                    )
 
     @classmethod
     async def model_from_chunks_async(
@@ -587,7 +569,6 @@ class PartialBase(Generic[T_Model]):
         # Always use trailing-strings mode to preserve incomplete data during streaming
         # PartialLiteralMixin is deprecated - completeness-based validation handles Literals
         partial_mode = "trailing-strings"
-        final_obj = None
         async for chunk in json_chunks:
             if chunk is None:
                 continue
@@ -597,26 +578,9 @@ class PartialBase(Generic[T_Model]):
                 except Exception:
                     continue
             potential_object += sanitize(chunk)
-            obj = process_potential_object(
+            yield process_potential_object(
                 potential_object, partial_mode, partial_model, **kwargs
             )
-            final_obj = obj
-            yield obj
-
-        # Final validation: only validate if the JSON is structurally complete
-        # If JSON is incomplete (stream ended mid-object), skip validation.
-        # Validate the accumulated JSON itself rather than a
-        # model_dump(exclude_none=True) round-trip, which would strip fields
-        # the model legitimately returned as null and make required-but-nullable
-        # fields fail re-validation as "missing".
-        if final_obj is not None:
-            original_model = getattr(cls, "_original_model", None)
-            if original_model is not None:
-                json_str = potential_object.strip() or "{}"
-                if is_json_complete(json_str):
-                    original_model.model_validate(
-                        from_json(json_str.encode()), **kwargs
-                    )
 
     @staticmethod
     def extract_json(

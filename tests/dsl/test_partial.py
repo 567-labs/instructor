@@ -7,7 +7,7 @@ from typing import Any, Literal, Optional, Protocol, TypeVar, Union, cast
 
 import pytest
 from jiter import from_json
-from pydantic import AliasPath, BaseModel, Field, ValidationError
+from pydantic import AliasPath, BaseModel, Field, ValidationError, field_validator
 
 import instructor
 from instructor.dsl.partial import Partial, PartialLiteralMixin, _make_field_optional
@@ -1533,3 +1533,107 @@ def test_partial_model_builds_models_inside_mapping_values():
     assert obj.nested[0]["c"].name == "cherry"
     assert isinstance(obj.nested[0]["d"], Item)
     assert obj.nested[0]["d"].name == "dam"
+
+
+class TestPartialFinalValidationBehavior:
+    """Regression tests for post-stream validation in model_from_chunks[_async]."""
+
+    def test_sync_complete_stream_validates_once(self):
+        calls = 0
+
+        class User(BaseModel):
+            name: str
+
+            @field_validator("name")
+            @classmethod
+            def track(cls, value: str) -> str:
+                nonlocal calls
+                calls += 1
+                return value
+
+        partial = _partial_api(Partial[User])
+        results = list(partial.model_from_chunks(['{"name": ', '"Alice"}']))
+
+        assert len(results) == 2
+        assert calls == 1
+        assert results[-1] == User(name="Alice")
+
+    @pytest.mark.asyncio
+    async def test_async_complete_stream_validates_once(self):
+        calls = 0
+
+        class User(BaseModel):
+            name: str
+
+            @field_validator("name")
+            @classmethod
+            def track(cls, value: str) -> str:
+                nonlocal calls
+                calls += 1
+                return value
+
+        async def chunks():
+            yield '{"name": '
+            yield '"Alice"}'
+
+        partial = _partial_api(Partial[User])
+        results = [item async for item in partial.model_from_chunks_async(chunks())]
+
+        assert len(results) == 2
+        assert calls == 1
+        assert results[-1] == User(name="Alice")
+
+    def test_sync_complete_stream_ignores_extra_kwargs(self):
+        class User(BaseModel):
+            name: str
+
+        partial = _partial_api(Partial[User])
+        results = list(
+            partial.model_from_chunks(['{"name": ', '"Alice"}'], mode="tools")
+        )
+
+        assert len(results) == 2
+        assert results[-1] == User(name="Alice")
+
+    @pytest.mark.asyncio
+    async def test_async_complete_stream_ignores_extra_kwargs(self):
+        class User(BaseModel):
+            name: str
+
+        async def chunks():
+            yield '{"name": '
+            yield '"Alice"}'
+
+        partial = _partial_api(Partial[User])
+        results = [
+            item
+            async for item in partial.model_from_chunks_async(chunks(), mode="tools")
+        ]
+
+        assert len(results) == 2
+        assert results[-1] == User(name="Alice")
+
+    def test_sync_whitespace_only_stream_skips_validation(self):
+        class RequiredUser(BaseModel):
+            name: str
+
+        partial = _partial_api(Partial[RequiredUser])
+        results = list(partial.model_from_chunks(["   ", "\n"]))
+
+        assert len(results) == 2
+        assert results[-1].name is None
+
+    @pytest.mark.asyncio
+    async def test_async_whitespace_only_stream_skips_validation(self):
+        class RequiredUser(BaseModel):
+            name: str
+
+        async def chunks():
+            yield "   "
+            yield "\n"
+
+        partial = _partial_api(Partial[RequiredUser])
+        results = [item async for item in partial.model_from_chunks_async(chunks())]
+
+        assert len(results) == 2
+        assert results[-1].name is None
