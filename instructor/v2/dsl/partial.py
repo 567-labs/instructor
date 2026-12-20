@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import types
 import warnings
@@ -48,6 +49,21 @@ UNION_ORIGINS = (Union, UNION_TYPE) if UNION_TYPE is not None else (Union,)
 _processing_models: ContextVar[set[type] | None] = ContextVar(
     "processing_models", default=None
 )
+
+
+def _validate_parsed_json(
+    model: type[BaseModel], parsed: Any, **kwargs: Any
+) -> BaseModel:
+    """Validate already-parsed JSON data with JSON-mode semantics.
+
+    ``model_validate(..., strict=True)`` applies Python-mode strictness, which
+    rejects the JSON-typed strings that LLMs must emit for ``Enum``, ``date``,
+    ``Decimal``, ``UUID``, ``tuple`` and ``set`` fields. Re-serialising and
+    using ``model_validate_json`` matches how the other handlers validate.
+    ``from_attributes`` has no meaning for JSON input, so it is not forwarded.
+    """
+    kwargs.pop("from_attributes", None)
+    return model.model_validate_json(json.dumps(parsed), **kwargs)
 
 
 def _unwrap_optional_base_model(annotation: Any) -> type[BaseModel] | None:
@@ -170,7 +186,7 @@ def process_potential_object(potential_object, partial_mode, partial_model, **kw
 
     if root_complete and has_json and original_model is not None:
         # Root object is complete - validate against original model
-        return original_model.model_validate(parsed, **validation_kwargs)
+        return _validate_parsed_json(original_model, parsed, **validation_kwargs)
     # Input is incomplete or absent - build instance using model_construct (no validation)
     model_for_construct = (
         original_model if original_model is not None else partial_model
@@ -302,7 +318,7 @@ def _build_partial_value(
     model = _unwrap_optional_base_model(annotation)
     if model is not None:
         if tracker.is_path_complete(path):
-            return model.model_validate(value, **kwargs)
+            return _validate_parsed_json(model, value, **kwargs)
         return _build_partial_object(value, model, tracker, path, **kwargs)
 
     origin = get_origin(annotation)
