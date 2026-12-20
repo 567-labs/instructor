@@ -111,10 +111,20 @@ def merge_consecutive_messages(messages: list[dict[str, Any]]) -> list[dict[str,
 
     new_messages: list[dict[str, Any]] = []
     flat_string = all(
-        isinstance(message.get("content", ""), str) for message in messages
+        message.get("content") is None or isinstance(message.get("content"), str)
+        for message in messages
     )
     for message in messages:
         role = message.get("role", "user")
+        if not set(message).issubset({"role", "content"}):
+            new_message = dict(message)
+            new_message.setdefault("role", role)
+            content = new_message.get("content")
+            if isinstance(content, list):
+                new_message["content"] = list(content)
+            new_messages.append(new_message)
+            continue
+
         new_content = message.get("content", "")
         if new_content is None:
             new_content = ""
@@ -124,17 +134,15 @@ def merge_consecutive_messages(messages: list[dict[str, Any]]) -> list[dict[str,
             new_content = [{"type": "text", "text": new_content}]
         elif isinstance(new_content, list):
             new_content = list(new_content)
+        else:
+            new_content = [new_content]
 
         if (
             new_messages
             and role == new_messages[-1]["role"]
-            and set(message).issubset({"role", "content"})
             and set(new_messages[-1]).issubset({"role", "content"})
         ):
-            if isinstance(new_content, list):
-                new_messages[-1]["content"].extend(new_content)
-            else:
-                new_messages[-1]["content"].append(new_content)
+            new_messages[-1]["content"].extend(new_content)
         else:
             new_message = dict(message)
             new_message.update(role=role, content=new_content)
@@ -142,7 +150,10 @@ def merge_consecutive_messages(messages: list[dict[str, Any]]) -> list[dict[str,
 
     if flat_string:
         for message in new_messages:
-            message["content"] = "\n\n".join(message["content"])
+            if set(message).issubset({"role", "content"}) and isinstance(
+                message.get("content"), list
+            ):
+                message["content"] = "\n\n".join(message["content"])
     return new_messages
 
 

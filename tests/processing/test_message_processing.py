@@ -179,6 +179,88 @@ class TestMergeConsecutiveMessages:
             {"role": "assistant", "content": "fifth\n\nsixth"},
         ]
 
+    def test_leading_non_list_content_merges_with_following_messages(self):
+        """A leading single non-list content piece (e.g. an image block dict)
+        must merge cleanly with subsequent same-role messages instead of
+        raising AttributeError."""
+        image_block = {"type": "image", "source": "image-1"}
+        image_block_2 = {"type": "image", "source": "image-2"}
+
+        assert merge_consecutive_messages(
+            [
+                {"role": "user", "content": image_block},
+                {"role": "user", "content": "describe this"},
+            ]
+        ) == [
+            {
+                "role": "user",
+                "content": [
+                    image_block,
+                    {"type": "text", "text": "describe this"},
+                ],
+            }
+        ]
+
+        assert merge_consecutive_messages(
+            [
+                {"role": "user", "content": image_block},
+                {
+                    "role": "user",
+                    "content": [{"type": "text", "text": "describe this"}],
+                },
+            ]
+        ) == [
+            {
+                "role": "user",
+                "content": [
+                    image_block,
+                    {"type": "text", "text": "describe this"},
+                ],
+            }
+        ]
+
+        assert merge_consecutive_messages(
+            [
+                {"role": "user", "content": image_block},
+                {"role": "user", "content": image_block_2},
+            ]
+        ) == [{"role": "user", "content": [image_block, image_block_2]}]
+
+    def test_protocol_messages_preserve_content_format_and_none(self):
+        """Tool-call and tool-result messages must keep their original content
+        representation (including content=None and string tool results) rather
+        than being rewritten into multimodal text block lists."""
+        tool_calls = [
+            {
+                "id": "call_1",
+                "type": "function",
+                "function": {"name": "lookup", "arguments": "{}"},
+            }
+        ]
+        messages = [
+            {"role": "user", "content": "first"},
+            {"role": "user", "content": "second"},
+            {"role": "assistant", "content": None, "tool_calls": tool_calls},
+            {"role": "tool", "content": "result", "tool_call_id": "call_1"},
+        ]
+        assert merge_consecutive_messages(messages) == [
+            {"role": "user", "content": "first\n\nsecond"},
+            {"role": "assistant", "content": None, "tool_calls": tool_calls},
+            {"role": "tool", "content": "result", "tool_call_id": "call_1"},
+        ]
+
+        # Even in a multimodal conversation, protocol messages keep content untouched.
+        multimodal_messages = [
+            {"role": "user", "content": [{"type": "text", "text": "look"}]},
+            {"role": "assistant", "content": None, "tool_calls": tool_calls},
+            {"role": "tool", "content": "result", "tool_call_id": "call_1"},
+        ]
+        assert merge_consecutive_messages(multimodal_messages) == [
+            {"role": "user", "content": [{"type": "text", "text": "look"}]},
+            {"role": "assistant", "content": None, "tool_calls": tool_calls},
+            {"role": "tool", "content": "result", "tool_call_id": "call_1"},
+        ]
+
 
 class TestGetMessageContent:
     """Test the get_message_content function."""
