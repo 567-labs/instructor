@@ -15,7 +15,7 @@ from typing import Any, cast
 import pytest
 from pydantic import BaseModel
 
-from instructor.v2.core.errors import IncompleteOutputException
+from instructor.v2.core.errors import IncompleteOutputException, ProviderError
 from instructor.v2.core.mode import Mode
 from instructor.v2.core.providers import Provider
 from instructor.v2.core.registry import mode_registry
@@ -256,6 +256,32 @@ async def _collect(
             received.append(item)
     else:
         received.extend(parser(iter(chunks), model, stream=True))
+
+
+@sync_and_async
+@pytest.mark.asyncio
+async def test_responses_stream_surfaces_failure_after_complete_item(
+    is_async: bool,
+) -> None:
+    from openai.types.responses import Response, ResponseFailedEvent
+
+    chunks = _openai_responses(False)
+    chunks[-1] = ResponseFailedEvent(
+        type="response.failed",
+        sequence_number=2,
+        response=Response.model_construct(status="failed", error=None),
+    )
+    received: list[Any] = []
+    with pytest.raises(ProviderError, match="failed"):
+        await _collect(
+            Provider.OPENAI,
+            Mode.RESPONSES_TOOLS,
+            IterableModel(Item),
+            chunks,
+            is_async,
+            received,
+        )
+    assert received == [Item(name="Ada")]
 
 
 @sync_and_async

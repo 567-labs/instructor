@@ -31,6 +31,7 @@ from instructor.v2.core.openai_endpoints import endpoint_providers
 from instructor.v2.core.errors import (
     ConfigurationError,
     IncompleteOutputException,
+    ProviderError,
     ResponseParsingError,
 )
 from instructor.v2.dsl.iterable import IterableBase, _ToolCallStart
@@ -413,6 +414,11 @@ def _apply_tool_strictness(kwargs: dict[str, Any]) -> None:
         ]
 
 
+def _responses_failure(response: Any) -> ProviderError:
+    message = getattr(getattr(response, "error", None), "message", None)
+    return ProviderError("openai", message or "The Responses API request failed.")
+
+
 def _responses_incomplete_message(response: Any) -> str:
     reason = getattr(getattr(response, "incomplete_details", None), "reason", None)
     if reason is None:
@@ -431,12 +437,15 @@ class _ResponsesStreamResult:
 
     def delta(self, event: Any) -> str | None:
         from openai.types.responses import (
+            ResponseFailedEvent,
             ResponseFunctionCallArgumentsDeltaEvent,
             ResponseIncompleteEvent,
             ResponseOutputItemAddedEvent,
             ResponseTextDeltaEvent,
         )
 
+        if isinstance(event, ResponseFailedEvent):
+            raise _responses_failure(event.response)
         if isinstance(event, ResponseIncompleteEvent):
             self.incomplete_response = event.response
             return None
@@ -1313,6 +1322,8 @@ class OpenAIResponsesToolsHandler(OpenAIHandlerBase):
                 strict,
             )
 
+        if getattr(response, "status", None) == "failed":
+            raise _responses_failure(response)
         if getattr(response, "status", None) == "incomplete":
             raise IncompleteOutputException(
                 last_completion=response,
