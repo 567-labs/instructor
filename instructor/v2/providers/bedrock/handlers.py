@@ -639,8 +639,10 @@ class BedrockToolsHandler(ModeHandler):
             )
         _raise_if_max_tokens(response)
         tool_input = _extract_bedrock_tool_input(response, response_model)
-        return response_model.model_validate(
-            tool_input,
+        # Tool input is JSON from the model; validate it with JSON-mode semantics
+        # so strict=True accepts JSON strings for Enum/date/Decimal/UUID fields.
+        return response_model.model_validate_json(
+            json.dumps(tool_input),
             context=validation_context,
             strict=strict,
         )

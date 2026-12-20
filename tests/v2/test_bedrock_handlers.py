@@ -3,11 +3,20 @@
 from __future__ import annotations
 
 from copy import deepcopy
+import datetime
+import enum
 import json
 from typing import Any, cast
 
 import pytest
-from pydantic import BaseModel, Field, create_model
+from pydantic import (
+    BaseModel,
+    Field,
+    ValidationError,
+    ValidationInfo,
+    create_model,
+    field_validator,
+)
 
 from instructor import Mode, Provider
 from instructor.v2.core.errors import ConfigurationError
@@ -25,6 +34,22 @@ class User(BaseModel):
 
     name: str
     age: int
+
+
+class Priority(enum.Enum):
+    """Enum whose JSON representation is a string."""
+
+    LOW = "low"
+    HIGH = "high"
+
+
+class Ticket(BaseModel):
+    """Model with fields that only accept JSON strings in strict JSON mode."""
+
+    title: str
+    priority: Priority
+    due: datetime.date
+    pair: tuple[int, int]
 
 
 class Message(BaseModel):
@@ -222,6 +247,75 @@ class TestBedrockToolsHandler:
 
         assert isinstance(result, Answer)
         assert result.answer == 4.0
+
+    @pytest.mark.parametrize("mode", [Mode.TOOLS, Mode.TOOLS_STRICT])
+    @pytest.mark.parametrize("strict", [True, False, None])
+    def test_parse_response_accepts_json_typed_strings(
+        self, mode: Mode, strict: bool | None
+    ) -> None:
+        """Tool input is JSON, so strict=True must accept JSON strings for Enum/date."""
+        handler = mode_registry.get_handlers(Provider.BEDROCK, mode)
+        response = _bedrock_tool_response(
+            {
+                "title": "Fix login",
+                "priority": "high",
+                "due": "2025-03-01",
+                "pair": [1, 2],
+            },
+            name="Ticket",
+        )
+
+        result = handler.response_parser(response, Ticket, strict=strict)
+
+        assert result == Ticket(
+            title="Fix login",
+            priority=Priority.HIGH,
+            due=datetime.date(2025, 3, 1),
+            pair=(1, 2),
+        )
+
+    @pytest.mark.parametrize("mode", [Mode.TOOLS, Mode.TOOLS_STRICT])
+    def test_parse_response_strict_still_rejects_type_mismatch(
+        self, mode: Mode
+    ) -> None:
+        """strict=True keeps rejecting real type mismatches; strict=False coerces."""
+        handler = mode_registry.get_handlers(Provider.BEDROCK, mode)
+
+        with pytest.raises(ValidationError):
+            handler.response_parser(
+                _bedrock_tool_response({"name": "Ann", "age": "abc"}, name="User"),
+                User,
+                strict=True,
+            )
+        with pytest.raises(ValidationError):
+            handler.response_parser(
+                _bedrock_tool_response({"name": 1, "age": 3}, name="User"),
+                User,
+                strict=True,
+            )
+
+        result = handler.response_parser(
+            _bedrock_tool_response({"name": "Ann", "age": "3"}, name="User"),
+            User,
+            strict=False,
+        )
+        assert result == User(name="Ann", age=3)
+
+    def test_parse_response_forwards_validation_context(self, handler) -> None:
+        class Ctx(BaseModel):
+            answer: float
+
+            @field_validator("answer")
+            @classmethod
+            def _scale(cls, value: float, info: ValidationInfo) -> float:
+                return value * info.context["factor"]
+
+        result = handler.response_parser(
+            _bedrock_tool_response({"answer": 2.0}, name="Ctx"),
+            Ctx,
+            validation_context={"factor": 3},
+        )
+        assert result.answer == 6.0
 
     def test_handle_reask_adds_messages(self, handler):
         """handle_reask adds tool error messages."""
