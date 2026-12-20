@@ -833,9 +833,17 @@ def _build_perplexity(
             )
 
         client = (
-            openai.AsyncOpenAI(api_key=api_key, base_url="https://api.perplexity.ai")
+            openai.AsyncOpenAI(
+                api_key=api_key,
+                base_url="https://api.perplexity.ai",
+                default_headers={"X-Pplx-Integration": "instructor"},
+            )
             if async_client
-            else openai.OpenAI(api_key=api_key, base_url="https://api.perplexity.ai")
+            else openai.OpenAI(
+                api_key=api_key,
+                base_url="https://api.perplexity.ai",
+                default_headers={"X-Pplx-Integration": "instructor"},
+            )
         )
         result = from_perplexity(
             client, model=model_name, **_with_requested_mode(kwargs, mode)
