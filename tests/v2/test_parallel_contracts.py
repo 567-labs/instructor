@@ -20,6 +20,11 @@ from pydantic import (
 )
 
 from instructor import Mode
+from instructor.processing import (
+    handle_response_model,
+    process_response,
+    process_response_async,
+)
 from instructor.v2.core.errors import InstructorRetryException, ResponseParsingError
 from instructor.v2.core.providers import Provider
 from instructor.v2.core.registry import mode_registry
@@ -207,6 +212,48 @@ def test_unknown_call_rejected_before_iterator_escapes(
         parse(provider, mode, response, Contract, True)
     assert error.value.raw_response is response
     assert name in str(error.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", [Provider.OPENAI, Provider.ANTHROPIC])
+async def test_parallel_processing_helpers_round_trip(provider: Provider) -> None:
+    calls = [("extract_contract", True), ("extra_contract", False)]
+    response = sdk_response(provider, calls)
+    model, request = handle_response_model(
+        Iterable[Contract | ExtraTitle], mode=Mode.PARALLEL_TOOLS, provider=provider
+    )
+    assert [tool.get("function", tool)["name"] for tool in request["tools"]] == [
+        name for name, _ in calls
+    ]
+
+    options: dict[str, Any] = {
+        "response_model": model,
+        "mode": Mode.PARALLEL_TOOLS,
+        "provider": provider,
+        "stream": False,
+    }
+    expected = [Contract(value=True), ExtraTitle(value=False)]
+    assert list(process_response(response, **options)) == expected
+    assert list(await process_response_async(response, **options)) == expected
+
+
+def test_parallel_processing_uses_vertexai_model_for_parsing() -> None:
+    provider = Provider.VERTEXAI
+    response = sdk_response(provider, [("Contract", True)])
+    model, _ = handle_response_model(
+        Iterable[Contract],
+        mode=Mode.PARALLEL_TOOLS,
+        provider=provider,
+        messages=[{"role": "user", "content": "Extract"}],
+    )
+    result = process_response(
+        response,
+        response_model=cast(Any, model),
+        mode=Mode.PARALLEL_TOOLS,
+        provider=provider,
+        stream=False,
+    )
+    assert list(result) == [Contract(value=True)]
 
 
 def test_openai_tools_parallel_missing_tool_calls_is_retryable() -> None:
