@@ -514,6 +514,7 @@ class OpenAIHandlerBase(StreamingModelState, ModeHandler):
             result = _ResponsesStreamResult(response_tool_name)
             tool_arguments = _ChatToolArguments(single_model)
             incomplete_chunk: Any = None
+            refusal = ""
             for chunk in completion:
                 try:
                     if self.mode == Mode.RESPONSES_TOOLS:
@@ -530,6 +531,8 @@ class OpenAIHandlerBase(StreamingModelState, ModeHandler):
                     ):
                         incomplete_chunk = chunk
 
+                    # Structured Outputs refusals stream as delta.refusal pieces
+                    refusal += getattr(chunk.choices[0].delta, "refusal", None) or ""
                     if self.mode == Mode.FUNCTIONS:
                         Mode.warn_mode_functions_deprecation()
                         if json_chunk := chunk.choices[0].delta.function_call.arguments:
@@ -544,6 +547,8 @@ class OpenAIHandlerBase(StreamingModelState, ModeHandler):
                             yield arguments
                 except AttributeError:
                     continue
+            if refusal:
+                raise AssertionError(f"Unable to generate a response due to {refusal}")
             for arguments in tool_arguments.finish():
                 yield arguments
             if require_complete and result.incomplete_response is not None:
@@ -588,6 +593,7 @@ class OpenAIHandlerBase(StreamingModelState, ModeHandler):
             result = _ResponsesStreamResult(response_tool_name)
             tool_arguments = _ChatToolArguments(single_model)
             incomplete_chunk: Any = None
+            refusal = ""
             async for chunk in completion:
                 try:
                     if self.mode == Mode.RESPONSES_TOOLS:
@@ -604,6 +610,8 @@ class OpenAIHandlerBase(StreamingModelState, ModeHandler):
                     ):
                         incomplete_chunk = chunk
 
+                    # Structured Outputs refusals stream as delta.refusal pieces
+                    refusal += getattr(chunk.choices[0].delta, "refusal", None) or ""
                     if self.mode == Mode.FUNCTIONS:
                         Mode.warn_mode_functions_deprecation()
                         if json_chunk := chunk.choices[0].delta.function_call.arguments:
@@ -618,6 +626,8 @@ class OpenAIHandlerBase(StreamingModelState, ModeHandler):
                             yield arguments
                 except AttributeError:
                     continue
+            if refusal:
+                raise AssertionError(f"Unable to generate a response due to {refusal}")
             for arguments in tool_arguments.finish():
                 yield arguments
             if require_complete and result.incomplete_response is not None:
@@ -779,6 +789,9 @@ class OpenAIHandlerBase(StreamingModelState, ModeHandler):
                 mode=str(self.mode.value),
                 raw_response=response,
             )
+        refusal = getattr(choices[0].message, "refusal", None)
+        if refusal:
+            raise AssertionError(f"Unable to generate a response due to {refusal}")
         content = choices[0].message.content
         if isinstance(content, list):
             return text_from_content_blocks(content) or ""
