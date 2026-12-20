@@ -379,13 +379,21 @@ def handle_response_model(
     new_kwargs = kwargs.copy()
     autodetect_images = bool(new_kwargs.pop("autodetect_images", False))
 
-    # Only prepare response_model if it's not None
-    if response_model is not None:
+    # Parallel handlers need the original Iterable to declare each tool separately.
+    parallel = mode in Mode.parallel_modes()
+    if parallel:
+        from instructor.v2.validation.async_validators import reject_async_validators
+
+        reject_async_validators(response_model)
+    elif response_model is not None:
         response_model = prepare_response_model(response_model)
 
     _ensure_registry_loaded()
     handlers = mode_registry.get_handlers(provider, mode)
-    response_model, new_kwargs = handlers.request_handler(response_model, new_kwargs)
+    prepared_model, new_kwargs = handlers.request_handler(response_model, new_kwargs)
+    # Vertex AI parses its prepared wrapper. Other parallel parsers expect the Iterable.
+    if not parallel or provider == Provider.VERTEXAI:
+        response_model = prepared_model
 
     # Handle message conversion for modes that don't already handle it
     if handlers.message_converter and "messages" in new_kwargs:
