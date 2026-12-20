@@ -11,7 +11,7 @@ from typing import Any
 
 from tests import openai_http as httpx
 import openai
-from openai.types.responses import Response, ResponseFunctionToolCall
+from openai.types.responses import Response, ResponseError, ResponseFunctionToolCall
 from openai.types.responses.response import IncompleteDetails
 from pydantic import BaseModel
 import pytest
@@ -43,6 +43,9 @@ def responses_endpoint(
         model="local-contract",
         object="response",
         status=status,
+        error=ResponseError(code="server_error", message="generation failed")
+        if status == "failed"
+        else None,
         incomplete_details=IncompleteDetails(reason=reason)
         if status == "incomplete"
         else None,
@@ -311,6 +314,29 @@ async def test_async_incomplete_responses_are_not_cached(
             assert_incomplete_response(caught.value, reason)
             assert len(calls) == attempt + 1
             assert calls[-1]["path"] == "/v1/responses"
+
+
+@pytest.mark.parametrize("responses_endpoint", [("failed", None)], indirect=True)
+def test_failed_response_with_valid_arguments_is_not_cached(responses_endpoint) -> None:
+    url, calls = responses_endpoint
+    cache = AutoCache()
+    with openai.OpenAI(
+        api_key="local-only",
+        base_url=url,
+        max_retries=0,
+        http_client=httpx.Client(trust_env=False),
+    ) as sdk:
+        client = instructor.from_openai(sdk, mode=Mode.RESPONSES_TOOLS)
+        for attempt in range(2):
+            with pytest.raises(InstructorRetryException, match="generation failed"):
+                client.responses.create(
+                    model="local-contract",
+                    messages=[{"role": "user", "content": "answer"}],
+                    response_model=Answer,
+                    cache=cache,
+                    max_retries=1,
+                )
+            assert len(calls) == attempt + 1
 
 
 def test_sync_completed_responses_keep_defaults_and_cache(responses_endpoint) -> None:
