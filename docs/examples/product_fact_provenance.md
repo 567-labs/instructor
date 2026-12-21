@@ -102,6 +102,30 @@ def extract_product_facts(sources: Mapping[str, str]) -> ProductExtraction:
 The complete runnable example is in
 [`examples/product_fact_provenance`](https://github.com/567-labs/instructor/tree/main/examples/product_fact_provenance).
 
+### Use a public product page instead
+
+The default example uses the built-in source documents. To try a public product
+page, install Instructor (`pip install -e .` from the repository root), then
+set `CONTEXT_DEV_API_KEY` and `OPENAI_API_KEY` in your shell. Run this command from
+the repository root, replacing the placeholder URL with a real product page:
+
+```sh
+python -m examples.product_fact_provenance.context_page https://example.com/product
+```
+
+This sends the URL to [Context.dev's Markdown scrape endpoint](https://docs.context.dev/api-reference/web-scraping/scrape)
+and the returned Markdown to OpenAI. Both services may use credits.
+
+- Use an HTTPS URL with a public domain name or a globally routable IP address.
+  Include a path if needed, but no credentials, query string, fragment,
+  whitespace, or control characters. This rejects signed query links, local
+  hostnames, and non-public IP literals. It does not resolve domain names, so
+  choose a page you know is public.
+- Markdown over 20,000 UTF-8 bytes is rejected before the OpenAI request. The
+  example does not cut off evidence. Try a smaller source page if needed.
+- The URL is the source ID. Instructor checks each quote against the exact
+  returned Markdown, not against the page as it might appear after an update.
+
 ## Limits
 
 This check is intentionally strict. It catches missing sources, invented quotes,
