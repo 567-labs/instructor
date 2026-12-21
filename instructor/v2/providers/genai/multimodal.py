@@ -63,11 +63,7 @@ def pdf_to_genai(pdf: Any) -> Any:
             max_bytes=MAX_PDF_BYTES,
             timeout=30,
         ).content
-        encoded = base64.b64encode(data).decode("utf-8")
-        return types.Part.from_bytes(
-            data=base64.b64decode(encoded),
-            mime_type=pdf.media_type,
-        )
+        return types.Part.from_bytes(data=data, mime_type=pdf.media_type)
     if pdf.data:
         return types.Part.from_bytes(
             data=base64.b64decode(pdf.data),
