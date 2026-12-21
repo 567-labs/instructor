@@ -97,12 +97,13 @@ def test_pdf_to_genai_handles_remote_and_inline_data(
     _install_fake_genai(monkeypatch)
     multimodal = importlib.import_module("instructor.v2.providers.genai.multimodal")
     requests: list[tuple[str, int]] = []
+    remote_bytes = b"%PDF-1.7\n%\xff\x80\x00\n"
 
     def fetch(url: str, *, max_bytes: int, timeout: int) -> RemoteContent:
         requests.append((url, timeout))
         assert max_bytes > 0
         return RemoteContent(
-            content=b"remote-pdf",
+            content=remote_bytes,
             content_type="application/pdf",
             url=url,
         )
@@ -123,7 +124,9 @@ def test_pdf_to_genai_handles_remote_and_inline_data(
     remote_part = multimodal.pdf_to_genai(remote_pdf)
     inline_part = multimodal.pdf_to_genai(inline_pdf)
 
-    assert remote_part.data == b"remote-pdf"
+    # FakePart stores the exact object handed to the SDK. Avoid a full PDF copy.
+    assert remote_part.data is remote_bytes
+    assert remote_part.mime_type == "application/pdf"
     assert inline_part.data == b"A"
     assert requests == [("https://example.com/file.pdf", 30)]
 
