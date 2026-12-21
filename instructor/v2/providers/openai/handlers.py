@@ -1239,8 +1239,9 @@ class OpenAIResponsesToolsHandler(OpenAIHandlerBase):
         new_kwargs["messages"] = list(kwargs.get("messages", []))
 
         # Handle max_tokens to max_output_tokens conversion
-        if new_kwargs.get("max_tokens") is not None:
-            new_kwargs["max_output_tokens"] = new_kwargs.pop("max_tokens")
+        max_tokens = new_kwargs.pop("max_tokens", None)
+        if max_tokens is not None:
+            new_kwargs["max_output_tokens"] = max_tokens
 
         if response_model is None:
             return None, new_kwargs

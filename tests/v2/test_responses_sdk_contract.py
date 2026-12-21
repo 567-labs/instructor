@@ -146,6 +146,27 @@ def test_sync_responses_sdk_contract(responses_endpoint, raw: bool) -> None:
     assert_response_contract(result, calls, raw)
 
 
+def test_responses_omits_unset_max_tokens(responses_endpoint) -> None:
+    url, calls = responses_endpoint
+    with openai.OpenAI(
+        api_key="local-only",
+        base_url=url,
+        max_retries=0,
+        http_client=httpx.Client(trust_env=False),
+    ) as sdk:
+        client = instructor.from_openai(sdk, mode=Mode.RESPONSES_TOOLS)
+        client.responses.create(
+            model="local-contract",
+            messages=[{"role": "user", "content": "answer"}],
+            response_model=Answer,
+            max_tokens=None,
+            max_retries=0,
+        )
+    body = calls[0]["body"]
+    assert "max_tokens" not in body
+    assert "max_output_tokens" not in body
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("raw", [False, True])
 async def test_async_responses_sdk_contract(responses_endpoint, raw: bool) -> None:
