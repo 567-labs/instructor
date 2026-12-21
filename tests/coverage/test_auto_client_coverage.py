@@ -390,6 +390,24 @@ def test_compatible_providers_require_keys_and_accept_environment_keys(
     assert client.client.api_key == "test-key"
 
 
+@pytest.mark.parametrize("async_client", [False, True])
+def test_perplexity_sets_integration_header(
+    request: pytest.FixtureRequest,
+    async_client: bool,
+) -> None:
+    client = auto_client.from_provider(
+        "perplexity/sonar",
+        api_key="test-key",
+        async_client=async_client,
+    )
+    request.addfinalizer(
+        partial(close_provider_client, client.client, async_client=async_client)
+    )
+
+    assert client.client is not None
+    assert client.client.default_headers.get("X-Pplx-Integration") == "instructor"
+
+
 def test_bedrock_forwards_explicit_region_credentials_and_mode(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
