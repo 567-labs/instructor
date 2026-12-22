@@ -20,6 +20,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 - **create_with_completion**: `response_model=None` returns the raw completion instead of raising `AttributeError`. ([#3047](https://github.com/567-labs/instructor/issues/3047))
 - **Anthropic**: `Mode.JSON_SCHEMA` sends native `output_config.format` on SDKs that support it instead of falling back to prompt instructions. JSON, JSON_SCHEMA and TOOLS accept `BetaMessage` responses, and forced `tool_choice` uses the declared tool name for custom schema titles.
 - **Anthropic Iterable**: `process_response` routes non-streaming Iterable responses through the given provider.
+- **Async validation**: Keep omitted container defaults out of `model_dump(exclude_unset=True)` after recursive validation.
 - **Templating**: Anthropic and Bedrock string `system` prompts render with context.
 - **GenAI**: Requests without a response model keep generation options, `thinking_config` and `safety_settings`. Tool streams skip thought parts and empty chunks. `gs://` images decode base64 data, and PDF uploads stop polling when processing fails.
 - **OpenAI Responses**: Structured streams ignore commentary-phase message text.

@@ -177,7 +177,10 @@ async def _run_on_model(
         if new_value is not current:
             updates[field_name] = new_value
     if updates:
+        # Recursing into a default container copies it without supplying a new field.
+        supplied_fields = model.model_fields_set
         model = model.model_copy(update=updates)
+        model.model_fields_set.intersection_update(supplied_fields)
         updates = {}
 
     for field_names, validator, needs_info in _collect_markers(
