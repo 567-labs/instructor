@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 from openai import AsyncOpenAI, OpenAI
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 import instructor
 
@@ -83,6 +83,27 @@ def test_recursive_model_without_validators_terminates() -> None:
 
     Node.model_rebuild()
     assert not model_declares_async_validators(Node)
+
+
+@pytest.mark.asyncio
+async def test_copied_container_defaults_stay_unset() -> None:
+    class Patch(Ordered):
+        tags: list[str] = Field(default_factory=list)
+        options: dict[str, list[int]] = Field(default_factory=lambda: {"ids": [1]})
+
+    original = Patch(value="x")
+    result = await run_async_validators(original, context=None)
+    assert result.model_dump(exclude_unset=True) == {"value": "prefix:x:suffix"}
+    assert original.model_dump(exclude_unset=True) == {"value": "x"}
+
+    result.options["ids"].append(2)
+    assert original.options == {"ids": [1]}
+
+    explicit = await run_async_validators(Patch(value="x", tags=[]), context=None)
+    assert explicit.model_dump(exclude_unset=True) == {
+        "value": "prefix:x:suffix",
+        "tags": [],
+    }
 
 
 @pytest.mark.asyncio
