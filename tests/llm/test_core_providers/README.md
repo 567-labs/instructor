@@ -94,7 +94,7 @@ Tests automatically skip if the API key or package is not available.
 
 ## Running Tests
 
-`uv` is Astral's fast Python package manager. Install it by following the [official guide](https://docs.astral.sh/uv/getting-started/install/) if it is not already on your PATH.
+`uv` is Astral's fast Python package manager. Install it by following the [official guide](https://docs.astral.sh/uv/getting-started/installation/) if it is not already on your PATH.
 
 ### Run all core provider tests:
 ```bash
