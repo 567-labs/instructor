@@ -58,10 +58,6 @@ def _entry(value: Any, *, nullable: bool = False) -> Any:
 
 
 def _instructions(value: Any, context: dict[str, Any]) -> Any:
-    value = _entry(value)
-    if not value:
-        raise ValueError("Decision questions require instructions")
-
     def render(item: Any) -> Any:
         if isinstance(item, str):
             return apply_template(item, context)
@@ -71,7 +67,10 @@ def _instructions(value: Any, context: dict[str, Any]) -> Any:
             return [render(val) for val in item]
         return item
 
-    return render(value)
+    rendered = render(_entry(value))
+    if not rendered:
+        raise ValueError("Decision questions require instructions")
+    return rendered
 
 
 def _with_examples(meaning: Any, examples: list[Any]) -> Any:

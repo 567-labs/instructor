@@ -510,6 +510,16 @@ def test_instructions_must_be_nonempty_json_strings_objects_or_arrays(
         build_questions(model, {})
 
 
+def test_instructions_must_be_nonempty_after_rendering() -> None:
+    model = decision_model(Annotated[Literal["ok"], Question("{{ policy }}")])
+
+    with pytest.raises(ValueError, match="require instructions"):
+        build_questions(model, {"policy": ""})
+
+    fields = build_questions(model, {"policy": "Choose a team"})
+    assert fields[0].question["instructions"] == "Choose a team"
+
+
 @pytest.mark.parametrize("meaning", [1, True, {"bad": float("nan")}, {1: "bad"}])
 def test_choice_criteria_reject_non_json_or_non_structured_meanings(
     meaning: Any,
