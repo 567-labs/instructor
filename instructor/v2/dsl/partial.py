@@ -35,6 +35,7 @@ from pydantic import AliasChoices, AliasPath, BaseModel, create_model
 from pydantic.fields import FieldInfo
 from pydantic_core import PydanticUndefined
 
+from instructor.v2.core.json import MAX_JSON_EXTRACTION_CHARS
 from instructor.v2.dsl.json_tracker import JsonCompleteness, is_json_complete
 
 T_Model = TypeVar("T_Model", bound=BaseModel)
@@ -137,6 +138,11 @@ class _JsonControlCharSanitizer:
         return "".join(result)
 
 
+def _check_partial_input_size(size: int) -> None:
+    if size > MAX_JSON_EXTRACTION_CHARS:
+        raise ValueError("JSON extraction input exceeds the 1 MiB character limit")
+
+
 def process_potential_object(potential_object, partial_mode, partial_model, **kwargs):
     """Process a potential JSON object using completeness-based validation.
 
@@ -148,6 +154,7 @@ def process_potential_object(potential_object, partial_mode, partial_model, **kw
     adds BaseModel support in the future, this could potentially be simplified.
     See: https://docs.pydantic.dev/latest/concepts/partial_validation/
     """
+    _check_partial_input_size(len(potential_object))
     json_str = potential_object.strip()
     has_json = bool(json_str)
     json_str = json_str or "{}"
@@ -541,6 +548,7 @@ class PartialBase(Generic[T_Model]):
         cls, json_chunks: Iterable[Any], **kwargs: Any
     ) -> Generator[T_Model, None, None]:
         potential_object = ""
+        total_chars = 0
         sanitize = _JsonControlCharSanitizer()
         partial_model = cls.get_partial_model()
         # Always use trailing-strings mode to preserve incomplete data during streaming
@@ -555,6 +563,8 @@ class PartialBase(Generic[T_Model]):
                     chunk = str(chunk)
                 except Exception:
                     continue
+            total_chars += len(chunk)
+            _check_partial_input_size(total_chars)
             potential_object += sanitize(chunk)
             obj = process_potential_object(
                 potential_object, partial_mode, partial_model, **kwargs
@@ -582,6 +592,7 @@ class PartialBase(Generic[T_Model]):
         cls, json_chunks: AsyncGenerator[str, None], **kwargs: Any
     ) -> AsyncGenerator[T_Model, None]:
         potential_object = ""
+        total_chars = 0
         sanitize = _JsonControlCharSanitizer()
         partial_model = cls.get_partial_model()
         # Always use trailing-strings mode to preserve incomplete data during streaming
@@ -596,6 +607,8 @@ class PartialBase(Generic[T_Model]):
                     chunk = str(chunk)
                 except Exception:
                     continue
+            total_chars += len(chunk)
+            _check_partial_input_size(total_chars)
             potential_object += sanitize(chunk)
             obj = process_potential_object(
                 potential_object, partial_mode, partial_model, **kwargs
