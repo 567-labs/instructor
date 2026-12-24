@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Literal
 from unittest.mock import MagicMock
 
-from pydantic import BaseModel, model_validator
+from pydantic import BaseModel, ValidationError, model_validator
 import pytest
 
 from openai import pydantic_function_tool
@@ -11,6 +11,7 @@ from openai.types.responses import Response, ResponseFunctionToolCall
 from openai.types.responses.response import IncompleteDetails
 
 from instructor.core.exceptions import IncompleteOutputException
+from instructor.v2.core.errors import ResponseParsingError
 from instructor.v2.providers.openai.handlers import (
     OpenAIResponsesToolsHandler,
     reask_responses_tools,
@@ -202,6 +203,57 @@ def test_reask_responses_tools_none_arguments() -> None:
 
     msg = result["messages"][0]["content"]
     assert "MUST populate ALL required fields" in msg
+
+
+@pytest.mark.parametrize("include_result", [True, False])
+def test_responses_reask_skips_unrelated_caller_tools(include_result: bool) -> None:
+    handler = OpenAIResponsesToolsHandler()
+    _, kwargs = handler.prepare_request(
+        ResponseToolModel,
+        {"tools": [{"type": "function", "name": "search", "parameters": {}}]},
+    )
+    response = Response(
+        id="resp_retry",
+        created_at=1,
+        model="local-contract",
+        object="response",
+        status="completed",
+        output=[
+            ResponseFunctionToolCall(
+                type="function_call",
+                call_id="call_search",
+                name="search",
+                arguments='{"query":"weather"}',
+            )
+        ],
+        parallel_tool_calls=True,
+        tool_choice="auto",
+        tools=[],
+    )
+    if include_result:
+        response.output.append(
+            ResponseFunctionToolCall(
+                type="function_call",
+                call_id="call_result",
+                name="ResponseToolModel",
+                arguments="{}",
+            )
+        )
+
+    with pytest.raises(
+        ValidationError if include_result else ResponseParsingError
+    ) as exc:
+        handler.parse_response(response, ResponseToolModel)
+    messages = handler.handle_reask(kwargs, response, exc.value)["messages"]
+
+    assert len(messages) == 1
+    correction = messages[0]["content"]
+    assert str(exc.value) in correction
+    assert "call_search" not in correction
+    assert "weather" not in correction
+    if include_result:
+        assert "call_result" in correction
+        assert "empty arguments" in correction
 
 
 def test_reask_responses_tools_no_tool_calls_adds_fallback_message() -> None:
