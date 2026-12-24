@@ -246,8 +246,14 @@ def reask_responses_tools(
         )
         return kwargs
 
+    text = kwargs.get("text")
+    text_format = text.get("format") if isinstance(text, dict) else None
+    result_name = text_format.get("name") if isinstance(text_format, dict) else None
+
     reask_messages = []
     for tool_call in _filter_responses_tool_calls(response.output):
+        if result_name and getattr(tool_call, "name", None) not in (None, result_name):
+            continue
         details = _format_responses_tool_call_details(tool_call)
         args = getattr(tool_call, "arguments", "")
         is_empty_args = not args or (
