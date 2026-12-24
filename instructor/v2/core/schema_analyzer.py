@@ -224,6 +224,11 @@ def _schema_depth(schema: dict[str, Any], analysis: SchemaAnalysis) -> int:
             )
         if isinstance(node.get("additionalProperties"), dict):
             children.append(1 + walk(node["additionalProperties"], f"{path}.*"))
+        # Pydantic puts dictionary values here when the keys have a pattern.
+        children.extend(
+            1 + walk(value, f"{path}.patternProperties[{pattern!r}]")
+            for pattern, value in node.get("patternProperties", {}).items()
+        )
         if "items" in node:
             children.append(1 + walk(node["items"], f"{path}[]"))
         children.extend(
