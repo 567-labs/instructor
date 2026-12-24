@@ -10,8 +10,8 @@ from __future__ import annotations
 import warnings
 from enum import Enum
 
-from pydantic import BaseModel, create_model
-from typing import Any
+from pydantic import BaseModel, Field, create_model
+from typing import Annotated, Any
 
 from instructor.v2.core.schema_analyzer import (
     SchemaFinding,
@@ -374,6 +374,24 @@ def test_tuple_and_dictionary_values_are_analyzed():
     report = analyze_schema(Container)
     assert report.total_fields == 3
     assert report.max_depth == 3
+
+
+def test_pattern_constrained_dictionary_values_are_analyzed() -> None:
+    class Catalog(BaseModel):
+        items: dict[Annotated[str, Field(pattern="^sku-")], ListItem]
+
+    report = analyze_schema(Catalog)
+    assert report.total_fields == 3
+    assert report.max_depth == 3
+
+
+def test_recursion_through_pattern_constrained_dictionary() -> None:
+    class Tree(BaseModel):
+        children: dict[Annotated[str, Field(pattern="^child-")], Tree]
+
+    report = analyze_schema(Tree)
+    assert report.has_recursion
+    assert report.recommended_mode == "MD_JSON"
 
 
 def test_provider_independent_schema_hints():
