@@ -4,6 +4,7 @@ OpenAI-specific batch processing implementation.
 This module contains the OpenAI batch processing provider class.
 """
 
+from itertools import islice
 from typing import Any, Optional, Union
 import io
 import logging
@@ -202,9 +203,11 @@ class OpenAIProvider(BatchProvider):
             from openai import OpenAI
 
             client = OpenAI()
-            batches = client.batches.list(limit=limit)
+            # The API caps each page at 100, not the total number of jobs.
+            batches = client.batches.list(limit=min(limit, 100))
             return [
-                BatchJobInfo.from_openai(batch.model_dump()) for batch in batches.data
+                BatchJobInfo.from_openai(batch.model_dump())
+                for batch in islice(batches, limit)
             ]
         except Exception as e:
             raise Exception(f"Failed to list OpenAI batches: {e}") from e

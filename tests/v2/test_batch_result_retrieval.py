@@ -215,6 +215,39 @@ def test_list_openai_batches_keeps_jobs_with_nullable_optional_fields(
     assert endpoint.requests == ["/batches?limit=10"]
 
 
+@pytest.mark.parametrize(
+    ("limit", "first_page_size", "expected_count"),
+    [(3, 0, 0), (3, 2, 3), (100, 100, 100), (101, 100, 101), (110, 100, 103)],
+)
+def test_list_openai_batches_follows_cursor_up_to_limit(
+    endpoint: BatchEndpoint, limit: int, first_page_size: int, expected_count: int
+) -> None:
+    template = openai_batch(
+        completed=1, failed=0, output_file="output", error_file=None
+    )
+    rows = [dict(template, id=f"batch-{i}") for i in range(first_page_size + 3)]
+    first = f"/batches?limit={min(limit, 100)}"
+    second = f"{first}&after=batch-{first_page_size - 1}"
+    endpoint.json_states(
+        first,
+        {
+            "object": "list",
+            "data": rows[:first_page_size],
+            "has_more": bool(first_page_size),
+        },
+    )
+    endpoint.json_states(
+        second, {"object": "list", "data": rows[first_page_size:], "has_more": False}
+    )
+
+    jobs = BatchProcessor("openai/local", Person).list_batches(limit=limit)
+
+    assert [job.id for job in jobs] == [row["id"] for row in rows[:expected_count]]
+    assert endpoint.requests == (
+        [first, second] if expected_count > first_page_size else [first]
+    )
+
+
 @pytest.mark.parametrize("shape", ["top-level", "body-type", "body-code"])
 def test_completed_openai_batch_combines_output_and_error_files(
     endpoint: BatchEndpoint, tmp_path: Path, shape: str

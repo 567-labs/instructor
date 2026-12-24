@@ -114,11 +114,11 @@ class BatchesAPI:
         self.cancelled.append(batch_id)
         return BatchResponse(batch_id=batch_id, status="cancelled")
 
-    def list(self, *, limit: int) -> SimpleNamespace:
+    def list(self, *, limit: int) -> Sequence[BatchResponse]:
         if self.list_error:
             raise self.list_error
         self.limits.append(limit)
-        return SimpleNamespace(data=self.responses)
+        return self.responses
 
 
 class OpenAIClient:
