@@ -17,9 +17,9 @@ _TEXT_BLOCK_TYPES = {
 
 def apply_template(text: str, context: dict[str, Any]) -> str:
     """Apply Jinja2 template to the given text."""
-    return dedent(
+    return (
         SandboxedEnvironment(undefined=StrictUndefined)
-        .from_string(text)
+        .from_string(dedent(text))
         .render(**context)
     )
 

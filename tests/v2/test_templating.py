@@ -41,3 +41,21 @@ def test_raw_block_round_trips_literal_braces():
         result["messages"][0]["content"]
         == "Here is a literal example: {{ jinja_example }}, greet Ada."
     )
+
+
+def test_context_value_indentation_is_preserved():
+    """Dedenting the template must not strip indentation from context values."""
+    code = "    x = 1\n    y = 2"
+    kwargs = {
+        "model": "gpt-4o-mini",
+        "messages": [
+            {
+                "role": "user",
+                "content": "    Explain this code:\n    {{ code }}",
+            },
+        ],
+    }
+
+    result = handle_templating(kwargs, Mode.TOOLS, context={"code": code})
+
+    assert result["messages"][0]["content"] == f"Explain this code:\n{code}"
