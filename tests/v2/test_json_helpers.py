@@ -258,3 +258,78 @@ def test_extract_json_from_codeblock_depth_exceeds_128_rejected() -> None:
     content = '{"a": ' * 128 + '{"a": 1}' + "}" * 129
     with pytest.raises(ValueError, match="128 level limit"):
         extract_json_from_codeblock(content)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            '```python\npattern = "{value"\n```\n```json\n{"value": 1}\n```',
+            '{"value": 1}',
+        ),
+        (
+            'Extracting "{name" from text:\n```json\n{"name": "Ada"}\n```',
+            '{"name": "Ada"}',
+        ),
+        (
+            'Found "[section 1" in doc:\n```json\n[{"value": 1}]\n```',
+            '[{"value": 1}]',
+        ),
+        (
+            'Extracting "{name" from text:\n{"name": "Ada"}',
+            '{"name": "Ada"}',
+        ),
+        (
+            'Note [item 1} then:\n{"name": "Ada"}',
+            '{"name": "Ada"}',
+        ),
+        (
+            '```json\n{"a": "hello\n```',
+            '{"a": "hello',
+        ),
+        (
+            '```json\n{"text": "line1\u2028line2\\n```py```"}\n```',
+            '{"text": "line1\u2028line2\\n```py```"}',
+        ),
+    ],
+)
+def test_extract_json_from_stream_recovers_after_unclosed_quote_or_mismatched_closer(
+    text: str, expected: str
+) -> None:
+    assert "".join(extract_json_from_stream([text])) == expected
+    assert "".join(extract_json_from_stream(iter(text))) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            '```python\npattern = "{value"\n```\n```json\n{"value": 1}\n```',
+            '{"value": 1}',
+        ),
+        (
+            'Extracting "{name" from text:\n```json\n{"name": "Ada"}\n```',
+            '{"name": "Ada"}',
+        ),
+        (
+            'Note [item 1} then:\n{"name": "Ada"}',
+            '{"name": "Ada"}',
+        ),
+        (
+            '```json\n{"a": "hello\n```',
+            '{"a": "hello',
+        ),
+    ],
+)
+async def test_extract_json_from_stream_async_recovers_after_unclosed_quote_or_mismatched_closer(
+    text: str, expected: str
+) -> None:
+    async def chunks():
+        for char in text:
+            yield char
+
+    assert (
+        "".join([part async for part in extract_json_from_stream_async(chunks())])
+        == expected
+    )

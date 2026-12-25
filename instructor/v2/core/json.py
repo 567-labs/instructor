@@ -117,6 +117,14 @@ class _MultiModelStream:
         # character-sized chunks returned by public extraction by default.
         return (candidate,) if self.group_candidates else candidate
 
+    def _reset_candidate(self, *, save_invalid: bool = False) -> None:
+        if save_invalid and self.buffer:
+            self.last_invalid = "".join(self.buffer)
+        self.stack.clear()
+        self.buffer.clear()
+        self.quoted = False
+        self.escaped = False
+
     def feed(self, chunk: str) -> Generator[str, None, None]:
         self.size += len(chunk)
         if self.size > MAX_JSON_EXTRACTION_CHARS:
@@ -134,13 +142,20 @@ class _MultiModelStream:
                         self.has_valid = False
                     self.in_fence = not self.in_fence
                     self.saw_fence = True
-                    self.stack.clear()
-                    self.buffer.clear()
+                    self._reset_candidate()
                 continue
             self.ticks = 0
             if self.prefer_fenced and self.saw_fence and not self.in_fence:
                 continue
             if not self.stack and char not in "{[":
+                continue
+
+            if self.quoted and char in "\n\r":
+                # RFC 8259 forbids unescaped line breaks inside JSON strings.
+                # Abandon the malformed candidate so an unclosed quote in prose
+                # or a preceding non-JSON code block cannot swallow later fences
+                # or JSON payloads.
+                self._reset_candidate(save_invalid=True)
                 continue
 
             self.buffer.append(char)
@@ -173,6 +188,9 @@ class _MultiModelStream:
                             yield from self._parts(candidate)
                         else:
                             self.deferred.append(candidate)
+                elif char in "}]":
+                    # A mismatched closing delimiter cannot belong to valid JSON.
+                    self._reset_candidate(save_invalid=True)
 
     def finish(self) -> Generator[str, None, None]:
         for candidate in self.deferred:
