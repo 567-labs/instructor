@@ -268,7 +268,7 @@ class BatchJobInfo(BaseModel):
         )
 
         # Parse request counts
-        request_counts_data = batch_data.get("request_counts", {})
+        request_counts_data = batch_data.get("request_counts") or {}
         request_counts = BatchRequestCounts(
             processing=request_counts_data.get("processing"),
             succeeded=request_counts_data.get("succeeded"),
@@ -277,11 +277,11 @@ class BatchJobInfo(BaseModel):
                 "canceled"
             ),  # Note: Anthropic uses "canceled"
             expired=request_counts_data.get("expired"),
-            total=request_counts_data.get("processing", 0)
-            + request_counts_data.get("succeeded", 0)
-            + request_counts_data.get("errored", 0)
-            + request_counts_data.get("canceled", 0)
-            + request_counts_data.get("expired", 0),
+            total=(request_counts_data.get("processing") or 0)
+            + (request_counts_data.get("succeeded") or 0)
+            + (request_counts_data.get("errored") or 0)
+            + (request_counts_data.get("canceled") or 0)
+            + (request_counts_data.get("expired") or 0),
         )
 
         # Parse files
