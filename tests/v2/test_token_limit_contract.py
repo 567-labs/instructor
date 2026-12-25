@@ -9,7 +9,7 @@ into the registered response parser.
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Callable, Iterable
 from typing import Any, cast
 
 import pytest
@@ -420,3 +420,19 @@ def test_non_streaming_token_limit_raises(
         mode_registry.get_handlers(provider, mode).response_parser(response, Answer)
 
     assert exc_info.value.last_completion is response
+
+
+@pytest.mark.parametrize("beta", [False, True])
+def test_anthropic_parallel_tools_token_limit_raises(beta: bool) -> None:
+    # The one tool call is complete, so only the stop reason shows that more were cut off.
+    response = _anthropic_message(beta)
+    parse = mode_registry.get_handlers(
+        Provider.ANTHROPIC, Mode.PARALLEL_TOOLS
+    ).response_parser
+
+    with pytest.raises(IncompleteOutputException) as exc_info:
+        parse(response, Iterable[Answer])
+    assert exc_info.value.last_completion is response
+
+    finished = response.model_copy(update={"stop_reason": "tool_use"})
+    assert list(parse(finished, Iterable[Answer])) == [Answer(answer=4)]
