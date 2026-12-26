@@ -17,7 +17,10 @@ from pydantic import BaseModel
 from tenacity import AsyncRetrying, Retrying, stop_after_attempt
 
 import instructor
-from instructor.core.exceptions import InstructorRetryException
+from instructor.core.exceptions import (
+    InstructorRetryException,
+    TokenUsageUnavailableError,
+)
 
 
 class Answer(BaseModel):
@@ -30,6 +33,7 @@ class Reply:
     content: str = '{"value": 7}'
     delay: float = 0
     retry_after: float = 0.001
+    usage: dict[str, int] | None = None
 
 
 class Endpoint:
@@ -82,6 +86,8 @@ def endpoint(request: pytest.FixtureRequest) -> Iterator[Endpoint]:
                         }
                     ],
                 }
+                if reply.usage is not None:
+                    payload["usage"] = reply.usage
             encoded = json.dumps(payload).encode()
             try:
                 self.send_response(reply.status)
@@ -116,6 +122,7 @@ def observe(client: Any) -> dict[str, list[Any]]:
     for name in (
         "completion:kwargs",
         "completion:response",
+        "completion:usage",
         "completion:error",
         "parse:error",
         "completion:last_attempt",
@@ -151,6 +158,7 @@ async def extract(
     sdk_retries: int,
     retries: Any,
     timeout: Any = 2.0,
+    token_budget: int | None = None,
 ) -> tuple[Any, dict[str, list[Any]], float]:
     sdk, client = make_client(endpoint, asynchronous, sdk_retries)
     events = observe(client)
@@ -162,6 +170,7 @@ async def extract(
             response_model=Answer,
             messages=[{"role": "user", "content": "Extract seven"}],
             max_retries=retries,
+            token_budget=token_budget,
             timeout=timeout,
         )
         try:
@@ -249,6 +258,23 @@ def test_http_attempts(
         f"provider={endpoint.provider} async={asynchronous} statuses={statuses} "
         f"instructor={attempts} http={http_calls} success={error_type is None} seconds={elapsed:.4f}"
     )
+
+
+@pytest.mark.parametrize("endpoint", ["openai"], indirect=True)
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
+def test_openai_budget_stops_before_retry_without_total(
+    endpoint: Endpoint, asynchronous: bool
+) -> None:
+    endpoint.replies = [
+        Reply(content="{}", usage={"prompt_tokens": 5, "completion_tokens": 2}),
+        Reply(),
+    ]
+    result, events, _ = asyncio.run(
+        extract(endpoint, asynchronous, sdk_retries=0, retries=1, token_budget=7)
+    )
+    assert isinstance(result, TokenUsageUnavailableError)
+    assert len(endpoint.requests) == 1
+    assert not events["completion:usage"]
 
 
 @pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])

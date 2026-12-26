@@ -123,6 +123,11 @@ def _response_usage_as_completion(response_usage: Any) -> Any:
     )
 
 
+def _has_openai_total(usage: object) -> bool:
+    # The SDK can deserialize a missing or null total even though it is required.
+    return _is_numeric(getattr(usage, "total_tokens", None))
+
+
 def has_compatible_usage(response: object, total_usage: object) -> bool:
     """Return whether a response exposes usage supported by the accumulator."""
     response_usage = getattr(response, "usage", None)
@@ -132,7 +137,7 @@ def has_compatible_usage(response: object, total_usage: object) -> bool:
     if isinstance(response_usage, _OpenAIUsage) and isinstance(
         total_usage, _OpenAIUsage
     ):
-        return True
+        return _has_openai_total(response_usage)
 
     # The Responses API returns a distinct ``ResponseUsage`` shape against the same
     # Chat-shaped running total; it is compatible once projected (see update below).
@@ -142,7 +147,7 @@ def has_compatible_usage(response: object, total_usage: object) -> bool:
         if isinstance(response_usage, _ResponseUsage) and isinstance(
             total_usage, _OpenAIUsage
         ):
-            return True
+            return _has_openai_total(response_usage)
     except ImportError:
         pass
 
@@ -169,7 +174,8 @@ def update_total_usage(
     if isinstance(response_usage, _OpenAIUsage) and isinstance(
         total_usage, _OpenAIUsage
     ):
-        _accumulate_models(response_usage, total_usage)
+        if _has_openai_total(response_usage):
+            _accumulate_models(response_usage, total_usage)
         return response
 
     # OpenAI Responses API returns ``ResponseUsage`` (input/output_tokens) against
@@ -181,6 +187,8 @@ def update_total_usage(
         if isinstance(response_usage, _ResponseUsage) and isinstance(
             total_usage, _OpenAIUsage
         ):
+            if not _has_openai_total(response_usage):
+                return response
             _accumulate_models(
                 _response_usage_as_completion(response_usage), total_usage
             )
