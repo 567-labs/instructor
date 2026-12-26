@@ -4,7 +4,7 @@ from collections.abc import Iterable
 from typing import Any, Union, cast
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, RootModel
 
 from instructor.v2.core.response_model import prepare_response_model
 from instructor.v2.dsl.iterable import IterableBase, IterableModel
@@ -271,3 +271,162 @@ def test_tasks_wrapper_sibling_keys_are_ignored(
     chunks = list(payload) if split else [payload]
 
     assert [user.name for user in model.tasks_from_chunks(chunks)] == names
+
+
+class Score(RootModel[int]):
+    pass
+
+
+class Label(RootModel[str]):
+    pass
+
+
+class Vector(RootModel[list[int]]):
+    pass
+
+
+class Flag(RootModel[bool]):
+    pass
+
+
+class MaybeScore(RootModel[int | None]):
+    pass
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model_cls", "payload", "expected"),
+    [
+        (Score, '{"tasks":[1,2,-30]}', [Score(1), Score(2), Score(-30)]),
+        (
+            Label,
+            r'{"tasks":["alpha","quote \" , ] } \\",""]}',
+            [Label("alpha"), Label('quote " , ] } \\'), Label("")],
+        ),
+        (
+            Vector,
+            '{"tasks":[[1,2],[],[3,4]]}',
+            [Vector([1, 2]), Vector([]), Vector([3, 4])],
+        ),
+        (Flag, '{"tasks":[true,false]}', [Flag(True), Flag(False)]),
+        (
+            MaybeScore,
+            '{"tasks":[1,null,2]}',
+            [MaybeScore(1), MaybeScore(None), MaybeScore(2)],
+        ),
+        (Score, "[10, 20]", [Score(10), Score(20)]),
+        (Score, '{"tasks":[1,2],"meta":[3,4]}', [Score(1), Score(2)]),
+    ],
+    ids=[
+        "int-root",
+        "str-root-escapes",
+        "array-root",
+        "bool-root",
+        "null-root",
+        "bare-array",
+        "wrapper-sibling-ignored",
+    ],
+)
+async def test_iterable_streaming_supports_non_object_root_models(
+    model_cls: type[BaseModel], payload: str, expected: list[BaseModel]
+) -> None:
+    model = cast(Any, IterableModel(model_cls))
+    partitions = [[payload[:i], payload[i:]] for i in range(len(payload) + 1)]
+    partitions.append(list(payload))
+
+    for chunks in partitions:
+        assert list(model.tasks_from_chunks(chunks)) == expected, chunks
+
+        async def source(parts=chunks):
+            for chunk in parts:
+                yield chunk
+
+        actual = [item async for item in model.tasks_from_chunks_async(source())]
+        assert actual == expected, chunks
+
+
+@pytest.mark.parametrize(
+    ("model_cls", "chunks", "expected_prefix"),
+    [
+        (Score, ['{"tasks":[1, ', "2"], [Score(1)]),
+        (Label, ['{"tasks":["ok", "cut'], [Label("ok")]),
+        (Vector, ['{"tasks":[[1], [2, 3'], [Vector([1])]),
+    ],
+    ids=["truncated-primitive", "truncated-string", "truncated-array"],
+)
+def test_tasks_from_chunks_raises_on_truncated_non_object_item(
+    model_cls: type[BaseModel], chunks: list[str], expected_prefix: list[BaseModel]
+) -> None:
+    from instructor.v2.core.errors import IncompleteOutputException
+
+    model = cast(Any, IterableModel(model_cls))
+    received: list[BaseModel] = []
+    with pytest.raises(IncompleteOutputException):
+        for item in model.tasks_from_chunks(chunks):
+            received.append(item)
+
+    assert received == expected_prefix
+
+
+def test_create_iterable_streams_root_model_items_end_to_end() -> None:
+    import json
+
+    import httpx
+    from openai import OpenAI
+
+    import instructor
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        fn = body["tools"][0]["function"]
+        common = {"id": "synthetic", "created": 1, "model": body["model"]}
+        args = '{"tasks":[1,2]}'
+        chunks = []
+        for index, part in enumerate([args[:10], args[10:]]):
+            call: dict[str, Any] = {"index": 0, "function": {"arguments": part}}
+            if index == 0:
+                call.update(id="call_1", type="function")
+                call["function"]["name"] = fn["name"]
+            chunks.append(
+                {
+                    "choices": [
+                        {
+                            "index": 0,
+                            "delta": {"tool_calls": [call]},
+                            "finish_reason": None,
+                        }
+                    ]
+                }
+            )
+        chunks.append(
+            {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}
+        )
+        sse = (
+            "".join(
+                "data: "
+                + json.dumps(dict(common, object="chat.completion.chunk", **c))
+                + "\n\n"
+                for c in chunks
+            )
+            + "data: [DONE]\n\n"
+        )
+        return httpx.Response(
+            200, headers={"Content-Type": "text/event-stream"}, content=sse
+        )
+
+    with OpenAI(
+        api_key="synthetic-not-a-real-key",
+        max_retries=0,
+        http_client=httpx.Client(transport=httpx.MockTransport(respond)),
+    ) as sdk:
+        client = instructor.from_openai(sdk, mode=instructor.Mode.TOOLS)
+        items = list(
+            client.create_iterable(
+                response_model=Score,
+                model="gpt-4o-mini",
+                messages=[{"role": "user", "content": "Synthetic scores"}],
+                max_retries=0,
+            )
+        )
+
+    assert items == [Score(1), Score(2)]
