@@ -420,6 +420,28 @@ def _responses_incomplete_message(response: Any) -> str:
     return f"The Responses API output is incomplete due to {reason}."
 
 
+def _is_responses_commentary(item: Any) -> bool:
+    return (
+        getattr(item, "type", None) == "message"
+        and getattr(item, "phase", None) == "commentary"
+    )
+
+
+def _responses_answer_text(response: Any) -> str | None:
+    output = getattr(response, "output", ())
+    if not any(_is_responses_commentary(item) for item in output):
+        return getattr(response, "output_text", None)
+
+    # The SDK's output_text joins commentary and answer text together.
+    return "".join(
+        part.text
+        for item in output
+        if item.type == "message" and not _is_responses_commentary(item)
+        for part in item.content
+        if part.type == "output_text"
+    )
+
+
 class _ResponsesStreamResult:
     """Select one structured result while skipping caller tools and commentary."""
 
@@ -446,9 +468,7 @@ class _ResponsesStreamResult:
                 self.tool_name is not None
                 and item.type == "function_call"
                 and item.name != self.tool_name
-            ) or (
-                item.type == "message" and getattr(item, "phase", None) == "commentary"
-            ):
+            ) or _is_responses_commentary(item):
                 self.foreign_calls.add(event.output_index)
             return None
         if not isinstance(
@@ -1350,7 +1370,7 @@ class OpenAIResponsesToolsHandler(OpenAIHandlerBase):
                         )
 
         # With built-in tools, text.format can carry the structured final answer.
-        output_text = getattr(response, "output_text", None)
+        output_text = _responses_answer_text(response)
         json_str = (
             output_text
             if isinstance(output_text, str) and output_text
