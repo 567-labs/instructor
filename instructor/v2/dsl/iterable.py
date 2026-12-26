@@ -38,6 +38,9 @@ class _TaskObjects:
         # Open braces/brackets left in a tasks wrapper after its array closed.
         self.wrapper_depth = 0
         self.buffer: list[str] = []
+        # Non-object item of the tasks array being read: "scalar", "string" or "array".
+        self.value_kind: str | None = None
+        self.value_depth = 0
 
     def feed(self, chunk: str) -> Generator[tuple[str, int], None, None]:
         if not chunk:
@@ -45,18 +48,35 @@ class _TaskObjects:
 
         # Skip the first character when the previous chunk ended mid-escape.
         pos = 1 if self.escaped else 0
+        pending_escape = self.escaped
         self.escaped = False
+        if pending_escape and self.value_kind == "string":
+            # The character escaped at the end of the previous chunk is content.
+            self.buffer.append(chunk[0])
 
         # Most short fragments stay inside a string or contain no delimiters.
         # Only quote parity matters in a run without escapes or delimiters.
+        # Between items of the tasks array every character matters, because
+        # items may be scalars or strings rather than objects.
         inside_string = self.quoted and '"' not in chunk
-        if "\\" not in chunk and (
-            inside_string
-            or not ("{" in chunk or "}" in chunk or "[" in chunk or "]" in chunk)
+        between_items = (
+            self.unwrap_tasks
+            and self.in_array
+            and not self.depth
+            and not self.wrapper_depth
+            and self.value_kind != "array"
+        )
+        if (
+            "\\" not in chunk
+            and not between_items
+            and (
+                inside_string
+                or not ("{" in chunk or "}" in chunk or "[" in chunk or "]" in chunk)
+            )
         ):
             if chunk.count('"', pos) % 2:
                 self.quoted = not self.quoted
-            if self.depth:
+            if self.depth or self.value_kind == "array":
                 self.buffer.append(chunk)
             return
 
@@ -64,6 +84,66 @@ class _TaskObjects:
         size = len(chunk)
         while pos < size:
             index = pos
+            if (
+                self.value_kind is None
+                and self.unwrap_tasks
+                and self.in_array
+                and not self.depth
+                and not self.wrapper_depth
+                and not self.quoted
+                and chunk[pos] not in ",]}\t\n\r "
+                and chunk[pos] not in "{["
+            ):
+                start = pos
+                self.buffer.clear()
+                if chunk[pos] == '"':
+                    self.value_kind = "string"
+                    self.quoted = True
+                else:
+                    self.value_kind = "scalar"
+                self.buffer.append(chunk[pos])
+                pos += 1
+                continue
+            if self.value_kind is not None and self.value_kind != "array":
+                # Reading a scalar or string item one character at a time.
+                char = chunk[pos]
+                pos += 1
+                if self.value_kind == "string":
+                    self.buffer.append(char)
+                    if char == "\\":
+                        if pos < size:
+                            # The escaped character is literal content.
+                            self.buffer.append(chunk[pos])
+                            pos += 1
+                        else:
+                            self.escaped = True
+                    elif char == '"':
+                        self.quoted = False
+                        yield "".join(self.buffer), pos
+                        self.buffer.clear()
+                        self.value_kind = None
+                    continue
+                if char in ",]}\t\n\r ":
+                    # The delimiter ends the scalar; handle it below.
+                    yield "".join(self.buffer), index
+                    self.buffer.clear()
+                    self.value_kind = None
+                    pos = index
+                    continue
+                self.buffer.append(char)
+                continue
+            if (
+                self.unwrap_tasks
+                and self.in_array
+                and not self.depth
+                and not self.wrapper_depth
+                and self.value_kind is None
+                and chunk[pos] not in "{}[]\\"
+            ):
+                # Separators between items (commas, whitespace); step over one
+                # character so the next item is not skipped.
+                pos += 1
+                continue
             if chunk[pos] not in "{}[]\\":
                 match = _TASK_BOUNDARY.search(chunk, pos)
                 index = size if match is None else match.start()
@@ -83,11 +163,16 @@ class _TaskObjects:
                     elif char in "}]":
                         self.wrapper_depth -= 1
                 elif char == "{":
-                    if self.depth == 0:
-                        self.buffer.clear()
-                        start = index
-                        self.may_unwrap = self.unwrap_tasks and not self.in_array
-                    self.depth += 1
+                    if self.value_kind == "array":
+                        self.value_depth += 1
+                    else:
+                        if self.depth == 0:
+                            self.buffer.clear()
+                            start = index
+                            self.may_unwrap = self.unwrap_tasks and not self.in_array
+                        self.depth += 1
+                elif char == "}" and self.value_kind == "array":
+                    self.value_depth -= 1
                 elif char == "}" and self.depth:
                     self.depth -= 1
                     if not self.depth:
@@ -95,8 +180,21 @@ class _TaskObjects:
                         yield "".join(self.buffer), pos
                         self.buffer.clear()
                 elif char == "[":
-                    if not self.depth:
-                        self.in_array = True
+                    if self.value_kind == "array":
+                        self.value_depth += 1
+                    elif not self.depth:
+                        if (
+                            self.in_array
+                            and self.unwrap_tasks
+                            and not self.wrapper_depth
+                        ):
+                            # An array item of the tasks array, e.g. RootModel[list].
+                            self.value_kind = "array"
+                            self.value_depth = 1
+                            self.buffer.clear()
+                            start = index
+                        else:
+                            self.in_array = True
                     elif self.may_unwrap:
                         self.may_unwrap = False
                         if self.depth == 1 and re.fullmatch(
@@ -107,6 +205,13 @@ class _TaskObjects:
                             self.depth = 0
                             self.in_array = True
                             self.unwrapped = True
+                elif char == "]" and self.value_kind == "array":
+                    self.value_depth -= 1
+                    if not self.value_depth:
+                        self.buffer.append(chunk[start:pos])
+                        yield "".join(self.buffer), pos
+                        self.buffer.clear()
+                        self.value_kind = None
                 elif char == "]" and not self.depth:
                     self.in_array = False
                     if self.unwrapped:
@@ -114,11 +219,11 @@ class _TaskObjects:
                         self.unwrapped = False
                         self.wrapper_depth = 1
 
-        if self.depth:
+        if self.depth or self.value_kind == "array":
             self.buffer.append(chunk[start:])
 
     def finish(self) -> None:
-        if self.depth:
+        if self.depth or self.value_kind in ("string", "array"):
             from instructor.v2.core.errors import IncompleteOutputException
 
             raise IncompleteOutputException(

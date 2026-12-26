@@ -4,7 +4,7 @@ from collections.abc import Iterable
 from typing import Any, Union, cast
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, RootModel
 
 from instructor.v2.core.response_model import prepare_response_model
 from instructor.v2.dsl.iterable import IterableBase, IterableModel
@@ -271,3 +271,119 @@ def test_tasks_wrapper_sibling_keys_are_ignored(
     chunks = list(payload) if split else [payload]
 
     assert [user.name for user in model.tasks_from_chunks(chunks)] == names
+
+
+# Streaming `create_iterable` dropped non-object RootModel items because the
+# scanner only yielded brace-delimited objects (#3288).
+
+
+class Score(RootModel[int]):
+    pass
+
+
+class Label(RootModel[str]):
+    pass
+
+
+class Pair(RootModel[list[Any]]):
+    pass
+
+
+class Ratio(RootModel[float]):
+    pass
+
+
+class Flag(RootModel[bool]):
+    pass
+
+
+class MaybeScore(RootModel[int | None]):
+    pass
+
+
+ROOT_MODEL_CASES = [
+    pytest.param(Score, {"tasks": [1, -2, 30]}, id="int"),
+    pytest.param(Ratio, {"tasks": [1.5, -2.25e3]}, id="float"),
+    pytest.param(
+        Label,
+        {
+            "tasks": [
+                "a",
+                'b "] c',
+                "",
+                'quote " and slash \\',
+                "tab\tend",
+                "comma, brace { ]",
+                "\u005d",
+            ]
+        },
+        id="str",
+    ),
+    pytest.param(
+        Pair,
+        {"tasks": [[1, 2], [3], [], [[4], [5]], [{"a": "}"}], ["x, y"]]},
+        id="array",
+    ),
+    pytest.param(Flag, {"tasks": [True, False]}, id="bool"),
+    pytest.param(MaybeScore, {"tasks": [1, None, 3]}, id="null"),
+    pytest.param(User, {"tasks": [{"name": "a", "bio": "b"}]}, id="object"),
+]
+
+
+def _chunkings(payload: str) -> list[list[str]]:
+    chunkings = [[payload], list(payload)]
+    chunkings.extend([payload[:i], payload[i:]] for i in range(len(payload) + 1))
+    return chunkings
+
+
+@pytest.mark.parametrize(("task_type", "payload"), ROOT_MODEL_CASES)
+def test_tasks_from_chunks_yields_non_object_root_model_items(
+    task_type: Any, payload: dict[str, Any]
+) -> None:
+    import json
+
+    model = cast(Any, IterableModel(task_type))
+    expected = [task_type.model_validate(item) for item in payload["tasks"]]
+    text = json.dumps(payload)
+
+    for chunks in _chunkings(text):
+        assert list(model.tasks_from_chunks(chunks)) == expected, chunks
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("task_type", "payload"), ROOT_MODEL_CASES)
+async def test_tasks_from_chunks_async_yields_non_object_root_model_items(
+    task_type: Any, payload: dict[str, Any]
+) -> None:
+    import json
+
+    model = cast(Any, IterableModel(task_type))
+    expected = [task_type.model_validate(item) for item in payload["tasks"]]
+
+    async def source(parts: list[str]):
+        for chunk in parts:
+            yield chunk
+
+    for chunks in _chunkings(json.dumps(payload)):
+        actual = [item async for item in model.tasks_from_chunks_async(source(chunks))]
+        assert actual == expected, chunks
+
+
+def test_tasks_from_chunks_ignores_wrapper_siblings_after_scalar_items() -> None:
+    model = cast(Any, IterableModel(Score))
+    payload = '{"tasks": [1, 2], "meta": {"tasks": [9]}, "more": [8, 7]}'
+
+    for chunks in ([payload], list(payload)):
+        assert list(model.tasks_from_chunks(chunks)) == [Score(root=1), Score(root=2)]
+
+
+def test_tasks_from_chunks_raises_when_stream_ends_inside_string_item() -> None:
+    from instructor.v2.core.errors import IncompleteOutputException
+
+    model = cast(Any, IterableModel(Label))
+    received = []
+    with pytest.raises(IncompleteOutputException):
+        for item in model.tasks_from_chunks(['{"tasks": ["done", "cut \\" here']):
+            received.append(item)
+
+    assert received == [Label(root="done")]
