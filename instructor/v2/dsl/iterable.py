@@ -4,6 +4,7 @@ from collections.abc import AsyncGenerator, Callable, Generator, Iterable
 from typing import (
     Any,
     ClassVar,
+    Literal,
     cast,
     get_origin,
     get_args,
@@ -22,6 +23,9 @@ class _ToolCallStart(str):
 
 
 _TASK_BOUNDARY = re.compile(r"[\[\]{}\\]")
+_STRING_BOUNDARY = re.compile(r'["\\]')
+_PRIMITIVE_END = re.compile(r"[\s,\]]")
+_ARRAY_SEP = re.compile(r"[\s,]+")
 
 
 class _TaskObjects:
@@ -37,6 +41,7 @@ class _TaskObjects:
         self.unwrapped = False
         # Open braces/brackets left in a tasks wrapper after its array closed.
         self.wrapper_depth = 0
+        self.item_kind: Literal["string", "primitive"] | None = None
         self.buffer: list[str] = []
 
     def feed(self, chunk: str) -> Generator[tuple[str, int], None, None]:
@@ -52,17 +57,87 @@ class _TaskObjects:
         inside_string = self.quoted and '"' not in chunk
         if "\\" not in chunk and (
             inside_string
-            or not ("{" in chunk or "}" in chunk or "[" in chunk or "]" in chunk)
+            or (
+                not (self.in_array and self.unwrap_tasks and not self.depth)
+                and not ("{" in chunk or "}" in chunk or "[" in chunk or "]" in chunk)
+            )
         ):
             if chunk.count('"', pos) % 2:
                 self.quoted = not self.quoted
-            if self.depth:
+            if self.depth or self.item_kind is not None:
                 self.buffer.append(chunk)
             return
 
         start = 0
         size = len(chunk)
         while pos < size:
+            if (
+                self.in_array
+                and self.unwrap_tasks
+                and not self.depth
+                and not self.wrapper_depth
+            ):
+                if self.item_kind == "string":
+                    match = _STRING_BOUNDARY.search(chunk, pos)
+                    if match is None:
+                        break
+                    index = match.start()
+                    pos = index + 1
+                    if chunk[index] == "\\":
+                        self.escaped = pos == size
+                        pos += 1
+                    else:
+                        self.quoted = False
+                        self.item_kind = None
+                        self.buffer.append(chunk[start:pos])
+                        yield "".join(self.buffer), pos
+                        self.buffer.clear()
+                    continue
+
+                if self.item_kind == "primitive":
+                    match = _PRIMITIVE_END.search(chunk, pos)
+                    if match is None:
+                        break
+                    index = match.start()
+                    self.buffer.append(chunk[start:index])
+                    yield "".join(self.buffer), index
+                    self.buffer.clear()
+                    self.item_kind = None
+                    pos = index
+                    continue
+
+                sep_match = _ARRAY_SEP.match(chunk, pos)
+                if sep_match is not None:
+                    pos = sep_match.end()
+                    if pos >= size:
+                        break
+
+                char = chunk[pos]
+                if char == "]":
+                    pos += 1
+                    self.in_array = False
+                    if self.unwrapped:
+                        # Ignore the rest of the wrapper object, e.g. sibling keys.
+                        self.unwrapped = False
+                        self.wrapper_depth = 1
+                elif char in "{[":
+                    self.buffer.clear()
+                    start = pos
+                    self.depth = 1
+                    pos += 1
+                elif char == '"':
+                    self.buffer.clear()
+                    start = pos
+                    self.quoted = True
+                    self.item_kind = "string"
+                    pos += 1
+                else:
+                    self.buffer.clear()
+                    start = pos
+                    self.item_kind = "primitive"
+                    pos += 1
+                continue
+
             index = pos
             if chunk[pos] not in "{}[]\\":
                 match = _TASK_BOUNDARY.search(chunk, pos)
@@ -107,18 +182,29 @@ class _TaskObjects:
                             self.depth = 0
                             self.in_array = True
                             self.unwrapped = True
-                elif char == "]" and not self.depth:
-                    self.in_array = False
-                    if self.unwrapped:
-                        # Ignore the rest of the wrapper object, e.g. sibling keys.
-                        self.unwrapped = False
-                        self.wrapper_depth = 1
+                        else:
+                            self.depth += 1
+                    else:
+                        self.depth += 1
+                elif char == "]":
+                    if self.depth:
+                        self.depth -= 1
+                        if not self.depth:
+                            self.buffer.append(chunk[start:pos])
+                            yield "".join(self.buffer), pos
+                            self.buffer.clear()
+                    else:
+                        self.in_array = False
+                        if self.unwrapped:
+                            # Ignore the rest of the wrapper object, e.g. sibling keys.
+                            self.unwrapped = False
+                            self.wrapper_depth = 1
 
-        if self.depth:
+        if self.depth or self.item_kind is not None:
             self.buffer.append(chunk[start:])
 
     def finish(self) -> None:
-        if self.depth:
+        if self.depth or self.item_kind is not None:
             from instructor.v2.core.errors import IncompleteOutputException
 
             raise IncompleteOutputException(
