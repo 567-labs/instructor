@@ -8,7 +8,7 @@ from typing import Annotated, Any, Literal, Union, List, cast, get_origin, get_a
 from uuid import UUID
 
 import pytest
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from pydantic_core import core_schema
 
 from instructor.dsl import is_simple_type, Partial
@@ -58,6 +58,25 @@ def test_annotated_simple():
     new_type = Annotated[int, Field(description="test")]
 
     assert is_simple_type(new_type), f"Failed for type: {new_type}"
+
+
+@pytest.mark.parametrize(
+    ("annotation", "valid", "invalid"),
+    [
+        (Annotated[int, Field(gt=0), {"unit": "ms"}], 10, 0),
+        (tuple[Annotated[int, Field(gt=0), ["ms"]], str], (10, "ok"), (0, "ok")),
+    ],
+)
+def test_annotated_response_with_unhashable_metadata(
+    annotation: Any, valid: Any, invalid: Any
+) -> None:
+    prepared = cast(type[BaseModel], prepare_response_model(annotation))
+
+    assert prepared.model_validate({"content": valid}).model_dump() == {
+        "content": valid
+    }
+    with pytest.raises(ValidationError):
+        prepared.model_validate({"content": invalid})
 
 
 def test_literal_simple():
