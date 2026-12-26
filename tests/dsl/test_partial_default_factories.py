@@ -224,3 +224,50 @@ async def test_aliased_mapping_children_wait_for_validated_data(
     assert values[1].entries["b"][0].label is None
     assert [values[-1].entries[k][0].label for k in ("a", "b")] == ["AB", "CD"]
     assert set(calls) == {"ab", "cd"}
+
+
+async def test_partial_fields_set_distinguishes_missing_from_explicit_defaults(
+    asynchronous: bool,
+) -> None:
+    class Update(BaseModel):
+        title: str
+        note: str | None = None
+        tags: list[str] = Field(default_factory=list)
+        status: str = "pending"
+
+    chunks = ["{", '"title":"A', '","note":null,"tags":[]', "}"]
+    empty, started, filled, final = [
+        obj async for obj in stream(Update, chunks, asynchronous)
+    ]
+
+    assert empty.title is None and empty.tags == [] and empty.status == "pending"
+    assert empty.model_fields_set == set()
+    assert started.model_dump(exclude_unset=True) == {"title": "A"}
+    expected = {"title": "A", "note": None, "tags": []}
+    assert filled.model_dump(exclude_unset=True) == expected
+    assert final.model_dump(exclude_unset=True) == expected
+
+
+async def test_partial_fields_set_tracks_nested_aliases_and_allowed_extras(
+    asynchronous: bool,
+) -> None:
+    class Item(BaseModel):
+        name: str = Field(alias="fullName")
+        count: int = 0
+
+    class Envelope(BaseModel, extra="allow"):
+        item: Item = Field(alias="record")
+
+    chunks = ['{"source":"file"', ',"record":{"fullName":"Ada"', "}}"]
+    first, partial, final = [
+        obj async for obj in stream(Envelope, chunks, asynchronous)
+    ]
+
+    assert first.item.model_fields_set == set()
+    assert first.model_dump(exclude_unset=True) == {"source": "file"}
+    assert partial.model_fields_set == final.model_fields_set == {"source", "item"}
+    assert partial.item.model_fields_set == {"name"}
+    assert partial.model_dump(by_alias=True, exclude_unset=True) == {
+        "source": "file",
+        "record": {"fullName": "Ada"},
+    }
