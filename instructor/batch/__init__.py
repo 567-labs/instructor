@@ -121,8 +121,8 @@ class BatchJob:
             if "response" in data and "body" in data["response"]:
                 choices = data["response"]["body"].get("choices", [])
                 if choices:
-                    # Token-limited output is incomplete even if its JSON validates.
-                    if choices[0].get("finish_reason") == "length":
+                    # Incomplete output can still contain valid JSON.
+                    if choices[0].get("finish_reason") in ("length", "content_filter"):
                         return None
                     message = choices[0].get("message", {})
 

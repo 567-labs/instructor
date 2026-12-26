@@ -22,6 +22,10 @@ from instructor.v2.core.errors import IncompleteOutputException
 _ANTHROPIC_CUSTOM_ID = re.compile(r"[a-zA-Z0-9_-]{1,64}")
 
 
+class _OpenAIContentFilter(Exception):
+    """OpenAI omitted output due to content filtering."""
+
+
 class BatchProcessor(Generic[T]):
     """Unified batch processor that works across all providers"""
 
@@ -334,11 +338,15 @@ class BatchProcessor(Generic[T]):
                     )
                     results.append(error_result)
 
-            except IncompleteOutputException as e:
+            except (IncompleteOutputException, _OpenAIContentFilter) as e:
                 results.append(
                     BatchError(
                         custom_id=custom_id,
-                        error_type="incomplete_output",
+                        error_type=(
+                            "content_filter"
+                            if isinstance(e, _OpenAIContentFilter)
+                            else "incomplete_output"
+                        ),
                         error_message=str(e),
                         raw_data=data,
                     )
@@ -362,6 +370,11 @@ class BatchProcessor(Generic[T]):
                 choice = data["response"]["body"]["choices"][0]
                 if choice.get("finish_reason") == "length":
                     raise IncompleteOutputException(last_completion=data)
+                if (
+                    self.provider_name == "openai"
+                    and choice.get("finish_reason") == "content_filter"
+                ):
+                    raise _OpenAIContentFilter("OpenAI filtered the completion.")
                 content = choice["message"]["content"]
                 return json.loads(content)
 
@@ -399,7 +412,7 @@ class BatchProcessor(Generic[T]):
 
                 return None
 
-        except IncompleteOutputException:
+        except (IncompleteOutputException, _OpenAIContentFilter):
             raise
         except Exception:
             return None

@@ -154,11 +154,12 @@ def test_batch_job_string_parser_validates_root_model_object(
     [
         ("openai", "stop", False),
         ("openai", "length", True),
+        ("openai", "content_filter", True),
         ("anthropic", "tool_use", False),
         ("anthropic", "max_tokens", True),
     ],
 )
-def test_batch_job_string_parser_rejects_token_limited_records(
+def test_batch_job_string_parser_rejects_incomplete_records(
     provider: str, stop: str, truncated: bool
 ) -> None:
     record = json.loads(batch_result(provider, {"root": "Ada"}))
@@ -170,6 +171,29 @@ def test_batch_job_string_parser_rejects_token_limited_records(
     parsed = BatchJob.parse_from_string(json.dumps(record), Document)
 
     assert parsed == (([], [record]) if truncated else ([Document(root="Ada")], []))
+
+
+@pytest.mark.parametrize("content", [None, "{}"])
+def test_openai_batch_rejects_filtered_output_and_keeps_next_result(
+    content: str | None,
+) -> None:
+    record = json.loads(batch_result("openai", {}))
+    record["custom_id"] = "filtered"
+    choice = record["response"]["body"]["choices"][0]
+    choice["finish_reason"] = "content_filter"
+    choice["message"]["content"] = content
+    lines = json.dumps(record) + "\n" + batch_result("openai", {"root": "Ada"})
+
+    error, success = BatchProcessor("openai/model", DefaultDocument).parse_results(
+        lines
+    )
+
+    assert isinstance(error, BatchError)
+    assert error.custom_id == "filtered"
+    assert error.error_type == "content_filter"
+    assert error.raw_data == record
+    assert isinstance(success, BatchSuccess)
+    assert success.result == DefaultDocument(root="Ada")
 
 
 @pytest.mark.parametrize("provider", ["openai", "anthropic"])
