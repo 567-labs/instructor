@@ -93,6 +93,14 @@ output, and total tokens accumulate across retries, with `cached_tokens` and
 `reasoning_tokens` echoed back when present. Anthropic beta Messages and other
 native provider SDKs still vary: their raw usage may be available without a
 cumulative `_total_usage`.
+
+OpenAI Chat Completions and Responses need a numeric `total_tokens` for
+cumulative tracking. An explicit zero is valid. If the total is missing
+or `null`, Instructor stops emitting `completion:usage` for that call and
+returns valid results without cumulative usage. If validation fails with
+a [retry budget](retrying.md#limit-validation-retry-cost), Instructor raises
+`TokenUsageUnavailableError` before another request.
+
 Missing optional usage fields are not evidence of zero consumption; current
 accumulation can fill some absent fields with zero or carry forward a known
 subtotal. Streaming parsed results do not provide a final cumulative usage

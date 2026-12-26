@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from openai.types import CompletionUsage
 from openai.types.chat import ChatCompletion
-from openai.types.responses import Response
+from openai.types.responses import Response, ResponseUsage
 
 from instructor.v2.core.providers import Provider
 from instructor.v2.core.retry import (
@@ -86,6 +86,43 @@ def test_anthropic_thinking_detail_accumulates_across_sdk_shapes() -> None:
     assert total.output_tokens == 40
     assert total.model_dump()["output_tokens_details"]["thinking_tokens"] == 24
     assert message.usage.model_dump()["output_tokens_details"]["thinking_tokens"] == 24
+
+
+@pytest.mark.parametrize("api", ["chat", "responses"])
+@pytest.mark.parametrize(
+    "fields", [{}, {"total_tokens": None}], ids=["missing", "null"]
+)
+def test_missing_openai_total_cannot_reuse_a_previous_attempt(
+    api: str, fields: dict[str, Any]
+) -> None:
+    # The SDK can deserialize an incomplete usage object without validation.
+    if api == "chat":
+        response = ChatCompletion.model_construct(
+            usage=CompletionUsage.model_construct(
+                prompt_tokens=5, completion_tokens=2, **fields
+            )
+        )
+    else:
+        response = Response.model_construct(
+            usage=ResponseUsage.model_construct(
+                input_tokens=5, output_tokens=2, **fields
+            )
+        )
+    total = CompletionUsage(prompt_tokens=3, completion_tokens=1, total_tokens=4)
+    previous = total.model_copy(deep=True)
+    assert not has_compatible_usage(response, total)
+    assert update_total_usage(response, total) is response
+    assert total == previous
+    assert getattr(response.usage, "total_tokens", None) is None
+
+
+def test_zero_openai_total_is_available() -> None:
+    total = _initialize_usage(Provider.OPENAI)
+    chat = ChatCompletion.model_construct(
+        usage=CompletionUsage(prompt_tokens=0, completion_tokens=0, total_tokens=0)
+    )
+    assert has_compatible_usage(chat, total)
+    assert has_compatible_usage(_responses_response(0, 0, 0, 0, 0), total)
 
 
 def test_openai_subsets_are_not_added_again_to_total() -> None:
