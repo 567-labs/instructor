@@ -268,6 +268,11 @@ instructor batch results --batch-id "batch_abc123" --output-file results.jsonl
 
 ## Troubleshooting
 
+When OpenAI returns `finish_reason="content_filter"`, `BatchProcessor` returns a
+`BatchError` with `error_type="content_filter"`, the original `custom_id` and
+the raw record. `BatchJob` also puts the record in its errors list, even if
+the remaining content is valid JSON.
+
 For OpenAI request failures, `BatchError.error_type` contains the provider type when present, then its code. `raw_data` preserves the complete record, including both fields. String errors retain their message. An unsuccessful HTTP response without an error body reports its status code.
 
 | Issue | Solution |
