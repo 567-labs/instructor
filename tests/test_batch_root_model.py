@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+from datetime import date
 from pathlib import Path
+from uuid import UUID
 
 import pytest
-from pydantic import BaseModel, RootModel
+from pydantic import BaseModel, ConfigDict, RootModel
 
 from instructor.batch import BatchError, BatchJob, BatchProcessor, BatchSuccess
 
@@ -32,7 +34,7 @@ class RootDefaultDocument(RootModel[DefaultDocument]):
 
 
 def batch_result(provider: str, payload: dict[str, object]) -> str:
-    if provider == "openai":
+    if provider in {"openai", "mistral"}:
         return json.dumps(
             {
                 "custom_id": "document-1",
@@ -49,6 +51,36 @@ def batch_result(provider: str, payload: dict[str, object]) -> str:
                 "message": {"content": [{"type": "tool_use", "input": payload}]},
             },
         }
+    )
+
+
+@pytest.mark.parametrize("provider", ["openai", "mistral", "anthropic"])
+def test_batch_parsers_preserve_strict_json_validation(provider: str) -> None:
+    class Event(BaseModel):
+        model_config = ConfigDict(strict=True)
+        day: date
+        event_id: UUID
+        count: int
+
+    payload: dict[str, object] = {
+        "day": "2026-03-14",
+        "event_id": "3bb362cb-d914-4a8c-9927-a0b65af2dce2",
+        "count": 2,
+    }
+    expected = Event.model_validate_json(json.dumps(payload))
+    valid = batch_result(provider, payload)
+    invalid = batch_result(provider, {**payload, "count": "2"})
+    content = f"{valid}\n{invalid}"
+
+    success, error = BatchProcessor(f"{provider}/model", Event).parse_results(content)
+    assert isinstance(success, BatchSuccess)
+    assert success.result == expected
+    assert isinstance(error, BatchError)
+    assert error.error_type == "parsing_error"
+    assert error.raw_data == {**payload, "count": "2"}
+    assert BatchJob.parse_from_string(content, Event) == (
+        [expected],
+        [json.loads(invalid)],
     )
 
 

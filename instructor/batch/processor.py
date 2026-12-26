@@ -246,8 +246,10 @@ class BatchProcessor(Generic[T]):
 
                 if extracted_data is not None:
                     try:
-                        # Parse into response model
-                        result = self.response_model.model_validate(extracted_data)
+                        # JSON mode accepts dates and UUIDs even on strict models.
+                        result = self.response_model.model_validate_json(
+                            json.dumps(extracted_data)
+                        )
                         batch_result = BatchSuccess[T](
                             custom_id=custom_id, result=result
                         )
