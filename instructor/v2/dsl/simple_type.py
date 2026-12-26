@@ -129,7 +129,8 @@ def is_simple_type(
         # For other iterable patterns, return False (e.g., streaming types)
         return False
 
-    if response_model in {
+    # Parameterized annotations can carry unhashable metadata. Check their origin below.
+    if origin is None and response_model in {
         str,
         int,
         float,
