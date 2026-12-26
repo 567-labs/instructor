@@ -483,3 +483,66 @@ async def test_async_client_surfaces_forward_explicit_budget() -> None:
         await instructor.create(messages=[], response_model=Answer, token_budget=20)
     ).value == 1
     assert [call["token_budget"] for call in received] == [10, 20]
+
+
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+def test_custom_retry_policy_does_not_retry_past_token_budget(
+    monkeypatch: pytest.MonkeyPatch, is_async: bool
+) -> None:
+    """A custom Tenacity policy with the default predicate retries every
+    exception, so the budget error must not be raised inside the attempt:
+    doing so sent a second request after the budget was exhausted (#3297).
+    """
+    from tenacity import AsyncRetrying, Retrying, stop_after_attempt
+
+    responses = [_response(100, value=None), _response(100, value=7)]
+    provider_calls = 0
+
+    def create(*_args: Any, **_kwargs: Any) -> SimpleNamespace:
+        nonlocal provider_calls
+        response = responses[min(provider_calls, len(responses) - 1)]
+        provider_calls += 1
+        return response
+
+    def parse(*, response: SimpleNamespace, **_kwargs: Any) -> Answer:
+        if response.value is None:
+            raise _validation_error()
+        return Answer(value=response.value)
+
+    _install_handlers(
+        monkeypatch,
+        parse,
+        lambda **call: cast(dict[str, Any], call["kwargs"]),
+    )
+    options: dict[str, Any] = {
+        "response_model": Answer,
+        "provider": Provider.OPENAI,
+        "mode": Mode.JSON,
+        "context": None,
+        "args": (),
+        "kwargs": {"messages": [{"role": "user", "content": "sample"}]},
+        "strict": True,
+        "token_budget": 100,
+    }
+    with pytest.raises(TokenBudgetExceeded) as exc_info:
+        if is_async:
+
+            async def acreate(*args: Any, **kwargs: Any) -> SimpleNamespace:
+                return create(*args, **kwargs)
+
+            asyncio.run(
+                retry_async_v2(
+                    func=acreate,
+                    max_retries=AsyncRetrying(stop=stop_after_attempt(3)),
+                    **options,
+                )
+            )
+        else:
+            retry_sync_v2(
+                func=create,
+                max_retries=Retrying(stop=stop_after_attempt(3)),
+                **options,
+            )
+
+    assert exc_info.value.n_attempts == 1
+    assert provider_calls == 1
