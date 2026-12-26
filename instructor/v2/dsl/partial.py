@@ -270,6 +270,11 @@ def _build_partial_object(
             field_value, field_info.annotation, tracker, field_path, **kwargs
         )
 
+    # Keep placeholders available as attributes without marking them as streamed.
+    fields_set = set(result)
+    if model.model_config.get("extra") == "allow":
+        fields_set.update(data.keys() - consumed)
+
     # Set missing fields to None or empty nested models
     for field_name, field_info in missing:
         field_type = field_info.annotation
@@ -282,7 +287,7 @@ def _build_partial_object(
         else:
             result[field_name] = None
 
-    instance = model.model_construct(**result)
+    instance = model.model_construct(_fields_set=fields_set, **result)
     # model_construct also considers aliases. Keep the values already resolved
     # above when two fields share an input key or use another field's name.
     instance.__dict__.update(result)
