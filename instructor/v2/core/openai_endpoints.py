@@ -55,6 +55,11 @@ OPENAI_ENDPOINTS = {
         key_variables=("REQUESTY_API_KEY",),
         modes=(Mode.TOOLS, Mode.JSON_SCHEMA, Mode.MD_JSON, Mode.PARALLEL_TOOLS),
     ),
+    Provider.MARTLLM: OpenAIEndpoint(
+        base_url="https://api.martllm.com/v1",
+        key_variables=("MARTLLM_API_KEY",),
+        modes=(Mode.TOOLS, Mode.JSON_SCHEMA, Mode.MD_JSON, Mode.PARALLEL_TOOLS),
+    ),
     Provider.SARVAM: OpenAIEndpoint(
         base_url="https://api.sarvam.ai/v2",
         key_variables=("SARVAM_API_KEY",),

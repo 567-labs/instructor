@@ -16,6 +16,7 @@ Use `instructor.from_provider("provider/model")` with a key issued for that prov
 | [Hubris](https://hubris.pw/docs/api/chat-completions) (`hubris`) | `https://api.hubris.pw/v1` | `HUBRIS_API_KEY` | `TOOLS` |
 | [Atlas Cloud](https://www.atlascloud.ai/docs/llm-protocols) (`atlascloud`) | `https://api.atlascloud.ai/v1` | `ATLASCLOUD_API_KEY` | `TOOLS` |
 | [Requesty](https://docs.requesty.ai/) (`requesty`) | `https://router.requesty.ai/v1` | `REQUESTY_API_KEY` | `TOOLS` |
+| [MartLLM](https://martllm.com/docs) (`martllm`) | `https://api.martllm.com/v1` | `MARTLLM_API_KEY` | `TOOLS` |
 | [Sarvam](https://docs.sarvam.ai/api/token-factory) (`sarvam`) | `https://api.sarvam.ai/v2` | `SARVAM_API_KEY` | `MD_JSON` |
 | [OrcaRouter](https://docs.orcarouter.ai/) (`orcarouter`) | `https://api.orcarouter.ai/v1` | `ORCAROUTER_API_KEY` | `TOOLS` |
 | [MiniMax](https://platform.minimax.io/docs/api-reference/text-openai-api) (`minimax`) | `https://api.minimax.io/v1` | `MINIMAX_API_KEY` | `TOOLS` |
