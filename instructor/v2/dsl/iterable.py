@@ -21,7 +21,7 @@ class _ToolCallStart(str):
     """A text fragment that starts a separate tool call in the string extractor API."""
 
 
-_TASK_BOUNDARY = re.compile(r"[\[\]{}\\]")
+_TASK_BOUNDARY = re.compile(r'[\[\]{}",]')
 
 
 class _TaskObjects:
@@ -37,6 +37,9 @@ class _TaskObjects:
         self.unwrapped = False
         # Open braces/brackets left in a tasks wrapper after its array closed.
         self.wrapper_depth = 0
+        # Non-object array items: a string, an array, or a primitive token.
+        self.item_kind: str | None = None
+        self.item_depth = 0
         self.buffer: list[str] = []
 
     def feed(self, chunk: str) -> Generator[tuple[str, int], None, None]:
@@ -47,78 +50,144 @@ class _TaskObjects:
         pos = 1 if self.escaped else 0
         self.escaped = False
 
-        # Most short fragments stay inside a string or contain no delimiters.
-        # Only quote parity matters in a run without escapes or delimiters.
-        inside_string = self.quoted and '"' not in chunk
-        if "\\" not in chunk and (
-            inside_string
-            or not ("{" in chunk or "}" in chunk or "[" in chunk or "]" in chunk)
-        ):
-            if chunk.count('"', pos) % 2:
-                self.quoted = not self.quoted
-            if self.depth:
+        # Most short fragments stay inside a string: only buffer them.
+        if self.quoted and '"' not in chunk and "\\" not in chunk:
+            if self.depth or self.item_kind is not None:
                 self.buffer.append(chunk)
             return
 
         start = 0
         size = len(chunk)
         while pos < size:
-            index = pos
-            if chunk[pos] not in "{}[]\\":
-                match = _TASK_BOUNDARY.search(chunk, pos)
-                index = size if match is None else match.start()
-                if chunk.count('"', pos, index) % 2:
-                    self.quoted = not self.quoted
+            if self.quoted:
+                index = pos
+                while index < size and chunk[index] not in '"\\':
+                    index += 1
                 if index == size:
                     break
+                char = chunk[index]
+                pos = index + 1
+                if char == "\\":
+                    self.escaped = pos == size
+                    pos += 1
+                    continue
+                self.quoted = False
+                if self.item_kind == "string":
+                    self.buffer.append(chunk[start:pos])
+                    yield "".join(self.buffer), pos
+                    self.buffer.clear()
+                    self.item_kind = None
+                    start = pos
+                continue
+
+            match = _TASK_BOUNDARY.search(chunk, pos)
+            index = size if match is None else match.start()
+            if index > pos:
+                run = chunk[pos:index]
+                if (
+                    self.in_array
+                    and self.depth == 0
+                    and self.wrapper_depth == 0
+                    and self.item_kind is None
+                    and run.strip()
+                ):
+                    first = pos + (len(run) - len(run.lstrip()))
+                    self.buffer.clear()
+                    start = first
+                    self.item_kind = "primitive"
+            if index == size:
+                break
             char = chunk[index]
             pos = index + 1
-            if self.quoted and char == "\\":
-                self.escaped = pos == size
-                pos += 1
-            elif not self.quoted:
-                if self.wrapper_depth:
-                    if char in "{[":
-                        self.wrapper_depth += 1
-                    elif char in "}]":
-                        self.wrapper_depth -= 1
-                elif char == "{":
-                    if self.depth == 0:
-                        self.buffer.clear()
-                        start = index
-                        self.may_unwrap = self.unwrap_tasks and not self.in_array
-                    self.depth += 1
-                elif char == "}" and self.depth:
-                    self.depth -= 1
-                    if not self.depth:
+
+            if self.wrapper_depth:
+                if char in "{[":
+                    self.wrapper_depth += 1
+                elif char in "}]":
+                    self.wrapper_depth -= 1
+                elif char == '"':
+                    self.quoted = True
+                continue
+
+            if self.item_kind == "array":
+                if char in "[{":
+                    self.item_depth += 1
+                elif char in "]}":
+                    self.item_depth -= 1
+                    if self.item_depth == 0:
                         self.buffer.append(chunk[start:pos])
                         yield "".join(self.buffer), pos
                         self.buffer.clear()
-                elif char == "[":
-                    if not self.depth:
+                        self.item_kind = None
+                        start = pos
+                elif char == '"':
+                    self.quoted = True
+                continue
+
+            if self.item_kind == "primitive":
+                if char in ",]}":
+                    self.buffer.append(chunk[start:index])
+                    token = "".join(self.buffer).strip()
+                    self.buffer.clear()
+                    self.item_kind = None
+                    start = index
+                    pos = index
+                    if token:
+                        yield token, index
+                    continue
+                continue
+
+            if char == '"':
+                if self.in_array and self.depth == 0:
+                    self.buffer.clear()
+                    start = index
+                    self.item_kind = "string"
+                self.quoted = True
+            elif char == "{":
+                if self.depth == 0:
+                    self.buffer.clear()
+                    start = index
+                    self.may_unwrap = self.unwrap_tasks and not self.in_array
+                self.depth += 1
+            elif char == "}":
+                if self.depth:
+                    self.depth -= 1
+                    if self.depth == 0:
+                        self.buffer.append(chunk[start:pos])
+                        yield "".join(self.buffer), pos
+                        self.buffer.clear()
+            elif char == "[":
+                if self.depth == 0:
+                    if self.in_array:
+                        self.buffer.clear()
+                        start = index
+                        self.item_kind = "array"
+                        self.item_depth = 1
+                    else:
                         self.in_array = True
-                    elif self.may_unwrap:
-                        self.may_unwrap = False
-                        if self.depth == 1 and re.fullmatch(
-                            r'\{\s*"tasks"\s*:\s*\[',
-                            "".join(self.buffer) + chunk[start:pos],
-                        ):
-                            self.buffer.clear()
-                            self.depth = 0
-                            self.in_array = True
-                            self.unwrapped = True
-                elif char == "]" and not self.depth:
+                elif self.may_unwrap:
+                    self.may_unwrap = False
+                    if self.depth == 1 and re.fullmatch(
+                        r'\{\s*"tasks"\s*:\s*\[',
+                        "".join(self.buffer) + chunk[start:pos],
+                    ):
+                        self.buffer.clear()
+                        self.depth = 0
+                        self.in_array = True
+                        self.unwrapped = True
+            elif char == "]":
+                if not self.depth and self.in_array:
                     self.in_array = False
                     if self.unwrapped:
                         # Ignore the rest of the wrapper object, e.g. sibling keys.
                         self.unwrapped = False
                         self.wrapper_depth = 1
 
-        if self.depth:
+        if self.depth or self.item_kind is not None:
             self.buffer.append(chunk[start:])
 
     def finish(self) -> None:
-        if self.depth:
+        if self.depth or self.item_kind is not None:
             from instructor.v2.core.errors import IncompleteOutputException
 
             raise IncompleteOutputException(
