@@ -22,6 +22,7 @@ CASES = [
     ("hubris", "api.hubris.pw", "HUBRIS_API_KEY", Mode.TOOLS),
     ("atlascloud", "api.atlascloud.ai", "ATLASCLOUD_API_KEY", Mode.TOOLS),
     ("requesty", "router.requesty.ai", "REQUESTY_API_KEY", Mode.TOOLS),
+    ("martllm", "api.martllm.com", "MARTLLM_API_KEY", Mode.TOOLS),
     ("sarvam", "api.sarvam.ai", "SARVAM_API_KEY", Mode.MD_JSON),
     ("orcarouter", "api.orcarouter.ai", "ORCAROUTER_API_KEY", Mode.TOOLS),
     ("minimax", "api.minimax.io", "MINIMAX_API_KEY", Mode.TOOLS),

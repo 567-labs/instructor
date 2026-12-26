@@ -21,6 +21,7 @@ class Provider(Enum):
     HUBRIS = "hubris"
     ATLASCLOUD = "atlascloud"
     REQUESTY = "requesty"
+    MARTLLM = "martllm"
     SARVAM = "sarvam"
     ORCAROUTER = "orcarouter"
     MINIMAX = "minimax"
