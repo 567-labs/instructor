@@ -222,6 +222,12 @@ def retry_sync_v2(
     last_attempt_number = 0
     total_usage = _initialize_usage(provider)
     usage_complete = True
+    # Terminal errors (token budget, incomplete output) must not be handed
+    # to the retry policy: a custom Tenacity policy with the default
+    # predicate would retry them and send another request. Stash the
+    # error, leave the loop without raising inside the attempt, and
+    # re-raise it once the policy is out of the picture.
+    pending_terminal_error: Exception | None = None
 
     try:
         for attempt in max_retries_instance:
@@ -234,8 +240,9 @@ def retry_sync_v2(
 
                 try:
                     response = func(*args, **kwargs)
-                except IncompleteOutputException:
-                    raise
+                except IncompleteOutputException as e:
+                    pending_terminal_error = e
+                    break
                 except Exception as e:
                     logger.error(
                         "API call failed on attempt %d (%s)",
@@ -309,8 +316,9 @@ def retry_sync_v2(
                         total_usage=total_usage if usage_complete else None,
                     )
 
-                except IncompleteOutputException:
-                    raise
+                except IncompleteOutputException as e:
+                    pending_terminal_error = e
+                    break
                 except _RETRYABLE_PARSE_ERRORS as e:
                     logger.debug(
                         "Validation error on attempt %d (%s)",
@@ -356,7 +364,9 @@ def retry_sync_v2(
                                     is_last_attempt=True,
                                 ),
                             )
-                        raise budget_error from e
+                        budget_error.__cause__ = e
+                        pending_terminal_error = budget_error
+                        break
                     # Prepare reask using registry
                     kwargs = handlers.reask_handler(
                         kwargs=kwargs,
@@ -395,6 +405,9 @@ def retry_sync_v2(
             create_kwargs=kwargs,
             failed_attempts=failed_attempts,
         ) from e
+
+    if pending_terminal_error is not None:
+        raise pending_terminal_error
 
     # A custom retry policy can finish without re-raising its last error.
     logger.error("Unexpected code path in retry_sync_v2")
@@ -543,6 +556,12 @@ async def retry_async_v2(
     last_attempt_number = 0
     total_usage = _initialize_usage(provider)
     usage_complete = True
+    # Terminal errors (token budget, incomplete output) must not be handed
+    # to the retry policy: a custom Tenacity policy with the default
+    # predicate would retry them and send another request. Stash the
+    # error, leave the loop without raising inside the attempt, and
+    # re-raise it once the policy is out of the picture.
+    pending_terminal_error: Exception | None = None
 
     try:
         async for attempt in max_retries_instance:
@@ -555,8 +574,9 @@ async def retry_async_v2(
 
                 try:
                     response = await func(*args, **kwargs)
-                except IncompleteOutputException:
-                    raise
+                except IncompleteOutputException as e:
+                    pending_terminal_error = e
+                    break
                 except Exception as e:
                     logger.error(
                         "API call failed on attempt %d (%s)",
@@ -613,8 +633,9 @@ async def retry_async_v2(
                         total_usage=total_usage if usage_complete else None,
                     )
 
-                except IncompleteOutputException:
-                    raise
+                except IncompleteOutputException as e:
+                    pending_terminal_error = e
+                    break
                 except _RETRYABLE_PARSE_ERRORS as e:
                     logger.debug(
                         "Validation error on attempt %d (%s)",
@@ -660,7 +681,9 @@ async def retry_async_v2(
                                     is_last_attempt=True,
                                 ),
                             )
-                        raise budget_error from e
+                        budget_error.__cause__ = e
+                        pending_terminal_error = budget_error
+                        break
                     # Prepare reask using registry
                     kwargs = handlers.reask_handler(
                         kwargs=kwargs,
@@ -699,6 +722,9 @@ async def retry_async_v2(
             create_kwargs=kwargs,
             failed_attempts=failed_attempts,
         ) from e
+
+    if pending_terminal_error is not None:
+        raise pending_terminal_error
 
     # A custom retry policy can finish without re-raising its last error.
     logger.error("Unexpected code path in retry_async_v2")
