@@ -99,7 +99,9 @@ class BatchJob:
 
                 if extracted_data is not None:
                     try:
-                        result = response_model.model_validate(extracted_data)
+                        result = response_model.model_validate_json(
+                            json.dumps(extracted_data)
+                        )
                         res.append(result)
                     except Exception:
                         error_objs.append(data)

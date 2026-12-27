@@ -181,6 +181,11 @@ path; use named model fields or a list of key/value objects instead. Anthropic
 batch requests keep their provider-specific tool schema, including mapping
 value types.
 
+Both `BatchProcessor` and `BatchJob` validate extracted results in Pydantic's
+JSON mode. For example, a strict model can accept an ISO date string for a
+`date` field while still rejecting `"2"` for an `int` field. If a custom
+validator branches on `ValidationInfo.mode`, it receives `"json"` here.
+
 Results use a Maybe/Result pattern for type-safe handling:
 
 For completed or expired OpenAI batches, retrieval reads both the output and error
