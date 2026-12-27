@@ -6,7 +6,7 @@ import json
 import re
 from functools import lru_cache
 from textwrap import dedent
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 from openai.types.chat import ChatCompletionMessageParam
 from pydantic import BaseModel
@@ -109,12 +109,12 @@ def transform_to_gemini_prompt(
             content = message.get("content", "")
             if isinstance(content, str) and content:
                 system_prompts.append(content)
-            elif isinstance(content, list):
-                for item in content:
-                    item_dict = cast(dict[str, Any], item)
-                    text = item_dict.get("text")
-                    if item_dict.get("type") == "text" and isinstance(text, str):
-                        system_prompts.append(text)
+            else:
+                for item in get_message_content(message):
+                    if isinstance(item, dict) and item.get("type") == "text":
+                        text = item.get("text")
+                        if isinstance(text, str):
+                            system_prompts.append(text)
 
     system_prompt = ""
     if system_prompts:

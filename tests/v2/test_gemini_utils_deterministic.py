@@ -146,6 +146,36 @@ def test_transform_to_gemini_prompt_preserves_multipart_system_text() -> None:
     assert result[0]["parts"] == ["*be helpful\n\nand brief*", "hello"]
 
 
+def test_transform_to_gemini_prompt_keeps_system_text_from_tuple() -> None:
+    result = utils.transform_to_gemini_prompt(
+        [
+            {
+                "role": "system",
+                "content": ({"type": "text", "text": "be brief"},),
+            },
+            {"role": "user", "content": "hello"},
+        ]
+    )
+
+    assert result[0]["parts"] == ["*be brief*", "hello"]
+
+
+def test_transform_to_gemini_prompt_flattens_iterable_content() -> None:
+    result = utils.transform_to_gemini_prompt(
+        [
+            {
+                "role": "user",
+                "content": ({"type": "text", "text": text} for text in ("a", "b")),
+            }
+        ]
+    )
+
+    assert result[0]["parts"] == [
+        {"type": "text", "text": "a"},
+        {"type": "text", "text": "b"},
+    ]
+
+
 def test_extract_genai_system_message_validates_edge_cases() -> None:
     assert (
         utils.extract_genai_system_message(
