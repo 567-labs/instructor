@@ -26,7 +26,6 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 - **Mistral**: Responses with thinking and text chunks parse in JSON_SCHEMA and MD_JSON modes, and streams skip `None` deltas.
 - **Partial**: Snapshots keep declared defaults for missing nested models, build models inside tuple fields, and async streams close the source when the consumer stops.
 - **Iterable**: Streams ignore sibling keys after a `tasks` wrapper array closes.
-- **Async validation**: `run_async_validators` checks nested models in `deque` values and preserves their order and capacity.
 - **Errors**: Instructor exceptions survive pickling.
 - **Multimodal**: `Audio.from_path` accepts platform FLAC, M4A and AAC MIME aliases. `convert_messages` keeps legacy assistant `function_call` turns.
 - **Ollama**: `from_provider("ollama/...")` forwards a caller `api_key`.
