@@ -152,6 +152,9 @@ async def run_async_validators(value: Any, *, context: dict[str, Any] | None) ->
         if isinstance(value, list):
             return validated
         if isinstance(value, tuple):
+            make = getattr(type(value), "_make", None)
+            if hasattr(value, "_fields") and callable(make):
+                return make(validated)
             return tuple(validated)
         if isinstance(value, set):
             return set(validated)
