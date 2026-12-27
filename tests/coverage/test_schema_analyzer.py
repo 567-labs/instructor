@@ -10,6 +10,7 @@ from __future__ import annotations
 import warnings
 from enum import Enum
 
+import pytest
 from pydantic import BaseModel, create_model
 from typing import Any
 
@@ -235,6 +236,21 @@ class TestEnums:
         result = analyze_schema(ModelWithHugeEnum)
         enum_findings = [f for f in result.findings if f.code == "ENUM_TOO_LARGE"]
         assert len(enum_findings) > 0
+
+    def test_huge_enum_used_only_as_dictionary_keys(self):
+        class Report(BaseModel):
+            scores: dict[HugeEnum, Any]
+
+        if "propertyNames" not in Report.model_json_schema()["properties"]["scores"]:
+            pytest.skip("This Pydantic version omits dictionary key constraints")
+
+        result = analyze_schema(Report)
+
+        assert result.has_errors
+        assert [f.code for f in result.findings] == ["ENUM_TOO_LARGE"]
+        assert result.findings[0].path.startswith("$.scores.propertyNames")
+        assert result.total_fields == 1
+        assert result.max_depth == 1
 
 
 class TestRequiredFields:

@@ -222,6 +222,9 @@ def _schema_depth(schema: dict[str, Any], analysis: SchemaAnalysis) -> int:
             children.extend(
                 1 + walk(value, f"{path}.{key}") for key, value in properties.items()
             )
+        # Key constraints can reference enums without adding a level of nesting.
+        if "propertyNames" in node:
+            walk(node["propertyNames"], f"{path}.propertyNames")
         if isinstance(node.get("additionalProperties"), dict):
             children.append(1 + walk(node["additionalProperties"], f"{path}.*"))
         if "items" in node:
