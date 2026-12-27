@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -157,6 +158,6 @@ def get_message_content(message: ChatCompletionMessageParam | None) -> list[Any]
     if not message:
         return [""]
     content = message.get("content", "")
-    if isinstance(content, list):
-        return list(content) if content else [""]
+    if isinstance(content, Iterable) and not isinstance(content, (str, bytes, Mapping)):
+        return list(content) or [""]
     return [content if content is not None else ""]
