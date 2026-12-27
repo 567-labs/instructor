@@ -114,11 +114,19 @@ class BatchesAPI:
         self.cancelled.append(batch_id)
         return BatchResponse(batch_id=batch_id, status="cancelled")
 
-    def list(self, *, limit: int) -> SimpleNamespace:
+    def list(self, *, limit: int, after: str | None = None) -> SimpleNamespace:
         if self.list_error:
             raise self.list_error
         self.limits.append(limit)
-        return SimpleNamespace(data=self.responses)
+        data = list(self.responses)
+        if after is not None:
+            idx = next(
+                (i for i, r in enumerate(data) if r.id == after), len(data) - 1
+            )
+            data = data[idx + 1 :]
+        page = data[:limit]
+        has_more = len(data) > limit
+        return SimpleNamespace(data=page, has_more=has_more)
 
 
 class OpenAIClient:
@@ -660,3 +668,27 @@ def test_stopped_batch_without_finished_requests_returns_empty(
 
     assert provider.retrieve_results("batch_stopped") == ""
     assert client.files.content_ids == []
+
+
+def test_list_batches_paginates_and_clamps_page_size(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    counts = SimpleNamespace(total=1, completed=1, failed=0)
+    batches = [
+        BatchResponse(batch_id=f"batch_{i}", request_counts=counts) for i in range(5)
+    ]
+    client = OpenAIClient(batches)
+    provider = install_client(monkeypatch, client)
+
+    result = provider.list_batches(limit=3)
+
+    assert len(result) == 3
+    assert [r.id for r in result] == ["batch_0", "batch_1", "batch_2"]
+    assert client.batches.limits == [3]
+
+    client2 = OpenAIClient(batches)
+    provider2 = install_client(monkeypatch, client2)
+    result2 = provider2.list_batches(limit=200)
+
+    assert len(result2) == 5
+    assert client2.batches.limits[0] <= 100
