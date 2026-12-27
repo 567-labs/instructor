@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Annotated, Literal, TypeVar, Union, get_args, get_origin
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, RootModel
 
 from instructor.v2.core.templating import apply_template
 from .types import Choice, Choices, Level, Noul, Question, Score
@@ -309,4 +309,7 @@ def parse_answers(
                 # Avoid overflowing the difference of large finite bounds.
                 value = low * (1 - ratio) + high * ratio
         values[field.input_name] = value
-    return model.model_validate_json(json.dumps(values), context=context, strict=strict)
+    payload = values[fields[0].input_name] if issubclass(model, RootModel) else values
+    return model.model_validate_json(
+        json.dumps(payload), context=context, strict=strict
+    )

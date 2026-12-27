@@ -12,6 +12,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    RootModel,
     ValidationError,
     ValidationInfo,
     create_model,
@@ -42,6 +43,22 @@ def decision_model(annotation: Any, **field_options: Any) -> type[BaseModel]:
 
 def reply(kind: str, value: Any) -> dict[str, Any]:
     return {"answers": {"value": {"type": kind, kind: value}}}
+
+
+def test_choice_answer_for_root_model_and_regular_field_named_root() -> None:
+    class SelectedAction(RootModel[Action]):
+        pass
+
+    class NamedField(BaseModel):
+        root: Action
+
+    context = {"item": "message"}
+    raw = {"answers": {"root": {"type": "choice", "choice": "manual"}}}
+    for model in (SelectedAction, NamedField):
+        fields = build_questions(model, context)
+        result = parse_answers(model, fields, raw, context, strict=True)
+        assert isinstance(result, model)
+        assert result.root is Action.REVIEW
 
 
 def test_choices_enum_values_descriptions_examples_and_typed_results() -> None:
