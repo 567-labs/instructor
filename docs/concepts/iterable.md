@@ -167,7 +167,7 @@ The next example accepts weather requests and search queries in the same respons
 
 ## Stopping Iteration Early
 
-Catch `IncompleteOutputException` around the loop. If an OpenAI tool stream hits the token limit after emitting three valid records, the loop yields those three before raising. The shared parser also raises this error if the stream ends halfway through a record.
+Catch `IncompleteOutputException` around the loop. If an OpenAI tool stream hits the token limit after emitting three valid records, the loop yields those three before raising. The shared parser also raises this error if the stream ends halfway through a record or leaves an array or `tasks` wrapper open, even if the last record is complete and the provider reports a normal finish.
 
 Once iteration has started, close the iterable if you stop before consuming all
 results. Put synchronous iteration in a `try`/`finally` block and call
