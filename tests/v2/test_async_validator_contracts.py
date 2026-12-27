@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 from openai import AsyncOpenAI, OpenAI
 from pydantic import BaseModel
+from typing_extensions import NamedTuple
 
 import instructor
 
@@ -96,6 +97,25 @@ async def test_nested_container_transformations_preserve_original() -> None:
     assert result.children["group"][1][0].value == "prefix:b:suffix"
     assert original.children["group"][0].value == "a"
     assert original.children["group"][1][0].value == "b"
+
+
+class LabelledItem(NamedTuple):
+    label: str
+    item: Ordered
+
+
+@pytest.mark.asyncio
+async def test_nested_named_tuple_keeps_field_access_after_validation() -> None:
+    class Parent(BaseModel):
+        entry: LabelledItem
+
+    original = Parent(entry=LabelledItem("first", Ordered(value="x")))
+    result = await run_async_validators(original, context=None)
+
+    assert isinstance(result.entry, LabelledItem)
+    assert result.entry.label == "first"
+    assert result.entry.item.value == "prefix:x:suffix"
+    assert original.entry.item.value == "x"
 
 
 @pytest.mark.asyncio
