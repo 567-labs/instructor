@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections import deque
+
 import pytest
 from openai import AsyncOpenAI, OpenAI
 from pydantic import BaseModel
@@ -96,6 +98,35 @@ async def test_nested_container_transformations_preserve_original() -> None:
     assert result.children["group"][1][0].value == "prefix:b:suffix"
     assert original.children["group"][0].value == "a"
     assert original.children["group"][1][0].value == "b"
+
+
+@pytest.mark.asyncio
+async def test_deque_validates_in_order_and_preserves_capacity() -> None:
+    class Queue(BaseModel):
+        pending: deque[Ordered]
+
+    assert model_declares_async_validators(Queue)
+    original = Queue(pending=deque([Ordered(value="a"), Ordered(value="b")], maxlen=3))
+    result = await run_async_validators(original, context=None)
+
+    assert isinstance(result.pending, deque)
+    assert result.pending.maxlen == 3
+    assert [item.value for item in result.pending] == [
+        "prefix:a:suffix",
+        "prefix:b:suffix",
+    ]
+    assert [item.value for item in original.pending] == ["a", "b"]
+
+
+@pytest.mark.asyncio
+async def test_unchanged_deque_default_stays_unset() -> None:
+    from pydantic import Field
+
+    class Queue(BaseModel):
+        pending: deque[Ordered] = Field(default_factory=deque)
+
+    result = await run_async_validators(Queue(), context=None)
+    assert result.model_dump(exclude_unset=True) == {}
 
 
 @pytest.mark.asyncio

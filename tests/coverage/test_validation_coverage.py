@@ -1,4 +1,5 @@
 import json
+from collections import deque
 from importlib import import_module
 from types import SimpleNamespace
 from typing import Annotated, ClassVar, cast
@@ -143,7 +144,7 @@ async def test_set_container_transformations_preserve_type_and_original() -> Non
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("container", [list, tuple, dict, set, frozenset])
+@pytest.mark.parametrize("container", [list, tuple, dict, set, frozenset, deque])
 async def test_container_validation_collects_errors_from_every_item(
     container: type,
 ) -> None:
