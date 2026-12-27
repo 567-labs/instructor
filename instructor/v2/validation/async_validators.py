@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 from inspect import signature
 from typing import Any, Callable, TypeVar, get_args, get_origin
 
@@ -126,13 +127,14 @@ def model_declares_async_validators(model_cls: Any) -> bool:
 async def run_async_validators(value: Any, *, context: dict[str, Any] | None) -> Any:
     """Recursively run declared async field/model validators over a parsed value.
 
-    Nested models inside lists, tuples, sets, frozensets and dictionary values
-    are validated depth-first so parent validators see the validated children. Returns the (possibly updated) value; raises
+    Nested models inside lists, deques, tuples, sets, frozensets and dictionary
+    values are validated depth-first so parent validators see the validated
+    children. Returns the (possibly updated) value or raises
     `AsyncValidationError` aggregating every failure found in the subtree.
     """
     if isinstance(value, BaseModel):
         return await _run_on_model(value, context=context)
-    if isinstance(value, (list, tuple, set, frozenset, dict)):
+    if isinstance(value, (list, tuple, set, frozenset, dict, deque)):
         errors: list[ValueError] = []
         validated: list[Any] = []
         items = value.values() if isinstance(value, dict) else value
@@ -151,6 +153,11 @@ async def run_async_validators(value: Any, *, context: dict[str, Any] | None) ->
             return dict(zip(value, validated))
         if isinstance(value, list):
             return validated
+        if isinstance(value, deque):
+            # Replacing an unchanged default would mark it as explicitly set.
+            if all(old is new for old, new in zip(value, validated)):
+                return value
+            return deque(validated, maxlen=value.maxlen)
         if isinstance(value, tuple):
             return tuple(validated)
         if isinstance(value, set):
