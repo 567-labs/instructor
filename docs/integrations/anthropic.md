@@ -1,28 +1,19 @@
 ---
-title: "Anthropic Claude Tutorial: Structured Outputs with Instructor"
-description: "Use Claude Sonnet 5 with Instructor for structured data extraction and type-safe outputs in Python."
+title: "Claude structured outputs"
+description: "Extract Pydantic models from text, images, and PDFs with Anthropic Claude. Choose tool calling or native JSON Schema and stream validated results."
 ---
 
-## See Also
+# Claude structured outputs with Pydantic in Python
 
-- [Getting Started](../getting-started.md) - Quick start guide
-- [from_provider Guide](../concepts/from_provider.md) - Detailed client configuration
-- [Provider Examples](../index.md#provider-examples) - Quick examples for all providers
-- [Mode Comparison](../modes-comparison.md) - Using Anthropic's tool calling
+Pass a Pydantic class as `response_model` to extract fields from Claude's reply. Choose [tool calling or JSON Schema](#instructor-modes) and set `ANTHROPIC_API_KEY` before running the examples.
 
-# Anthropic Claude Tutorial: Structured Outputs with Instructor
-
-Use Claude Sonnet 5 with Instructor to extract structured, validated data, from basic setup through streaming and adaptive thinking.
+These examples use [Claude Haiku 5.5](https://platform.claude.com/docs/en/models/haiku-5-5/overview). For this model, omit `temperature`, `top_p`, and `top_k`, and end the conversation with a user message.
 
 ## Quick Start: Install Instructor for Claude
 
-Get started with Claude and Instructor for structured outputs:
-
-```
+```bash
 pip install "instructor[anthropic]"
 ```
-
-Once we've done so, getting started is as simple as using our `from_provider` method to patch the client up.
 
 ### Basic Usage
 
@@ -55,7 +46,7 @@ class User(BaseModel):
 
 
 client = instructor.from_provider(
-    "anthropic/claude-sonnet-5", mode=instructor.Mode.TOOLS
+    "anthropic/claude-haiku-5-5", mode=instructor.Mode.TOOLS
 )
 
 try:
@@ -105,7 +96,7 @@ except Exception as e:
 import asyncio
 
 async_client = instructor.from_provider(
-    "anthropic/claude-sonnet-5",
+    "anthropic/claude-haiku-5-5",
     async_client=True,
     mode=instructor.Mode.TOOLS,
 )
@@ -146,7 +137,7 @@ class GoogleSearch(BaseModel):
 
 # No need to specify Mode.PARALLEL_TOOLS - it's auto-detected!
 client = instructor.from_provider(
-    "anthropic/claude-sonnet-5",
+    "anthropic/claude-haiku-5-5",
     mode=instructor.Mode.TOOLS,  # or just omit and use default
 )
 
@@ -188,7 +179,7 @@ Let's see how to use the Image and PDF classes.
 
 > For a more in-depth walkthrough of the Image component, check out the [docs here](../concepts/multimodal.md)
 
-Instructor makes it easy to analyse and extract semantic information from images using Anthropic's claude models. [Click here](https://docs.anthropic.com/en/docs/about-claude/models/all-models) to check if the model you'd like to use has vison capabilities.
+Claude Haiku 5.5 accepts image inputs for structured extraction.
 
 Let's see an example below with the sample image above where we'll load it in using our `from_url` method.
 
@@ -206,7 +197,7 @@ class ImageDescription(BaseModel):
     colors: list[str] = Field(..., description="The colors in the image")
 
 
-client = instructor.from_provider("anthropic/claude-sonnet-5")
+client = instructor.from_provider("anthropic/claude-haiku-5-5")
 url = "https://raw.githubusercontent.com/instructor-ai/instructor/main/tests/assets/image.jpg"
 # Multiple ways to load an image:
 response = client.create(
@@ -258,7 +249,7 @@ class Receipt(BaseModel):
     items: list[str]
 
 
-client = instructor.from_provider("anthropic/claude-sonnet-5")
+client = instructor.from_provider("anthropic/claude-haiku-5-5")
 url = "https://raw.githubusercontent.com/instructor-ai/instructor/main/tests/assets/invoice.pdf"
 # Multiple ways to load an PDF:
 response = client.create(
@@ -299,7 +290,7 @@ class Receipt(BaseModel):
     items: list[str]
 
 
-client = instructor.from_provider("anthropic/claude-sonnet-5")
+client = instructor.from_provider("anthropic/claude-haiku-5-5")
 url = "https://raw.githubusercontent.com/instructor-ai/instructor/main/tests/assets/invoice.pdf"
 # Multiple ways to load an PDF:
 response, completion = client.create_with_completion(
@@ -354,7 +345,7 @@ from pydantic import BaseModel, Field
 
 # Initialize client with explicit mode
 client = instructor.from_provider(
-    "anthropic/claude-sonnet-5",
+    "anthropic/claude-haiku-5-5",
     mode=instructor.Mode.TOOLS,
 )
 
@@ -453,11 +444,9 @@ except Exception as e:
 
 ## Instructor Modes
 
-We provide several modes to make it easy to work with the different response models that Anthropic supports
-
-1. `instructor.Mode.JSON` : This uses the text completion API from the Anthropic API and then extracts out the desired response model from the text completion model
-2. `instructor.Mode.TOOLS` : This uses Anthropic's [tools calling API](https://docs.anthropic.com/en/docs/build-with-claude/tool-use) to return structured outputs. Automatically detects parallel tools from `Iterable[Union[...]]` response models.
-3. `instructor.Mode.PARALLEL_TOOLS` : **Deprecated** - Use `Mode.TOOLS` with `Iterable[Union[Model1, Model2, ...]]` instead. Auto-detected automatically.
+- `Mode.TOOLS` sends the model schema as a tool definition and validates the tool input.
+- `Mode.JSON_SCHEMA` requests native structured outputs through `output_config.format` on supported Anthropic SDKs.
+- `Mode.JSON` asks Claude to return JSON in the message text and validates the extracted value.
 
 ### Mode Auto-Detection
 
@@ -503,7 +492,7 @@ class Character(BaseModel):
 
 # Initialize client with explicit mode and prompt caching
 client = instructor.from_provider(
-    "anthropic/claude-sonnet-5",
+    "anthropic/claude-haiku-5-5",
     mode=instructor.Mode.TOOLS,
 )
 
@@ -583,7 +572,7 @@ class ImageAnalyzer(BaseModel):
 
 # Initialize client with explicit mode and image caching enabled
 client = instructor.from_provider(
-    "anthropic/claude-sonnet-5",
+    "anthropic/claude-haiku-5-5",
     mode=instructor.Mode.TOOLS,
 )
 
@@ -634,7 +623,7 @@ except Exception as e:
 
 ## Thinking (Extended Thinking)
 
-Anthropic supports extended thinking with their Claude models, enabling the model to think through complex problems before providing structured outputs. In Instructor, use `Mode.TOOLS` with the `thinking` parameter to enable this feature.
+Haiku 5.5 uses adaptive thinking by default. Instructor normally forces the extraction tool, which skips thinking. To let Haiku reason before calling the tool, use `Mode.TOOLS` with adaptive thinking and automatic tool choice.
 
 ### Using Extended Thinking with TOOLS
 
@@ -647,7 +636,7 @@ class Answer(BaseModel):
     answer: float
 
 
-client = instructor.from_provider("anthropic/claude-sonnet-5")
+client = instructor.from_provider("anthropic/claude-haiku-5-5")
 response = client.create(
     response_model=Answer,
     messages=[
@@ -668,10 +657,10 @@ assert response.answer == 9.8
 
 ### How It Works
 
-When you provide the `thinking` parameter with `type: "adaptive"` for Sonnet 5:
+When you provide the `thinking` parameter with `type: "adaptive"` for Haiku 5.5:
 
-1. **Tool Choice**: Pass `tool_choice={"type": "auto"}` explicitly when using adaptive thinking. Thinking does not support a forced tool choice.
-2. **Model Reasoning**: Claude decides how much reasoning the request needs; adaptive thinking does not use `budget_tokens`.
+1. Pass `tool_choice={"type": "auto"}` to let Claude think before calling a tool.
+2. Set `output_config={"effort": "low"}` to guide how much reasoning Claude does.
 3. **Structured Output**: After reasoning, the model returns a valid tool call with your response model
 4. **Validation**: The response is automatically validated against your Pydantic model
 

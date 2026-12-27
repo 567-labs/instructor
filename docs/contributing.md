@@ -1,6 +1,6 @@
 ---
-title: Contribute to Instructor: Evals, Issues, and Pull Requests
-description: Join us in enhancing the Instructor library with evals, report issues, and submit pull requests on GitHub. Collaborate and contribute!
+title: Contribute
+description: Set up a development environment, add a provider, and run evaluation tests before submitting a pull request to Instructor.
 ---
 
 # Contributing to Instructor
@@ -373,11 +373,11 @@ class Person(BaseModel):
     age: int
 
 # Create the patched client
-client = instructor.from_provider("openai/gpt-5-nano")
+client = instructor.from_provider("openai/gpt-6-luna")
 
 # Use the model
 person = client.create(
-    model="gpt-5.4-mini",
+    model="gpt-6-luna",
     response_model=Person,
     messages=[
         {"role": "user", "content": "Extract: John Doe is 25 years old"}
