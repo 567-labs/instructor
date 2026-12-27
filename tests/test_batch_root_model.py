@@ -84,6 +84,33 @@ def test_batch_parsers_preserve_strict_json_validation(provider: str) -> None:
     )
 
 
+def test_strict_nullable_root_accepts_a_json_date_but_not_missing_content() -> None:
+    class Day(RootModel[date | None]):
+        model_config = ConfigDict(strict=True)
+
+    def row(custom_id: str, content: str | None) -> str:
+        record = json.loads(batch_result("openai", {}))
+        record["custom_id"] = custom_id
+        record["response"]["body"]["choices"][0]["message"]["content"] = content
+        return json.dumps(record)
+
+    valid = row("date", '"2026-01-02"')
+    missing = row("missing", None)
+    content = f"{valid}\n{missing}"
+    expected = Day(root=date(2026, 1, 2))
+
+    success, error = BatchProcessor("openai/model", Day).parse_results(content)
+    assert isinstance(success, BatchSuccess)
+    assert success.result == expected
+    assert isinstance(error, BatchError)
+    assert error.custom_id == "missing"
+    assert error.error_type == "extraction_error"
+    assert BatchJob.parse_from_string(content, Day) == (
+        [expected],
+        [json.loads(missing)],
+    )
+
+
 @pytest.mark.parametrize("input_present", [False, True])
 def test_anthropic_missing_tool_input_is_not_an_empty_result(
     input_present: bool,
