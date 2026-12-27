@@ -4,7 +4,7 @@ from collections.abc import Iterable
 from typing import Any, Union, cast
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, RootModel
 
 from instructor.v2.core.response_model import prepare_response_model
 from instructor.v2.dsl.iterable import IterableBase, IterableModel
@@ -271,3 +271,82 @@ def test_tasks_wrapper_sibling_keys_are_ignored(
     chunks = list(payload) if split else [payload]
 
     assert [user.name for user in model.tasks_from_chunks(chunks)] == names
+
+
+class Score(RootModel[int]):
+    pass
+
+
+class Label(RootModel[str]):
+    pass
+
+
+class Row(RootModel[list[int]]):
+    pass
+
+
+class Counts(RootModel[dict[str, int]]):
+    pass
+
+
+ROOT_MODEL_CASES = [
+    pytest.param(Score, [1, -2.0e0, 30], id="int"),
+    pytest.param(Label, ['a, "b" ]', "[}\\", "", "雪"], id="str"),
+    pytest.param(Row, [[1, 2], [], [3]], id="list"),
+    pytest.param(Counts, [{"a": 1}, {}, {"]": 2}], id="dict"),
+    pytest.param(Score | Label, [1, "two", 3], id="union"),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("task_type", "roots"), ROOT_MODEL_CASES)
+@pytest.mark.parametrize("wrapped", [True, False], ids=["wrapped", "bare"])
+async def test_streaming_yields_non_object_root_model_items(
+    task_type: Any, roots: list[Any], wrapped: bool
+) -> None:
+    """Regression test for #3288: RootModel items are not always JSON objects."""
+    import json
+
+    model = cast(Any, IterableModel(task_type))
+    expected = [model.extract_cls_task_type(json.dumps(root)) for root in roots]
+    assert [item.root for item in expected] == roots
+    payload = json.dumps({"tasks": roots, "note": [0, "x"]} if wrapped else roots)
+    partitions = [[payload[:i], payload[i:]] for i in range(len(payload) + 1)]
+    partitions.append(list(payload))
+    for chunks in partitions:
+        assert list(model.tasks_from_chunks(chunks)) == expected, chunks
+
+        async def source(parts=chunks):
+            for chunk in parts:
+                yield chunk
+
+        actual = [item async for item in model.tasks_from_chunks_async(source())]
+        assert actual == expected, chunks
+
+
+def test_streaming_root_model_items_empty_tasks() -> None:
+    model = cast(Any, IterableModel(Score))
+    assert list(model.tasks_from_chunks(['{"tasks": []}'])) == []
+
+
+@pytest.mark.parametrize(
+    ("task_type", "chunks", "complete"),
+    [
+        (Score, ['{"tasks": [1, 2', "5"], [Score(1)]),
+        (Label, ['{"tasks": ["a", "b, c'], [Label("a")]),
+        (Row, ['{"tasks": [[1], [2, 3'], [Row([1])]),
+    ],
+    ids=["int", "str", "list"],
+)
+def test_streaming_root_model_items_raise_when_stream_ends_inside_an_item(
+    task_type: Any, chunks: list[str], complete: list[Any]
+) -> None:
+    from instructor.v2.core.errors import IncompleteOutputException
+
+    model = cast(Any, IterableModel(task_type))
+    received = []
+    with pytest.raises(IncompleteOutputException):
+        for item in model.tasks_from_chunks(chunks):
+            received.append(item)
+
+    assert received == complete

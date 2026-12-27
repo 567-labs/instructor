@@ -12,7 +12,7 @@ import json
 import re
 import inspect
 
-from pydantic import BaseModel, Field, create_model
+from pydantic import BaseModel, Field, RootModel, create_model
 
 from instructor.v2.core.utils import UNION_ORIGINS
 
@@ -126,8 +126,103 @@ class _TaskObjects:
             )
 
 
+class _TaskValues:
+    """Scan the items of a tasks array when they may be any JSON value.
+
+    A ``RootModel`` task serializes as its root, so an item can be a number, a
+    string, a literal or an array instead of an object.
+    """
+
+    def __init__(self) -> None:
+        # Open braces/brackets inside the current item.
+        self.depth = 0
+        self.quoted = False
+        self.escaped = False
+        self.in_array = False
+        self.may_unwrap = False
+        self.unwrapped = False
+        # The tasks wrapper closed its array; the rest of it holds no tasks.
+        self.closed = False
+        self.buffer: list[str] = []
+
+    def _flush(self, pos: int) -> Generator[tuple[str, int], None, None]:
+        if self.buffer:
+            item = "".join(self.buffer)
+            self.buffer.clear()
+            yield item, pos
+
+    def feed(self, chunk: str) -> Generator[tuple[str, int], None, None]:
+        for pos, char in enumerate(chunk, 1):
+            if self.closed:
+                return
+            if self.quoted:
+                self.buffer.append(char)
+                if self.escaped:
+                    self.escaped = False
+                elif char == "\\":
+                    self.escaped = True
+                elif char == '"':
+                    self.quoted = False
+                    if self.in_array and not self.depth:
+                        yield from self._flush(pos)
+            elif char == '"':
+                self.quoted = True
+                self.buffer.append(char)
+            elif char in "{[":
+                if char == "[" and not self.in_array:
+                    wrapper = self.may_unwrap and re.fullmatch(
+                        r'\{\s*"tasks"\s*:\s*', "".join(self.buffer)
+                    )
+                    if wrapper or not self.depth:
+                        self.buffer.clear()
+                        self.depth = 0
+                        self.in_array = True
+                        self.unwrapped = bool(wrapper)
+                        self.may_unwrap = False
+                        continue
+                self.may_unwrap = not self.depth and not self.in_array
+                self.depth += 1
+                self.buffer.append(char)
+            elif char in "}]":
+                if self.depth:
+                    self.depth -= 1
+                    self.buffer.append(char)
+                    if not self.depth:
+                        yield from self._flush(pos)
+                elif char == "]" and self.in_array:
+                    yield from self._flush(pos)
+                    self.in_array = False
+                    self.closed = self.unwrapped
+            elif self.depth:
+                self.buffer.append(char)
+            elif char == ",":
+                yield from self._flush(pos)
+            elif self.in_array and not char.isspace():
+                self.buffer.append(char)
+
+    def finish(self) -> None:
+        if self.depth or self.quoted or self.buffer:
+            from instructor.v2.core.errors import IncompleteOutputException
+
+            raise IncompleteOutputException(
+                message="The stream ended inside an unfinished item; the output is incomplete."
+            )
+
+
 class IterableBase:
     task_type: ClassVar[type[BaseModel] | None] = None
+
+    @classmethod
+    def _task_scanner(cls) -> _TaskObjects | _TaskValues:
+        task_type = cls.task_type
+        members = (
+            get_args(task_type)
+            if get_origin(task_type) in UNION_ORIGINS
+            else (task_type,)
+        )
+        if any(isinstance(m, type) and issubclass(m, RootModel) for m in members):
+            return _TaskValues()
+        return _TaskObjects()
 
     @classmethod
     def from_streaming_response(
@@ -211,11 +306,11 @@ class IterableBase:
     def tasks_from_chunks(
         cls, json_chunks: Iterable[str], **kwargs: Any
     ) -> Generator[BaseModel, None, None]:
-        scanner = _TaskObjects()
+        scanner = cls._task_scanner()
         for chunk in json_chunks:
             if isinstance(chunk, _ToolCallStart):
                 scanner.finish()
-                scanner = _TaskObjects()
+                scanner = cls._task_scanner()
             for task_json, _ in scanner.feed(chunk):
                 yield cls.extract_cls_task_type(task_json, **kwargs)
         scanner.finish()
@@ -224,11 +319,11 @@ class IterableBase:
     async def tasks_from_chunks_async(
         cls, json_chunks: AsyncGenerator[str, None], **kwargs: Any
     ) -> AsyncGenerator[BaseModel, None]:
-        scanner = _TaskObjects()
+        scanner = cls._task_scanner()
         async for chunk in json_chunks:
             if isinstance(chunk, _ToolCallStart):
                 scanner.finish()
-                scanner = _TaskObjects()
+                scanner = cls._task_scanner()
             for task_json, _ in scanner.feed(chunk):
                 yield cls.extract_cls_task_type(task_json, **kwargs)
         scanner.finish()
