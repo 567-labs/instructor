@@ -202,9 +202,18 @@ class OpenAIProvider(BatchProvider):
             from openai import OpenAI
 
             client = OpenAI()
-            batches = client.batches.list(limit=limit)
-            return [
-                BatchJobInfo.from_openai(batch.model_dump()) for batch in batches.data
-            ]
+            results: list[BatchJobInfo] = []
+            after: str | None = None
+            while len(results) < limit:
+                page_size = min(limit - len(results), 100)
+                page = client.batches.list(limit=page_size, after=after)
+                for batch in page.data:
+                    results.append(BatchJobInfo.from_openai(batch.model_dump()))
+                    if len(results) >= limit:
+                        break
+                if not page.has_more or not page.data:
+                    break
+                after = page.data[-1].id
+            return results
         except Exception as e:
             raise Exception(f"Failed to list OpenAI batches: {e}") from e
