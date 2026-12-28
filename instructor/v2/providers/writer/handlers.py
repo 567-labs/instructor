@@ -292,9 +292,16 @@ class WriterMDJSONHandler(WriterHandlerBase):
                 validation_context,
                 strict,
             )
-        if response.choices[0].finish_reason == "length":
+        choices = getattr(response, "choices", None)
+        if not choices:
+            raise ResponseParsingError(
+                "No choices in Writer response",
+                mode=str(self.mode.value),
+                raw_response=response,
+            )
+        if choices[0].finish_reason == "length":
             raise IncompleteOutputException(last_completion=response)
-        text = response.choices[0].message.content or ""
+        text = choices[0].message.content or ""
         json_str = extract_json_from_codeblock(text)
 
         return response_model.model_validate_json(
@@ -352,9 +359,16 @@ class WriterJSONSchemaHandler(WriterHandlerBase):
                 validation_context,
                 strict,
             )
-        if response.choices[0].finish_reason == "length":
+        choices = getattr(response, "choices", None)
+        if not choices:
+            raise ResponseParsingError(
+                "No choices in Writer response",
+                mode=str(self.mode.value),
+                raw_response=response,
+            )
+        if choices[0].finish_reason == "length":
             raise IncompleteOutputException(last_completion=response)
-        text = response.choices[0].message.content or ""
+        text = choices[0].message.content or ""
         return response_model.model_validate_json(
             text,
             context=validation_context,
