@@ -36,6 +36,7 @@ Documentation:
 - Anthropic Message Batches: https://docs.anthropic.com/en/api/creating-message-batches
 """
 
+from collections.abc import Iterable, Iterator
 from typing import Any, Optional
 
 # Import all public symbols from the modules
@@ -67,6 +68,22 @@ from .request import (
 from .processor import BatchProcessor
 
 
+def _file_rows(lines: Iterable[str]) -> Iterator[str]:
+    # Match content.strip().split("\n") for malformed rows reported as raw_line.
+    # Keep one nonblank row pending so only the last loses trailing whitespace.
+    pending = None
+    for line in lines:
+        if line.isspace():
+            continue
+        if pending is None:
+            line = line.lstrip()
+        else:
+            yield pending
+        pending = line.removesuffix("\n")
+    if pending is not None:
+        yield pending.rstrip()
+
+
 class BatchJob:
     """Legacy BatchJob class for backward compatibility"""
 
@@ -75,20 +92,24 @@ class BatchJob:
         cls, file_path: str, response_model: type[T]
     ) -> tuple[list[T], list[dict[Any, Any]]]:
         with open(file_path, encoding="utf-8") as file:
-            content = file.read()
-        return cls.parse_from_string(content, response_model)
+            return cls._parse_lines(_file_rows(file), response_model)
 
     @classmethod
     def parse_from_string(
         cls, content: str, response_model: type[T]
     ) -> tuple[list[T], list[dict[Any, Any]]]:
         """Enhanced parser that works with all providers using JSON schema"""
+        return cls._parse_lines(content.strip().split("\n"), response_model)
+
+    @classmethod
+    def _parse_lines(
+        cls, lines: Iterable[str], response_model: type[T]
+    ) -> tuple[list[T], list[dict[Any, Any]]]:
         import json
 
         res: list[T] = []
         error_objs: list[dict[Any, Any]] = []
 
-        lines = content.strip().split("\n")
         for line in lines:
             if not line.strip():
                 continue
