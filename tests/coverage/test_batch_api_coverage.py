@@ -62,6 +62,27 @@ def test_batch_file_round_trips_utf8_result_text(tmp_path: Path) -> None:
     assert failures == []
 
 
+@pytest.mark.parametrize("ending", ["", "\n", "\n  \n"])
+def test_batch_file_preserves_error_lines_and_valid_rows(
+    tmp_path: Path, ending: str
+) -> None:
+    message = {"content": json.dumps({"name": "Ada", "age": 30})}
+    row = json.dumps({"response": {"body": {"choices": [{"message": message}]}}})
+    content = f"\n  first  \n{row}\n\n  middle  \n  last  {ending}"
+    path = tmp_path / "results.jsonl"
+    path.write_bytes(content.replace("\n", "\r\n").encode())
+
+    results, errors = BatchJob.parse_from_file(str(path), Person)
+
+    assert (results, errors) == BatchJob.parse_from_string(content, Person)
+    assert results == [Person(name="Ada", age=30)]
+    assert [error["raw_line"] for error in errors] == [
+        "first  ",
+        "  middle  ",
+        "  last",
+    ]
+
+
 class PersonGroup(BaseModel):
     people: list[Person]
 
