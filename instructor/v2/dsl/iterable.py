@@ -24,6 +24,50 @@ class _ToolCallStart(str):
 _TASK_BOUNDARY = re.compile(r"[\[\]{}\\]")
 
 
+class _ClosingGenerator(Generator[Any, None, None]):
+    """Close an owned response even if iteration never starts."""
+
+    def __init__(
+        self, generator: Generator[Any, None, None], close: Callable[[], None]
+    ):
+        self._generator = generator
+        self._close_callback = close
+        self._closed = False
+
+    def __iter__(self) -> _ClosingGenerator:
+        return self
+
+    def __next__(self) -> Any:
+        try:
+            return next(self._generator)
+        except BaseException:
+            self.close()
+            raise
+
+    def send(self, value: None) -> Any:
+        try:
+            return self._generator.send(value)
+        except BaseException:
+            self.close()
+            raise
+
+    def throw(self, typ: Any, val: Any = None, tb: Any = None) -> Any:
+        try:
+            return self._generator.throw(typ, val, tb)
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self._generator.close()
+        finally:
+            self._close_callback()
+
+
 class _TaskObjects:
     """Scan object arguments and the items of a tasks array across chunk boundaries."""
 
@@ -139,14 +183,18 @@ class IterableBase:
     ) -> Generator[BaseModel, None, None]:
         if stream_extractor is None:
             raise ValueError("stream_extractor is required for streaming responses")
-        try:
+
+        def generate() -> Generator[BaseModel, None, None]:
             json_chunks = stream_extractor(completion)
             parser = task_parser or cls.tasks_from_chunks
             yield from parser(json_chunks, **kwargs)
-        finally:
+
+        def close_completion() -> None:
             close = getattr(completion, "close", None)
             if callable(close):
                 close()
+
+        return _ClosingGenerator(generate(), close_completion)
 
     @classmethod
     async def from_streaming_response_async(

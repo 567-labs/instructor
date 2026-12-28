@@ -347,8 +347,10 @@ async def test_async_create_partial_closes_sdk_stream_on_early_exit() -> None:
 
 @pytest.mark.parametrize("mode", [Mode.TOOLS])
 @pytest.mark.parametrize("outcome", ["reuse"])
+@pytest.mark.parametrize("started", [True, False])
 def test_closed_iterable_releases_single_connection_pool(
     stream_endpoint: tuple[str, list[dict[str, Any]]],
+    started: bool,
 ) -> None:
     url, calls = stream_endpoint
     transport = httpx.Client(
@@ -373,7 +375,8 @@ def test_closed_iterable_releases_single_connection_pool(
                 response_model=Item,
                 max_retries=0,
             )
-            assert next(items) == Item(value=1)
+            if started:
+                assert next(items) == Item(value=1)
             items.close()
         assert len(calls) == 2
         assert all(completion.response.is_closed for completion in raw)
