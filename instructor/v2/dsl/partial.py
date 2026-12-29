@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 import types
 import warnings
-from collections.abc import AsyncGenerator, Callable, Generator, Iterable, Mapping
+from collections.abc import AsyncGenerator, Callable, Generator, Iterable, Mapping, Sequence
 from contextvars import ContextVar
 from copy import deepcopy
 from functools import cache
@@ -50,6 +50,15 @@ _processing_models: ContextVar[set[type] | None] = ContextVar(
 )
 
 
+def _strip_annotated(annotation: Any) -> Any:
+    while hasattr(annotation, "__metadata__"):
+        args = get_args(annotation)
+        if not args:
+            break
+        annotation = args[0]
+    return annotation
+
+
 def _unwrap_optional_base_model(annotation: Any) -> type[BaseModel] | None:
     """Return the BaseModel subclass for a type annotation, unwrapping Optional[T].
 
@@ -59,6 +68,7 @@ def _unwrap_optional_base_model(annotation: Any) -> type[BaseModel] | None:
     - Arbitrary ``Union`` with multiple non-None args  →  returns None (ambiguous)
     - Any other annotation  →  returns None
     """
+    annotation = _strip_annotated(annotation)
     if isinstance(annotation, type) and issubclass(annotation, BaseModel):
         return annotation
     origin = get_origin(annotation)
@@ -272,7 +282,7 @@ def _build_partial_object(
 
     # Set missing fields to None or empty nested models
     for field_name, field_info in missing:
-        field_type = field_info.annotation
+        field_type = _strip_annotated(field_info.annotation)
         if not field_info.is_required():
             result[field_name] = _get_partial_default(field_info)
         elif isinstance(field_type, type) and issubclass(field_type, BaseModel):
