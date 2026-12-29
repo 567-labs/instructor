@@ -36,7 +36,7 @@ Documentation:
 - Anthropic Message Batches: https://docs.anthropic.com/en/api/creating-message-batches
 """
 
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 
 # Import all public symbols from the modules
 from .models import (
@@ -74,21 +74,26 @@ class BatchJob:
     def parse_from_file(
         cls, file_path: str, response_model: type[T]
     ) -> tuple[list[T], list[dict[Any, Any]]]:
+        """Parse a JSONL results file a line at a time, without holding it all in memory."""
         with open(file_path, encoding="utf-8") as file:
-            content = file.read()
-        return cls.parse_from_string(content, response_model)
+            return cls._parse_lines(file, response_model)
 
     @classmethod
     def parse_from_string(
         cls, content: str, response_model: type[T]
     ) -> tuple[list[T], list[dict[Any, Any]]]:
         """Enhanced parser that works with all providers using JSON schema"""
+        return cls._parse_lines(content.splitlines(), response_model)
+
+    @classmethod
+    def _parse_lines(
+        cls, lines: Iterable[str], response_model: type[T]
+    ) -> tuple[list[T], list[dict[Any, Any]]]:
         import json
 
         res: list[T] = []
         error_objs: list[dict[Any, Any]] = []
 
-        lines = content.strip().split("\n")
         for line in lines:
             if not line.strip():
                 continue
