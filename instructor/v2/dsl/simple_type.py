@@ -136,6 +136,7 @@ def is_simple_type(
         bool,
         dict,
         set,
+        frozenset,
         tuple,
     }:
         return True
@@ -148,6 +149,7 @@ def is_simple_type(
         list,  # origin of List[T] is list
         dict,
         set,
+        frozenset,
         tuple,
     }:
         return True
