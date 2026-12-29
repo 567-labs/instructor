@@ -8,6 +8,7 @@ import typer
 from openai import OpenAI
 from rich.console import Console
 from rich.table import Table
+from rich.text import Text
 
 client: Optional[OpenAI] = None
 app = typer.Typer()
@@ -37,7 +38,7 @@ def generate_file_table(files: builtins.list[openai.types.FileObject]) -> Table:
             file.id,
             str(file.bytes),
             str(datetime.fromtimestamp(file.created_at)),
-            file.filename,
+            Text(file.filename),
             file.purpose,
         )
 
