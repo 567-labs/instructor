@@ -197,3 +197,51 @@ def test_short_quote_edit_budget(quote: str, source: str, expected: list[str]) -
         {"substring_quotes": [quote]}, context={"context": source}
     )
     assert answer.substring_quotes == expected
+
+
+def test_multi_chunk_quotes_keep_input_order() -> None:
+    """Quotes resolved from several chunks stay in the order they were given,
+    not grouped by the chunk each quote was found in."""
+    answer = Answer.model_validate(
+        {"substring_quotes": ["Jason is 20 years old", "Betty was a student"]},
+        context={"context": ["Betty was a student.", "Jason is 20 years old."]},
+    )
+    assert answer.substring_quotes == ["Jason is 20 years old", "Betty was a student"]
+
+
+def test_quote_present_in_multiple_chunks_is_kept_once() -> None:
+    """substring_quotes are documented as unique: a quote found in more than
+    one chunk must not be duplicated."""
+    answer = Answer.model_validate(
+        {"substring_quotes": ["Jason was a student"]},
+        context={
+            "context": [
+                "Jason was a student.",
+                "Jason was a student. Jason is 20 years old.",
+            ]
+        },
+    )
+    assert answer.substring_quotes == ["Jason was a student"]
+
+
+def test_repeated_quote_is_kept_once() -> None:
+    answer = Answer.model_validate(
+        {"substring_quotes": ["Jason was a student", "Jason was a student"]},
+        context={"context": "Jason was a student."},
+    )
+    assert answer.substring_quotes == ["Jason was a student"]
+
+
+def test_exact_match_in_later_chunk_beats_fuzzy_match_in_earlier_chunk() -> None:
+    """A quote that appears verbatim in a later chunk resolves to itself, not
+    to a fuzzy near-match from an earlier chunk."""
+    answer = Answer.model_validate(
+        {"substring_quotes": ["Jason was a student"]},
+        context={
+            "context": [
+                "Jason was a studant.",
+                "Jason was a student.",
+            ]
+        },
+    )
+    assert answer.substring_quotes == ["Jason was a student"]
