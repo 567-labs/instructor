@@ -391,6 +391,9 @@ class VertexAIToolsHandler(VertexAIHandlerBase):
                 validation_context,
                 strict,
             )
+        if is_truncated_at_max_tokens(response):
+            raise IncompleteOutputException(last_completion=response)
+
         if isinstance(response_model, ParallelBase):
             parallel_model = cast(ParallelBase[Any], response_model)
             return parallel_model.from_response(
@@ -399,8 +402,6 @@ class VertexAIToolsHandler(VertexAIHandlerBase):
                 validation_context=validation_context,
                 strict=strict,
             )
-        if is_truncated_at_max_tokens(response):
-            raise IncompleteOutputException(last_completion=response)
         parsed = parse_vertexai_tools(response_model, response, validation_context)
         return self._finalize(response_model, response, parsed)
 
@@ -485,6 +486,9 @@ class VertexAIParallelToolsHandler(VertexAIHandlerBase):
         stream: bool = False,  # noqa: ARG002
         is_async: bool = False,  # noqa: ARG002
     ) -> Any:
+        if is_truncated_at_max_tokens(response):
+            raise IncompleteOutputException(last_completion=response)
+
         if isinstance(response_model, ParallelBase):
             parallel_model = cast(ParallelBase[Any], response_model)
             return parallel_model.from_response(
