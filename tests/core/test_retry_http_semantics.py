@@ -30,6 +30,7 @@ class Reply:
     content: str = '{"value": 7}'
     delay: float = 0
     retry_after: float = 0.001
+    malformed_body: bool = False
 
 
 class Endpoint:
@@ -82,7 +83,7 @@ def endpoint(request: pytest.FixtureRequest) -> Iterator[Endpoint]:
                         }
                     ],
                 }
-            encoded = json.dumps(payload).encode()
+            encoded = b"{" if reply.malformed_body else json.dumps(payload).encode()
             try:
                 self.send_response(reply.status)
                 self.send_header("Content-Type", "application/json")
@@ -233,6 +234,7 @@ def test_http_attempts(
         if error_type is not InstructorRetryException:
             assert type(result.__cause__).__name__ == error_type.__name__
             assert len(events["completion:error"]) == 1
+            assert events["completion:error"][0][1]["is_last_attempt"] is True
         assert events["completion:last_attempt"][0][1]["attempt_number"] == attempts
     successful_http = sum(
         statuses[min(i, len(statuses) - 1)] == 200 for i in range(http_calls)
@@ -249,6 +251,27 @@ def test_http_attempts(
         f"provider={endpoint.provider} async={asynchronous} statuses={statuses} "
         f"instructor={attempts} http={http_calls} success={error_type is None} seconds={elapsed:.4f}"
     )
+
+
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize("exhausted", [False, True], ids=["recovers", "exhausted"])
+def test_sdk_json_error_reports_retry_state(
+    endpoint: Endpoint, asynchronous: bool, exhausted: bool
+) -> None:
+    # Break the HTTP response itself, before the SDK can return a completion.
+    endpoint.replies = [Reply(malformed_body=True), Reply(malformed_body=exhausted)]
+    result, events, _ = asyncio.run(extract(endpoint, asynchronous, 0, retries=1))
+
+    assert len(endpoint.requests) == 2
+    errors = events["completion:error"]
+    assert all(isinstance(error, json.JSONDecodeError) for (error,), _ in errors)
+    if exhausted:
+        assert isinstance(result, InstructorRetryException)
+        assert [meta["is_last_attempt"] for _, meta in errors] == [False, True]
+    else:
+        assert result.value == 7
+        assert [meta["is_last_attempt"] for _, meta in errors] == [False]
+        assert not events["completion:last_attempt"]
 
 
 @pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
