@@ -328,6 +328,5 @@ def test_frozenset_is_simple_type():
 
     prepared = cast(type[BaseModel], prepare_response_model(frozenset[int]))
     assert "content" in prepared.model_fields
-    assert prepared.model_validate({"content": [1, 2, 2]}).content == frozenset(
-        {1, 2}
-    )
+    validated = prepared.model_validate({"content": [1, 2, 2]})
+    assert validated.model_dump()["content"] == frozenset({1, 2})
