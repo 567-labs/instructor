@@ -315,12 +315,13 @@ def _build_partial_value(
             return model.model_validate(value, **kwargs)
         return _build_partial_object(value, model, tracker, path, **kwargs)
 
+    annotation = _strip_annotated(annotation)
     origin = get_origin(annotation)
     args = get_args(annotation)
     if origin in UNION_ORIGINS:
         non_none = [arg for arg in args if arg is not type(None)]
         if len(non_none) == 1:
-            annotation = non_none[0]
+            annotation = _strip_annotated(non_none[0])
             origin, args = get_origin(annotation), get_args(annotation)
     if origin is list and args and isinstance(value, list):
         return [
