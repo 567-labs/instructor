@@ -71,13 +71,15 @@ class WireResult(BaseModel):
     item_id: str
 
 
-def _wire_response(item_id: str | None, signature: bytes):
+def _wire_response(item_id: str | None, signature: bytes, call_id: str | None = None):
     thought = types.Part.from_text(text="checking")
     thought.thought = True
-    function_call = types.Part.from_function_call(
-        name="WireResult", args={"item_id": item_id}
+    function_call = types.Part(
+        function_call=types.FunctionCall(
+            id=call_id, name="WireResult", args={"item_id": item_id}
+        ),
+        thought_signature=signature,
     )
-    function_call.thought_signature = signature
     return types.GenerateContentResponse(
         candidates=[
             types.Candidate(
@@ -125,6 +127,7 @@ def _assert_retry_history(
         assert function_response_content.role != "tool"
         function_response = function_response_content.parts[0].function_response
         assert function_response.name == "WireResult"
+        assert function_response.id == expected_content.parts[1].function_call.id
         assert "Validation Error found" in function_response.response["error"]
 
 
@@ -150,7 +153,7 @@ def test_genai_invalid_then_valid_preserves_signed_wire_history(monkeypatch):
 
 def test_genai_three_invalid_attempts_preserve_bound(monkeypatch):
     invalid = [
-        _wire_response(None, f"invalid-signature-{attempt}".encode())
+        _wire_response(None, f"invalid-signature-{attempt}".encode(), f"call-{attempt}")
         for attempt in range(1, 4)
     ]
     RetryClient.responses = invalid

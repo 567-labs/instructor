@@ -82,6 +82,9 @@ def reask_genai_tools(
         name=function_call.name,
         response={"error": error_msg},
     )
+    call_id = getattr(function_call, "id", None)
+    if call_id is not None and function_response_part.function_response is not None:
+        function_response_part.function_response.id = call_id
     kwargs["contents"].append(function_call_content)
     kwargs["contents"].append(
         types.Content(role="user", parts=[function_response_part])
