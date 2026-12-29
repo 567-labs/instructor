@@ -47,7 +47,7 @@ class _TypedDictModel(BaseModel):
         if not info.round_trip:
             return values
         # Cache round trips need original keys and must not invent omitted keys.
-        return {
+        result = {
             (
                 name
                 if info.context is _CACHE_FIELD_NAMES_CONTEXT
@@ -58,6 +58,9 @@ class _TypedDictModel(BaseModel):
             if (key := (field.serialization_alias or name) if info.by_alias else name)
             in values
         }
+        if self.model_extra:
+            result.update({k: values[k] for k in self.model_extra if k in values})
+        return result
 
 
 def _typed_dict_to_model(typed_dict: type[Any]) -> type[BaseModel]:
@@ -104,9 +107,17 @@ def _typed_dict_to_model(typed_dict: type[Any]) -> type[BaseModel]:
             default = Field(default=default, alias=name)
         fields[field_name] = (annotation, default)
 
+    base = _TypedDictModel
+    if config := getattr(typed_dict, "__pydantic_config__", None):
+        # Pydantic 2.8 disallows passing both __config__ and __base__ to create_model.
+        class ConfiguredTypedDictModel(_TypedDictModel):
+            model_config = config
+
+        base = ConfiguredTypedDictModel
+
     return _create_dynamic_model(
         getattr(typed_dict, "__name__", "TypedDictModel"),
-        __base__=_TypedDictModel,
+        __base__=base,
         **fields,
     )
 
