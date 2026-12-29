@@ -80,10 +80,23 @@ class CitationMixin(BaseModel):
                 "Citation context must be text or a list/tuple of text chunks"
             )
 
-        # Search each source independently; joined chunks can invent cross-source quotes.
-        self.substring_quotes = [
-            chunk[start:end] for chunk in chunks for start, end in self.get_spans(chunk)
-        ]
+        # Search each source independently; joined chunks can invent cross-source
+        # quotes. Resolve quotes in the order they were given, keep each unique
+        # resolved quote once (a quote may appear in several chunks), and prefer
+        # an exact match in any chunk over a fuzzy match in an earlier chunk.
+        resolved: list[str] = []
+        for quote in self.substring_quotes:
+            match = quote if any(quote and quote in chunk for chunk in chunks) else None
+            if match is None:
+                for chunk in chunks:
+                    span = next(self._get_span(quote, chunk), None)
+                    if span is not None:
+                        match = chunk[span[0] : span[1]]
+                        break
+            if match is not None and match not in resolved:
+                resolved.append(match)
+
+        self.substring_quotes = resolved
         return self
 
     def _get_span(
