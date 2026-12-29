@@ -4,29 +4,34 @@ from types import SimpleNamespace
 
 import pytest
 from openai.types import FileObject
+from rich.console import Console
 
 
 def _unexpected_poll(_seconds):
     raise AssertionError("Polling continued after a terminal file error")
 
 
-def test_generate_file_table_uses_attribute_access() -> None:
+def test_generate_file_table_displays_file_id_and_literal_filename() -> None:
     from instructor.cli.files import generate_file_table
 
     file = FileObject(
         id="file-abc123",
         bytes=1024,
         created_at=1700000000,
-        filename="training.jsonl",
+        filename="training[final].jsonl",
         object="file",
         purpose="fine-tune",
         status="processed",
     )
 
     table = generate_file_table([file])
-
     rendered_first_column = table.columns[0]._cells
     assert list(rendered_first_column) == ["file-abc123"]
+
+    console = Console(width=120, color_system=None)
+    with console.capture() as output:
+        console.print(table)
+    assert file.filename in output.get()
 
 
 def test_upload_stops_when_file_processing_fails(monkeypatch, tmp_path) -> None:
