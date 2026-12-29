@@ -251,7 +251,7 @@ def retry_sync_v2(
                                 is_last_attempt=(
                                     max_attempts is not None
                                     and (
-                                        not isinstance(e, ValidationError)
+                                        not isinstance(e, _RETRYABLE_PARSE_ERRORS)
                                         or attempt_number >= max_attempts
                                     )
                                 ),
@@ -572,7 +572,7 @@ async def retry_async_v2(
                                 is_last_attempt=(
                                     max_attempts is not None
                                     and (
-                                        not isinstance(e, ValidationError)
+                                        not isinstance(e, _RETRYABLE_PARSE_ERRORS)
                                         or attempt_number >= max_attempts
                                     )
                                 ),
