@@ -318,3 +318,16 @@ def test_list_of_model_three_way_union_generates_clean_name():
     prepared = prepare_response_model(list[A | B | C])
     assert prepared is not None
     assert prepared.__name__ == "IterableAOrBOrC"
+
+
+def test_frozenset_is_simple_type():
+    """frozenset routes through the content adapter like set (#3311)."""
+
+    assert is_simple_type(frozenset)
+    assert is_simple_type(frozenset[int])
+
+    prepared = cast(type[BaseModel], prepare_response_model(frozenset[int]))
+    assert "content" in prepared.model_fields
+    assert prepared.model_validate({"content": [1, 2, 2]}).content == frozenset(
+        {1, 2}
+    )
