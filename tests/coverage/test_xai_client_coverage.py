@@ -12,7 +12,7 @@ import pytest
 pytest.importorskip("xai_sdk")
 
 from openai.types.chat import ChatCompletionMessageParam
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationInfo, field_validator
 from xai_sdk import chat as xchat
 from xai_sdk.aio.client import Client as XAIAsyncClient
 from xai_sdk.sync.client import Client as XAISyncClient
@@ -914,3 +914,105 @@ def test_deprecated_xai_modes_warn_and_normalize(
         wrapped, _ = sync_client(SyncChat(), mode=deprecated_mode)
 
     assert wrapped.mode is replacement
+
+
+class ContextCheckedAnswer(BaseModel):
+    """Answer model that validates against Pydantic validation context."""
+
+    answer: int
+
+    @field_validator("answer")
+    @classmethod
+    def check_context(cls, v: int, info: ValidationInfo) -> int:
+        if not info.context or "multiplier" not in info.context:
+            raise ValueError("Missing validation context")
+        return v * info.context["multiplier"]
+
+
+@pytest.mark.parametrize("context_kwarg", ["context", "validation_context"])
+@pytest.mark.parametrize(
+    ("mode", "sampled"),
+    [
+        (
+            Mode.TOOLS,
+            SimpleNamespace(
+                tool_calls=[tool_call("ContextCheckedAnswer", '{"answer": 6}')]
+            ),
+        ),
+        (
+            Mode.TOOLS,
+            SimpleNamespace(tool_calls=[], text='```json\n{"answer": 6}\n```'),
+        ),
+        (
+            Mode.MD_JSON,
+            SimpleNamespace(text='```json\n{"answer": 6}\n```'),
+        ),
+    ],
+)
+def test_sync_passes_validation_context_to_model_validation(
+    mode: Mode, sampled: Any, context_kwarg: str
+) -> None:
+    wrapped, _ = sync_client(SyncChat(sampled=sampled), mode=mode)
+
+    if context_kwarg == "context":
+        result = wrapped.create(
+            response_model=ContextCheckedAnswer,
+            messages=MESSAGES,
+            model="grok",
+            context={"multiplier": 7},
+        )
+    else:
+        result = wrapped.create(
+            response_model=ContextCheckedAnswer,
+            messages=MESSAGES,
+            model="grok",
+            validation_context={"multiplier": 7},
+        )
+
+    assert isinstance(result, ContextCheckedAnswer)
+    assert result.answer == 42
+
+
+@pytest.mark.parametrize("context_kwarg", ["context", "validation_context"])
+@pytest.mark.parametrize(
+    ("mode", "sampled"),
+    [
+        (
+            Mode.TOOLS,
+            SimpleNamespace(
+                tool_calls=[tool_call("ContextCheckedAnswer", '{"answer": 6}')]
+            ),
+        ),
+        (
+            Mode.TOOLS,
+            SimpleNamespace(tool_calls=[], text='```json\n{"answer": 6}\n```'),
+        ),
+        (
+            Mode.MD_JSON,
+            SimpleNamespace(text='```json\n{"answer": 6}\n```'),
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_async_passes_validation_context_to_model_validation(
+    mode: Mode, sampled: Any, context_kwarg: str
+) -> None:
+    wrapped, _ = async_client(AsyncChat(sampled=sampled), mode=mode)
+
+    if context_kwarg == "context":
+        result = await wrapped.create(
+            response_model=ContextCheckedAnswer,
+            messages=MESSAGES,
+            model="grok",
+            context={"multiplier": 7},
+        )
+    else:
+        result = await wrapped.create(
+            response_model=ContextCheckedAnswer,
+            messages=MESSAGES,
+            model="grok",
+            validation_context={"multiplier": 7},
+        )
+
+    assert isinstance(result, ContextCheckedAnswer)
+    assert result.answer == 42
