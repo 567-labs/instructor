@@ -43,12 +43,26 @@ def _response_text(response: Any) -> str | None:
         return None
 
 
+def _prepare_reask_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
+    """Return a shallow copy of kwargs with a fresh mutable contents list."""
+    new_kwargs = kwargs.copy()
+    existing_contents = new_kwargs.get("contents")
+    if existing_contents is None:
+        new_kwargs["contents"] = []
+    elif isinstance(existing_contents, (list, tuple)):
+        new_kwargs["contents"] = list(existing_contents)
+    else:
+        new_kwargs["contents"] = [existing_contents]
+    return new_kwargs
+
+
 def reask_gemini_tools(
     kwargs: dict[str, Any],
     response: Any,
     exception: Exception,
 ):
     """Build a Gemini tool reask payload after validation failure."""
+    kwargs = _prepare_reask_kwargs(kwargs)
     try:
         parts = getattr(response, "parts", None) or []
     except ValueError:
@@ -111,6 +125,7 @@ def reask_gemini_json(
     exception: Exception,
 ):
     """Build a Gemini JSON reask payload after validation failure."""
+    kwargs = _prepare_reask_kwargs(kwargs)
     text = _response_text(response) or "<no readable text in the previous response>"
     kwargs["contents"].append(
         {
