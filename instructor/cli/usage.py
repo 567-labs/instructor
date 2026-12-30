@@ -17,11 +17,12 @@ from instructor._types._alias import ModelNames
 app = typer.Typer()
 console = Console()
 
-api_key = os.environ.get("OPENAI_API_KEY")
+api_key: str | None = None
 
 
 async def fetch_usage(date: str) -> dict[str, Any]:
-    headers = {"Authorization": f"Bearer {api_key}"}
+    current_api_key = api_key or os.environ.get("OPENAI_API_KEY")
+    headers = {"Authorization": f"Bearer {current_api_key}"}
     url = f"https://api.openai.com/v1/usage?date={date}"
     async with aiohttp.ClientSession() as session:
         async with session.get(url, headers=headers) as resp:
