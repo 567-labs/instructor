@@ -4,12 +4,13 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from enum import Enum
-from typing import Annotated, Any, Literal, Union, List, cast, get_origin, get_args  # noqa: UP035
+from typing import Annotated, Any, Literal, NewType, Union, List, cast, get_origin, get_args  # noqa: UP035
 from uuid import UUID
 
 import pytest
 from pydantic import BaseModel, Field
 from pydantic_core import core_schema
+from typing_extensions import TypeAliasType
 
 from instructor.dsl import is_simple_type, Partial
 from instructor.utils.core import prepare_response_model
@@ -318,3 +319,102 @@ def test_list_of_model_three_way_union_generates_clean_name():
     prepared = prepare_response_model(list[A | B | C])
     assert prepared is not None
     assert prepared.__name__ == "IterableAOrBOrC"
+
+
+def test_list_of_scalar_type_alias_and_newtype_uses_content_adapter():
+    from instructor.v2.dsl.iterable import IterableBase
+
+    UserId = TypeAliasType("UserId", int)
+    OrderId = NewType("OrderId", int)
+
+    for hint, iterable_name in (
+        (list[UserId], "IterableUserId"),
+        (list[OrderId], "IterableOrderId"),
+    ):
+        assert is_simple_type(hint)
+        prepared = cast(type[BaseModel], prepare_response_model(hint))
+        assert "content" in prepared.model_fields
+        assert prepared.model_validate({"content": [123]}).model_dump()["content"] == [
+            123
+        ]
+        assert prepared.__name__ != iterable_name
+
+    class Item(BaseModel):
+        value: int
+
+    assert not is_simple_type(list[Item])
+    prepared_item = cast(type[BaseModel], prepare_response_model(list[Item]))
+    assert issubclass(prepared_item, IterableBase)
+    assert "tasks" in prepared_item.model_fields
+
+
+def test_list_of_base_model_aliases_stays_iterable():
+    from instructor.v2.dsl.iterable import IterableBase
+
+    class Item(BaseModel):
+        value: int
+
+    class Other(BaseModel):
+        name: str
+
+    ItemAlias = TypeAliasType("ItemAlias", Item)
+    NewItem = NewType("NewItem", Item)
+    UnionAlias = TypeAliasType("UnionAlias", Item | Other)
+
+    assert not is_simple_type(list[ItemAlias])
+    assert not is_simple_type(list[NewItem])
+
+    for hint in (
+        list[ItemAlias],
+        list[NewItem],
+        list[ItemAlias | Other],
+        list[UnionAlias],
+    ):
+        prepared = cast(type[BaseModel], prepare_response_model(hint))
+        assert issubclass(prepared, IterableBase)
+        assert "tasks" in prepared.model_fields
+        assert "content" not in prepared.model_fields
+
+
+def test_list_of_base_model_aliases_parse_items():
+    class Item(BaseModel):
+        value: int
+
+    class Other(BaseModel):
+        name: str
+
+    ItemAlias = TypeAliasType("ItemAlias", Item)
+    NewItem = NewType("NewItem", Item)
+    UnionAlias = TypeAliasType("UnionAlias", Item | Other)
+
+    for hint in (list[ItemAlias], list[NewItem]):
+        prepared = cast(Any, prepare_response_model(hint))
+        assert prepared.extract_cls_task_type('{"value": 1}') == Item(value=1)
+        assert list(
+            prepared.tasks_from_chunks(['{"tasks": [{"value": 1}, {"value": 2}]}'])
+        ) == [Item(value=1), Item(value=2)]
+        assert prepared.model_validate_json('{"tasks": [{"value": 1}]}').tasks == [
+            Item(value=1)
+        ]
+
+    for hint in (list[UnionAlias], list[ItemAlias | Other]):
+        prepared = cast(Any, prepare_response_model(hint))
+        assert prepared.extract_cls_task_type('{"value": 1}') == Item(value=1)
+        assert prepared.extract_cls_task_type('{"name": "a"}') == Other(name="a")
+        assert list(
+            prepared.tasks_from_chunks(['{"tasks": [{"value": 1}, {"name": "a"}]}'])
+        ) == [Item(value=1), Other(name="a")]
+        assert prepared.model_validate_json(
+            '{"tasks": [{"value": 1}, {"name": "a"}]}'
+        ).tasks == [Item(value=1), Other(name="a")]
+
+
+def test_list_of_non_pydantic_alias_not_simple():
+    class CustomClass:
+        pass
+
+    CustomAlias = TypeAliasType("CustomAlias", CustomClass)
+    CustomNew = NewType("CustomNew", CustomClass)
+
+    assert not is_simple_type(list[CustomAlias])
+    assert not is_simple_type(list[CustomNew])

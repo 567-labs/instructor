@@ -118,6 +118,9 @@ def is_simple_type(typehint: type[T]) -> bool:
 
 
 def _is_structured_item(item: Any) -> bool:
+    from instructor.v2.dsl.simple_type import _unwrap_type_alias
+
+    item = _unwrap_type_alias(item)
     if is_typed_dict(item) or (
         get_origin(item) is None
         and inspect.isclass(item)
@@ -130,8 +133,9 @@ def _is_structured_item(item: Any) -> bool:
 
 
 def _prepare_iterable_item(item: Any) -> Any:
-    from instructor.v2.dsl.simple_type import has_pydantic_schema
+    from instructor.v2.dsl.simple_type import _unwrap_type_alias, has_pydantic_schema
 
+    item = _unwrap_type_alias(item)
     if is_typed_dict(item):
         return _typed_dict_to_model(item)
     if get_origin(item) in UNION_ORIGINS and _is_structured_item(item):
