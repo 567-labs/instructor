@@ -1,6 +1,9 @@
 from __future__ import annotations
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal
 from inspect import isclass
 import typing
+from uuid import UUID
 from pydantic import BaseModel, TypeAdapter, create_model
 from pydantic.errors import PydanticSchemaGenerationError
 from enum import Enum
@@ -134,6 +137,13 @@ def is_simple_type(
         int,
         float,
         bool,
+        bytes,
+        date,
+        datetime,
+        time,
+        timedelta,
+        Decimal,
+        UUID,
         dict,
         set,
         tuple,

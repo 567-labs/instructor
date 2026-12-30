@@ -1,7 +1,7 @@
 import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from enum import Enum
 from typing import Annotated, Any, Literal, Union, List, cast, get_origin, get_args  # noqa: UP035
@@ -318,3 +318,35 @@ def test_list_of_model_three_way_union_generates_clean_name():
     prepared = prepare_response_model(list[A | B | C])
     assert prepared is not None
     assert prepared.__name__ == "IterableAOrBOrC"
+
+
+@pytest.mark.parametrize(
+    ("annotation", "payload", "expected"),
+    [
+        (Decimal, "12.30", Decimal("12.30")),
+        (date, "2026-12-29", date(2026, 12, 29)),
+        (
+            datetime,
+            "2026-12-29T20:08:56",
+            datetime(2026, 12, 29, 20, 8, 56),
+        ),
+        (time, "20:08:56", time(20, 8, 56)),
+        (timedelta, "PT1M30S", timedelta(seconds=90)),
+        (
+            UUID,
+            "12345678-1234-5678-1234-567812345678",
+            UUID("12345678-1234-5678-1234-567812345678"),
+        ),
+        (bytes, "hello", b"hello"),
+    ],
+)
+def test_stdlib_scalar_types_are_simple(annotation, payload, expected):
+    """Bare stdlib scalars route through the content adapter like list[Decimal]."""
+
+    assert is_simple_type(annotation)
+
+    prepared = cast(type[BaseModel], prepare_response_model(annotation))
+    assert prepared is not None
+    assert "content" in prepared.model_fields
+    validated = prepared.model_validate({"content": payload})
+    assert validated.content == expected  # type: ignore[attr-defined]
