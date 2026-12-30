@@ -1,8 +1,8 @@
 """Tests for the new schema_utils functions."""
 
 import pytest
-from pydantic import BaseModel, Field
-from typing import Optional
+from pydantic import BaseModel, ConfigDict, Field, RootModel
+from typing import Any, Optional
 
 from instructor.processing.schema import (
     generate_openai_schema,
@@ -284,6 +284,119 @@ def test_make_strict_schema_nested_and_optionals():
     assert inner_def["additionalProperties"] is False
     assert sorted(inner_def["required"]) == ["field_a", "field_b"]
     assert "default" not in inner_def["properties"]["field_b"]
+
+
+def test_generate_openai_and_anthropic_schema_for_root_models_with_docstrings() -> None:
+    """RootModel schemas without top-level properties should not fail docstring enrichment."""
+
+    class Document(BaseModel):
+        title: str
+        body: str
+
+    class RootDocumentWithDoc(RootModel[Document]):
+        """Document root wrapper.
+
+        Args:
+            root: The wrapped document.
+        """
+
+    class RootStringWithDoc(RootModel[str]):
+        """String identifier.
+
+        Args:
+            root: The identifier string.
+        """
+
+    class RootListWithDoc(RootModel[list[int]]):
+        """Integer list wrapper.
+
+        Args:
+            root: The list of integer IDs.
+        """
+
+    doc_schema = generate_openai_schema(RootDocumentWithDoc)
+    assert doc_schema["name"] == "RootDocumentWithDoc"
+    assert "Document root wrapper" in doc_schema["description"]
+    assert doc_schema["parameters"]["$ref"] == "#/$defs/Document"
+    assert "required" not in doc_schema["parameters"]
+
+    doc_anthropic = generate_anthropic_schema(RootDocumentWithDoc)
+    assert doc_anthropic["name"] == "RootDocumentWithDoc"
+    assert doc_anthropic["input_schema"] == RootDocumentWithDoc.model_json_schema()
+
+    str_schema = generate_openai_schema(RootStringWithDoc)
+    assert str_schema["name"] == "RootStringWithDoc"
+    assert str_schema["parameters"] == {"type": "string"}
+
+    list_schema = generate_openai_schema(RootListWithDoc)
+    assert list_schema["name"] == "RootListWithDoc"
+    assert list_schema["parameters"] == {
+        "items": {"type": "integer"},
+        "type": "array",
+    }
+
+
+def test_generate_openai_schema_falls_back_to_model_name_when_title_missing() -> None:
+    """Missing schema title should fall back to model.__name__."""
+
+    def drop_title(schema: dict[str, Any]) -> None:
+        schema.pop("title", None)
+
+    class UntitledModel(BaseModel):
+        model_config = ConfigDict(json_schema_extra=drop_title)
+        value: int
+
+    schema = generate_openai_schema(UntitledModel)
+    assert schema["name"] == "UntitledModel"
+    assert schema["parameters"]["required"] == ["value"]
+
+
+def test_generate_openai_schema_empty_object_and_boolean_property() -> None:
+    """Empty BaseModels keep required=[], and boolean property schemas skip docstring enrichment."""
+
+    class EmptyModel(BaseModel):
+        pass
+
+    empty_schema = generate_openai_schema(EmptyModel)
+    assert empty_schema["parameters"]["required"] == []
+
+    def set_bool_property(schema: dict[str, Any]) -> None:
+        schema["properties"]["flag"] = True
+
+    class BoolPropertyModel(BaseModel):
+        """Model with boolean JSON Schema property.
+
+        Args:
+            flag: Any value allowed.
+        """
+
+        model_config = ConfigDict(json_schema_extra=set_bool_property)
+        flag: Any
+
+    bool_schema = generate_openai_schema(BoolPropertyModel)
+    assert bool_schema["parameters"]["properties"]["flag"] is True
+
+
+def test_openai_tools_handler_supports_root_model_with_docstring() -> None:
+    """OpenAIToolsHandler.prepare_request works when a RootModel has parameter docs."""
+    from instructor.v2.providers.openai.handlers import OpenAIToolsHandler
+
+    class Document(BaseModel):
+        title: str
+
+    class RootDocument(RootModel[Document]):
+        """Document wrapper.
+
+        Args:
+            root: Document payload.
+        """
+
+    _, prepared = OpenAIToolsHandler().prepare_request(
+        RootDocument,
+        {"messages": [{"role": "user", "content": "Extract the document"}]},
+    )
+    assert prepared["tools"][0]["function"]["name"] == "RootDocument"
+    assert prepared["tool_choice"]["function"]["name"] == "RootDocument"
 
 
 if __name__ == "__main__":
