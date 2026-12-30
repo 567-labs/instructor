@@ -11,6 +11,13 @@ def process_message(
     apply_template: Callable[[str, dict[str, Any]], str],
 ) -> Any:
     """Apply templates to GenAI Content parts."""
+    if (
+        not hasattr(message, "parts")
+        or not hasattr(message, "role")
+        or message.parts is None
+    ):
+        return message
+
     from google.genai import types
 
     return types.Content(
