@@ -126,3 +126,53 @@ This example applies to non-streaming responses with a `usage` attribute;
 Google responses use `usage_metadata`, and native xAI follows a separate path.
 A local response-cache hit can restore historical completion usage without a
 new provider request. It is different from provider prompt caching.
+
+## Export usage for each validation attempt
+
+Suppose the first response uses 15 tokens and fails validation. The next
+response uses 27 tokens and passes. To price the two attempts separately,
+export 15 and 27. The final cumulative count of 42 already includes both.
+
+For non-streaming OpenAI Chat Completions, serialize the usage inside the
+response hook. This script reserves standard output for JSON Lines and
+leaves out messages, generated content and request IDs.
+
+```python
+import warnings
+
+import instructor
+from openai.types.chat import ChatCompletion
+
+client = instructor.from_provider("openai/gpt-6-luna")
+
+
+def export_attempt(response: ChatCompletion) -> None:
+    if response.usage is None:
+        warnings.warn("Missing usage for one attempt.", stacklevel=2)
+        return
+    print(
+        response.model_dump_json(
+            include={"model", "object", "service_tier", "usage"}, exclude_none=True
+        )
+    )
+
+
+client.on("completion:response", export_attempt)
+age = client.create(
+    response_model=int,
+    messages=[{"role": "user", "content": "Extract the age: Jason is 25."}],
+    max_retries=1,
+)
+```
+
+Save this as `extract.py`, set `OPENAI_API_KEY` and run
+`python extract.py > attempts.jsonl` in a private directory. The extraction
+uses the API and can incur charges. The hook sees returned responses, so
+SDK transport retries without a completion do not produce extra rows.
+
+For example, [Reduce AI Costs](https://github.com/cheaper-inference/reduce-ai-costs)
+can compare these counts with Cheaper Inference rates. Run
+`reduce-ai-costs --usage attempts.jsonl --format openai` in the private
+directory. It scans that directory locally and fetches public prices.
+Add `--catalog FILE` to use an offline snapshot. Check for missing usage
+and unmatched models before treating the estimate as representative.
