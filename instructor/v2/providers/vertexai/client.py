@@ -61,7 +61,8 @@ def from_vertexai(
 ) -> Instructor | AsyncInstructor:
     from instructor.v2.core.registry import mode_registry, normalize_mode
 
-    if kwargs.pop("_async", False):
+    if "_async" in kwargs:
+        legacy_async = kwargs.pop("_async")
         if use_async is not None:
             from instructor.v2.core.errors import ConfigurationError
 
@@ -73,7 +74,7 @@ def from_vertexai(
             DeprecationWarning,
             stacklevel=2,
         )
-        use_async = True
+        use_async = bool(legacy_async)
 
     normalized_mode = normalize_mode(Provider.VERTEXAI, mode)
     if not mode_registry.is_registered(Provider.VERTEXAI, normalized_mode):
