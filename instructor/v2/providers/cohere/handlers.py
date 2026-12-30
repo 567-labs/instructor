@@ -424,7 +424,16 @@ class CohereMDJSONHandler(CohereHandlerBase):
             # V2 format: append to last message
             if new_kwargs["messages"]:
                 last_msg = new_kwargs["messages"][-1]
-                last_msg["content"] = f"{last_msg.get('content', '')}\n\n{instruction}"
+                content = last_msg.get("content")
+                if isinstance(content, list):
+                    last_msg["content"] = [
+                        *content,
+                        {"type": "text", "text": instruction},
+                    ]
+                elif isinstance(content, str) and content:
+                    last_msg["content"] = f"{content}\n\n{instruction}"
+                else:
+                    last_msg["content"] = instruction
         else:
             # V1 format: append to message
             message = new_kwargs.get("message", "")
