@@ -46,19 +46,27 @@ def generate_openai_schema(model: type[BaseModel]) -> dict[str, Any]:
     docstring = parse(model.__doc__ or "")
     parameters = {k: v for k, v in schema.items() if k not in ("title", "description")}
 
-    for param in docstring.params:
-        if (name := param.arg_name) in parameters["properties"] and (
-            description := param.description
-        ):
-            if "description" not in parameters["properties"][name]:
-                parameters["properties"][name]["description"] = description
+    properties = parameters.get("properties")
+    if isinstance(properties, dict):
+        for param in docstring.params:
+            if (name := param.arg_name) in properties and (
+                description := param.description
+            ):
+                prop = properties[name]
+                if isinstance(prop, dict) and "description" not in prop:
+                    prop["description"] = description
 
     # Reuse Pydantic's own required set, which excludes any field that has a
     # default -- whether that default is a plain value (``default=``) or a
     # ``default_factory=``. Deriving it from the presence of a ``"default"``
     # key in each property missed default_factory fields (whose defaults are
     # never emitted into the JSON schema) and wrongly marked them required.
-    parameters["required"] = sorted(schema.get("required", []))
+    if (
+        "required" in schema
+        or isinstance(properties, dict)
+        or parameters.get("type") == "object"
+    ):
+        parameters["required"] = sorted(schema.get("required", []))
 
     if "description" not in schema:
         schema["description"] = (
@@ -68,7 +76,7 @@ def generate_openai_schema(model: type[BaseModel]) -> dict[str, Any]:
         )
 
     return {
-        "name": schema["title"],
+        "name": schema.get("title") or model.__name__,
         "description": schema["description"],
         "parameters": parameters,
     }
