@@ -377,8 +377,55 @@ class TestCohereMDJSONHandler:
         assert result_model is not None
         # Should have appended instruction to last message
         last_msg = result_kwargs["messages"][-1]
+        assert last_msg["content"].startswith("What is 2+2?\n\n")
         assert "markdown code block" in last_msg["content"]
         assert "Schema:" in last_msg["content"]
+        assert kwargs["messages"][0]["content"] == "What is 2+2?"
+
+    def test_prepare_request_preserves_list_content_blocks_v2(self, handler):
+        """Test prepare_request preserves list content blocks without mutating input."""
+        original_blocks = [
+            {"type": "text", "text": "What is in this image?"},
+            {
+                "type": "image_url",
+                "image_url": {"url": "https://example.com/image.png"},
+            },
+        ]
+        kwargs = {"messages": [{"role": "user", "content": original_blocks}]}
+        result_model, result_kwargs = handler.request_handler(Answer, kwargs)
+
+        assert result_model is not None
+        content = result_kwargs["messages"][-1]["content"]
+        assert isinstance(content, list)
+        assert len(content) == 3
+        assert content[0] == {"type": "text", "text": "What is in this image?"}
+        assert content[1] == {
+            "type": "image_url",
+            "image_url": {"url": "https://example.com/image.png"},
+        }
+        assert content[2]["type"] == "text"
+        assert "markdown code block" in content[2]["text"]
+        assert "Schema:" in content[2]["text"]
+        # Caller's list and dict must not be mutated
+        assert len(original_blocks) == 2
+        assert len(kwargs["messages"][0]["content"]) == 2
+
+    @pytest.mark.parametrize("empty_content", [None, ""])
+    def test_prepare_request_handles_empty_or_none_content_v2(
+        self, handler, empty_content
+    ):
+        """Test prepare_request handles None or empty string content cleanly."""
+        kwargs = {"messages": [{"role": "user", "content": empty_content}]}
+        result_model, result_kwargs = handler.request_handler(Answer, kwargs)
+
+        assert result_model is not None
+        content = result_kwargs["messages"][-1]["content"]
+        assert isinstance(content, str)
+        assert content.startswith(
+            "Return your answer as JSON in a markdown code block."
+        )
+        assert "None" not in content
+        assert "Schema:" in content
 
     def test_prepare_request_adds_markdown_instruction_v1(self, handler):
         """Test prepare_request adds markdown instruction for V1 format."""
