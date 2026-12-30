@@ -101,6 +101,34 @@ def test_completed_openai_and_anthropic_outputs_are_not_reported_as_incomplete()
     assert _handle_incomplete_output(anthropic_completion) is None
 
 
+@pytest.mark.parametrize("choices", [[], None])
+def test_handle_incomplete_output_tolerates_empty_or_none_choices(
+    choices: list[Any] | None,
+) -> None:
+    completion = SimpleNamespace(choices=choices)
+    assert _handle_incomplete_output(completion) is None
+
+
+@pytest.mark.parametrize(
+    ("completion", "expected"),
+    [
+        (SimpleNamespace(choices=[]), ""),
+        (SimpleNamespace(choices=None), ""),
+        (SimpleNamespace(choices=[SimpleNamespace(message=None)]), ""),
+        (
+            SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content="hello"))]
+            ),
+            "hello",
+        ),
+    ],
+)
+def test_extract_text_content_handles_empty_none_and_normal_choices(
+    completion: Any, expected: str
+) -> None:
+    assert _extract_text_content(completion) == expected
+
+
 def test_extract_text_content_returns_empty_for_anthropic_tool_only_response() -> None:
     completion = _anthropic_message(tool=True)
 

@@ -41,10 +41,8 @@ logger = logging.getLogger("instructor")
 # Utility functions for common JSON parsing operations
 def _handle_incomplete_output(completion: Any) -> None:
     """Check if a completion was incomplete and raise appropriate exception."""
-    if (
-        hasattr(completion, "choices")
-        and completion.choices[0].finish_reason == "length"
-    ):
+    choices = getattr(completion, "choices", None)
+    if choices and choices[0].finish_reason == "length":
         raise IncompleteOutputException(last_completion=completion)
 
     # Handle Anthropic format
@@ -55,8 +53,10 @@ def _handle_incomplete_output(completion: Any) -> None:
 def _extract_text_content(completion: Any) -> str:
     """Extract text content from various completion formats."""
     # OpenAI format
-    if hasattr(completion, "choices"):
-        content = completion.choices[0].message.content
+    choices = getattr(completion, "choices", None)
+    if choices:
+        message = getattr(choices[0], "message", None)
+        content = getattr(message, "content", None)
         if isinstance(content, list):
             return text_from_content_blocks(content) or ""
         return content or ""
