@@ -172,6 +172,90 @@ def test_reask_keeps_validation_feedback_when_response_properties_raise() -> Non
         assert "bad schema" in result["contents"][0]["parts"][0]
 
 
+def test_reask_gemini_tools_does_not_mutate_caller_kwargs_or_contents(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_legacy_types(monkeypatch)
+    initial_msg = {"role": "user", "parts": ["hello"]}
+    caller_contents = [initial_msg]
+    caller_kwargs: dict[str, Any] = {"contents": caller_contents, "temperature": 0.2}
+
+    prose = Completion(text="Prose reply", function_call=FunctionCall(name=""))
+    result_prose = handlers.reask_gemini_tools(
+        caller_kwargs, prose, ValueError("bad prose")
+    )
+    assert result_prose is not caller_kwargs
+    assert result_prose["contents"] is not caller_contents
+    assert caller_contents == [{"role": "user", "parts": ["hello"]}]
+    assert caller_kwargs == {
+        "contents": [{"role": "user", "parts": ["hello"]}],
+        "temperature": 0.2,
+    }
+    assert len(result_prose["contents"]) == 3
+    assert result_prose["contents"][1] == {"role": "model", "parts": ["Prose reply"]}
+    assert result_prose["contents"][2]["role"] == "user"
+
+    fn_completion = Completion(
+        function_call=FunctionCall(name="Order", args={"value": 7})
+    )
+    result_fn = handlers.reask_gemini_tools(
+        caller_kwargs, fn_completion, ValueError("bad args")
+    )
+    assert result_fn is not caller_kwargs
+    assert result_fn["contents"] is not caller_contents
+    assert caller_contents == [{"role": "user", "parts": ["hello"]}]
+    assert [part["role"] for part in result_fn["contents"]] == [
+        "user",
+        "model",
+        "function",
+        "user",
+    ]
+
+
+def test_reask_gemini_json_does_not_mutate_caller_kwargs_or_contents() -> None:
+    caller_contents = [{"role": "user", "parts": ["hello"]}]
+    caller_kwargs: dict[str, Any] = {"contents": caller_contents, "temperature": 0.1}
+
+    completion = Completion(text='{"value": "bad"}')
+    result = handlers.reask_gemini_json(
+        caller_kwargs, completion, ValueError("invalid int")
+    )
+    assert result is not caller_kwargs
+    assert result["contents"] is not caller_contents
+    assert caller_contents == [{"role": "user", "parts": ["hello"]}]
+    assert caller_kwargs == {
+        "contents": [{"role": "user", "parts": ["hello"]}],
+        "temperature": 0.1,
+    }
+    assert len(result["contents"]) == 2
+    assert result["contents"][1]["role"] == "user"
+    assert "invalid int" in result["contents"][1]["parts"][0]
+
+
+@pytest.mark.parametrize(
+    ("initial_kwargs", "expected_prefix"),
+    [
+        ({}, []),
+        ({"contents": None}, []),
+        ({"contents": "hello"}, ["hello"]),
+        ({"contents": ("a", "b")}, ["a", "b"]),
+    ],
+)
+def test_reask_gemini_handles_non_list_contents_without_mutation(
+    initial_kwargs: dict[str, Any],
+    expected_prefix: list[Any],
+) -> None:
+    snapshot = dict(initial_kwargs)
+    completion = Completion(text="bad json")
+
+    for reask in (handlers.reask_gemini_tools, handlers.reask_gemini_json):
+        result = reask(initial_kwargs, completion, ValueError("bad"))
+        assert initial_kwargs == snapshot
+        assert result is not initial_kwargs
+        assert result["contents"][: len(expected_prefix)] == expected_prefix
+        assert len(result["contents"]) > len(expected_prefix)
+
+
 def _install_legacy_types(monkeypatch: pytest.MonkeyPatch) -> None:
     class FunctionResponse:
         def __init__(self, *, name: str, response: dict[str, Any]) -> None:
