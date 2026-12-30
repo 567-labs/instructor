@@ -50,6 +50,32 @@ def test_iterable_get_object_handles_even_backslashes_before_quote() -> None:
     assert rest == '{"bio": "next"}'
 
 
+@pytest.mark.parametrize(
+    ("chunk", "stack", "expected_obj", "expected_rest"),
+    [
+        ('{"a": 1}, {"b": 2}', 0, '{"a": 1}', ' {"b": 2}'),
+        (' , {"a": 1}', 0, '{"a": 1}', ""),
+        ('{"a": 1', 0, None, '{"a": 1'),
+        ('"a": 1}', 1, '"a": 1}', ""),
+        ('"a": 1}, {"b": 2}', 1, '"a": 1}', ' {"b": 2}'),
+        ('{"nested": 1}}', 1, '{"nested": 1}}', ""),
+        ('1, "nested": {"x": 2}}', 1, '1, "nested": {"x": 2}}', ""),
+        ('"x": 2}}, {"b": 3}', 2, '"x": 2}}', ' {"b": 3}'),
+        ('"a": 1', 1, None, '"a": 1'),
+    ],
+)
+def test_iterable_get_object_preserves_continuation_prefix_when_stack_positive(
+    chunk: str,
+    stack: int,
+    expected_obj: str | None,
+    expected_rest: str,
+) -> None:
+    obj, rest = IterableBase.get_object(chunk, stack)
+
+    assert obj == expected_obj
+    assert rest == expected_rest
+
+
 def test_iterable_scan_object_resumes_like_a_full_rescan() -> None:
     payload = (
         '{"bio": "quote \\" } {"}, {"bio": "ends \\\\"}, '

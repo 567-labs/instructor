@@ -284,8 +284,8 @@ class IterableBase:
     @staticmethod
     def get_object(s: str, stack: int) -> tuple[str | None, str]:
         scanner = _TaskObjects(unwrap_tasks=False, depth=stack)
-        for _, end in scanner.feed(s):
-            return s[s.find("{") : end], s[end:].removeprefix(",")
+        for obj, end in scanner.feed(s):
+            return obj, s[end:].removeprefix(",")
         return None, s
 
 
