@@ -5,11 +5,42 @@ from pydantic import BaseModel, TypeAdapter, create_model
 from pydantic.errors import PydanticSchemaGenerationError
 from enum import Enum
 
+from typing_extensions import TypeAliasType
+
 from instructor.v2.dsl.partial import Partial
 
 from instructor.v2.core.utils import UNION_ORIGINS
 
 T = typing.TypeVar("T")
+
+_STDLIB_TYPE_ALIAS_TYPE = getattr(typing, "TypeAliasType", None)
+_TYPE_ALIAS_TYPES: tuple[type, ...] = (
+    (_STDLIB_TYPE_ALIAS_TYPE, TypeAliasType)
+    if _STDLIB_TYPE_ALIAS_TYPE is not None
+    and _STDLIB_TYPE_ALIAS_TYPE is not TypeAliasType
+    else (TypeAliasType,)
+)
+
+
+def _is_type_alias(typehint: typing.Any) -> bool:
+    return isinstance(typehint, _TYPE_ALIAS_TYPES) or (
+        not isclass(typehint) and hasattr(typehint, "__supertype__")
+    )
+
+
+def _unwrap_type_alias(typehint: typing.Any) -> typing.Any:
+    """Unwrap TypeAliasType (__value__) and NewType (__supertype__) wrappers."""
+    seen: set[int] = set()
+    current = typehint
+    while id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, _TYPE_ALIAS_TYPES):
+            current = current.__value__
+        elif not isclass(current) and hasattr(current, "__supertype__"):
+            current = current.__supertype__
+        else:
+            break
+    return current
 
 
 def has_pydantic_schema(typehint: type) -> bool:
@@ -98,6 +129,16 @@ def is_simple_type(
                         return False
                 except TypeError:
                     pass
+
+                # Unwrap TypeAliasType and NewType aliases to check the underlying type
+                if _is_type_alias(inner_arg):
+                    underlying = _unwrap_type_alias(inner_arg)
+                    try:
+                        if isclass(underlying) and issubclass(underlying, BaseModel):
+                            return False
+                    except TypeError:
+                        pass
+                    return has_pydantic_schema(inner_arg)
 
                 # Leave invalid annotations to the response-model guard.
                 if not isclass(inner_arg) and inner_origin is None:
