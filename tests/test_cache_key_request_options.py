@@ -21,6 +21,15 @@ from instructor.cache import make_cache_key
     ],
 )
 def test_make_cache_key_includes_response_shaping_options(option: dict) -> None:
-    base = {"model": "test", "messages": [{"role": "user", "content": "hi"}]}
-
-    assert make_cache_key(base) != make_cache_key({**base, **option})
+    messages = [{"role": "user", "content": "hi"}]
+    assert make_cache_key(
+        messages=messages,
+        model="test",
+        response_model=None,
+        request_kwargs={},
+    ) != make_cache_key(
+        messages=messages,
+        model="test",
+        response_model=None,
+        request_kwargs=option,
+    )
