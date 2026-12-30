@@ -121,6 +121,7 @@ Our cookbooks demonstrate how to use Instructor to solve real-world problems wit
 |---------|-------------|----------|
 | [Langfuse Tracing](tracing_with_langfuse.md) | Open-source LLM engineering | Observability & Debugging
 | [Arize tracing](tracing_with_arize.md) | Local Phoenix or Arize AX | Model timing and token usage |
+| [LangWatch tracing](tracing_with_langwatch.md) | LangWatch with OpenInference | Inputs, validated outputs and token usage |
 
 ## Deployment Options
 
