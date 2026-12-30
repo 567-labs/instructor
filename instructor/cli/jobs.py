@@ -134,14 +134,19 @@ def create_from_id(
     if learning_rate_multiplier is not None:
         hyperparameters_dict["learning_rate_multiplier"] = learning_rate_multiplier
 
+    additional_params: FuneTuningParams = {}
+    if hyperparameters_dict:
+        additional_params["hyperparameters"] = hyperparameters_dict
+    if validation_file_id:
+        additional_params["validation_file"] = validation_file_id
+
     with console.status(
         f"[bold green]Creating fine-tuning job from ID {id}...", spinner="dots"
     ):
         job = _get_client().fine_tuning.jobs.create(
             training_file=id,
             model=model,
-            hyperparameters=hyperparameters_dict,
-            validation_file=validation_file_id if validation_file_id else None,
+            **additional_params,
         )
         console.log(f"[bold green]Fine-tuning job created with ID: {job.id}")
     watch(limit=5, poll=2, screen=False)
