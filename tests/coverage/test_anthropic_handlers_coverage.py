@@ -445,9 +445,14 @@ def test_tools_prepare_request_serializes_messages_selects_tools_and_respects_ch
         ("anthropic.claude-sonnet-5-5-20261001-v1:0", None, "auto"),
         ("claude-fable-5.1", None, "auto"),
         ("claude-mythos-5-1", None, "auto"),
+        ("claude-opus-5-6", None, "auto"),
+        ("claude-sonnet-5-6", None, "auto"),
+        ("claude-fable-5-2", None, "auto"),
+        ("claude-mythos-5.2", None, "auto"),
         ("claude-opus-5", None, "tool"),
         ("claude-haiku-5-5", None, "tool"),
         ("claude-opus-5-50", None, "tool"),
+        ("claude-fable-5-20", None, "tool"),
     ],
 )
 def test_tool_choice_for_thinking_and_model_versions(model, thinking, choice) -> None:

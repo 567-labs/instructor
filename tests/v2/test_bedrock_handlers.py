@@ -172,10 +172,11 @@ class TestBedrockToolsHandler:
         [
             "us.anthropic.claude-opus-5-5",
             "global.anthropic.claude-opus-5-5",
+            "us.anthropic.claude-opus-5-6",
             "arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-opus-5-5",
         ],
     )
-    def test_opus_55_defaults_to_auto_and_respects_explicit_choice(self, mode, model):
+    def test_opus_defaults_to_auto_and_respects_explicit_choice(self, mode, model):
         handler = mode_registry.get_handlers(Provider.BEDROCK, mode)
         kwargs = {"model": model, "messages": [{"role": "user", "content": "Hello"}]}
         _, prepared = handler.request_handler(Answer, kwargs)
