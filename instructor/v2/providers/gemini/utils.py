@@ -15,6 +15,7 @@ from instructor.v2.dsl.partial import Partial, PartialBase
 from instructor.v2.core.errors import ConfigurationError
 from instructor.v2.core.multimodal import Audio, Image, PDF
 from instructor.v2.core.messages import (
+    append_system_instruction,
     copy_messages_for_mutation,
     get_message_content,
 )
@@ -455,7 +456,7 @@ def handle_gemini_json(
     if not messages or messages[0].get("role") != "system":
         messages.insert(0, {"role": "system", "content": message})
     else:
-        messages[0]["content"] += f"\n\n{message}"
+        append_system_instruction(messages[0], message)
 
     new_kwargs["generation_config"] = new_kwargs.get("generation_config", {}) | {
         "response_mime_type": "application/json"
