@@ -5,7 +5,7 @@ import pytest
 from pydantic import AliasChoices, AliasPath, BaseModel, Field, model_validator
 
 from instructor.v2.dsl.json_tracker import JsonCompleteness
-from instructor.v2.dsl.partial import Partial
+from instructor.v2.dsl.partial import Partial, process_potential_object
 
 
 class Reading(BaseModel):
@@ -157,9 +157,11 @@ async def test_partial_stream_preserves_each_snapshot(
             {"", "node.sample.missing", "rows[1]"},
         ),
         (
+            # A top-level "" key must not mark the unfinished root
+            # complete or flatten its children onto root names.
             '{"":{"n":1},"next":0,"open":"abc',
-            {"", "n", "next"},
-            {"open", ".n", "missing"},
+            {"next"},
+            {"", "n", "open", ".n", "missing"},
         ),
         (
             '{"node":{"":{"value":1},"last":0},"open":"abc',
@@ -194,3 +196,50 @@ def test_tracker_keeps_exact_flattened_paths(
     tracker.analyze(" ")
     assert not tracker.is_root_complete()
     assert tracker.get_complete_paths() == set()
+
+
+def test_empty_top_level_key_does_not_mark_root_complete() -> None:
+    tracker = JsonCompleteness()
+    tracker.analyze('{"": 1, "name": "Al')
+
+    assert tracker.is_root_complete() is False
+    assert tracker.is_path_complete("") is False
+    assert tracker.is_path_complete("name") is False
+    assert "" not in tracker.get_complete_paths()
+
+    # Control: a non-empty sibling key behaves the same for root/name.
+    tracker.analyze('{"a": 1, "name": "Al')
+    assert tracker.is_root_complete() is False
+    assert tracker.is_path_complete("a") is True
+    assert tracker.is_path_complete("name") is False
+
+
+def test_empty_top_level_object_key_does_not_poison_root_paths() -> None:
+    tracker = JsonCompleteness()
+    tracker.analyze('{"": {"city": "NY"}, "name": "Al')
+
+    assert tracker.is_root_complete() is False
+    assert tracker.is_path_complete("city") is False
+
+    # A complete root containing an empty key is still root-complete,
+    # without flattening the empty key's children onto root names.
+    tracker.analyze('{"": {"city": "NY"}, "name": "Alice"}')
+    assert tracker.is_root_complete() is True
+    assert tracker.is_path_complete("") is True
+    assert tracker.is_path_complete("name") is True
+    assert tracker.is_path_complete("city") is False
+    assert tracker.get_complete_paths() == {"", "name"}
+
+
+def test_partial_streaming_with_empty_top_level_key_stays_partial() -> None:
+    class Payload(BaseModel):
+        name: str
+        age: int
+
+    obj = process_potential_object(
+        '{"": 1, "name": "Al',
+        "trailing-strings",
+        Partial[Payload],
+    )
+    assert obj.name == "Al"
+    assert obj.age is None
