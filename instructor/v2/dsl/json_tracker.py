@@ -57,6 +57,10 @@ class JsonCompleteness:
         self._complete_paths: set[str] = set()
         self._complete_subtrees: dict[str, list[Any]] = {}
         self._shared_json: str | None = None
+        # The empty string is the documented root path, so root completion
+        # cannot be inferred from "" in _complete_paths: a top-level ""
+        # key would otherwise mark an unfinished root as complete.
+        self._root_complete = False
 
     def analyze(self, json_str: str) -> None:
         """Analyze a JSON string and determine completeness of each path."""
@@ -65,6 +69,7 @@ class JsonCompleteness:
     def _analyze(self, json_str: str, parsed_partial: Any = None) -> None:
         """Optionally reuse a trailing-strings parse of this exact input."""
         self._shared_json = None
+        self._root_complete = False
         self._complete_paths.clear()
         self._complete_subtrees.clear()
 
@@ -84,6 +89,7 @@ class JsonCompleteness:
             except ValueError:
                 pass
             else:
+                self._root_complete = True
                 self._mark_complete(parsed, "")
                 return
 
@@ -121,6 +127,10 @@ class JsonCompleteness:
         self._complete_paths.add(path)
         if isinstance(data, dict):
             for key, value in data.items():
+                if not path and key == "":
+                    # "" is reserved for the root path; tracking this
+                    # subtree would flatten its children onto root names.
+                    continue
                 child_path = f"{path}.{key}" if path else str(key)
                 self._mark_all(value, child_path)
         elif isinstance(data, list):
@@ -137,6 +147,9 @@ class JsonCompleteness:
         if isinstance(data, dict):
             keys = list(data.keys())
             for i, key in enumerate(keys):
+                if not path and key == "":
+                    # "" is reserved for the root path (see __init__).
+                    continue
                 child_path = f"{path}.{key}" if path else str(key)
                 if i < len(keys) - 1:
                     # Has next sibling → complete
@@ -166,10 +179,11 @@ class JsonCompleteness:
         Returns:
             True if the structure at path is complete (closed), False otherwise.
         """
+        if path == "":
+            return self._root_complete
         if path in self._complete_paths:
             return True
-        # Expand only ancestors that can produce this flattened path. An
-        # empty key shares the root path under the legacy path representation.
+        # Expand only ancestors that can produce this flattened path.
         if "" in self._complete_subtrees:
             self._expand("")
         end = len(path)
@@ -186,4 +200,4 @@ class JsonCompleteness:
 
     def is_root_complete(self) -> bool:
         """Check if the root JSON structure is complete."""
-        return "" in self._complete_paths
+        return self._root_complete
