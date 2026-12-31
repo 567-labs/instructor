@@ -81,9 +81,11 @@ class CitationMixin(BaseModel):
             )
 
         # Search each source independently; joined chunks can invent cross-source quotes.
-        self.substring_quotes = [
+        resolved_quotes = (
             chunk[start:end] for chunk in chunks for start, end in self.get_spans(chunk)
-        ]
+        )
+        # Context chunks may overlap, so keep only the first occurrence of each quote.
+        self.substring_quotes = list(dict.fromkeys(resolved_quotes))
         return self
 
     def _get_span(
