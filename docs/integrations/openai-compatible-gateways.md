@@ -19,9 +19,11 @@ Use `instructor.from_provider("provider/model")` with a key issued for that prov
 | [Sarvam](https://docs.sarvam.ai/api/token-factory) (`sarvam`) | `https://api.sarvam.ai/v2` | `SARVAM_API_KEY` | `MD_JSON` |
 | [OrcaRouter](https://docs.orcarouter.ai/) (`orcarouter`) | `https://api.orcarouter.ai/v1` | `ORCAROUTER_API_KEY` | `TOOLS` |
 | [MiniMax](https://platform.minimax.io/docs/api-reference/text-openai-api) (`minimax`) | `https://api.minimax.io/v1` | `MINIMAX_API_KEY` | `TOOLS` |
-| [Manifest](https://manifest.build/llm-gateway/docs/introduction/) (`manifest`) | `https://app.manifest.build/v1` | `MANIFEST_API_KEY` | `TOOLS` |
+| [Manifest](https://manifest.build/docs/introduction/) (`manifest`) | `https://app.manifest.build/v1` | `MANIFEST_API_KEY` | `TOOLS` |
 
 Set `INSTRUCTOR_MODEL` to your provider and model, for example `manifest/auto` or `requesty/openai/gpt-4o-mini`. Set the matching credential variable from the table.
+
+The `manifest` endpoint is Manifest Cloud, which is closed to new accounts. For a self-hosted Manifest, pass an `OpenAI` client with your own base URL, for example `http://localhost:2099/v1`, to `instructor.from_manifest`.
 
 ```python
 import os
