@@ -1228,3 +1228,98 @@ async def test_retry_async_v2_reports_an_empty_retry_policy_without_losing_conte
     assert "Unexpected code path in retry_async_v2" in [
         record.getMessage() for record in caplog.records
     ]
+
+
+def _patch_always_failing_parser(monkeypatch: pytest.MonkeyPatch) -> None:
+    def always_fail_parser(**_kwargs: Any) -> Answer:
+        raise _validation_error()
+
+    def update_usage(response: Any, total_usage: Any) -> Any:
+        assert total_usage == {"tokens": 0}
+        return response
+
+    monkeypatch.setattr(
+        "instructor.v2.core.retry.RegistryValidationMixin.validate_mode_registration",
+        lambda _provider, _mode: None,
+    )
+    monkeypatch.setattr(
+        "instructor.v2.core.retry.mode_registry.get_handlers",
+        lambda _provider, _mode: SimpleNamespace(
+            response_parser=always_fail_parser,
+            reask_handler=lambda **call: call["kwargs"],
+        ),
+    )
+    monkeypatch.setattr(
+        "instructor.v2.core.retry.update_total_usage",
+        update_usage,
+    )
+    monkeypatch.setattr(
+        "instructor.v2.core.retry._initialize_usage",
+        lambda _provider: {"tokens": 0},
+    )
+
+
+def test_retry_sync_v2_unwraps_tenacity_retry_error_without_reraise(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_always_failing_parser(monkeypatch)
+    hooks = Hooks()
+    last_attempt_errors: list[Exception] = []
+    hooks.on(
+        "completion:last_attempt",
+        lambda error, **_kwargs: last_attempt_errors.append(error),
+    )
+
+    with pytest.raises(InstructorRetryException) as exc_info:
+        retry_sync_v2(
+            func=lambda **_kwargs: {"payload": "bad"},
+            response_model=Answer,
+            provider=Provider.OPENAI,
+            mode=Mode.TOOLS,
+            context=None,
+            max_retries=Retrying(stop=stop_after_attempt(2)),
+            args=(),
+            kwargs={"messages": [{"role": "user", "content": "first"}]},
+            strict=True,
+            hooks=hooks,
+        )
+
+    error = exc_info.value
+    assert isinstance(error.__cause__, ValidationError)
+    assert "RetryError" not in str(error)
+    assert "validation error for Answer" in str(error)
+    assert error.n_attempts == 2
+    assert len(error.failed_attempts or []) == 2
+    assert len(last_attempt_errors) == 1
+    assert isinstance(last_attempt_errors[0], ValidationError)
+
+
+@pytest.mark.asyncio
+async def test_retry_async_v2_unwraps_tenacity_retry_error_without_reraise(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_always_failing_parser(monkeypatch)
+
+    async def create(**_kwargs: Any) -> dict[str, str]:
+        return {"payload": "bad"}
+
+    with pytest.raises(InstructorRetryException) as exc_info:
+        await retry_async_v2(
+            func=create,
+            response_model=Answer,
+            provider=Provider.OPENAI,
+            mode=Mode.TOOLS,
+            context=None,
+            max_retries=AsyncRetrying(stop=stop_after_attempt(2)),
+            args=(),
+            kwargs={"messages": [{"role": "user", "content": "first"}]},
+            strict=True,
+            hooks=None,
+        )
+
+    error = exc_info.value
+    assert isinstance(error.__cause__, ValidationError)
+    assert "RetryError" not in str(error)
+    assert "validation error for Answer" in str(error)
+    assert error.n_attempts == 2
+    assert len(error.failed_attempts or []) == 2
