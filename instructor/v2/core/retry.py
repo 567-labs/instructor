@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from pydantic import BaseModel, ValidationError
 from tenacity import (
     AsyncRetrying,
+    RetryError,
     Retrying,
     retry_if_exception_type,
     stop_after_attempt,
@@ -370,6 +371,14 @@ def retry_sync_v2(
     except (IncompleteOutputException, TokenBudgetError):
         raise
     except Exception as e:
+        # A caller-supplied retry policy without reraise=True wraps the last
+        # error in tenacity's RetryError; report the underlying error instead.
+        if isinstance(e, RetryError):
+            inner = e.last_attempt.exception()
+            if isinstance(inner, Exception):
+                e = inner
+        if isinstance(e, (IncompleteOutputException, TokenBudgetError)):
+            raise e
         # Max retries exceeded or non-validation error occurred
         logger.error(
             "Max retries exceeded. Total attempts: %d (%s)",
@@ -674,6 +683,14 @@ async def retry_async_v2(
     except (IncompleteOutputException, TokenBudgetError):
         raise
     except Exception as e:
+        # A caller-supplied retry policy without reraise=True wraps the last
+        # error in tenacity's RetryError; report the underlying error instead.
+        if isinstance(e, RetryError):
+            inner = e.last_attempt.exception()
+            if isinstance(inner, Exception):
+                e = inner
+        if isinstance(e, (IncompleteOutputException, TokenBudgetError)):
+            raise e
         # Max retries exceeded or non-validation error occurred
         logger.error(
             "Max retries exceeded. Total attempts: %d (%s)",
