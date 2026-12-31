@@ -97,6 +97,43 @@ def test_list_context_chunks_resolve_without_typeerror(container: type) -> None:
     assert answer.substring_quotes == ["Jason is 20 years old"]
 
 
+@pytest.mark.parametrize("container", [list, tuple])
+def test_repeated_quote_across_context_chunks_is_returned_once(
+    container: type,
+) -> None:
+    answer = Answer.model_validate(
+        {"substring_quotes": ["target quote"]},
+        context={
+            "context": container(
+                ["The target quote is here.", "The target quote appears again."]
+            )
+        },
+    )
+
+    assert answer.substring_quotes == ["target quote"]
+
+
+def test_duplicate_resolved_quotes_preserve_first_seen_order() -> None:
+    answer = Answer.model_validate(
+        {
+            "substring_quotes": [
+                "target quote",
+                "second quote",
+                "target qoute",
+                "third quote",
+            ]
+        },
+        context={
+            "context": [
+                "The target quote and second quote are here.",
+                "The target quote and third quote are here.",
+            ]
+        },
+    )
+
+    assert answer.substring_quotes == ["target quote", "second quote", "third quote"]
+
+
 @pytest.mark.parametrize("context", [{"nested": "dict"}, 42, ["source", 42]])
 def test_non_text_context_fails_validation(context: object) -> None:
     with pytest.raises(ValidationError, match="Citation context must be text"):
