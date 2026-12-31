@@ -212,6 +212,98 @@ def test_distil_dispatch_sends_model_schema_and_never_calls_original(
     assert call["messages"][1]["content"] == "Return `fetch(12, active=false)`"
 
 
+def _tool_call_handler(requests: list[dict[str, Any]]) -> Callable[..., Any]:
+    import httpx
+
+    def handler(request: "httpx.Request") -> "httpx.Response":
+        requests.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={
+                "id": "chatcmpl-distil",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "gpt-4o-mini",
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "tool_calls",
+                        "message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [
+                                {
+                                    "id": "call_1",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "UserRecord",
+                                        "arguments": '{"name": "dispatched", "age": 41}',
+                                    },
+                                }
+                            ],
+                        },
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": 1,
+                    "completion_tokens": 1,
+                    "total_tokens": 2,
+                },
+            },
+        )
+
+    return handler
+
+
+def test_distil_dispatch_works_with_a_plain_openai_client() -> None:
+    import httpx
+
+    requests: list[dict[str, Any]] = []
+    client = OpenAI(
+        api_key="test-key",
+        http_client=httpx.Client(
+            transport=httpx.MockTransport(_tool_call_handler(requests))
+        ),
+    )
+    original_create = client.chat.completions.create
+    instructions = Instructions(name="coverage.distil.dispatch", openai_client=client)
+
+    decorated = instructions.distil(mode="dispatch", model="gpt-4o-mini")(fetch_user)
+    response = decorated(12, active=False)
+
+    assert isinstance(response, UserRecord)
+    assert response.model_dump() == {"name": "dispatched", "age": 41}
+    assert len(requests) == 1
+    assert requests[0]["model"] == "gpt-4o-mini"
+    assert requests[0]["tools"][0]["function"]["name"] == "UserRecord"
+    assert "response_model" not in requests[0]
+    # The caller's client is left unpatched.
+    assert client.chat.completions.create == original_create
+
+
+def test_distil_dispatch_does_not_wrap_an_already_patched_client() -> None:
+    import httpx
+
+    import instructor
+
+    requests: list[dict[str, Any]] = []
+    client = instructor.patch(
+        OpenAI(
+            api_key="test-key",
+            http_client=httpx.Client(
+                transport=httpx.MockTransport(_tool_call_handler(requests))
+            ),
+        )
+    )
+    instructions = Instructions(name="coverage.distil.dispatch", openai_client=client)
+
+    assert instructions._structured_create() is client.chat.completions.create
+
+    decorated = instructions.distil(mode="dispatch", model="gpt-4o-mini")(fetch_user)
+    assert decorated(12).model_dump() == {"name": "dispatched", "age": 41}
+    assert len(requests) == 1
+
+
 def test_distil_rejects_invalid_modes_and_return_models() -> None:
     instructions = Instructions(
         name="coverage.distil.invalid",
