@@ -64,7 +64,7 @@ Z.ai and ZhipuAI have separate regional endpoints. Use the key for the selected 
 
 ## Configure a gateway with the OpenAI SDK
 
-Runcrate, AI Stupid Level, and Tsubasa accept Chat Completions through the OpenAI Python SDK. Pass the gateway’s own key when you construct the SDK client. Each request sends its messages and response schema to the selected gateway.
+Runcrate, AI Stupid Level, Tsubasa, and SUPERTOKEN accept Chat Completions through the OpenAI Python SDK. Pass the gateway’s own key when you construct the SDK client. Each request sends its messages and response schema to the selected gateway.
 
 | Gateway | Base URL | Credential | Model selection |
 | --- | --- | --- | --- |
@@ -72,7 +72,9 @@ Runcrate, AI Stupid Level, and Tsubasa accept Chat Completions through the OpenA
 | AI Stupid Level | `https://aistupidlevel.info/v1` | `ASL_ROUTER_KEY` | Use a routing mode such as `auto-coding` or `auto-reasoning`. [Router API](https://aistupidlevel.info/router/docs) |
 | Tsubasa | `https://api.tsubasa.sh/v1` | `TSUBASA_API_KEY` | Use a model from the gateway’s catalog, such as `tsubasa-fast`. [OpenAI SDK integration](https://tsubasa.sh/integrations/openai-sdk) |
 
-Install `instructor` and set the credential for your gateway. The following example pairs each base URL with its own credential variable. Set `INSTRUCTOR_GATEWAY` to `runcrate`, `asl`, or `tsubasa`, and `GATEWAY_MODEL` to the model or routing mode you want to call.
+| SUPERTOKEN | `https://api.supertoken.id/v1` | `SUPERTOKEN_API_KEY` | Use an enabled model ID from the catalog, such as `st/GLM-5.3-Flash`. [SUPERTOKEN](https://supertoken.id) |
+
+Install `instructor` and set the credential for your gateway. The following example pairs each base URL with its own credential variable. Set `INSTRUCTOR_GATEWAY` to `runcrate`, `asl`, `tsubasa`, or `supertoken`, and `GATEWAY_MODEL` to the model or routing mode you want to call.
 
 ```python
 import os
@@ -91,6 +93,7 @@ gateways = {
     "runcrate": ("https://api.runcrate.ai/v1", "RUNCRATE_API_KEY"),
     "asl": ("https://aistupidlevel.info/v1", "ASL_ROUTER_KEY"),
     "tsubasa": ("https://api.tsubasa.sh/v1", "TSUBASA_API_KEY"),
+    "supertoken": ("https://api.supertoken.id/v1", "SUPERTOKEN_API_KEY"),
 }
 base_url, key_variable = gateways[os.environ["INSTRUCTOR_GATEWAY"]]
 sdk_options = {"base_url": base_url, "api_key": os.environ[key_variable]}
@@ -122,5 +125,7 @@ asyncio.run(main())
 ```
 
 `Mode.TOOLS` requires a model and route that support function calls. Choose `Mode.JSON_SCHEMA` when the route supports native structured outputs. For a text-only chat model, `Mode.MD_JSON` asks for JSON in the prompt and validates the response locally.
+
+SUPERTOKEN sells prepaid AI API credits (it is not a crypto token) behind one OpenAI-compatible key. Which modes work depends on the model you pick: tool calling and native structured outputs have not been verified for every model in its catalog, so use `Mode.MD_JSON` unless you have confirmed `Mode.TOOLS` or `Mode.JSON_SCHEMA` on your chosen model.
 
 AI Stupid Level can route a request to different upstream models. Its response headers identify the selected route. `create_with_completion` returns both the validated model and the SDK completion when you need the completion’s model identifier.
