@@ -216,7 +216,7 @@ class Instructions:
                 )
                 create = cast(
                     Callable[..., Union[T_Retval, ChatCompletion]],
-                    self.client.chat.completions.create,
+                    self._structured_create(),
                 )
                 return create(
                     **openai_kwargs,
@@ -243,6 +243,23 @@ class Instructions:
             return _wrap_distil(cast(Callable[..., BaseModel], args[0]))
 
         return _wrap_distil
+
+    def _structured_create(self) -> Callable[..., Any]:
+        """Return a ``create`` callable that accepts ``response_model``.
+
+        A plain OpenAI SDK client, including the default one, rejects the
+        ``response_model`` argument used by dispatch. Wrap its ``create``
+        without mutating the caller's client. Clients that are already
+        patched, or wrapped by Instructor, are used as they are.
+        """
+        create = self.client.chat.completions.create
+        if isinstance(self.client, OpenAI) and not getattr(
+            create, "_instructor_patched_create", False
+        ):
+            from .core.patch import patch
+
+            return patch(create=create)
+        return create
 
     @validate_call
     def track(
