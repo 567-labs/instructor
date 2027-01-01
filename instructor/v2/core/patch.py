@@ -63,7 +63,24 @@ def _store_cached_result(
         except ModuleNotFoundError:
             pass
         return
+    _warn_uncacheable(result, requested_model)
 
+
+async def _astore_cached_result(
+    cache: Any, key: str, result: Any, requested_model: Any, ttl: int | None
+) -> None:
+    if isinstance(result, BaseModel):
+        from instructor.v2.core.cache_response import astore_cached_response
+
+        try:
+            await astore_cached_response(cache, key, result, ttl=ttl)
+        except ModuleNotFoundError:
+            pass
+        return
+    _warn_uncacheable(result, requested_model)
+
+
+def _warn_uncacheable(result: Any, requested_model: Any) -> None:
     name = getattr(requested_model, "__name__", type(requested_model).__name__)
     args = get_args(requested_model)
     if args and all(isinstance(arg, type) for arg in args):
@@ -259,6 +276,14 @@ def _create_sync_wrapper(
         )
         autodetect_images = bool(kwargs.get("autodetect_images", False))
         cache = kwargs.pop("cache", None)
+        if cache is not None:
+            from instructor.cache import AsyncBaseCache
+
+            if isinstance(cache, AsyncBaseCache):
+                raise TypeError(
+                    f"{type(cache).__name__} is an AsyncBaseCache and needs an "
+                    "async client. Use a BaseCache with a sync client."
+                )
         cache_namespace = kwargs.pop("cache_namespace", cache_scope)
         if not isinstance(cache_namespace, str) or not cache_namespace:
             raise ValueError("cache_namespace must be a non-empty string")
@@ -440,15 +465,21 @@ def _create_async_wrapper(
 
         # Compute identity once, before retries can mutate the prepared request.
         key = None
+        async_cache = False
         if cache is not None and response_model is not None:
             from instructor.cache import (
+                AsyncBaseCache,
                 BaseCache,
                 make_request_cache_key,
                 client_cache_identity,
             )
-            from instructor.v2.core.cache_response import load_cached_response
+            from instructor.v2.core.cache_response import (
+                aload_cached_response,
+                load_cached_response,
+            )
 
-            if isinstance(cache, BaseCache):
+            async_cache = isinstance(cache, AsyncBaseCache)
+            if async_cache or isinstance(cache, BaseCache):
                 key = make_request_cache_key(
                     client_identity=client_cache_identity(func),
                     request=new_kwargs,
@@ -461,9 +492,14 @@ def _create_async_wrapper(
                     strict=strict,
                 )
                 if key is not None:
-                    cached = load_cached_response(
-                        cache, key, response_model, context=context, strict=strict
-                    )
+                    if async_cache:
+                        cached = await aload_cached_response(
+                            cache, key, response_model, context=context, strict=strict
+                        )
+                    else:
+                        cached = load_cached_response(
+                            cache, key, response_model, context=context, strict=strict
+                        )
                     if cached is not None:
                         return cached  # type: ignore[return-value]
 
@@ -484,7 +520,12 @@ def _create_async_wrapper(
         )
 
         if key is not None:
-            _store_cached_result(cache, key, response, requested_model, cache_ttl)
+            if async_cache:
+                await _astore_cached_result(
+                    cache, key, response, requested_model, cache_ttl
+                )
+            else:
+                _store_cached_result(cache, key, response, requested_model, cache_ttl)
 
         return response  # type: ignore[return-value]
 

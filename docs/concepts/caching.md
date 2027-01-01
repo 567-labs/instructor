@@ -262,6 +262,9 @@ client = from_provider("openai/gpt-6-luna", cache=cache)
 async_client = from_provider("openai/gpt-6-luna", async_client=True, cache=cache)
 ```
 
+An async client calls a `BaseCache` such as `DiskCache` on the event loop. To
+keep disk reads and writes off the loop, see [Async caching](#4-async-caching).
+
 ## 3. Shared Redis caching
 
 Implement `BaseCache.get` and `BaseCache.set` to store Instructor's serialized
@@ -287,3 +290,48 @@ class RedisCache(BaseCache):
 store = Redis(host="localhost", decode_responses=True)
 client = from_provider("openai/gpt-6-luna", cache=RedisCache(store))
 ```
+
+## 4. Async caching
+
+Async clients accept an `AsyncBaseCache`. Instructor awaits its `get` and `set`
+methods, so the event loop keeps serving other requests while the cache
+backend works. Use it with async drivers such as `redis.asyncio`.
+
+```python
+from instructor import from_provider
+from instructor.cache import AsyncBaseCache
+from redis.asyncio import Redis
+
+
+class AsyncRedisCache(AsyncBaseCache):
+    def __init__(self, store):
+        self.store = store
+
+    async def get(self, key):
+        return await self.store.get(key)
+
+    async def set(self, key, value, ttl=None):
+        await self.store.set(key, value, ex=ttl)
+
+
+store = Redis(host="localhost", decode_responses=True)
+client = from_provider(
+    "openai/gpt-6-luna", async_client=True, cache=AsyncRedisCache(store)
+)
+```
+
+To use an existing `BaseCache` with an async client, wrap it in
+`ThreadedCache`. Each `get` and `set` then runs in a worker thread with
+`asyncio.to_thread`.
+
+```python
+from instructor import from_provider
+from instructor.cache import DiskCache, ThreadedCache
+
+cache = ThreadedCache(DiskCache("./my_cache_directory"))
+client = from_provider("openai/gpt-6-luna", async_client=True, cache=cache)
+```
+
+Async and sync caches use the same keys and stored format. `cache_ttl` and
+`cache_namespace` work the same way. A sync client raises `TypeError` if you
+pass it an `AsyncBaseCache`.

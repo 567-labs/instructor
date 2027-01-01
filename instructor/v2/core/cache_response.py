@@ -14,7 +14,7 @@ from pydantic_core import SchemaValidator
 from instructor.v2.validation.async_validators import reject_async_validators
 
 if TYPE_CHECKING:
-    from instructor.cache import BaseCache
+    from instructor.cache import AsyncBaseCache, BaseCache
 
 logger = logging.getLogger("instructor.cache")
 
@@ -58,7 +58,37 @@ def load_cached_response(
     cached = cache.get(key)
     if cached is None:
         return None
+    obj = decode_cached_response(cached, response_model, context=context, strict=strict)
+    logger.debug("cache hit: %s", key)
+    return obj
 
+
+async def aload_cached_response(
+    cache: AsyncBaseCache,
+    key: str,
+    response_model: type[BaseModel],
+    *,
+    context: dict[str, Any] | None = None,
+    strict: bool | None = None,
+):
+    """Await *cache* and return the parsed model for *key*, or None on a miss."""
+    reject_async_validators(response_model)
+    cached = await cache.get(key)
+    if cached is None:
+        return None
+    obj = decode_cached_response(cached, response_model, context=context, strict=strict)
+    logger.debug("cache hit: %s", key)
+    return obj
+
+
+def decode_cached_response(
+    cached: Any,
+    response_model: type[BaseModel],
+    *,
+    context: dict[str, Any] | None = None,
+    strict: bool | None = None,
+) -> BaseModel:
+    """Rebuild *response_model* from a value written by `encode_cached_response`."""
     try:
         data = json.loads(cached)
     except (ValueError, TypeError):
@@ -157,7 +187,6 @@ def load_cached_response(
             logger.debug(
                 "Restored raw response as string (original could not be fully serialized)"
             )
-    logger.debug("cache hit: %s", key)
     return obj
 
 
@@ -165,6 +194,20 @@ def store_cached_response(
     cache: BaseCache, key: str, model: BaseModel, ttl: int | None = None
 ) -> None:
     """Serialize *model* and optional raw response to JSON and cache it."""
+    cache.set(key, encode_cached_response(model), ttl=ttl)
+    logger.debug("cache store: %s", key)
+
+
+async def astore_cached_response(
+    cache: AsyncBaseCache, key: str, model: BaseModel, ttl: int | None = None
+) -> None:
+    """Serialize *model* and optional raw response to JSON and await the store."""
+    await cache.set(key, encode_cached_response(model), ttl=ttl)
+    logger.debug("cache store: %s", key)
+
+
+def encode_cached_response(model: BaseModel) -> str:
+    """Serialize *model* and its raw response to the JSON stored in a cache."""
     from instructor.v2.core.response_model import _CACHE_FIELD_NAMES_CONTEXT
 
     raw_resp = getattr(model, "_raw_response", None)
@@ -201,5 +244,4 @@ def store_cached_response(
         ),
         "raw": raw_json,
     }
-    cache.set(key, json.dumps(payload), ttl=ttl)
-    logger.debug("cache store: %s", key)
+    return json.dumps(payload)
