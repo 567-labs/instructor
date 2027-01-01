@@ -120,7 +120,7 @@ class ThreadedCache(AsyncBaseCache):
         value: Any,
         ttl: int | None = None,
     ) -> None:  # noqa: ANN401
-        await asyncio.to_thread(self.cache.set, key, value, ttl)
+        await asyncio.to_thread(self.cache.set, key, value, ttl=ttl)
 
 
 class AutoCache(BaseCache):

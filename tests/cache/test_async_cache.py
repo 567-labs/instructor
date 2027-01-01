@@ -201,6 +201,24 @@ async def test_threaded_cache_forwards_ttl() -> None:
     assert writes == [30]
 
 
+@pytest.mark.asyncio
+async def test_threaded_cache_forwards_ttl_to_keyword_only_cache() -> None:
+    writes: list[int | None] = []
+
+    class KeywordOnlyTTLCache(MemoryCache):
+        def set(  # ty: ignore[invalid-method-override] - deliberately keyword-only
+            self, key: str, value: Any, *, ttl: int | None = None
+        ) -> None:
+            writes.append(ttl)
+            super().set(key, value, ttl)
+
+    cache = ThreadedCache(KeywordOnlyTTLCache())
+    await cache.set("key", "value", ttl=30)
+
+    assert writes == [30]
+    assert await cache.get("key") == "value"
+
+
 def test_threaded_cache_requires_a_base_cache() -> None:
     with pytest.raises(TypeError, match="BaseCache"):
         ThreadedCache(AsyncMemoryCache())  # type: ignore[arg-type]
