@@ -413,6 +413,22 @@ def _apply_tool_strictness(kwargs: dict[str, Any]) -> None:
         ]
 
 
+def _chat_incomplete_error(response: Any) -> IncompleteOutputException | None:
+    """A filtered completion can contain valid JSON even though content was omitted."""
+    choices = getattr(response, "choices", None)
+    if not choices:
+        return None
+    reason = getattr(choices[0], "finish_reason", None)
+    if reason == "length":
+        return IncompleteOutputException(last_completion=response)
+    if reason == "content_filter":
+        return IncompleteOutputException(
+            last_completion=response,
+            message="The Chat Completions output is incomplete due to content_filter.",
+        )
+    return None
+
+
 def _responses_incomplete_message(response: Any) -> str:
     reason = getattr(getattr(response, "incomplete_details", None), "reason", None)
     if reason is None:
@@ -513,7 +529,6 @@ class OpenAIHandlerBase(StreamingModelState, ModeHandler):
         def _raw_chunks() -> Generator[str, None, None]:
             result = _ResponsesStreamResult(response_tool_name)
             tool_arguments = _ChatToolArguments(single_model)
-            incomplete_chunk: Any = None
             for chunk in completion:
                 try:
                     if self.mode == Mode.RESPONSES_TOOLS:
@@ -524,11 +539,9 @@ class OpenAIHandlerBase(StreamingModelState, ModeHandler):
                     if not getattr(chunk, "choices", None):
                         continue
 
-                    if (
-                        require_complete
-                        and getattr(chunk.choices[0], "finish_reason", None) == "length"
-                    ):
-                        incomplete_chunk = chunk
+                    if require_complete and not truncated:
+                        if error := _chat_incomplete_error(chunk):
+                            truncated.append(error)
 
                     if self.mode == Mode.FUNCTIONS:
                         Mode.warn_mode_functions_deprecation()
@@ -554,10 +567,6 @@ class OpenAIHandlerBase(StreamingModelState, ModeHandler):
                             result.incomplete_response
                         ),
                     )
-                )
-            elif incomplete_chunk is not None:
-                truncated.append(
-                    IncompleteOutputException(last_completion=incomplete_chunk)
                 )
 
         raw_chunks = _raw_chunks()
@@ -587,7 +596,6 @@ class OpenAIHandlerBase(StreamingModelState, ModeHandler):
         async def _raw_chunks() -> AsyncGenerator[str, None]:
             result = _ResponsesStreamResult(response_tool_name)
             tool_arguments = _ChatToolArguments(single_model)
-            incomplete_chunk: Any = None
             async for chunk in completion:
                 try:
                     if self.mode == Mode.RESPONSES_TOOLS:
@@ -598,11 +606,9 @@ class OpenAIHandlerBase(StreamingModelState, ModeHandler):
                     if not getattr(chunk, "choices", None):
                         continue
 
-                    if (
-                        require_complete
-                        and getattr(chunk.choices[0], "finish_reason", None) == "length"
-                    ):
-                        incomplete_chunk = chunk
+                    if require_complete and not truncated:
+                        if error := _chat_incomplete_error(chunk):
+                            truncated.append(error)
 
                     if self.mode == Mode.FUNCTIONS:
                         Mode.warn_mode_functions_deprecation()
@@ -628,10 +634,6 @@ class OpenAIHandlerBase(StreamingModelState, ModeHandler):
                             result.incomplete_response
                         ),
                     )
-                )
-            elif incomplete_chunk is not None:
-                truncated.append(
-                    IncompleteOutputException(last_completion=incomplete_chunk)
                 )
 
         raw_chunks = _raw_chunks()
@@ -800,9 +802,8 @@ class OpenAIHandlerBase(StreamingModelState, ModeHandler):
                 strict,
             )
 
-        if hasattr(response, "choices") and response.choices:
-            if response.choices[0].finish_reason == "length":
-                raise IncompleteOutputException(last_completion=response)
+        if error := _chat_incomplete_error(response):
+            raise error
 
         text = self._extract_text_content(response)
         parsed = response_model.model_validate_json(
@@ -895,10 +896,8 @@ class OpenAIToolsHandler(OpenAIHandlerBase):
                 strict,
             )
 
-        # Check for incomplete output
-        if hasattr(response, "choices") and response.choices:
-            if response.choices[0].finish_reason == "length":
-                raise IncompleteOutputException(last_completion=response)
+        if error := _chat_incomplete_error(response):
+            raise error
 
         # Handle parallel tools (Iterable[Union[...]])
         origin = get_origin(response_model)
@@ -1109,10 +1108,8 @@ class OpenAIMDJSONHandler(OpenAIHandlerBase):
                 strict,
             )
 
-        # Check for incomplete output
-        if hasattr(response, "choices") and response.choices:
-            if response.choices[0].finish_reason == "length":
-                raise IncompleteOutputException(last_completion=response)
+        if error := _chat_incomplete_error(response):
+            raise error
 
         text = self._extract_text_content(response)
         json_str = extract_json_from_codeblock(text)
@@ -1187,8 +1184,8 @@ class OpenAIParallelToolsHandler(OpenAIHandlerBase):
                 mode=str(self.mode.value),
                 raw_response=response,
             )
-        if choices[0].finish_reason == "length":
-            raise IncompleteOutputException(last_completion=response)
+        if error := _chat_incomplete_error(response):
+            raise error
 
         # Extract model types from response_model
         type_registry: dict[str, type[BaseModel]] = ParallelModel(

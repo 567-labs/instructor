@@ -161,13 +161,14 @@ class FailedAttempt(NamedTuple):
 
 
 class IncompleteOutputException(InstructorError):
-    """Exception raised when LLM output is truncated due to token limits.
+    """Exception raised when the model output is incomplete.
 
-    This exception occurs when the LLM hits the max_tokens limit before
-    completing its response. This is particularly common with:
-    - Large structured outputs
-    - Very detailed responses
-    - Low max_tokens settings
+    OpenAI Chat Completions can report ``finish_reason="content_filter"``
+    even when the remaining JSON is valid. Check the finish reason before
+    retrying with a higher token limit.
+
+    Large or detailed responses may also reach the token limit, especially
+    with a low ``max_tokens`` setting.
 
     Attributes:
         last_completion: The partial/incomplete response from the LLM

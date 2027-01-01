@@ -1,15 +1,15 @@
-"""Contract: a provider token limit raises instead of returning truncated output.
+"""Contract: report incomplete output when the provider truncates a response.
 
 Streams: Iterable streams flush every complete item, then raise
-``IncompleteOutputException`` when the provider stopped for its token limit.
-Partial streams stay best-effort. Non-streaming JSON/tool modes raise on the
-token-limit stop reason. All chunks/responses are real SDK objects fed straight
-into the registered response parser.
+``IncompleteOutputException`` on token limits or an OpenAI Chat content filter.
+Partial streams stay best-effort. Non-streaming JSON/tool modes raise before
+parsing. All chunks/responses are real SDK objects fed straight into the
+registered response parser.
 """
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Callable, Iterable
 from typing import Any, cast
 
 import pytest
@@ -21,7 +21,7 @@ from instructor.v2.core.providers import Provider
 from instructor.v2.core.registry import mode_registry
 from instructor.v2.dsl.iterable import IterableModel
 from instructor.v2.dsl.partial import Partial
-from tests.coverage._openai import chat_completion
+from tests.coverage._openai import chat_chunk, chat_completion, tool_call
 from tests.v2.test_bedrock_handlers import (
     Answer,
     _bedrock_text_response,
@@ -279,6 +279,26 @@ async def test_iterable_stream_raises_on_token_limit_after_complete_items(
 
 
 @sync_and_async
+@pytest.mark.asyncio
+async def test_openai_filtered_stream_reports_incomplete_after_valid_items(
+    is_async: bool,
+) -> None:
+    chunks = [
+        chat_chunk({"content": '{"tasks":[{"name":"Ada"}]}'}),
+        chat_chunk({}, finish_reason="content_filter"),
+    ]
+    received: list[Any] = []
+
+    with pytest.raises(IncompleteOutputException, match="content_filter") as exc_info:
+        await _collect(
+            Provider.OPENAI, Mode.JSON, IterableModel(Item), chunks, is_async, received
+        )
+
+    assert received == [Item(name="Ada")]
+    assert exc_info.value.last_completion is chunks[-1]
+
+
+@sync_and_async
 @stream_cases
 @pytest.mark.asyncio
 async def test_iterable_stream_normal_stop_ends_cleanly(
@@ -303,6 +323,29 @@ async def test_partial_stream_stays_best_effort_on_token_limit(
 
 
 # --- non-streaming ---------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "mode", [Mode.JSON, Mode.JSON_SCHEMA, Mode.MD_JSON, Mode.TOOLS, Mode.PARALLEL_TOOLS]
+)
+def test_openai_content_filter_rejects_even_valid_output(mode: Mode) -> None:
+    if mode in (Mode.TOOLS, Mode.PARALLEL_TOOLS):
+        response = chat_completion(
+            tool_calls=[tool_call("Item", {"name": "Ada"})],
+            finish_reason="content_filter",
+        )
+    else:
+        response = chat_completion(
+            content='{"name":"Ada"}', finish_reason="content_filter"
+        )
+    model: Any = Iterable[Item] if mode is Mode.PARALLEL_TOOLS else Item
+
+    with pytest.raises(IncompleteOutputException, match="content_filter") as exc_info:
+        mode_registry.get_handlers(Provider.OPENAI, mode).response_parser(
+            response, model
+        )
+
+    assert exc_info.value.last_completion is response
 
 
 def _anthropic_message(beta: bool) -> Any:
