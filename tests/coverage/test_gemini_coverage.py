@@ -905,6 +905,24 @@ def test_genai_request_helpers_cover_unstructured_streaming_and_config_inheritan
     assert tool_request["config"].thinking_config.thinking_budget == 64
     assert tool_request["config"].system_instruction is None
 
+    iterable_cls = IterableModel(Answer)
+    structured_iter, structured_iter_req = utils.handle_genai_structured_outputs(
+        iterable_cls, {"messages": [], "stream": True}
+    )
+    assert structured_iter is iterable_cls
+    assert not issubclass(structured_iter, PartialBase)
+    assert structured_iter_req["config"].response_schema is iterable_cls
+
+    tool_iter, tool_iter_req = utils.handle_genai_tools(
+        iterable_cls, {"messages": [], "stream": True}
+    )
+    assert tool_iter is iterable_cls
+    assert not issubclass(tool_iter, PartialBase)
+    assert (
+        tool_iter_req["config"].tools[0].function_declarations[0].name
+        == iterable_cls.__name__
+    )
+
 
 def test_genai_request_helpers_preserve_cached_content_and_system_messages_from_config() -> (
     None

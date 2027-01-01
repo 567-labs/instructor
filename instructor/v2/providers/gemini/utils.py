@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, cast
 from openai.types.chat import ChatCompletionMessageParam
 from pydantic import BaseModel
 
+from instructor.v2.dsl.iterable import IterableBase
 from instructor.v2.dsl.partial import Partial, PartialBase
 from instructor.v2.core.errors import ConfigurationError
 from instructor.v2.core.multimodal import Audio, Image, PDF
@@ -500,7 +501,9 @@ def handle_genai_structured_outputs(
         new_kwargs = handle_genai_message_conversion(new_kwargs, autodetect_images)
         return None, new_kwargs
 
-    if new_kwargs.get("stream", False) and not issubclass(response_model, PartialBase):
+    if new_kwargs.get("stream", False) and not issubclass(
+        response_model, (IterableBase, PartialBase)
+    ):
         response_model = Partial[response_model]
 
     user_config = new_kwargs.get("config")
@@ -566,7 +569,9 @@ def handle_genai_tools(
         new_kwargs = handle_genai_message_conversion(new_kwargs, autodetect_images)
         return None, new_kwargs
 
-    if new_kwargs.get("stream", False) and not issubclass(response_model, PartialBase):
+    if new_kwargs.get("stream", False) and not issubclass(
+        response_model, (IterableBase, PartialBase)
+    ):
         response_model = Partial[response_model]
 
     user_config = new_kwargs.get("config")
