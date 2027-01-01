@@ -12,7 +12,7 @@ Instructor provides a comprehensive exception hierarchy to help you handle error
 | Exception | Description | Key Attributes |
 |-----------|-------------|----------------|
 | `InstructorError` | Base exception for all Instructor errors | - |
-| `IncompleteOutputException` | Output truncated due to token limit | `last_completion` |
+| `IncompleteOutputException` | Incomplete output, for example from a token limit or content filter | `last_completion` |
 | `InstructorRetryException` | All retry attempts exhausted | `n_attempts`, `failed_attempts`, `total_usage` |
 | `ValidationError` | Response validation failed | - |
 | `ResponseParsingError` | Cannot parse LLM response | `mode`, `raw_response` |
@@ -27,7 +27,9 @@ Instructor provides a comprehensive exception hierarchy to help you handle error
 
 ### Incomplete Output
 
-Raised when the LLM output is truncated due to reaching the token limit:
+OpenAI Chat Completions can return valid JSON with `finish_reason="content_filter"` when the provider omits part of the response. Instructor raises `IncompleteOutputException` even if that JSON matches your model. An iterable stream yields complete items before raising, so catch the exception around the loop.
+
+The same exception can occur when the model reaches its token limit, as in this example.
 
 ```python
 import instructor
