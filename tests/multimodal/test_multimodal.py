@@ -813,5 +813,45 @@ def test_image_from_url_head_passes_timeout():
         Image.from_url("https://example.com/no-extension")
 
         mock_requests.head.assert_called_once()
-        _, kwargs = mock_requests.head.call_args
-        assert kwargs["timeout"] == 30
+    _, kwargs = mock_requests.head.call_args
+    assert kwargs["timeout"] == 30
+
+
+@pytest.mark.parametrize(
+    ("media_cls", "uri"),
+    [
+        (Image, "data:image/png;base64,"),
+        (Image, "data:image/png;base64,!!!not-base64!!!"),
+        (Image, "data:image/png;base64,aW1hZ2U"),  # missing padding
+        (Audio, "data:audio/wav;base64,"),
+        (Audio, "data:audio/wav;base64,@@@"),
+        (PDF, "data:application/pdf;base64,"),
+        (PDF, "data:application/pdf;base64,%%%"),
+        (Image, "data:image/png;base64,   \n\t  "),  # whitespace only
+        (Image, "data:image/png;base64,===="),  # padding only
+        (Image, "data:image/png;base64,aW1hZ2U=AAAA"),  # data after padding
+        (Image, "data:image/png;base64,YW-Jj"),  # URL-safe alphabet
+    ],
+)
+def test_from_base64_rejects_empty_or_invalid_payload(media_cls, uri):
+    with pytest.raises(ValueError, match="Invalid base64"):
+        media_cls.from_base64(uri)
+
+
+@pytest.mark.parametrize(
+    ("media_cls", "uri", "expected_data"),
+    [
+        (Image, "data:image/png;base64,aW1hZ2U=", "aW1hZ2U="),
+        (Audio, "data:audio/wav;base64,YXVkaW8=", "YXVkaW8="),
+        (PDF, "data:application/pdf;base64,JVBERi0=", "JVBERi0="),
+        # MIME-style line wrapping is canonicalized, not rejected.
+        (Image, "data:image/png;base64,aW1h\nZ2U=", "aW1hZ2U="),
+    ],
+)
+def test_from_base64_accepts_valid_payload(media_cls, uri, expected_data):
+    assert media_cls.from_base64(uri).data == expected_data
+
+
+def test_autodetect_safely_falls_back_on_invalid_base64_payload():
+    uri = "data:image/png;base64,!!!not-base64!!!"
+    assert Image.autodetect_safely(uri) == uri

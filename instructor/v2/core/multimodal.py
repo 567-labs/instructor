@@ -75,6 +75,47 @@ def _base64_media_type(source: str) -> str:
     return match.group(1).lower() if match else ""
 
 
+_ASCII_WHITESPACE = str.maketrans("", "", " \t\r\n\f\v")
+
+
+def _validate_base64_payload(encoded: str, content_type: str) -> str:
+    """Return the canonical base64 payload, rejecting empty/invalid data.
+
+    Whitespace (e.g. MIME line wrapping) is removed. Anything else that is
+    not valid base64 raises instead of being forwarded to a provider, where
+    it would fail later with a less clear error. This matches ``from_path``,
+    which already rejects empty files, and ``from_raw_base64``, which
+    validates the decoded bytes.
+    """
+    payload = encoded.translate(_ASCII_WHITESPACE)
+    if not payload:
+        raise MultimodalError(
+            f"Invalid base64 {content_type} data: payload is empty",
+            content_type=content_type,
+        )
+    # Standard alphabet with padding only at the end. Checked explicitly
+    # because b64decode(validate=True) is lenient about excess padding and
+    # data after padding on Python < 3.11 (this package supports 3.10).
+    if len(payload) % 4 or not re.fullmatch(r"[A-Za-z0-9+/]+={0,2}", payload):
+        raise MultimodalError(
+            f"Invalid base64 {content_type} data: not valid base64",
+            content_type=content_type,
+        )
+    try:
+        decoded = base64.b64decode(payload, validate=True)
+    except ValueError as e:
+        raise MultimodalError(
+            f"Invalid base64 {content_type} data: {e}",
+            content_type=content_type,
+        ) from e
+    if not decoded:
+        raise MultimodalError(
+            f"Invalid base64 {content_type} data: payload is empty",
+            content_type=content_type,
+        )
+    return payload
+
+
 def _normalize_audio_media_type(media_type: str | None) -> str | None:
     """Use the same canonical audio MIME types for every source."""
     media_type = _normalize_media_type(media_type)
@@ -183,7 +224,7 @@ class Image(BaseModel):
         return cls(
             source=data_uri,
             media_type=media_type,
-            data=encoded,
+            data=_validate_base64_payload(encoded, "image"),
         )
 
     @classmethod
@@ -370,7 +411,7 @@ class Audio(BaseModel):
         return cls(
             source=data_uri,
             media_type=media_type,
-            data=encoded,
+            data=_validate_base64_payload(encoded, "audio"),
         )
 
     @classmethod
@@ -578,7 +619,7 @@ class PDF(BaseModel):
         return cls(
             source=data_uri,
             media_type=media_type,
-            data=encoded,
+            data=_validate_base64_payload(encoded, "pdf"),
         )
 
     @classmethod
