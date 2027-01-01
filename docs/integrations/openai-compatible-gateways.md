@@ -72,7 +72,7 @@ Runcrate, AI Stupid Level, Tsubasa, and SUPERTOKEN accept Chat Completions throu
 | AI Stupid Level | `https://aistupidlevel.info/v1` | `ASL_ROUTER_KEY` | Use a routing mode such as `auto-coding` or `auto-reasoning`. [Router API](https://aistupidlevel.info/router/docs) |
 | Tsubasa | `https://api.tsubasa.sh/v1` | `TSUBASA_API_KEY` | Use a model from the gateway’s catalog, such as `tsubasa-fast`. [OpenAI SDK integration](https://tsubasa.sh/integrations/openai-sdk) |
 
-| SUPERTOKEN | `https://api.supertoken.id/v1` | `SUPERTOKEN_API_KEY` | Use an enabled model ID from the catalog, such as `st/GLM-5.3-Flash`. [SUPERTOKEN](https://supertoken.id) |
+| SUPERTOKEN | `https://api.supertoken.id/v1` | `SUPERTOKEN_API_KEY` | Use an enabled model ID from the catalog, such as `supertoken/glm-5.3-flash`. [SUPERTOKEN](https://supertoken.id) |
 
 Install `instructor` and set the credential for your gateway. The following example pairs each base URL with its own credential variable. Set `INSTRUCTOR_GATEWAY` to `runcrate`, `asl`, `tsubasa`, or `supertoken`, and `GATEWAY_MODEL` to the model or routing mode you want to call.
 
