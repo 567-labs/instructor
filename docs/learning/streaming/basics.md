@@ -43,24 +43,25 @@ class UserProfile(BaseModel):
 # Set up client
 client = instructor.from_provider("openai/gpt-6-luna")
 
-# Enable streaming
-for partial in client.create(
+# Stream partial model responses
+for partial in client.create_partial(
     model="gpt-6-luna",
     messages=[
         {"role": "user", "content": "Generate a profile for Alex Chen"}
     ],
-    response_model=UserProfile,
-    stream=True  # This enables streaming
+    response_model=UserProfile
 ):
     # Print each update as it arrives
     print("\nUpdate received:")
 
     # Access available fields
-    if hasattr(partial, "name") and partial.name:
+    if getattr(partial, "name", None) is not None:
         print(f"Name: {partial.name}")
-    if hasattr(partial, "bio") and partial.bio:
+
+    if getattr(partial, "bio", None) is not None:
         print(f"Bio: {partial.bio[:30]}...")
-    if hasattr(partial, "interests") and partial.interests:
+
+    if getattr(partial, "interests", None) is not None:
         print(f"Interests: {', '.join(partial.interests)}")
 ```
 
@@ -68,11 +69,11 @@ for partial in client.create(
 
 When streaming with Instructor:
 
-1. Enable streaming with `stream=True`
-2. The method returns an iterator of partial responses
-3. Each partial contains fields that have been completed so far
-4. You check for fields using `hasattr()` since they appear incrementally
-5. The final iteration contains the complete response
+1. Use `create_partial()` to receive partial model responses.
+2. The method returns an iterator of partial responses.
+3. Each partial contains fields with values received so far, which may still be incomplete.
+4. Check whether a field has a non-`None` value using `getattr()`.
+5. The final iteration contains the complete response.
 
 ## Progress Tracking Example
 
@@ -88,27 +89,27 @@ class Report(BaseModel):
     summary: str
     conclusion: str
 
-# Track completed fields
-completed = set()
+# Track available fields
+available = set()
 total_fields = 3  # Number of fields in our model
 
-for partial in client.create(
+for partial in client.create_partial(
     model="gpt-6-luna",
     messages=[
         {"role": "user", "content": "Generate a report on climate change"}
     ],
-    response_model=Report,
-    stream=True
+    response_model=Report
 ):
-    # Check which fields are complete
+    # Check which fields are available
     for field in ["title", "summary", "conclusion"]:
-        if hasattr(partial, field) and getattr(partial, field) and field not in completed:
-            completed.add(field)
-            percent = (len(completed) / total_fields) * 100
-            print(f"Received: {field} - {percent:.0f}% complete")
+        if getattr(partial, field, None) is not None and field not in available:
+            available.add(field)
+            percent = (len(available) / total_fields) * 100
+            print(f"Received: {field} - {percent:.0f}% of fields available")
 ```
 
 ## Next Steps
 
 - Explore [Streaming Lists](lists.md) for handling collections
 - Learn about [Validation with Streaming](../validation/basics.md)
+- Learn more about [Partial Streaming](../../concepts/partial.md).
