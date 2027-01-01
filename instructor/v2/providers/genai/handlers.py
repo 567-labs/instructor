@@ -250,7 +250,7 @@ class GenAIHandlerBase(ModeHandler):
         if (
             stream
             and isinstance(response_model, type)
-            and not issubclass(response_model, PartialBase)
+            and not issubclass(response_model, (IterableBase, PartialBase))
         ):
             return Partial[response_model]  # type: ignore[return-value]
         return response_model

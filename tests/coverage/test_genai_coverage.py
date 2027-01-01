@@ -6,7 +6,7 @@ import base64
 import builtins
 import importlib
 import json
-from collections.abc import AsyncGenerator, AsyncIterator, Iterator
+from collections.abc import AsyncGenerator, AsyncIterator, Iterable, Iterator
 from types import SimpleNamespace
 from typing import Any, ClassVar, cast
 
@@ -446,6 +446,7 @@ def test_handler_base_request_and_response_paths(
 
     assert base._extract_system_instruction({}) is None
     assert base._wrap_streaming_model(None, stream=True) is None
+    assert base._wrap_streaming_model(StreamIterable, stream=True) is StreamIterable
     wrapped_model = base._wrap_streaming_model(Answer, stream=True)
     assert wrapped_model is not None
     assert issubclass(wrapped_model, PartialBase)
@@ -580,6 +581,37 @@ def test_prepare_request_merges_openai_generation_settings(
         assert config.response_schema is prepared_model
     assert original["max_tokens"] == 32
     assert len(original["messages"]) == 2
+
+
+@pytest.mark.parametrize(
+    ("handler", "expected_mode"),
+    [
+        (handlers.GenAIToolsHandler(mode=Mode.TOOLS), "tools"),
+        (handlers.GenAIStructuredOutputsHandler(mode=Mode.JSON), "json"),
+    ],
+)
+def test_prepare_request_keeps_iterable_streaming_model_unwrapped(
+    handler: handlers.GenAIHandlerBase, expected_mode: str
+) -> None:
+    prepared_model, request = handler.prepare_request(
+        cast(Any, Iterable[Answer]),
+        {"messages": [{"role": "user", "content": "List answers"}], "stream": True},
+    )
+
+    assert prepared_model is not None
+    assert issubclass(prepared_model, IterableBase)
+    assert not issubclass(prepared_model, PartialBase)
+    assert prepared_model.__name__ == "IterableAnswer"
+    config = request["config"]
+    if expected_mode == "tools":
+        assert config.tools[0].function_declarations[0].name == "IterableAnswer"
+        assert config.tool_config.function_calling_config.allowed_function_names == [
+            "IterableAnswer"
+        ]
+    else:
+        assert config.response_schema is prepared_model
+        assert "$defs" in prepared_model.model_json_schema()
+        assert "Answer" in prepared_model.model_json_schema()["$defs"]
 
 
 def test_multimodal_types_reports_missing_optional_dependency(
