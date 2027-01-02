@@ -322,6 +322,47 @@ def test_sync_patch_ignores_a_missing_optional_cache_backend() -> None:
     assert cache.ttls == [None]
 
 
+@pytest.mark.parametrize("cache_ttl", [True, False])
+def test_sync_patch_ignores_bool_cache_ttl(cache_ttl: bool) -> None:
+    def create(**_kwargs: Any) -> ChatCompletion:
+        return _completion(11)
+
+    cache = RecordingCache()
+    patched = patch_v2(create, Provider.OPENAI, Mode.JSON, default_model="default")
+
+    result = patched(
+        response_model=Answer,
+        messages=[{"role": "user", "content": "eleven-bool"}],
+        cache=cache,
+        cache_ttl=cache_ttl,
+    )
+
+    assert isinstance(result, Answer)
+    assert result.value == 11
+    assert cache.ttls == [None]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cache_ttl", [True, False])
+async def test_async_patch_ignores_bool_cache_ttl(cache_ttl: bool) -> None:
+    async def create(**_kwargs: Any) -> ChatCompletion:
+        return _completion(17)
+
+    cache = RecordingCache()
+    patched = patch_v2(create, Provider.OPENAI, Mode.JSON, default_model="default")
+
+    result = await patched(
+        response_model=Answer,
+        messages=[{"role": "user", "content": "seventeen-bool"}],
+        cache=cache,
+        cache_ttl=cache_ttl,
+    )
+
+    assert isinstance(result, Answer)
+    assert result.value == 17
+    assert cache.ttls == [None]
+
+
 def test_sync_patch_ignores_an_unsupported_cache() -> None:
     calls: list[dict[str, Any]] = []
 
