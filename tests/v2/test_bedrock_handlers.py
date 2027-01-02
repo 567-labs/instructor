@@ -610,6 +610,9 @@ class TestBedrockReaskAndMalformedResponses:
             {"output": None},
             {"output": {}},
             {"output": {"message": None}},
+            {"output": {"message": {"role": "assistant"}}},
+            {"output": {"message": {"role": "assistant", "content": None}}},
+            {"output": {"message": {"role": "assistant", "content": "not-a-list"}}},
         ],
     )
     def test_reask_handles_missing_assistant_message(
@@ -625,6 +628,63 @@ class TestBedrockReaskAndMalformedResponses:
         assert len(result["messages"]) == 2
         assert result["messages"][1]["role"] == "user"
         assert "No output" in result["messages"][1]["content"][0]["text"]
+
+    @pytest.mark.parametrize(
+        ("mode", "valid_response"),
+        [
+            (Mode.TOOLS, _bedrock_tool_response({"answer": 4.0})),
+            (Mode.TOOLS_STRICT, _bedrock_tool_response({"answer": 4.0})),
+            (Mode.MD_JSON, _bedrock_text_response('{"answer": 4.0}')),
+            (Mode.JSON_SCHEMA, _bedrock_text_response('{"answer": 4.0}')),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "malformed_response",
+        [
+            {"output": {}},
+            {"output": {"message": {"role": "assistant"}}},
+            {"output": {"message": {"role": "assistant", "content": None}}},
+        ],
+    )
+    def test_client_retries_malformed_message_passes_botocore_validation(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        mode: Mode,
+        valid_response: dict[str, Any],
+        malformed_response: dict[str, Any],
+    ) -> None:
+        from botocore.session import Session
+        from botocore.validate import validate_parameters
+
+        input_shape = (
+            Session()
+            .get_service_model("bedrock-runtime")
+            .operation_model("Converse")
+            .input_shape
+        )
+        responses = iter([malformed_response, valid_response])
+        calls: list[dict[str, Any]] = []
+
+        def converse(**kwargs: Any) -> dict[str, Any]:
+            validate_parameters(kwargs, input_shape)
+            calls.append(deepcopy(kwargs))
+            return next(responses)
+
+        client = BaseClient.__new__(BaseClient)
+        monkeypatch.setitem(vars(client), "converse", converse)
+        wrapped = from_bedrock(client, mode=mode, model="anthropic.claude-test")
+
+        result = wrapped.create(
+            response_model=Answer,
+            messages=[{"role": "user", "content": "What is 2+2?"}],
+            max_retries=2,
+        )
+
+        assert isinstance(result, Answer)
+        assert result.answer == 4.0
+        assert len(calls) == 2
+        assert len(calls[1]["messages"]) == 2
+        assert calls[1]["messages"][-1]["role"] == "user"
 
     @pytest.mark.parametrize(
         "response",

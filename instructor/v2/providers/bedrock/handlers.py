@@ -123,14 +123,16 @@ def generate_bedrock_schema(
 
 
 def _extract_bedrock_assistant_message(response: Any) -> dict[str, Any] | None:
-    """Return the assistant message dict from a Bedrock Converse response, if present."""
+    """Return a Bedrock Converse assistant message dict with list content, if valid."""
     if not isinstance(response, dict):
         return None
     output = response.get("output")
     if not isinstance(output, dict):
         return None
     message = output.get("message")
-    return message if isinstance(message, dict) else None
+    if not isinstance(message, dict) or not isinstance(message.get("content"), list):
+        return None
+    return message
 
 
 def reask_bedrock_json(
