@@ -263,7 +263,11 @@ def _create_sync_wrapper(
         if not isinstance(cache_namespace, str) or not cache_namespace:
             raise ValueError("cache_namespace must be a non-empty string")
         cache_ttl_raw = kwargs.pop("cache_ttl", None)
-        cache_ttl = cache_ttl_raw if isinstance(cache_ttl_raw, int) else None
+        cache_ttl = (
+            cache_ttl_raw
+            if isinstance(cache_ttl_raw, int) and not isinstance(cache_ttl_raw, bool)
+            else None
+        )
 
         # Inject default model if not provided and available
         if default_model is not None and "model" not in kwargs:
@@ -393,7 +397,11 @@ def _create_async_wrapper(
         if not isinstance(cache_namespace, str) or not cache_namespace:
             raise ValueError("cache_namespace must be a non-empty string")
         cache_ttl_raw = kwargs.pop("cache_ttl", None)
-        cache_ttl = cache_ttl_raw if isinstance(cache_ttl_raw, int) else None
+        cache_ttl = (
+            cache_ttl_raw
+            if isinstance(cache_ttl_raw, int) and not isinstance(cache_ttl_raw, bool)
+            else None
+        )
 
         # Inject default model if not provided and available
         if default_model is not None and "model" not in kwargs:
