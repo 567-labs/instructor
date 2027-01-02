@@ -192,7 +192,7 @@ def test_tools_reask_without_tool_invocation_adds_plain_correction() -> None:
     ]
 
 
-def test_tools_reask_without_content_adds_plain_correction() -> None:
+def test_tools_reask_without_content_omits_malformed_assistant_message() -> None:
     original = {"messages": [{"role": "user", "content": [{"text": "extract"}]}]}
     response = {"output": {"message": {"role": "assistant"}}}
 
@@ -200,13 +200,12 @@ def test_tools_reask_without_content_adds_plain_correction() -> None:
 
     assert result["messages"] == [
         {"role": "user", "content": [{"text": "extract"}]},
-        {"role": "assistant"},
         {
             "role": "user",
             "content": [
                 {
                     "text": (
-                        "Validation Error due to no tool invocation:\n"
+                        "Validation Error found:\n"
                         "value is required\n"
                         "Recall the function correctly, fix the errors"
                     )

@@ -122,6 +122,19 @@ def generate_bedrock_schema(
     return {"toolSpec": tool_spec}
 
 
+def _extract_bedrock_assistant_message(response: Any) -> dict[str, Any] | None:
+    """Return a Bedrock Converse assistant message dict with list content, if valid."""
+    if not isinstance(response, dict):
+        return None
+    output = response.get("output")
+    if not isinstance(output, dict):
+        return None
+    message = output.get("message")
+    if not isinstance(message, dict) or not isinstance(message.get("content"), list):
+        return None
+    return message
+
+
 def reask_bedrock_json(
     kwargs: dict[str, Any],
     response: Any,
@@ -130,7 +143,10 @@ def reask_bedrock_json(
     """Handle reask for Bedrock JSON mode when validation fails."""
     new_kwargs = kwargs.copy()
     new_kwargs["messages"] = list(kwargs.get("messages", []))
-    reask_msgs = [response["output"]["message"]]
+    assistant_message = _extract_bedrock_assistant_message(response)
+    reask_msgs: list[dict[str, Any]] = (
+        [assistant_message] if assistant_message is not None else []
+    )
     reask_msgs.append(
         {
             "role": "user",
@@ -157,17 +173,44 @@ def reask_bedrock_tools(
     new_kwargs = kwargs.copy()
     new_kwargs["messages"] = list(kwargs.get("messages", []))
 
-    assistant_message = response["output"]["message"]
+    assistant_message = _extract_bedrock_assistant_message(response)
+    if assistant_message is None:
+        new_kwargs["messages"].append(
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "text": (
+                            "Validation Error found:\n"
+                            f"{exception}\n"
+                            "Recall the function correctly, fix the errors"
+                        )
+                    }
+                ],
+            }
+        )
+        return new_kwargs
+
     reask_msgs = [assistant_message]
 
-    tool_use_id = None
-    if "content" in assistant_message:
-        for content_block in assistant_message["content"]:
-            if "toolUse" in content_block:
-                tool_use_id = content_block["toolUse"]["toolUseId"]
-                break
+    # Bedrock Converse requires a toolResult for every toolUse in the prior turn.
+    tool_use_ids: list[str] = []
+    content = assistant_message.get("content")
+    if isinstance(content, list):
+        for content_block in content:
+            if isinstance(content_block, dict) and isinstance(
+                content_block.get("toolUse"), dict
+            ):
+                tool_use_id = content_block["toolUse"].get("toolUseId")
+                if isinstance(tool_use_id, str) and tool_use_id:
+                    tool_use_ids.append(tool_use_id)
 
-    if tool_use_id:
+    if tool_use_ids:
+        error_text = (
+            "Validation Error found:\n"
+            f"{exception}\n"
+            "Recall the function correctly, fix the errors"
+        )
         reask_msgs.append(
             {
                 "role": "user",
@@ -175,18 +218,11 @@ def reask_bedrock_tools(
                     {
                         "toolResult": {
                             "toolUseId": tool_use_id,
-                            "content": [
-                                {
-                                    "text": (
-                                        "Validation Error found:\n"
-                                        f"{exception}\n"
-                                        "Recall the function correctly, fix the errors"
-                                    )
-                                }
-                            ],
+                            "content": [{"text": error_text}],
                             "status": "error",
                         }
                     }
+                    for tool_use_id in tool_use_ids
                 ],
             }
         )
@@ -542,8 +578,20 @@ def handle_bedrock_json_schema(
 def _extract_bedrock_text(response: Any) -> str:
     """Extract text from Bedrock response formats."""
     if isinstance(response, dict):
-        content = response.get("output", {}).get("message", {}).get("content", [])
-        text_block = next((block for block in content if "text" in block), None)
+        message = _extract_bedrock_assistant_message(response)
+        content = message.get("content") if message is not None else None
+        text_block = (
+            next(
+                (
+                    block
+                    for block in content
+                    if isinstance(block, dict) and "text" in block
+                ),
+                None,
+            )
+            if isinstance(content, list)
+            else None
+        )
         if not text_block:
             raise ResponseParsingError(
                 "Unexpected Bedrock response format: No text content found.",
@@ -571,19 +619,22 @@ def _extract_bedrock_tool_input(
             raw_response=response,
         )
 
-    message = response.get("output", {}).get("message", {})
-    content = message.get("content", [])
-    for content_block in content:
-        if "toolUse" in content_block:
-            tool_use = content_block["toolUse"]
-            if tool_use.get("name") != response_model.__name__:
-                raise ResponseParsingError(
-                    f"Tool name mismatch: expected {response_model.__name__}, "
-                    f"got {tool_use.get('name')}",
-                    mode="BEDROCK_TOOLS",
-                    raw_response=response,
-                )
-            return tool_use.get("input", {})
+    message = _extract_bedrock_assistant_message(response)
+    content = message.get("content") if message is not None else None
+    if isinstance(content, list):
+        for content_block in content:
+            if isinstance(content_block, dict) and isinstance(
+                content_block.get("toolUse"), dict
+            ):
+                tool_use = content_block["toolUse"]
+                if tool_use.get("name") != response_model.__name__:
+                    raise ResponseParsingError(
+                        f"Tool name mismatch: expected {response_model.__name__}, "
+                        f"got {tool_use.get('name')}",
+                        mode="BEDROCK_TOOLS",
+                        raw_response=response,
+                    )
+                return tool_use.get("input", {})
 
     raise ResponseParsingError(
         "No tool use found in Bedrock response.",
